@@ -28,6 +28,10 @@
 #include <string>
 #include <vector>
 
+namespace edax {
+struct ModuleContext;
+}
+
 namespace edax::ct {
 
 __extension__ typedef __int128 i128;
@@ -113,6 +117,19 @@ struct BuildTarget {
     std::vector<std::string>                 shared_library_dirs;
     std::size_t                              dependency = 0;    // foreign: 1 + the dependency's index
     std::string                              base;              // the root its paths are relative to ("" = the project's)
+    // Edax targets: module roots (build-system.md, "Module roots").
+    std::string                              modules;           // `.modules`: where its names start ("" = the project's folder)
+    struct Mount {
+        std::string name;
+        std::string folder;                  // g.mount: relative to the project
+        std::size_t dependency = 0;          // g.import_modules: 1 + the dependency's index
+        std::string dependency_dir;          // that dependency's folder (set by the driver)
+        Span        span;
+    };
+    std::vector<Mount>                       mounts;
+    std::vector<std::pair<std::string, std::string>> exports;   // g.export_modules: name, folder
+    // The resolved roots the driver loads the target with (null until resolved).
+    std::shared_ptr<const ModuleContext>     module_context;
     struct CImport {
         std::vector<std::string> headers;
         std::string              module;

@@ -48,6 +48,22 @@ namespace std::ecs {
         std::darray<std::ecs::entity> list = default;
     }
 
+    // Events of one type as a parameter of a query or system:
+    //     [](std::ecs::events<hit>& hits, std::ecs::entity e, mut health& h) { ... }
+    // A system gets the events it hasn't seen yet: every event exactly once, whether it was
+    // sent before or after the system in the frame (as long as the system runs at least every
+    // second `update()`). `world.each` gets every event the world still holds.
+    template<type E>
+    struct events {
+        // The events, the oldest first.
+        std::span<E> all();
+        usize length();
+        bool is_empty();
+
+        // ---- set by the world ----
+        std::span<E> list = default;
+    }
+
     // What a query needs besides the components it hands out: components an entity must have or
     // must not have, and components that must have been added or changed since `since` (a world
     // tick; by default the last `world.update()`).
@@ -102,6 +118,10 @@ namespace std::ecs {
         // Sends an event (`world.send`).
         template<type E>
         void send(E event) mut;
+        // After `world.apply`: the entity that a `create` or `spawn` of these commands made, for
+        // the handle it returned (any other handle is returned as it is). Stays until the next
+        // `apply`.
+        std::ecs::entity entity_of(std::ecs::entity provisional);
         // The number of commands waiting.
         usize length();
         bool is_empty();
@@ -127,6 +147,8 @@ namespace std::ecs {
         void destroy(std::ecs::entity e) mut;
         // Destroys the entity and its descendants.
         void destroy_recursive(std::ecs::entity e) mut;
+        // Destroys every entity. Resources, events and systems stay.
+        void clear() mut;
         // Whether `e` is an entity of this world that wasn't destroyed.
         bool alive(std::ecs::entity e);
         // The number of entities.
@@ -158,8 +180,10 @@ namespace std::ecs {
         // ---- queries ----
         // Calls `fn` once per entity that has every component `fn` takes. Its parameters say what
         // it reads and writes: `T&` reads a component, `mut T&` changes it, `std::ecs::entity`
-        // is the entity, and a parameter of a @std::ecs::resource type is that resource.
+        // is the entity, a parameter of a @std::ecs::resource type is that resource, and
+        // `std::ecs::events<E>&` are the events of type E.
         //     w.each([](std::ecs::entity e, mut position& p, velocity& v, frame_time& t) { ... });
+        // A function that takes no component and no entity runs once.
         // Entities must not be created, destroyed or given other components inside: record
         // those in std::ecs::commands and `apply` them afterwards.
         template<type F>
@@ -215,7 +239,9 @@ namespace std::ecs {
         void update() mut;
 
         // ---- commands ----
-        // Carries out the recorded commands in order and empties `c`.
+        // Carries out the recorded commands in order and empties `c`. A command for an entity that
+        // was destroyed in the meantime (by an earlier command, or by another system) does
+        // nothing: two systems may destroy, or change, the same entity in one frame.
         void apply(mut std::ecs::commands& c) mut;
 
         // ---- hierarchy ----
@@ -234,11 +260,21 @@ namespace std::ecs {
         // Adds a system to the schedule called `schedule`: a function over entities like `each`'s,
         // which may also take `mut std::ecs::commands&` (applied after its stage). Systems run in
         // the order they were added, except that systems whose components and resources don't
-        // conflict (one writes what another reads or writes) run at the same time.
+        // conflict (one writes what another reads or writes) run at the same time. A system that
+        // takes no component and no entity (only resources, events, commands) runs once per run.
         template<type F : std::shareable>
         void add_system(std::static_str schedule, std::static_str name, F system) mut;
         template<type F : std::shareable>
         void add_system(std::static_str schedule, std::static_str name, std::ecs::filter f, F system) mut;
+        // `first` runs before `then` in `schedule`, wherever the two were added: for systems that
+        // different parts of a program add. The next run panics if the rules go in a circle or
+        // name a system the schedule doesn't have.
+        void order(std::static_str schedule, std::static_str first, std::static_str then) mut;
+        // Turns a system off or on (a paused game, a debug view). A system that is off doesn't
+        // run; rules that name it wait until it is on again. Panics if there is no such system.
+        void set_system_enabled(std::static_str schedule, std::static_str name, bool enabled) mut;
+        // Whether the system exists and is on.
+        bool system_enabled(std::static_str schedule, std::static_str name);
         // Runs the systems of `schedule` once, in parallel on `pool`.
         void run(std::static_str schedule, std::thread_pool& pool) mut;
         // Runs the systems of `schedule` once on this thread, in order.

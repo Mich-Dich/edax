@@ -62,6 +62,9 @@ namespace std::build {
         compile_time void depends_on(std::build::target t, std::build::target first) mut { }
         compile_time void output_dir(std::static_str pattern) mut { }
         compile_time void output_dir(std::build::target t, std::static_str pattern) mut { }
+        compile_time void mount(std::build::target t, std::static_str name, std::static_str folder) mut { }
+        compile_time void export_modules(std::build::target t, std::static_str name, std::static_str folder) mut { }
+        compile_time void import_modules(std::build::target t, std::build::project p, std::static_str name) mut { }
         compile_time std::build::target add_system_library(std::build::system_library lib) mut { return std::build::target{}; }
         compile_time std::build::project dependency(std::build::git source) mut { return std::build::project{}; }
         compile_time std::build::project dependency(std::build::local source) mut { return std::build::project{}; }

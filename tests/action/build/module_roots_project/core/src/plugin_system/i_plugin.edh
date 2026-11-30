@@ -1,0 +1,8 @@
+import std;
+import util::util;
+namespace api {
+    interface plugin {
+        std::static_str name();
+    }
+    std::static_str host_name();
+}

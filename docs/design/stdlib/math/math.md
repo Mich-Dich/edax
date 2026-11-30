@@ -35,7 +35,7 @@ Angles have their own types, so degrees are never passed for radians:
 - Angles add, subtract, negate and compare; `a * 2.0` scales, `a / b` is an `f32`, `cast<f32>(a)` is the number of radians.
 - `sin`, `cos`, `tan` take an angle; `asin`, `acos`, `atan`, `atan2(y, x)` return one.
 - `wrap_angle(a)` (into [-π, π)), `angle_difference(from, to)` (the short way), `lerp_angle(a, b, t)`.
-- Angles are `f32`, also with `f64` matrices: the sine and cosine are computed in `f64`, of an angle with `f32` precision.
+- **`f64` angles:** `m::radians_f64`, made with `m::rad_f64(x)` and `m::deg_f64(x)`. Every function that builds a matrix, a quaternion or a projection from an angle takes one too, as do `sin`, `cos`, `tan` and `rotate`. With an `f32` angle an `f64` matrix has `f32` precision in its rotation: a point six million metres from the origin lands metres off. `m::widen(a)` and `m::narrow(a)` convert between the two.
 - Constants: `pi`, `tau`, `half_pi`, `e`, `sqrt_2`, `epsilon` (`f32`); `pi_f64`, `tau_f64`.
 
 ### 3. Numbers
@@ -50,7 +50,7 @@ Angles have their own types, so degrees are never passed for radians:
 | | |
 |---|---|
 | Make | `vec3::make(1.0, 2.0, 3.0)`, `vec3{ .x = 1.0 }`, `splat(v)`, `zero()`, `one()`, `unit_x()` ..., `vec3::from_xy(v2, z)`, `vec4::from_xyz(v3, w)` |
-| Parts | `v.xy()`, `v.xz()`, `v.yz()` (vec3); `v.xyz()`, `v.xy()`, `v.zw()` (vec4); `v[i]`; `v.as_span()` |
+| Parts | Swizzles, every order and selection without repeats: `v.zyx()`, `v.xz()`, `v.wzyx()`, `v.xyz()`, `v.zw()`; `v[i]`; `v.as_span()` |
 | Operators | `+ - * /` with a vector (component by component) or a number, `k * v`, unary `-`, `==`, and `+= -= *= /=` |
 | Functions | `dot cross length length_squared distance distance_squared normalize normalize_or_zero reflect refract face_forward project reject angle perpendicular rotate min_component max_component` |
 | Comparisons | `less_than(a, b)` ... `equal`, `not_equal` give a `vec3<bool>`; `any`, `all`, `select(pick, a, b)` |
@@ -76,6 +76,7 @@ Angles have their own types, so degrees are never passed for radians:
 - `affine_inverse` is for matrices whose last row is (0, 0, 0, 1), which is every model and view matrix: about half the work of `inverse`.
 - `inverse` doesn't check the determinant: a matrix without an inverse gives infinities.
 - Rotations are counter-clockwise when the axis points at the viewer (right-handed). Axes must be unit vectors.
+- **`mat4x3`** is a `mat4` without its last row, for the matrices whose last row is always (0, 0, 0, 1): model and view matrices, bones, per-instance data. 48 bytes instead of 64. `identity`, `from_columns`, `from_mat4`, `from_mat3`, `translation`, `scaling`, `from_quat`, `trs`; `a * b`, `mat4 * mat4x3` (a projection times a view), `transform_point`, `transform_vector`, `inverse`, `to_mat4()`, and `row(i)` for shaders that take three `vec4` rows.
 
 ### 6. Projections and views
 The plain names are **right-handed with clip-space depth from 0 to 1**: Vulkan, Direct3D, Metal, WebGPU, and OpenGL with `glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE)`. The camera looks along -z, y is up.
@@ -142,7 +143,18 @@ The plain names are **right-handed with clip-space depth from 0 to 1**: Vulkan, 
 - Every function takes an optional `seed` and is a pure function of its input: the same value on every machine and thread, in any order, so a world can be generated in pieces.
 - The lattice is hashed, not looked up in a permutation table: the noise doesn't repeat every 256 units.
 
-### 12. Rectangles and colours
+### 12. Packed formats: `std::math::pack`
+| Function | Bits | |
+|---|---|---|
+| `unorm8(vec4)`, `snorm8(vec4)` | 4 × 8 | Colours; `VK_FORMAT_R8G8B8A8_UNORM`, `GL_RGBA` + `GL_UNSIGNED_BYTE` |
+| `unorm16(vec2)`, `snorm16(vec2)` | 2 × 16 | Texture coordinates, octahedral normals |
+| `unorm10a2(vec4)`, `snorm10a2(vec4)` | 10 + 10 + 10 + 2 | Normals and tangents with a sign; `VK_FORMAT_A2B10G10R10_*_PACK32`, `GL_UNSIGNED_INT_2_10_10_10_REV` |
+| `octahedral(vec3)` | a `vec2` in [-1, 1] | A unit vector in two numbers; with `snorm16` a normal in four bytes |
+
+- Each has its `unpack_...`. Values outside the range are clamped, packing rounds to the nearest step, the first component is in the lowest bits.
+- Half floats need no function: `v.to<f16>()`.
+
+### 13. Rectangles and colours
 `rect` is a top-left corner and a size (`x`, `y`, `width`, `height`), y down as on screens.
 - `rect::from_corners(a, b)` (any order), `rect::at(origin, size)`; `left`, `top`, `right`, `bottom`, `origin`, `size`, `center`.
 - `contains(p)`: the left and top edges are inside, the right and bottom edges aren't, so rectangles that share an edge don't both contain a point on it.
@@ -238,4 +250,5 @@ Measured against GLM 1.0.1 (GCC 13 and Clang 18 at `-O2`) on the x86-64 baseline
 - **`transform` next to `mat4`:** hierarchies, animation and networking want the three parts; the GPU wants the matrix. `to_mat4` builds it directly, cheaper than three matrix products.
 - **Hashed noise:** a permutation table repeats, needs a seeded global, and its lookups aren't faster than three multiplies. A pure function of (position, seed) can run on any thread.
 - **sRGB with straight alpha as the colour type:** it is what people write and what files contain. `to_linear` is there for the renderer. OKLCH for derived colours, because HSL's lightness isn't perceptual.
-- **Not included:** `mat3x4` and other non-square matrices, the full set of swizzles (`v.zyx()`), packed GPU formats (half floats, 10-10-10-2 normals), and `f64` angles.
+- **Swizzles without repeats:** `v.zyx()` and `v.xz()` are what code uses; `v.xxy()` is `vec3::make(v.x, v.x, v.y)`. All 340 combinations of a vec4 would be checked for every vector type a program uses.
+- **Not included:** non-square matrices other than `mat4x3`, HDR packed formats (`R11G11B10F`, `RGB9E5`), and inverse trigonometry in `f64` (`asin` and friends return `f32` angles).

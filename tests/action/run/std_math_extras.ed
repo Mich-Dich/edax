@@ -1,0 +1,62 @@
+// RUN: edaxc run %s
+// std::math: swizzles, the affine mat4x3, angles with f64 precision, and std::math::pack.
+import std;
+namespace m = std::math;
+namespace pack = std::math::pack;
+
+f32 rounded(f32 v) { return (v * 10000.0).round() / 10000.0 + 0.0; }
+m::vec3 rounded(m::vec3 v) { return m::vec3::make(rounded(v.x), rounded(v.y), rounded(v.z)); }
+m::vec4 rounded(m::vec4 v) { return m::vec4::make(rounded(v.x), rounded(v.y), rounded(v.z), rounded(v.w)); }
+
+i32 main() {
+    m::vec2 a = m::vec2::make(1.0, 2.0);
+    m::vec3 b = m::vec3::make(1.0, 2.0, 3.0);
+    m::vec4 c = m::vec4::make(1.0, 2.0, 3.0, 4.0);
+    std::println(f"{a.yx()} {b.zyx()} {b.yzx()} {b.zx()} {b.xy()} {c.wzyx()} {c.xyz()} {c.zw()} {c.wx()} {c.yzw()} {c.zxy().yx()} {m::vec3<i32>::make(7, 8, 9).zxy()}");
+
+    // The affine matrix does what the mat4 does.
+    m::quat turn = m::quat::from_axis_angle(m::normalize(m::vec3::make(1.0, 2.0, -0.5)), m::deg(37.0));
+    m::mat4 full = m::mat4::trs(m::vec3::make(1.0, 2.0, 3.0), turn, m::vec3::make(2.0, 0.5, 1.5));
+    m::mat4x3 affine = m::mat4x3::trs(m::vec3::make(1.0, 2.0, 3.0), turn, m::vec3::make(2.0, 0.5, 1.5));
+    m::mat4x3 other = m::mat4x3::translation(m::vec3::make(0.5, 0.0, -2.0)) * m::mat4x3::scaling(m::vec3::splat(3.0));
+    m::vec3 p = m::vec3::make(0.3, -1.2, 2.5);
+    std::println(f"{m::approx_equal(affine.to_mat4(), full, 0.000001)} {m::mat4x3::from_mat4(full) == affine} {m::approx_equal(m::transform_point(affine, p), m::transform_point(full, p), 0.00001)} {m::approx_equal(m::transform_vector(affine, p), m::transform_vector(full, p), 0.00001)}");
+    std::println(f"{m::approx_equal((affine * other).to_mat4(), full * other.to_mat4(), 0.00001)} {m::approx_equal(m::inverse(affine) * affine, m::mat4x3::identity(), 0.00001)} {m::approx_equal(m::inverse(affine).to_mat4(), m::affine_inverse(full), 0.00001)}");
+    m::mat4 projection = m::perspective(m::deg(60.0), 1.5, 0.1, 100.0);
+    std::println(f"{m::approx_equal(projection * affine, projection * full, 0.00001)} {m::mat4x3::identity()} {other.row(0)} {other.as_span().length()} {std::size_of<m::mat4x3>()} {m::mat4x3::from_quat(m::quat::identity()) == m::mat4x3{}} {affine.to<f64>().c3}");
+
+    // An f64 rotation of a point far away: the f32 angle is off by metres, the f64 angle isn't.
+    m::vec3<f64> far = m::vec3<f64>::make(6000000.0, 0.0, 0.0);
+    m::vec3<f64> coarse = m::transform_point(m::mat4<f64>::rotation_z(m::deg(90.0)), far);
+    m::vec3<f64> exact = m::transform_point(m::mat4<f64>::rotation_z(m::deg_f64(90.0)), far);
+    std::println(f"{coarse.x.abs() > 0.1} {exact.x.abs() < 0.000001} {exact.y} {(m::sin(m::deg_f64(30.0)) - 0.5).abs() < 0.0000000000000002} {cast<f64>(m::widen(m::rad(0.5)))} {cast<f32>(m::narrow(m::rad_f64(0.25)))}");
+    m::quat<f64> spin = m::quat<f64>::from_axis_angle(m::vec3<f64>::unit_z(), m::deg_f64(90.0));
+    m::vec3<f64> spun = spin * far;
+    m::mat4<f64> lens = m::perspective<f64>(m::deg_f64(90.0), 1.0, 1.0, 3.0);
+    std::println(f"{spun.x.abs() < 0.000001} {spun.y} {(lens.c1.y - 1.0).abs() < 0.000000000000001} {m::approx_equal(m::rotate(m::vec2<f64>::unit_x(), m::deg_f64(90.0)), m::vec2<f64>::unit_y(), 0.000000000000001)} {m::quat<f64>::from_euler(m::rad_f64(0.0), m::deg_f64(180.0), m::rad_f64(0.0)).y}");
+
+    // Packed formats.
+    m::vec4 tint = m::vec4::make(1.0, 0.5, 0.25, 0.0);
+    std::println(f"{pack::unorm8(tint):x} {rounded(pack::unpack_unorm8(pack::unorm8(tint)))} {pack::unorm8(m::vec4::make(2.0, -1.0, 0.999, 0.002)):x}");
+    m::vec4 signed_values = m::vec4::make(-1.0, 1.0, 0.5, -0.25);
+    std::println(f"{pack::snorm8(signed_values):x} {rounded(pack::unpack_snorm8(pack::snorm8(signed_values)))} {pack::unpack_snorm8(0x80).x}");
+    std::println(f"{pack::unorm16(m::vec2::make(1.0, 0.5)):x} {pack::unpack_unorm16(0xFFFF0000)} {pack::snorm16(m::vec2::make(-1.0, 1.0)):x} {pack::unpack_snorm16(pack::snorm16(m::vec2::make(-0.5, 0.25))).x < -0.4999}");
+    std::println(f"{pack::unorm10a2(m::vec4::make(1.0, 0.0, 1.0, 1.0)):x} {rounded(pack::unpack_unorm10a2(pack::unorm10a2(tint)))} {pack::snorm10a2(m::vec4::make(-1.0, 1.0, 0.0, -1.0)):x} {rounded(pack::unpack_snorm10a2(pack::snorm10a2(m::vec4::make(-1.0, 0.5, 0.25, 1.0))))}");
+    mut f32 worst = 0.0;
+    mut u32 seed = 7;
+    for (u32 i : 0..2000) {
+        seed = seed *% 1664525 +% 1013904223;
+        f32 x = cast::round<f32>(seed >> 8) / 16777216.0 - 0.5;
+        seed = seed *% 1664525 +% 1013904223;
+        f32 y = cast::round<f32>(seed >> 8) / 16777216.0 - 0.5;
+        seed = seed *% 1664525 +% 1013904223;
+        f32 z = cast::round<f32>(seed >> 8) / 16777216.0 - 0.5;
+        m::vec3 n = m::normalize(m::vec3::make(x, y, z));
+        m::vec3 back = pack::unpack_octahedral(pack::unpack_snorm16(pack::snorm16(pack::octahedral(n))));
+        worst = m::max(worst, m::length(back - n));
+    }
+    std::println(f"{worst < 0.0002} {pack::octahedral(m::vec3::unit_z())} {pack::octahedral(-m::vec3::unit_z()).x.abs()} {rounded(pack::unpack_octahedral(m::vec2::make(1.0, 0.0)))} {b.to<f16>()} {std::size_of<m::vec4<f16>>()}");
+    compile_time u32 packed = pack::unorm8(m::vec4::make(1.0, 0.0, 0.0, 1.0));
+    std::println(f"{packed:x}");
+    return 0;
+}

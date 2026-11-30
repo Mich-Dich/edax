@@ -1,0 +1,14 @@
+exit: 0
+--- stdout
+frames 3, a has 4, b alive false, entities 2
+events still readable 1, each without components ran 1 time
+10 events sent, the reader saw 9 (the last late one comes with the next run); the world holds 2
+after one more run: 10
+as added:  render physics input audio
+with rules: input physics render audio
+physics off: render input audio (enabled false, stages 3)
+on again:   input physics render audio
+made 7.0, bare alive true, doomed alive false, other has a parent false, entities 3
+a handle that was never provisional stays itself: true
+after clear: 0 entities, false false, a new one is alive true
+--- stderr

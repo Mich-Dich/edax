@@ -4,7 +4,7 @@
 
 ### Module = header + source
 - `geometry.edh` (header) + `geometry.ed` (source) form the module **`geometry`**.
-- Directories become `::` in module names: `shapes/circle.edh` is module `shapes::circle`, with paths relative to the project root.
+- Directories become `::` in module names: `shapes/circle.edh` is module `shapes::circle`, with paths relative to the project root, or to the target's module folder (`.modules = "src"`). Other folders and other projects' modules are reached through named module roots: `import engine::plugin_system::i_plugin;` (see [Edax as a Build System](../../build/build-system.md), "Module roots").
 - A module is a unit of compilation, **not** a namespace. Its declarations live in the namespaces they're declared in (`namespace geometry { ... }`, see [Namespaces](namespaces.md)) and are always used by their namespace path: `geometry::circle`. There is no `using`; there are file-local namespace aliases (see [Namespaces](namespaces.md)).
 - A `.ed` automatically sees its own `.edh`, so you don't import it.
 - Inside a module, declaration order doesn't matter.

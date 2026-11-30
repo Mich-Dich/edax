@@ -1,0 +1,3 @@
+// RUN: edaxc run --root=%S/module_roots_project/core --out-dir=%t engine
+// The core builds the plugin first (g.dependency + g.depends_on), and the plugin imports the
+// core's modules back: each project's build.ed is read once.

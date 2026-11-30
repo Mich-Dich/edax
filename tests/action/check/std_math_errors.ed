@@ -4,8 +4,8 @@ import std;
 namespace m = std::math;
 
 i32 main() {
-    f32 a = m::sin(45.0);                                        // a number is not an angle
-    m::mat4 turn = m::mat4::rotation(90.0, m::vec3::unit_y());   // nor here
+    m::radians quarter = 90.0;                                   // a number is not an angle: m::deg(90.0)
+    m::radians_f64 precise = m::deg(90.0);                       // nor an f32 angle an f64 one: m::widen(a)
     m::vec3 v = m::vec3::make(1.0, 2.0, 3.0);
     m::vec3<f64> w = v;                                          // convert with v.to<f64>()
     m::radians r = m::deg(90.0) * m::deg(2.0);                   // an angle times an angle is not an angle

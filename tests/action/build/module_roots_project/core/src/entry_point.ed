@@ -1,0 +1,7 @@
+import std;
+import util::util;
+import plugin_system::i_plugin;
+std::exit_code main() {
+    std::println(f"core: {core_util::engine_name()} / {api::host_name()}");
+    return std::exit_code::success;
+}

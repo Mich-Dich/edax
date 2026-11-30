@@ -11,6 +11,7 @@
 #include <regex>
 #include <unistd.h>
 #include <algorithm>
+#include <cctype>
 #include <format>
 
 #ifndef EDAX_VERSION
@@ -2225,6 +2226,9 @@ struct Evaluator::Impl {
             } else {
                 t.root = static_text(field(spec, "root"));
                 if (t.root.empty()) failed(c.args[0]->span, "a Edax target needs a '.root' (its main .ed file)", "no root");
+                if (spec.type && spec.type->is(Kind::user) && spec.type->symbol->name == "edax_target") {
+                    t.modules = static_text(field(spec, "modules"));
+                }
             }
             t.span = c.span;
             g->targets.push_back(std::move(t));
@@ -2801,6 +2805,43 @@ struct Evaluator::Impl {
             if (!problem.empty()) failed(c.args[at]->span, std::format("the output folder \"{}\": {}", pattern, problem), "not a folder pattern");
             if (args.size() == 2) target_of(0).output_dir = pattern;
             else g->output_dir = pattern;
+            return Value{};
+        }
+        if (n == "mount" || n == "export_modules" || n == "import_modules") {   // module roots
+            BuildTarget& t = target_of(0);
+            if (t.kind == BuildTarget::Kind::c_library || t.kind == BuildTarget::Kind::system_library || t.kind == BuildTarget::Kind::foreign) {
+                failed(c.args[0]->span, std::format("'{}' is not a Edax target of this project: module roots are for Edax targets", t.name), "not an Edax target");
+            }
+            std::size_t name_at = n == "import_modules" ? 2 : 1;
+            std::string name    = static_text(args.at(name_at));
+            bool        word    = !name.empty() && (std::isalpha(static_cast<unsigned char>(name[0])) || name[0] == '_');
+            for (char ch : name) word = word && (std::isalnum(static_cast<unsigned char>(ch)) || ch == '_');
+            if (!word) failed(c.args[name_at]->span, std::format("'{}' is not a module root name: one word, like `engine`", name), "not a name");
+            if (name == "std") failed(c.args[name_at]->span, "'std' is the standard library's module root", "taken");
+            if (n == "export_modules") {
+                for (const BuildTarget& other : g->targets) {
+                    for (const auto& [ename, folder] : other.exports) {
+                        if (ename == name) failed(c.args[1]->span, std::format("the project already exports '{}' (target '{}')", name, other.name), "exported twice");
+                    }
+                }
+                t.exports.emplace_back(name, static_text(args.at(2)));
+                return Value{};
+            }
+            for (const BuildTarget::Mount& m : t.mounts) {
+                if (m.name == name) failed(c.args[name_at]->span, std::format("'{}' already has a module root '{}'", t.name, name), "mounted twice");
+            }
+            BuildTarget::Mount m;
+            m.name = name;
+            m.span = c.span;
+            if (n == "mount") {
+                m.folder = static_text(args.at(2));
+            } else {
+                u128 id = args.at(1).elements.empty() ? 0 : args[1].elements[0].integer;
+                if (id == 0 || id > g->dependencies.size()) failed(c.args[1]->span, "not a dependency of this build", "unknown project");
+                m.dependency = static_cast<std::size_t>(id);
+                m.dependency_dir = g->dependencies[m.dependency - 1].dir;
+            }
+            t.mounts.push_back(std::move(m));
             return Value{};
         }
         if (n == "add_system_library") {

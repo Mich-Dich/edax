@@ -7,6 +7,14 @@ namespace std::math {
 
     compile_time run_time radians deg(f32 value) { return cast<radians>(value * 0.017453292519943295); }
 
+    compile_time run_time radians_f64 rad_f64(f64 value) { return cast<radians_f64>(value); }
+
+    compile_time run_time radians_f64 deg_f64(f64 value) { return cast<radians_f64>(value * 0.017453292519943295); }
+
+    compile_time run_time radians_f64 widen(radians a) { return cast<radians_f64>(cast<f64>(cast<f32>(a))); }
+
+    compile_time run_time radians narrow(radians_f64 a) { return cast<radians>(cast::round<f32>(cast<f64>(a))); }
+
     compile_time run_time radians to_radians(degrees a) { return cast<radians>(cast<f32>(a) * 0.017453292519943295); }
 
     compile_time run_time degrees to_degrees(radians a) { return cast<degrees>(cast<f32>(a) * 57.29577951308232); }
@@ -16,6 +24,12 @@ namespace std::math {
     compile_time run_time f32 cos(radians a) { return cast<f32>(a).cos(); }
 
     compile_time run_time f32 tan(radians a) { return cast<f32>(a).tan(); }
+
+    compile_time run_time f64 sin(radians_f64 a) { return cast<f64>(a).sin(); }
+
+    compile_time run_time f64 cos(radians_f64 a) { return cast<f64>(a).cos(); }
+
+    compile_time run_time f64 tan(radians_f64 a) { return cast<f64>(a).tan(); }
 
     compile_time run_time radians asin(f32 x) { return cast<radians>(x.asin()); }
 
@@ -166,6 +180,7 @@ namespace std::math {
         compile_time run_time static vec2<T> one() { return vec2<T>{ .x = scalar_one<T>(), .y = scalar_one<T>() }; }
         compile_time run_time static vec2<T> unit_x() { return vec2<T>{ .x = scalar_one<T>() }; }
         compile_time run_time static vec2<T> unit_y() { return vec2<T>{ .y = scalar_one<T>() }; }
+        compile_time run_time vec2<T> yx() { return vec2<T>{ .x = this.y, .y = this.x }; }
         template<type U>
         compile_time run_time vec2<U> to() { return vec2<U>{ .x = scalar_cast<U, T>(this.x), .y = scalar_cast<U, T>(this.y) }; }
 
@@ -209,7 +224,15 @@ namespace std::math {
         compile_time run_time static vec3<T> from_xy(vec2<T> xy, T z) { return vec3<T>{ .x = xy.x, .y = xy.y, .z = z }; }
         compile_time run_time vec2<T> xy() { return vec2<T>{ .x = this.x, .y = this.y }; }
         compile_time run_time vec2<T> xz() { return vec2<T>{ .x = this.x, .y = this.z }; }
+        compile_time run_time vec2<T> yx() { return vec2<T>{ .x = this.y, .y = this.x }; }
         compile_time run_time vec2<T> yz() { return vec2<T>{ .x = this.y, .y = this.z }; }
+        compile_time run_time vec2<T> zx() { return vec2<T>{ .x = this.z, .y = this.x }; }
+        compile_time run_time vec2<T> zy() { return vec2<T>{ .x = this.z, .y = this.y }; }
+        compile_time run_time vec3<T> xzy() { return vec3<T>{ .x = this.x, .y = this.z, .z = this.y }; }
+        compile_time run_time vec3<T> yxz() { return vec3<T>{ .x = this.y, .y = this.x, .z = this.z }; }
+        compile_time run_time vec3<T> yzx() { return vec3<T>{ .x = this.y, .y = this.z, .z = this.x }; }
+        compile_time run_time vec3<T> zxy() { return vec3<T>{ .x = this.z, .y = this.x, .z = this.y }; }
+        compile_time run_time vec3<T> zyx() { return vec3<T>{ .x = this.z, .y = this.y, .z = this.x }; }
         template<type U>
         compile_time run_time vec3<U> to() { return vec3<U>{ .x = scalar_cast<U, T>(this.x), .y = scalar_cast<U, T>(this.y), .z = scalar_cast<U, T>(this.z) }; }
 
@@ -252,9 +275,65 @@ namespace std::math {
         compile_time run_time static vec4<T> unit_z() { return vec4<T>{ .z = scalar_one<T>() }; }
         compile_time run_time static vec4<T> unit_w() { return vec4<T>{ .w = scalar_one<T>() }; }
         compile_time run_time static vec4<T> from_xyz(vec3<T> xyz, T w) { return vec4<T>{ .x = xyz.x, .y = xyz.y, .z = xyz.z, .w = w }; }
-        compile_time run_time vec3<T> xyz() { return vec3<T>{ .x = this.x, .y = this.y, .z = this.z }; }
         compile_time run_time vec2<T> xy() { return vec2<T>{ .x = this.x, .y = this.y }; }
+        compile_time run_time vec2<T> xz() { return vec2<T>{ .x = this.x, .y = this.z }; }
+        compile_time run_time vec2<T> xw() { return vec2<T>{ .x = this.x, .y = this.w }; }
+        compile_time run_time vec2<T> yx() { return vec2<T>{ .x = this.y, .y = this.x }; }
+        compile_time run_time vec2<T> yz() { return vec2<T>{ .x = this.y, .y = this.z }; }
+        compile_time run_time vec2<T> yw() { return vec2<T>{ .x = this.y, .y = this.w }; }
+        compile_time run_time vec2<T> zx() { return vec2<T>{ .x = this.z, .y = this.x }; }
+        compile_time run_time vec2<T> zy() { return vec2<T>{ .x = this.z, .y = this.y }; }
         compile_time run_time vec2<T> zw() { return vec2<T>{ .x = this.z, .y = this.w }; }
+        compile_time run_time vec2<T> wx() { return vec2<T>{ .x = this.w, .y = this.x }; }
+        compile_time run_time vec2<T> wy() { return vec2<T>{ .x = this.w, .y = this.y }; }
+        compile_time run_time vec2<T> wz() { return vec2<T>{ .x = this.w, .y = this.z }; }
+        compile_time run_time vec3<T> xyz() { return vec3<T>{ .x = this.x, .y = this.y, .z = this.z }; }
+        compile_time run_time vec3<T> xyw() { return vec3<T>{ .x = this.x, .y = this.y, .z = this.w }; }
+        compile_time run_time vec3<T> xzy() { return vec3<T>{ .x = this.x, .y = this.z, .z = this.y }; }
+        compile_time run_time vec3<T> xzw() { return vec3<T>{ .x = this.x, .y = this.z, .z = this.w }; }
+        compile_time run_time vec3<T> xwy() { return vec3<T>{ .x = this.x, .y = this.w, .z = this.y }; }
+        compile_time run_time vec3<T> xwz() { return vec3<T>{ .x = this.x, .y = this.w, .z = this.z }; }
+        compile_time run_time vec3<T> yxz() { return vec3<T>{ .x = this.y, .y = this.x, .z = this.z }; }
+        compile_time run_time vec3<T> yxw() { return vec3<T>{ .x = this.y, .y = this.x, .z = this.w }; }
+        compile_time run_time vec3<T> yzx() { return vec3<T>{ .x = this.y, .y = this.z, .z = this.x }; }
+        compile_time run_time vec3<T> yzw() { return vec3<T>{ .x = this.y, .y = this.z, .z = this.w }; }
+        compile_time run_time vec3<T> ywx() { return vec3<T>{ .x = this.y, .y = this.w, .z = this.x }; }
+        compile_time run_time vec3<T> ywz() { return vec3<T>{ .x = this.y, .y = this.w, .z = this.z }; }
+        compile_time run_time vec3<T> zxy() { return vec3<T>{ .x = this.z, .y = this.x, .z = this.y }; }
+        compile_time run_time vec3<T> zxw() { return vec3<T>{ .x = this.z, .y = this.x, .z = this.w }; }
+        compile_time run_time vec3<T> zyx() { return vec3<T>{ .x = this.z, .y = this.y, .z = this.x }; }
+        compile_time run_time vec3<T> zyw() { return vec3<T>{ .x = this.z, .y = this.y, .z = this.w }; }
+        compile_time run_time vec3<T> zwx() { return vec3<T>{ .x = this.z, .y = this.w, .z = this.x }; }
+        compile_time run_time vec3<T> zwy() { return vec3<T>{ .x = this.z, .y = this.w, .z = this.y }; }
+        compile_time run_time vec3<T> wxy() { return vec3<T>{ .x = this.w, .y = this.x, .z = this.y }; }
+        compile_time run_time vec3<T> wxz() { return vec3<T>{ .x = this.w, .y = this.x, .z = this.z }; }
+        compile_time run_time vec3<T> wyx() { return vec3<T>{ .x = this.w, .y = this.y, .z = this.x }; }
+        compile_time run_time vec3<T> wyz() { return vec3<T>{ .x = this.w, .y = this.y, .z = this.z }; }
+        compile_time run_time vec3<T> wzx() { return vec3<T>{ .x = this.w, .y = this.z, .z = this.x }; }
+        compile_time run_time vec3<T> wzy() { return vec3<T>{ .x = this.w, .y = this.z, .z = this.y }; }
+        compile_time run_time vec4<T> xywz() { return vec4<T>{ .x = this.x, .y = this.y, .z = this.w, .w = this.z }; }
+        compile_time run_time vec4<T> xzyw() { return vec4<T>{ .x = this.x, .y = this.z, .z = this.y, .w = this.w }; }
+        compile_time run_time vec4<T> xzwy() { return vec4<T>{ .x = this.x, .y = this.z, .z = this.w, .w = this.y }; }
+        compile_time run_time vec4<T> xwyz() { return vec4<T>{ .x = this.x, .y = this.w, .z = this.y, .w = this.z }; }
+        compile_time run_time vec4<T> xwzy() { return vec4<T>{ .x = this.x, .y = this.w, .z = this.z, .w = this.y }; }
+        compile_time run_time vec4<T> yxzw() { return vec4<T>{ .x = this.y, .y = this.x, .z = this.z, .w = this.w }; }
+        compile_time run_time vec4<T> yxwz() { return vec4<T>{ .x = this.y, .y = this.x, .z = this.w, .w = this.z }; }
+        compile_time run_time vec4<T> yzxw() { return vec4<T>{ .x = this.y, .y = this.z, .z = this.x, .w = this.w }; }
+        compile_time run_time vec4<T> yzwx() { return vec4<T>{ .x = this.y, .y = this.z, .z = this.w, .w = this.x }; }
+        compile_time run_time vec4<T> ywxz() { return vec4<T>{ .x = this.y, .y = this.w, .z = this.x, .w = this.z }; }
+        compile_time run_time vec4<T> ywzx() { return vec4<T>{ .x = this.y, .y = this.w, .z = this.z, .w = this.x }; }
+        compile_time run_time vec4<T> zxyw() { return vec4<T>{ .x = this.z, .y = this.x, .z = this.y, .w = this.w }; }
+        compile_time run_time vec4<T> zxwy() { return vec4<T>{ .x = this.z, .y = this.x, .z = this.w, .w = this.y }; }
+        compile_time run_time vec4<T> zyxw() { return vec4<T>{ .x = this.z, .y = this.y, .z = this.x, .w = this.w }; }
+        compile_time run_time vec4<T> zywx() { return vec4<T>{ .x = this.z, .y = this.y, .z = this.w, .w = this.x }; }
+        compile_time run_time vec4<T> zwxy() { return vec4<T>{ .x = this.z, .y = this.w, .z = this.x, .w = this.y }; }
+        compile_time run_time vec4<T> zwyx() { return vec4<T>{ .x = this.z, .y = this.w, .z = this.y, .w = this.x }; }
+        compile_time run_time vec4<T> wxyz() { return vec4<T>{ .x = this.w, .y = this.x, .z = this.y, .w = this.z }; }
+        compile_time run_time vec4<T> wxzy() { return vec4<T>{ .x = this.w, .y = this.x, .z = this.z, .w = this.y }; }
+        compile_time run_time vec4<T> wyxz() { return vec4<T>{ .x = this.w, .y = this.y, .z = this.x, .w = this.z }; }
+        compile_time run_time vec4<T> wyzx() { return vec4<T>{ .x = this.w, .y = this.y, .z = this.z, .w = this.x }; }
+        compile_time run_time vec4<T> wzxy() { return vec4<T>{ .x = this.w, .y = this.z, .z = this.x, .w = this.y }; }
+        compile_time run_time vec4<T> wzyx() { return vec4<T>{ .x = this.w, .y = this.z, .z = this.y, .w = this.x }; }
         template<type U>
         compile_time run_time vec4<U> to() { return vec4<U>{ .x = scalar_cast<U, T>(this.x), .y = scalar_cast<U, T>(this.y), .z = scalar_cast<U, T>(this.z), .w = scalar_cast<U, T>(this.w) }; }
 
@@ -437,8 +516,15 @@ namespace std::math {
 
     template<type T>
     compile_time run_time vec2<T> rotate(vec2<T> v, radians a) {
-        T s = scalar_cast<T, f32>(sin(a));
-        T c = scalar_cast<T, f32>(cos(a));
+        T s = angle_sin<T>(a);
+        T c = angle_cos<T>(a);
+        return vec2<T>{ .x = v.x * c - v.y * s, .y = v.x * s + v.y * c };
+    }
+
+    template<type T>
+    compile_time run_time vec2<T> rotate(vec2<T> v, radians_f64 a) {
+        T s = angle_sin<T>(a);
+        T c = angle_cos<T>(a);
         return vec2<T>{ .x = v.x * c - v.y * s, .y = v.x * s + v.y * c };
     }
 
@@ -723,6 +809,12 @@ namespace std::math {
     private template<type T>
     compile_time run_time T angle_cos(radians a) { return scalar_cast<T, f32>(cast<f32>(a)).cos(); }
 
+    private template<type T>
+    compile_time run_time T angle_sin(radians_f64 a) { return scalar_cast<T, f64>(cast<f64>(a).sin()); }
+
+    private template<type T>
+    compile_time run_time T angle_cos(radians_f64 a) { return scalar_cast<T, f64>(cast<f64>(a).cos()); }
+
     template<type T>
     struct mat2 {
         compile_time run_time static mat2<T> identity() { return mat2<T>{}; }
@@ -731,6 +823,12 @@ namespace std::math {
         compile_time run_time static mat2<T> from_rows(vec2<T> r0, vec2<T> r1) { return mat2<T>{ .c0 = vec2<T>{ .x = r0.x, .y = r1.x }, .c1 = vec2<T>{ .x = r0.y, .y = r1.y } }; }
         compile_time run_time static mat2<T> from_diagonal(vec2<T> v) { return mat2<T>{ .c0 = vec2<T>{ .x = v.x }, .c1 = vec2<T>{ .y = v.y } }; }
         compile_time run_time static mat2<T> rotation(radians angle) {
+            T c = angle_cos<T>(angle);
+            T s = angle_sin<T>(angle);
+            return mat2<T>{ .c0 = vec2<T>{ .x = c, .y = s }, .c1 = vec2<T>{ .x = -s, .y = c } };
+        }
+
+        compile_time run_time static mat2<T> rotation(radians_f64 angle) {
             T c = angle_cos<T>(angle);
             T s = angle_sin<T>(angle);
             return mat2<T>{ .c0 = vec2<T>{ .x = c, .y = s }, .c1 = vec2<T>{ .x = -s, .y = c } };
@@ -794,7 +892,24 @@ namespace std::math {
             };
         }
 
+        compile_time run_time static mat3<T> rotation(radians_f64 angle, vec3<T> axis) {
+            T c = angle_cos<T>(angle);
+            T s = angle_sin<T>(angle);
+            T t = 1.0 - c;
+            return mat3<T>{
+                .c0 = vec3<T>{ .x = t * axis.x * axis.x + c, .y = t * axis.x * axis.y + s * axis.z, .z = t * axis.x * axis.z - s * axis.y },
+                .c1 = vec3<T>{ .x = t * axis.x * axis.y - s * axis.z, .y = t * axis.y * axis.y + c, .z = t * axis.y * axis.z + s * axis.x },
+                .c2 = vec3<T>{ .x = t * axis.x * axis.z + s * axis.y, .y = t * axis.y * axis.z - s * axis.x, .z = t * axis.z * axis.z + c },
+            };
+        }
+
         compile_time run_time static mat3<T> rotation_x(radians angle) {
+            T c = angle_cos<T>(angle);
+            T s = angle_sin<T>(angle);
+            return mat3<T>{ .c0 = vec3<T>{ .x = 1.0 }, .c1 = vec3<T>{ .y = c, .z = s }, .c2 = vec3<T>{ .y = -s, .z = c } };
+        }
+
+        compile_time run_time static mat3<T> rotation_x(radians_f64 angle) {
             T c = angle_cos<T>(angle);
             T s = angle_sin<T>(angle);
             return mat3<T>{ .c0 = vec3<T>{ .x = 1.0 }, .c1 = vec3<T>{ .y = c, .z = s }, .c2 = vec3<T>{ .y = -s, .z = c } };
@@ -806,7 +921,19 @@ namespace std::math {
             return mat3<T>{ .c0 = vec3<T>{ .x = c, .z = -s }, .c1 = vec3<T>{ .y = 1.0 }, .c2 = vec3<T>{ .x = s, .z = c } };
         }
 
+        compile_time run_time static mat3<T> rotation_y(radians_f64 angle) {
+            T c = angle_cos<T>(angle);
+            T s = angle_sin<T>(angle);
+            return mat3<T>{ .c0 = vec3<T>{ .x = c, .z = -s }, .c1 = vec3<T>{ .y = 1.0 }, .c2 = vec3<T>{ .x = s, .z = c } };
+        }
+
         compile_time run_time static mat3<T> rotation_z(radians angle) {
+            T c = angle_cos<T>(angle);
+            T s = angle_sin<T>(angle);
+            return mat3<T>{ .c0 = vec3<T>{ .x = c, .y = s }, .c1 = vec3<T>{ .x = -s, .y = c }, .c2 = vec3<T>{ .z = 1.0 } };
+        }
+
+        compile_time run_time static mat3<T> rotation_z(radians_f64 angle) {
             T c = angle_cos<T>(angle);
             T s = angle_sin<T>(angle);
             return mat3<T>{ .c0 = vec3<T>{ .x = c, .y = s }, .c1 = vec3<T>{ .x = -s, .y = c }, .c2 = vec3<T>{ .z = 1.0 } };
@@ -836,6 +963,7 @@ namespace std::math {
         compile_time run_time static mat3<T> from_mat4(mat4<T> m) { return mat3<T>{ .c0 = m.c0.xyz(), .c1 = m.c1.xyz(), .c2 = m.c2.xyz() }; }
         compile_time run_time static mat3<T> translation_2d(vec2<T> offset) { return mat3<T>{ .c2 = vec3<T>{ .x = offset.x, .y = offset.y, .z = 1.0 } }; }
         compile_time run_time static mat3<T> rotation_2d(radians angle) { return mat3<T>::rotation_z(angle); }
+        compile_time run_time static mat3<T> rotation_2d(radians_f64 angle) { return mat3<T>::rotation_z(angle); }
         compile_time run_time static mat3<T> scaling_2d(vec2<T> factors) { return mat3<T>{ .c0 = vec3<T>{ .x = factors.x }, .c1 = vec3<T>{ .y = factors.y } }; }
         compile_time run_time vec3<T> row(usize i) {
             return vec3<T>{ .x = this.c0[i], .y = this.c1[i], .z = this.c2[i] };
@@ -885,9 +1013,13 @@ namespace std::math {
         compile_time run_time static mat4<T> from_diagonal(vec4<T> v) { return mat4<T>{ .c0 = vec4<T>{ .x = v.x }, .c1 = vec4<T>{ .y = v.y }, .c2 = vec4<T>{ .z = v.z }, .c3 = vec4<T>{ .w = v.w } }; }
         compile_time run_time static mat4<T> translation(vec3<T> offset) { return mat4<T>{ .c3 = vec4<T>{ .x = offset.x, .y = offset.y, .z = offset.z, .w = 1.0 } }; }
         compile_time run_time static mat4<T> rotation(radians angle, vec3<T> axis) { return mat4<T>::from_mat3(mat3<T>::rotation(angle, axis)); }
+        compile_time run_time static mat4<T> rotation(radians_f64 angle, vec3<T> axis) { return mat4<T>::from_mat3(mat3<T>::rotation(angle, axis)); }
         compile_time run_time static mat4<T> rotation_x(radians angle) { return mat4<T>::from_mat3(mat3<T>::rotation_x(angle)); }
+        compile_time run_time static mat4<T> rotation_x(radians_f64 angle) { return mat4<T>::from_mat3(mat3<T>::rotation_x(angle)); }
         compile_time run_time static mat4<T> rotation_y(radians angle) { return mat4<T>::from_mat3(mat3<T>::rotation_y(angle)); }
+        compile_time run_time static mat4<T> rotation_y(radians_f64 angle) { return mat4<T>::from_mat3(mat3<T>::rotation_y(angle)); }
         compile_time run_time static mat4<T> rotation_z(radians angle) { return mat4<T>::from_mat3(mat3<T>::rotation_z(angle)); }
+        compile_time run_time static mat4<T> rotation_z(radians_f64 angle) { return mat4<T>::from_mat3(mat3<T>::rotation_z(angle)); }
         compile_time run_time static mat4<T> scaling(vec3<T> factors) { return mat4<T>{ .c0 = vec4<T>{ .x = factors.x }, .c1 = vec4<T>{ .y = factors.y }, .c2 = vec4<T>{ .z = factors.z } }; }
         compile_time run_time static mat4<T> from_quat(quat<T> q) { return mat4<T>::from_mat3(mat3<T>::from_quat(q)); }
         compile_time run_time static mat4<T> from_mat3(mat3<T> m) {
@@ -1143,6 +1275,17 @@ namespace std::math {
     }
 
     template<type T>
+    compile_time run_time mat4<T> rotate(mat4<T> m, radians_f64 angle, vec3<T> axis) {
+        mat3<T> r = mat3<T>::rotation(angle, axis);
+        return mat4<T>{
+            .c0 = m.c0 * r.c0.x + m.c1 * r.c0.y + m.c2 * r.c0.z,
+            .c1 = m.c0 * r.c1.x + m.c1 * r.c1.y + m.c2 * r.c1.z,
+            .c2 = m.c0 * r.c2.x + m.c1 * r.c2.y + m.c2 * r.c2.z,
+            .c3 = m.c3,
+        };
+    }
+
+    template<type T>
     compile_time run_time mat4<T> scale(mat4<T> m, vec3<T> factors) { return mat4<T>{ .c0 = m.c0 * factors.x, .c1 = m.c1 * factors.y, .c2 = m.c2 * factors.z, .c3 = m.c3 }; }
 
     template<type T>
@@ -1177,11 +1320,28 @@ namespace std::math {
     private template<type T>
     compile_time run_time T angle_tan_half(radians a) { return (scalar_cast<T, f32>(cast<f32>(a)) * 0.5).tan(); }
 
+    private template<type T>
+    compile_time run_time T angle_tan_half(radians_f64 a) { return scalar_cast<T, f64>((cast<f64>(a) * 0.5).tan()); }
+
     template<type T>
     compile_time run_time mat4<T> perspective(radians fov_y, T aspect, T near, T far) { return perspective_rh_zo(fov_y, aspect, near, far); }
 
     template<type T>
+    compile_time run_time mat4<T> perspective(radians_f64 fov_y, T aspect, T near, T far) { return perspective_rh_zo(fov_y, aspect, near, far); }
+
+    template<type T>
     compile_time run_time mat4<T> perspective_rh_zo(radians fov_y, T aspect, T near, T far) {
+        T f = 1.0 / angle_tan_half<T>(fov_y);
+        return mat4<T>{
+            .c0 = vec4<T>{ .x = f / aspect },
+            .c1 = vec4<T>{ .y = f },
+            .c2 = vec4<T>{ .z = far / (near - far), .w = -1.0 },
+            .c3 = vec4<T>{ .z = near * far / (near - far), .w = 0.0 },
+        };
+    }
+
+    template<type T>
+    compile_time run_time mat4<T> perspective_rh_zo(radians_f64 fov_y, T aspect, T near, T far) {
         T f = 1.0 / angle_tan_half<T>(fov_y);
         return mat4<T>{
             .c0 = vec4<T>{ .x = f / aspect },
@@ -1203,7 +1363,29 @@ namespace std::math {
     }
 
     template<type T>
+    compile_time run_time mat4<T> perspective_rh_no(radians_f64 fov_y, T aspect, T near, T far) {
+        T f = 1.0 / angle_tan_half<T>(fov_y);
+        return mat4<T>{
+            .c0 = vec4<T>{ .x = f / aspect },
+            .c1 = vec4<T>{ .y = f },
+            .c2 = vec4<T>{ .z = (far + near) / (near - far), .w = -1.0 },
+            .c3 = vec4<T>{ .z = 2.0 * far * near / (near - far), .w = 0.0 },
+        };
+    }
+
+    template<type T>
     compile_time run_time mat4<T> perspective_lh_zo(radians fov_y, T aspect, T near, T far) {
+        T f = 1.0 / angle_tan_half<T>(fov_y);
+        return mat4<T>{
+            .c0 = vec4<T>{ .x = f / aspect },
+            .c1 = vec4<T>{ .y = f },
+            .c2 = vec4<T>{ .z = far / (far - near), .w = 1.0 },
+            .c3 = vec4<T>{ .z = near * far / (near - far), .w = 0.0 },
+        };
+    }
+
+    template<type T>
+    compile_time run_time mat4<T> perspective_lh_zo(radians_f64 fov_y, T aspect, T near, T far) {
         T f = 1.0 / angle_tan_half<T>(fov_y);
         return mat4<T>{
             .c0 = vec4<T>{ .x = f / aspect },
@@ -1225,7 +1407,29 @@ namespace std::math {
     }
 
     template<type T>
+    compile_time run_time mat4<T> perspective_lh_no(radians_f64 fov_y, T aspect, T near, T far) {
+        T f = 1.0 / angle_tan_half<T>(fov_y);
+        return mat4<T>{
+            .c0 = vec4<T>{ .x = f / aspect },
+            .c1 = vec4<T>{ .y = f },
+            .c2 = vec4<T>{ .z = (far + near) / (far - near), .w = 1.0 },
+            .c3 = vec4<T>{ .z = 2.0 * far * near / (near - far), .w = 0.0 },
+        };
+    }
+
+    template<type T>
     compile_time run_time mat4<T> perspective_infinite(radians fov_y, T aspect, T near) {
+        T f = 1.0 / angle_tan_half<T>(fov_y);
+        return mat4<T>{
+            .c0 = vec4<T>{ .x = f / aspect },
+            .c1 = vec4<T>{ .y = f },
+            .c2 = vec4<T>{ .z = -1.0, .w = -1.0 },
+            .c3 = vec4<T>{ .z = -near, .w = 0.0 },
+        };
+    }
+
+    template<type T>
+    compile_time run_time mat4<T> perspective_infinite(radians_f64 fov_y, T aspect, T near) {
         T f = 1.0 / angle_tan_half<T>(fov_y);
         return mat4<T>{
             .c0 = vec4<T>{ .x = f / aspect },
@@ -1247,7 +1451,29 @@ namespace std::math {
     }
 
     template<type T>
+    compile_time run_time mat4<T> perspective_reversed(radians_f64 fov_y, T aspect, T near, T far) {
+        T f = 1.0 / angle_tan_half<T>(fov_y);
+        return mat4<T>{
+            .c0 = vec4<T>{ .x = f / aspect },
+            .c1 = vec4<T>{ .y = f },
+            .c2 = vec4<T>{ .z = near / (far - near), .w = -1.0 },
+            .c3 = vec4<T>{ .z = near * far / (far - near), .w = 0.0 },
+        };
+    }
+
+    template<type T>
     compile_time run_time mat4<T> perspective_infinite_reversed(radians fov_y, T aspect, T near) {
+        T f = 1.0 / angle_tan_half<T>(fov_y);
+        return mat4<T>{
+            .c0 = vec4<T>{ .x = f / aspect },
+            .c1 = vec4<T>{ .y = f },
+            .c2 = vec4<T>{ .z = 0.0, .w = -1.0 },
+            .c3 = vec4<T>{ .z = near, .w = 0.0 },
+        };
+    }
+
+    template<type T>
+    compile_time run_time mat4<T> perspective_infinite_reversed(radians_f64 fov_y, T aspect, T near) {
         T f = 1.0 / angle_tan_half<T>(fov_y);
         return mat4<T>{
             .c0 = vec4<T>{ .x = f / aspect },
@@ -1342,6 +1568,93 @@ namespace std::math {
         };
     }
 
+    // ---- affine matrices ---------------------------------------------------------------------------------
+
+    template<type T>
+    struct mat4x3 {
+        compile_time run_time static mat4x3<T> identity() { return mat4x3<T>{}; }
+        compile_time run_time static mat4x3<T> from_columns(vec3<T> c0, vec3<T> c1, vec3<T> c2, vec3<T> c3) { return mat4x3<T>{ .c0 = c0, .c1 = c1, .c2 = c2, .c3 = c3 }; }
+        compile_time run_time static mat4x3<T> from_mat4(mat4<T> m) { return mat4x3<T>{ .c0 = m.c0.xyz(), .c1 = m.c1.xyz(), .c2 = m.c2.xyz(), .c3 = m.c3.xyz() }; }
+        compile_time run_time static mat4x3<T> from_mat3(mat3<T> m) { return mat4x3<T>{ .c0 = m.c0, .c1 = m.c1, .c2 = m.c2 }; }
+        compile_time run_time static mat4x3<T> translation(vec3<T> offset) { return mat4x3<T>{ .c3 = offset }; }
+        compile_time run_time static mat4x3<T> scaling(vec3<T> factors) { return mat4x3<T>{ .c0 = vec3<T>{ .x = factors.x }, .c1 = vec3<T>{ .y = factors.y }, .c2 = vec3<T>{ .z = factors.z } }; }
+
+        compile_time run_time static mat4x3<T> from_quat(quat<T> q) {
+            mat3<T> r = mat3<T>::from_quat(q);
+            return mat4x3<T>{ .c0 = r.c0, .c1 = r.c1, .c2 = r.c2 };
+        }
+
+        compile_time run_time static mat4x3<T> trs(vec3<T> translation, quat<T> rotation, vec3<T> scale) {
+            mat3<T> r = mat3<T>::from_quat(rotation);
+            return mat4x3<T>{ .c0 = r.c0 * scale.x, .c1 = r.c1 * scale.y, .c2 = r.c2 * scale.z, .c3 = translation };
+        }
+
+        compile_time run_time mat4<T> to_mat4() {
+            return mat4<T>{
+                .c0 = vec4<T>{ .x = this.c0.x, .y = this.c0.y, .z = this.c0.z },
+                .c1 = vec4<T>{ .x = this.c1.x, .y = this.c1.y, .z = this.c1.z },
+                .c2 = vec4<T>{ .x = this.c2.x, .y = this.c2.y, .z = this.c2.z },
+                .c3 = vec4<T>{ .x = this.c3.x, .y = this.c3.y, .z = this.c3.z, .w = 1.0 },
+            };
+        }
+
+        compile_time run_time vec4<T> row(usize i) { return vec4<T>{ .x = this.c0[i], .y = this.c1[i], .z = this.c2[i], .w = this.c3[i] }; }
+
+        template<type U>
+        compile_time run_time mat4x3<U> to() { return mat4x3<U>{ .c0 = this.c0.to<U>(), .c1 = this.c1.to<U>(), .c2 = this.c2.to<U>(), .c3 = this.c3.to<U>() }; }
+
+        std::span<T> as_span() {
+            unsafe { return std::span<T>::from_raw(&this.c0.x, 12); }
+        }
+
+        compile_time run_time mat4x3<T> operator*(mat4x3<T> other) {
+            return mat4x3<T>{
+                .c0 = this.c0 * other.c0.x + this.c1 * other.c0.y + this.c2 * other.c0.z,
+                .c1 = this.c0 * other.c1.x + this.c1 * other.c1.y + this.c2 * other.c1.z,
+                .c2 = this.c0 * other.c2.x + this.c1 * other.c2.y + this.c2 * other.c2.z,
+                .c3 = this.c0 * other.c3.x + this.c1 * other.c3.y + this.c2 * other.c3.z + this.c3,
+            };
+        }
+
+        void format(mut std::formatter& out) { out.write(std::format(f"[{this.row(0)}, {this.row(1)}, {this.row(2)}]")); }
+    }
+
+    template<type T>
+    compile_time run_time mat4<T> operator*(mat4<T> m, mat4x3<T> a) {
+        return mat4<T>{
+            .c0 = m.c0 * a.c0.x + m.c1 * a.c0.y + m.c2 * a.c0.z,
+            .c1 = m.c0 * a.c1.x + m.c1 * a.c1.y + m.c2 * a.c1.z,
+            .c2 = m.c0 * a.c2.x + m.c1 * a.c2.y + m.c2 * a.c2.z,
+            .c3 = m.c0 * a.c3.x + m.c1 * a.c3.y + m.c2 * a.c3.z + m.c3,
+        };
+    }
+
+    template<type T>
+    compile_time run_time vec3<T> transform_point(mat4x3<T> m, vec3<T> p) { return m.c0 * p.x + m.c1 * p.y + m.c2 * p.z + m.c3; }
+
+    template<type T>
+    compile_time run_time vec3<T> transform_vector(mat4x3<T> m, vec3<T> v) { return m.c0 * v.x + m.c1 * v.y + m.c2 * v.z; }
+
+    template<type T>
+    compile_time run_time mat4x3<T> inverse(mat4x3<T> m) {
+        vec3<T> n0 = cross(m.c1, m.c2);
+        T r = 1.0 / dot(m.c0, n0);
+        vec3<T> r0 = n0 * r;
+        vec3<T> r1 = cross(m.c2, m.c0) * r;
+        vec3<T> r2 = cross(m.c0, m.c1) * r;
+        return mat4x3<T>{
+            .c0 = vec3<T>{ .x = r0.x, .y = r1.x, .z = r2.x },
+            .c1 = vec3<T>{ .x = r0.y, .y = r1.y, .z = r2.y },
+            .c2 = vec3<T>{ .x = r0.z, .y = r1.z, .z = r2.z },
+            .c3 = vec3<T>{ .x = -dot(r0, m.c3), .y = -dot(r1, m.c3), .z = -dot(r2, m.c3) },
+        };
+    }
+
+    template<type T>
+    compile_time run_time bool approx_equal(mat4x3<T> a, mat4x3<T> b, T tolerance) {
+        return approx_equal(a.c0, b.c0, tolerance) && approx_equal(a.c1, b.c1, tolerance) && approx_equal(a.c2, b.c2, tolerance) && approx_equal(a.c3, b.c3, tolerance);
+    }
+
     // ---- quaternions -------------------------------------------------------------------------------------
 
     private template<type T>
@@ -1349,6 +1662,12 @@ namespace std::math {
 
     private template<type T>
     compile_time run_time T half_cos(radians a) { return (scalar_cast<T, f32>(cast<f32>(a)) * 0.5).cos(); }
+
+    private template<type T>
+    compile_time run_time T half_sin(radians_f64 a) { return scalar_cast<T, f64>((cast<f64>(a) * 0.5).sin()); }
+
+    private template<type T>
+    compile_time run_time T half_cos(radians_f64 a) { return scalar_cast<T, f64>((cast<f64>(a) * 0.5).cos()); }
 
     template<type T>
     struct quat {
@@ -1360,11 +1679,34 @@ namespace std::math {
             return quat<T>{ .x = axis.x * s, .y = axis.y * s, .z = axis.z * s, .w = half_cos<T>(angle) };
         }
 
+        compile_time run_time static quat<T> from_axis_angle(vec3<T> axis, radians_f64 angle) {
+            T s = half_sin<T>(angle);
+            return quat<T>{ .x = axis.x * s, .y = axis.y * s, .z = axis.z * s, .w = half_cos<T>(angle) };
+        }
+
         compile_time run_time static quat<T> rotation_x(radians angle) { return quat<T>{ .x = half_sin<T>(angle), .w = half_cos<T>(angle) }; }
+        compile_time run_time static quat<T> rotation_x(radians_f64 angle) { return quat<T>{ .x = half_sin<T>(angle), .w = half_cos<T>(angle) }; }
         compile_time run_time static quat<T> rotation_y(radians angle) { return quat<T>{ .y = half_sin<T>(angle), .w = half_cos<T>(angle) }; }
+        compile_time run_time static quat<T> rotation_y(radians_f64 angle) { return quat<T>{ .y = half_sin<T>(angle), .w = half_cos<T>(angle) }; }
         compile_time run_time static quat<T> rotation_z(radians angle) { return quat<T>{ .z = half_sin<T>(angle), .w = half_cos<T>(angle) }; }
+        compile_time run_time static quat<T> rotation_z(radians_f64 angle) { return quat<T>{ .z = half_sin<T>(angle), .w = half_cos<T>(angle) }; }
 
         compile_time run_time static quat<T> from_euler(radians pitch, radians yaw, radians roll) {
+            T sx = half_sin<T>(pitch);
+            T cx = half_cos<T>(pitch);
+            T sy = half_sin<T>(yaw);
+            T cy = half_cos<T>(yaw);
+            T sz = half_sin<T>(roll);
+            T cz = half_cos<T>(roll);
+            return quat<T>{
+                .x = cy * sx * cz + sy * cx * sz,
+                .y = sy * cx * cz - cy * sx * sz,
+                .z = cy * cx * sz - sy * sx * cz,
+                .w = cy * cx * cz + sy * sx * sz,
+            };
+        }
+
+        compile_time run_time static quat<T> from_euler(radians_f64 pitch, radians_f64 yaw, radians_f64 roll) {
             T sx = half_sin<T>(pitch);
             T cx = half_cos<T>(pitch);
             T sy = half_sin<T>(yaw);

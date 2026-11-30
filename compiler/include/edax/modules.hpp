@@ -11,10 +11,31 @@
 #include "edax/diagnostics.hpp"
 #include "edax/symbols.hpp"
 
+#include <memory>
 #include <string>
 #include <vector>
 
 namespace edax {
+
+// Where a program's imports are looked for (build-system.md, "Module roots"): a folder that
+// unprefixed names start in, and named mounts whose first word picks another folder. Files found
+// through a mount are resolved with the mount's own context (the project that exported them),
+// so their own imports keep working.
+struct ModuleContext;
+
+struct ModuleMount {
+    std::string name;     // the first word of the imports it serves: `engine` in engine::a::b
+    std::string folder;   // the folder engine::a::b is found in (as a/b.edh)
+    std::shared_ptr<const ModuleContext> context;   // the files' own context; null = the importer's
+    std::string origin;   // where it was declared, for messages ("core/build.ed:14")
+};
+
+struct ModuleContext {
+    std::string              root;      // unprefixed names start here
+    std::string              project;   // "" for the program's own project, else the exporter's folder
+    std::string              prefix;    // how module names of this context are shown ("engine")
+    std::vector<ModuleMount> mounts;
+};
 
 struct LoadOptions {
     std::string root;   // project root; empty = the entry file's directory
@@ -27,6 +48,8 @@ struct LoadOptions {
     // More files loaded as modules of their own (named by their path), imported by nobody: the
     // package descriptions next to build.ed (packages/*.ed).
     std::vector<std::string> extra_modules;
+    // Where the program's own imports are looked for; null: `root` without mounts.
+    std::shared_ptr<const ModuleContext> modules;
 };
 
 // Loads the entry module and its imports. Lexer, parser and import errors go to `diags`; the

@@ -22,7 +22,13 @@ namespace fs = std::filesystem;
 namespace {
 
 std::string display_path(const fs::path& p) {
-    std::string s = p.lexically_normal().generic_string();
+    fs::path shown = p.lexically_normal();
+    if (shown.is_absolute()) {   // module roots are absolute: shown from the working directory when inside it
+        std::error_code ec;
+        fs::path rel = shown.lexically_relative(fs::current_path(ec));
+        if (!ec && !rel.empty() && !rel.generic_string().starts_with("..")) shown = rel;
+    }
+    std::string s = shown.generic_string();
     return s.empty() ? "." : s;
 }
 
@@ -41,12 +47,19 @@ std::string root_or_default(const std::string& entry, const std::string& root) {
 
 class Loader {
 public:
-    Loader(std::string root, SourceManager& sources, DiagnosticEngine& diags, std::vector<std::string> extra_roots = {})
-        : root_(std::move(root)), extra_roots_(std::move(extra_roots)), sources_(sources), diags_(diags) {}
+    Loader(std::string root, SourceManager& sources, DiagnosticEngine& diags, std::vector<std::string> extra_roots = {},
+           std::shared_ptr<const ModuleContext> modules = nullptr)
+        : root_(std::move(root)), extra_roots_(std::move(extra_roots)), sources_(sources), diags_(diags), own_(std::move(modules)) {
+        if (!own_) {
+            auto own  = std::make_shared<ModuleContext>();
+            own->root = root_;
+            own_      = own;
+        }
+    }
 
     sema::Program run(const std::string& entry, const std::string& build_script = {}, const std::vector<std::string>& extra = {}) {
         fs::path    entry_path(entry);
-        std::string name = module_name_for(entry, root_);
+        std::string name = module_name_for(entry, own_->root);
         auto        module = std::make_unique<sema::Module>();
         module->name       = name;
 
@@ -63,6 +76,8 @@ public:
         sema::Module* raw = module.get();
         program_.modules.emplace(name, std::move(module));
         program_.entry = raw;
+        context_of_[raw] = own_;
+        remember_file(name, header, source);
         state_[name]   = State::visiting;
         stack_.push_back(name);
         process_imports(*raw);
@@ -73,6 +88,9 @@ public:
             script->name = "build";
             load_file(*script, fs::path(build_script), /*is_header=*/false);
             sema::Module* s = script.get();
+            auto project  = std::make_shared<ModuleContext>();
+            project->root = root_;
+            context_of_[s] = project;   // build.ed names modules from the project's folder
             program_.modules.emplace("build", std::move(script));
             state_["build"] = State::visiting;
             stack_.push_back("build");
@@ -87,6 +105,9 @@ public:
             extra_module->name = extra_name;
             load_file(*extra_module, fs::path(file), /*is_header=*/false);
             sema::Module* e = extra_module.get();
+            auto project  = std::make_shared<ModuleContext>();
+            project->root = root_;
+            context_of_[e] = project;
             program_.modules.emplace(extra_name, std::move(extra_module));
             state_[extra_name] = State::visiting;
             stack_.push_back(extra_name);
@@ -151,7 +172,7 @@ private:
                         .notes.push_back(Note{"a .ed file sees its own .edh automatically", std::nullopt});
                     continue;
                 }
-                if (sema::Module* target = load_module(name, *imp)) {
+                if (sema::Module* target = load_module(name, *imp, context_for(module))) {
                     (header ? module.header_imports : module.source_imports).push_back(target);
                 }
             }
@@ -189,8 +210,8 @@ private:
         // The node editor, for programs that name it.
         if (name == "std::ui::nodes") return {"std::ui::nodes"};
         if (name == "std::math" || name == "std::image" || name == "std::text::font") return {name, "std::ui"};
-        // Easing curves and noise, for programs that name std::math (std::ui alone doesn't need them).
-        if (name == "std::math::ease" || name == "std::math::noise") return {"std::math"};
+        // Easing curves, noise and packed formats, for programs that name std::math (std::ui alone doesn't need them).
+        if (name == "std::math::ease" || name == "std::math::noise" || name == "std::math::pack") return {"std::math"};
         // Command-line arguments, for programs that name them.
         if (name == "std::args") return {"std::args"};
         // The entity component system, for programs that name it.
@@ -369,66 +390,141 @@ private:
         }
     }
 
-    sema::Module* load_module(const std::string& name, const ast::ImportDecl& imp) {
-        if (auto it = program_.modules.find(name); it != program_.modules.end()) {
-            if (state_[name] == State::visiting) {
-                std::string chain;
-                bool        in_cycle = false;
-                for (const std::string& m : stack_) {
-                    in_cycle = in_cycle || m == name;
-                    if (in_cycle) {
-                        chain += m + " -> ";
-                    }
+    std::shared_ptr<const ModuleContext> context_for(const sema::Module& module) const {
+        auto it = context_of_.find(&module);
+        return it == context_of_.end() ? own_ : it->second;
+    }
+
+    // Records the file a module was loaded from, so that another name for the same file finds
+    // the same module (a file is one module, whatever it is called).
+    void remember_file(const std::string& name, const fs::path& header, const fs::path& source) {
+        std::error_code ec;
+        fs::path key = fs::weakly_canonical(is_file(header) ? header : source, ec);
+        if (!ec) by_file_.emplace(key.generic_string(), name);
+    }
+
+    // The name a module gets in this program: as written for the program's own context, with the
+    // context's prefix otherwise; made unique when another file already has it.
+    std::string unique_name(const std::string& written, const ModuleContext& ctx) const {
+        std::string name = ctx.prefix.empty() || &ctx == own_.get() ? written : ctx.prefix + "::" + written;
+        if (!program_.modules.count(name)) return name;
+        for (int i = 2;; ++i) {
+            std::string other = std::format("{}#{}", name, i);
+            if (!program_.modules.count(other)) return other;
+        }
+    }
+
+    sema::Module* cycle_or(const std::string& name, const ast::ImportDecl& imp) {
+        auto it = program_.modules.find(name);
+        if (state_[name] == State::visiting) {
+            std::string chain;
+            bool        in_cycle = false;
+            for (const std::string& m : stack_) {
+                in_cycle = in_cycle || m == name;
+                if (in_cycle) {
+                    chain += m + " -> ";
                 }
-                diags_.report(DiagCode::E3002, imp.span, std::format("import cycle: {}{}", chain, name),
-                              "this import closes the cycle")
-                    .notes.push_back(Note{"module imports must form an acyclic graph, counting the "
-                                          "imports of both .edh and .ed files",
-                                          std::nullopt});
+            }
+            diags_.report(DiagCode::E3002, imp.span, std::format("import cycle: {}{}", chain, name),
+                          "this import closes the cycle")
+                .notes.push_back(Note{"module imports must form an acyclic graph, counting the "
+                                      "imports of both .edh and .ed files",
+                                      std::nullopt});
+            return nullptr;
+        }
+        return it->second.get();
+    }
+
+    sema::Module* load_module(const std::string& written, const ast::ImportDecl& imp, std::shared_ptr<const ModuleContext> ctx) {
+        // Which folder: a mount when the first word names one, the context's root otherwise.
+        const std::string&                   first = imp.path.segments.front().name;
+        const ModuleMount*                   mount = nullptr;
+        for (const ModuleMount& m : ctx->mounts) {
+            if (m.name == first) mount = &m;
+        }
+        fs::path rel;
+        for (std::size_t i = mount ? 1 : 0; i < imp.path.segments.size(); ++i) {
+            rel /= imp.path.segments[i].name;
+        }
+        if (mount && rel.empty()) {
+            diags_.report(DiagCode::E3001, imp.path.span, std::format("'{}' is a module root, not a module", first),
+                          std::format("name a module in it: {}::<folder>::<file>", first))
+                .notes.push_back(Note{std::format("'{}' is the folder {} ({})", first, display_path(mount->folder), mount->origin), std::nullopt});
+            return nullptr;
+        }
+        std::shared_ptr<const ModuleContext> file_ctx = mount && mount->context ? mount->context : ctx;
+        fs::path base = mount ? fs::path(mount->folder) : fs::path(ctx->root);
+        if (mount) {
+            // A folder of the context's own root with the mount's name would make the name
+            // mean two files.
+            fs::path own = fs::path(ctx->root) / first;
+            fs::path own_header = own;
+            own_header += ".edh";
+            std::error_code ec;
+            if (fs::is_directory(own, ec) || is_file(own_header)) {
+                diags_.report(DiagCode::E3001, imp.path.span, std::format("'{}' is both a mounted module root and a folder of {}", first, display_path(ctx->root)),
+                              "ambiguous")
+                    .notes.push_back(Note{std::format("the mount '{}' is {} ({}); rename the folder or the mount", first,
+                                                      display_path(mount->folder), mount->origin), std::nullopt});
                 return nullptr;
             }
-            return it->second.get();
-        }
-
-        fs::path rel;
-        for (const ast::PathSegment& seg : imp.path.segments) {
-            rel /= seg.name;
-        }
-        fs::path base = root_;
-        for (const std::string& extra : extra_roots_) {   // a dependency's module (spec 25)
-            fs::path h = fs::path(root_) / rel;
-            h += ".edh";
-            fs::path e = fs::path(extra) / rel;
-            e += ".edh";
-            if (!is_file(h) && is_file(e)) base = extra;
+        } else if (ctx == own_) {
+            for (const std::string& extra : extra_roots_) {   // a dependency's module (spec 25)
+                fs::path h = base / rel;
+                h += ".edh";
+                fs::path e = fs::path(extra) / rel;
+                e += ".edh";
+                if (!is_file(h) && is_file(e)) base = extra;
+            }
         }
         fs::path header = base / rel;
         header += ".edh";
         fs::path source = base / rel;
         source += ".ed";
+
+        // The same file under another name is the same module.
+        {
+            std::error_code ec;
+            fs::path key = fs::weakly_canonical(header, ec);
+            if (!ec) {
+                if (auto it = by_file_.find(key.generic_string()); it != by_file_.end()) return cycle_or(it->second, imp);
+            }
+        }
+        std::string name = unique_name(written, *ctx);
         if (!is_file(header)) {
             if (is_file(source)) {
                 diags_.report(DiagCode::E3003, imp.path.span,
-                              std::format("module '{}' has no header and cannot be imported", name),
+                              std::format("module '{}' has no header and cannot be imported", written),
                               std::format("found {} but no {}", display_path(source), display_path(header)))
                     .notes.push_back(Note{"a .ed without a .edh is a standalone file, like a program's main",
                                           std::nullopt});
             } else {
-                diags_.report(DiagCode::E3001, imp.path.span, std::format("cannot find module '{}'", name),
-                              std::format("looked for {}", display_path(header)));
+                Diagnostic& d = diags_.report(DiagCode::E3001, imp.path.span, std::format("cannot find module '{}'", written),
+                                              std::format("looked for {}", display_path(header)));
+                if (mount) {
+                    d.notes.push_back(Note{std::format("'{}' is the folder {} ({})", first, display_path(mount->folder), mount->origin), std::nullopt});
+                } else if (!ctx->mounts.empty()) {
+                    std::string names;
+                    for (const ModuleMount& m : ctx->mounts) names += (names.empty() ? "" : ", ") + m.name;
+                    d.notes.push_back(Note{std::format("names start in {}, or with a mounted root: {}", display_path(ctx->root), names), std::nullopt});
+                }
             }
             return nullptr;
         }
 
         auto module     = std::make_unique<sema::Module>();
         module->name    = name;
-        module->project = base == fs::path(root_) ? std::string() : fs::path(base).lexically_normal().generic_string();
+        module->project = !file_ctx->project.empty() ? file_ctx->project
+                        : (mount || ctx != own_ || base == fs::path(ctx->root)) ? std::string()
+                        : fs::path(base).lexically_normal().generic_string();
         load_file(*module, header, true);
         if (is_file(source)) {
             load_file(*module, source, false);
         }
         sema::Module* raw = module.get();
         program_.modules.emplace(name, std::move(module));
+        context_of_[raw] = file_ctx;
+        remember_file(name, header, source);
         state_[name] = State::visiting;
         stack_.push_back(name);
         process_imports(*raw);
@@ -444,6 +540,10 @@ private:
     sema::Program                 program_;
     std::map<std::string, State>  state_;
     std::vector<std::string>      stack_;
+    std::shared_ptr<const ModuleContext> own_;
+    std::map<const sema::Module*, std::shared_ptr<const ModuleContext>> context_of_;
+    // A file (canonical path of its .edh) -> the name of its module.
+    std::map<std::string, std::string> by_file_;
 };
 
 } // namespace
@@ -466,7 +566,7 @@ std::string module_name_for(const std::string& path, const std::string& root) {
 
 sema::Program load_program(const std::string& entry_path, const LoadOptions& options,
                            SourceManager& sources, DiagnosticEngine& diags) {
-    return Loader(root_or_default(entry_path, options.root), sources, diags, options.extra_roots).run(entry_path, options.build_script, options.extra_modules);
+    return Loader(root_or_default(entry_path, options.root), sources, diags, options.extra_roots, options.modules).run(entry_path, options.build_script, options.extra_modules);
 }
 
 } // namespace edax

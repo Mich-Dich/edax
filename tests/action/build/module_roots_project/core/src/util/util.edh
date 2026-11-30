@@ -1,0 +1,4 @@
+import std;
+namespace core_util {
+    std::static_str engine_name();
+}

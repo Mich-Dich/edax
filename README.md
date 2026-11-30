@@ -114,7 +114,8 @@ $ ./build/compiler/edaxc explain E1003                          # what a diagnos
 ### Installing
 
 ```bash
-cmake -S . -B build -G Ninja && cmake --build build -j10 && cmake --install build --prefix ~/.local   # or: sudo cmake --install build (/usr/local)
+cmake -S . -B build -G Ninja && cmake --build build -j10 && cmake --install build --prefix ~/.local
+# or: sudo cmake --install build (/usr/local)
 ```
 
 This puts `edaxc` in `<prefix>/bin`, and in `<prefix>/share/edax` the standard library's source (the

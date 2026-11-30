@@ -1,0 +1,3 @@
+// RUN: edaxc build --root=%S/module_roots_bad_project --out-dir=%t
+// A mount whose name is also a folder of the target's module root is an error: `tools::x` would
+// mean two files.

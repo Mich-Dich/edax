@@ -556,17 +556,19 @@ Token Lexer::lex_string(std::size_t begin, TokenKind kind) {
 // --- punctuation and garbage ----------------------------------------------------------------
 
 Token Lexer::lex_punctuation(std::size_t begin) {
-    for (std::size_t len = 3; len >= 1; --len) {
-        if (at_end(len - 1)) {
-            continue;
-        }
-        std::string_view candidate = text_.substr(pos_, len);
-        for (const Punct& p : punctuation) {
-            if (p.spelling == candidate) {
-                pos_ += len;
-                return make(p.kind, begin);
-            }
-        }
+    // The longest spelling that starts here: one pass over the table, and the first character
+    // rules out nearly every entry before any comparison.
+    std::string_view rest  = text_.substr(pos_, 3);
+    const char       first = rest[0];
+    const Punct*     best  = nullptr;
+    for (const Punct& p : punctuation) {
+        if (p.spelling[0] != first || p.spelling.size() > rest.size()) continue;
+        if (best && p.spelling.size() <= best->spelling.size()) continue;
+        if (rest.substr(0, p.spelling.size()) == p.spelling) best = &p;
+    }
+    if (best) {
+        pos_ += best->spelling.size();
+        return make(best->kind, begin);
     }
     return lex_invalid(begin);
 }

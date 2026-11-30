@@ -174,11 +174,20 @@ namespace std::ecs {
         std::option<std::fn_ptr<void(std::raw_ptr<mut u8>)>> frame = std::none;
     }
 
-    // The events of one type: the older part was sent before the last `update()`.
+    // The events of one type in a world: the first `older` were sent before the last `update()`,
+    // and `first` counts the events dropped so far (the number of `items[0]` among all ever sent).
     private template<type E>
-    struct event_list {
+    struct event_store {
         std::darray<E> items = default;
         usize older = 0;
+        u64 first = 0;
+    }
+
+    template<type E>
+    struct events {
+        std::span<E> all() { return this.list; }
+        usize length() { return this.list.length(); }
+        bool is_empty() { return this.list.is_empty(); }
     }
 
     // ---- filters ---------------------------------------------------------------------------------
@@ -309,6 +318,8 @@ namespace std::ecs {
             this.list.push(command{ .kind = command_kind::send, .info = this.infos.length() - 1, .offset = at });
         }
 
+        std::ecs::entity entity_of(std::ecs::entity provisional) { return resolve(this.made, provisional); }
+
         usize length() { return this.list.length(); }
 
         bool is_empty() { return this.list.is_empty(); }
@@ -325,6 +336,8 @@ namespace std::ecs {
         usize used = 0;
         usize room = 0;
         u32 created = 0;
+        // The entities the last `world.apply` made, in the order of their commands.
+        std::darray<std::ecs::entity> made = default;
 
         // Room for `size` bytes aligned to `align` at the end of the buffer; their offset.
         usize reserve_bytes(usize size, usize align) mut {
@@ -378,7 +391,12 @@ namespace std::ecs {
         std::fn_ptr<u32(std::raw_ptr<mut u8>, std::raw_ptr<std::ecs::filter>)> prepare;
         // Runs the system over rows `from..to` of one matched table (`match == no_index`: every
         // matched table, all rows).
-        std::fn_ptr<void(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>, u32, u32, usize, usize, std::raw_ptr<mut std::ecs::commands>, u32)> run;
+        std::fn_ptr<void(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>, u32, u32, usize, usize, std::raw_ptr<mut std::ecs::commands>, u32, std::raw_ptr<u64>)> run;
+        // Per parameter: for an `std::ecs::events<E>&`, the number of the first event the system
+        // hasn't seen (events are numbered as they are sent). `seen` moves them past the events
+        // of the run that just ended.
+        std::darray<u64> cursors = default;
+        std::fn_ptr<void(std::raw_ptr<mut u8>, std::raw_ptr<mut u64>)> seen;
         std::ecs::filter filter = default;
         // Type ids of the components and resources it reads and writes.
         std::darray<u64> reads = default;
@@ -388,6 +406,20 @@ namespace std::ecs {
         u32 query = 0;
         u32 last_run = 0;
         std::unique_ptr<std::ecs::commands> commands;
+        bool enabled = true;
+    }
+
+    // `first` runs before `then` in `schedule`.
+    private struct order_rule {
+        std::static_str schedule = "";
+        std::static_str first = "";
+        std::static_str then = "";
+    }
+
+    // The stages of a schedule, kept until its systems or rules change.
+    private struct schedule_plan {
+        std::static_str schedule = "";
+        std::darray<std::darray<u32>> stages = default;
     }
 
     // One piece of a stage's work: rows of one matched table of one system.
@@ -586,11 +618,15 @@ namespace std::ecs {
         void each(std::ecs::filter& f, mut F fn) mut {
             check_parameters<F>(false, false);
             u32 q = this.query_of<F>(f);
+            if compile_time (!per_entity<F>()) {
+                this.run_once<F>(mut fn, nullptr, nullptr);
+                return;
+            }
             u32 since = this.since_of(q);
             usize matched = this.queries[cast<usize>(q)].matched.length();
             for (usize m : 0..matched) {
                 usize rows = this.tables[cast<usize>(this.queries[cast<usize>(q)].matched[m])].entities.length();
-                if (rows > 0) { this.run_rows<F>(mut fn, q, cast::truncate<u32>(m), 0, rows, nullptr, since); }
+                if (rows > 0) { this.run_rows<F>(mut fn, q, cast::truncate<u32>(m), 0, rows, nullptr, since, nullptr); }
             }
         }
 
@@ -622,12 +658,16 @@ namespace std::ecs {
             check_parameters<F>(false, false);
             probe_shared_call<F>(fn);
             u32 q = this.query_of<F>(f);
+            if compile_time (!per_entity<F>()) {
+                unsafe { this.run_once<F>(mut *cast::reinterpret<std::raw_ptr<mut F>>(&fn), nullptr, nullptr); }
+                return;
+            }
             u32 since = this.since_of(q);
             mut std::darray<work_item> items = default;
             this.split(mut items, 0, q, chunk_rows);
             if (items.is_empty()) { return; }
             if (items.length() == 1) {
-                unsafe { this.run_rows<F>(mut *cast::reinterpret<std::raw_ptr<mut F>>(&fn), q, items[0].match, items[0].from, items[0].to, nullptr, since); }
+                unsafe { this.run_rows<F>(mut *cast::reinterpret<std::raw_ptr<mut F>>(&fn), q, items[0].match, items[0].from, items[0].to, nullptr, since, nullptr); }
                 return;
             }
             std::raw_ptr<u8> body = unsafe { cast::reinterpret<std::raw_ptr<u8>>(&fn) };
@@ -636,7 +676,7 @@ namespace std::ecs {
                 unsafe {
                     for (usize i : from..to) {
                         work_item it = *ctx.items.offset(i);
-                        (*ctx.world).run_rows<F>(mut *cast::reinterpret<std::raw_ptr<mut F>>(ctx.body), ctx.query, it.match, it.from, it.to, nullptr, ctx.since);
+                        (*ctx.world).run_rows<F>(mut *cast::reinterpret<std::raw_ptr<mut F>>(ctx.body), ctx.query, it.match, it.from, it.to, nullptr, ctx.since, nullptr);
                     }
                 }
             });
@@ -701,30 +741,10 @@ namespace std::ecs {
 
         template<type E>
         void send(E event) mut {
-            u64 id = std::meta::type_id<E>();
-            if (!this.events_by_type.contains(id)) {
-                unsafe {
-                    block memory = allocate_block(std::size_of<event_list<E>>(), std::align_of<event_list<E>>());
-                    std::raw::write(cast::reinterpret<std::raw_ptr<mut event_list<E>>>(memory.data), event_list<E>{});
-                    mut component_info info = info_of<event_list<E>>();
-                    std::fn_ptr<void(std::raw_ptr<mut u8>)> frame = [](std::raw_ptr<mut u8> at) -> void {
-                        unsafe {
-                            mut event_list<E>& l = *cast::reinterpret<std::raw_ptr<mut event_list<E>>>(at);
-                            usize older = l.older;
-                            mut usize seen = 0;
-                            l.items.retain([mut &seen, older](E& x) {
-                                seen += 1;
-                                return seen > older;
-                            });
-                            l.older = l.items.length();
-                        }
-                    };
-                    this.events_by_type.insert(id, box{ .info = info, .memory = memory, .frame = std::some(frame) });
-                }
-            }
-            match (this.events_by_type.get_mut(id)) {
+            this.ensure_events<E>();
+            match (this.events_by_type.get_mut(std::meta::type_id<E>())) {
                 std::some(b) => {
-                    unsafe { (*cast::reinterpret<std::raw_ptr<mut event_list<E>>>(b.memory.data)).items.push(move event); }
+                    unsafe { (*cast::reinterpret<std::raw_ptr<mut event_store<E>>>(b.memory.data)).items.push(move event); }
                 },
                 std::none => {},
             }
@@ -735,7 +755,7 @@ namespace std::ecs {
             match (this.events_by_type.get(std::meta::type_id<E>())) {
                 std::some(b) => {
                     unsafe {
-                        std::raw_ptr<event_list<E>> l = cast::reinterpret<std::raw_ptr<event_list<E>>>(b.memory.data);
+                        std::raw_ptr<event_store<E>> l = cast::reinterpret<std::raw_ptr<event_store<E>>>(b.memory.data);
                         return std::span<E>::from_raw((*l).items.as_span().as_ptr(), (*l).items.length());
                     }
                 },
@@ -792,7 +812,10 @@ namespace std::ecs {
                         unsafe { this.add_raw(target, info, c.memory.data.offset(k.offset)); }
                     },
                     command_kind::remove => { this.remove_id(target, c.infos[k.info].id); },
-                    command_kind::set_parent => { this.set_parent(target, resolve(made, k.other)); },
+                    command_kind::set_parent => {
+                        std::ecs::entity parent = resolve(made, k.other);
+                        if (this.alive(target) && this.alive(parent)) { this.set_parent(target, parent); }
+                    },
                     command_kind::send => {
                         component_info info = c.infos[k.info];
                         match (info.emit) {
@@ -805,6 +828,16 @@ namespace std::ecs {
                 }
             }
             c.reset();
+            c.made = move made;
+        }
+
+        void clear() mut {
+            mut std::darray<std::ecs::entity> all = default;
+            all.reserve(this.live);
+            for (table& t : this.tables) {
+                for (std::ecs::entity e : t.entities) { all.push(e); }
+            }
+            for (std::ecs::entity e : all) { this.erase(e); }
         }
 
         // ---- hierarchy ----
@@ -894,24 +927,42 @@ namespace std::ecs {
                     unsafe { return (*cast::reinterpret<std::raw_ptr<mut std::ecs::world>>(w)).query_of<F>(*flt); }
                 },
                 .run = [](std::raw_ptr<mut u8> body, std::raw_ptr<mut u8> w, u32 q, u32 m, usize from, usize to,
-                          std::raw_ptr<mut std::ecs::commands> cmds, u32 since) -> void {
+                          std::raw_ptr<mut std::ecs::commands> cmds, u32 since, std::raw_ptr<u64> cursors) -> void {
                     unsafe {
                         std::ecs::world& target = *cast::reinterpret<std::raw_ptr<std::ecs::world>>(w);
                         mut F& fn = *cast::reinterpret<std::raw_ptr<mut F>>(body);
+                        if compile_time (!per_entity<F>()) {
+                            target.run_once<F>(mut fn, cmds, cursors);
+                            return;
+                        }
                         if (m != no_index) {
-                            target.run_rows<F>(mut fn, q, m, from, to, cmds, since);
+                            target.run_rows<F>(mut fn, q, m, from, to, cmds, since, cursors);
                             return;
                         }
                         usize matched = target.queries[cast<usize>(q)].matched.length();
                         for (usize k : 0..matched) {
                             usize rows = target.tables[cast<usize>(target.queries[cast<usize>(q)].matched[k])].entities.length();
-                            if (rows > 0) { target.run_rows<F>(mut fn, q, cast::truncate<u32>(k), 0, rows, cmds, since); }
+                            if (rows > 0) { target.run_rows<F>(mut fn, q, cast::truncate<u32>(k), 0, rows, cmds, since, cursors); }
+                        }
+                    }
+                },
+                .seen = [](std::raw_ptr<mut u8> w, std::raw_ptr<mut u64> cursors) -> void {
+                    unsafe {
+                        std::ecs::world& target = *cast::reinterpret<std::raw_ptr<std::ecs::world>>(w);
+                        for compile_time (std::meta::parameter p : std::meta::parameters_of<F>()) {
+                            compile_time type t = p.type;
+                            if compile_time (is_events_type<t>()) {
+                                compile_time type ev = std::meta::template_args<t>()[0];
+                                std::raw_ptr<event_store<ev>> store = cast::reinterpret<std::raw_ptr<event_store<ev>>>(target.events_memory(std::meta::type_id<ev>()));
+                                *cursors.offset(p.index) = (*store).first + cast<u64>((*store).items.length());
+                            }
                         }
                     }
                 },
                 .filter = move f,
                 .commands = std::unique_ptr<std::ecs::commands>::make(std::ecs::commands{}),
             };
+            s.cursors.resize(std::meta::parameters_of<F>().length() + 1, 0);
             unsafe {
                 std::raw_ptr<mut F> body = std::raw::allocate<F>(1);
                 std::raw::write(body, move system);
@@ -929,7 +980,34 @@ namespace std::ecs {
                 }
                 if compile_time (std::is_same<t, std::ecs::commands>()) { s.sequential = true; }
             }
+            if compile_time (!per_entity<F>()) { s.sequential = true; }
             this.systems.push(move s);
+            this.plans.clear();
+        }
+
+        void order(std::static_str schedule, std::static_str first, std::static_str then) mut {
+            this.rules.push(order_rule{ .schedule = schedule, .first = first, .then = then });
+            this.plans.clear();
+        }
+
+        void set_system_enabled(std::static_str schedule, std::static_str name, bool enabled) mut {
+            for (mut system_record& s : this.systems) {
+                if (s.schedule == schedule && s.name == name) {
+                    if (s.enabled != enabled) {
+                        s.enabled = enabled;
+                        this.plans.clear();
+                    }
+                    return;
+                }
+            }
+            std::panic(std::format(f"the schedule '{schedule}' has no system '{name}'"));
+        }
+
+        bool system_enabled(std::static_str schedule, std::static_str name) {
+            for (system_record& s : this.systems) {
+                if (s.schedule == schedule && s.name == name) { return s.enabled; }
+            }
+            return false;
         }
 
         void run(std::static_str schedule, std::thread_pool& pool) mut {
@@ -994,6 +1072,8 @@ namespace std::ecs {
         std::hash_map<u64, box> events_by_type = default;
         std::darray<std::darray<std::ecs::entity>> removed_lists = default;
         std::darray<system_record> systems = default;
+        std::darray<order_rule> rules = default;
+        std::darray<schedule_plan> plans = default;
         u32 now = 1;
         u32 last_update = 0;
 
@@ -1299,13 +1379,13 @@ namespace std::ecs {
             record r = this.records[cast<usize>(e.index)];
             usize from_row = cast<usize>(r.row);
             usize row = this.place(e, to);
-            usize ncols = this.tables[cast<usize>(r.table)].columns.length();
-            for (usize k : 0..ncols) {
-                column c = this.tables[cast<usize>(r.table)].columns[k];
+            table& source = this.tables[cast<usize>(r.table)];
+            table& target = this.tables[cast<usize>(to)];
+            for (column& c : source.columns) {
                 if (c.component == dropped) { continue; }
-                u32 dst = column_index(this.tables[cast<usize>(to)], c.component);
+                u32 dst = column_index(target, c.component);
                 if (dst == no_index) { continue; }
-                column d = this.tables[cast<usize>(to)].columns[cast<usize>(dst)];
+                column& d = target.columns[cast<usize>(dst)];
                 unsafe {
                     move_value(d.values.data.offset(row * c.size), c.values.data.offset(from_row * c.size), c.size);
                     if (c.tracked) {
@@ -1327,7 +1407,10 @@ namespace std::ecs {
             mut u64 h = std::hash_seed();
             for compile_time (std::meta::parameter p : std::meta::parameters_of<F>()) {
                 compile_time type pt = p.type;
-                if compile_time (is_span_type<pt>()) {
+                if compile_time (is_events_type<pt>()) {
+                    compile_time type ev = std::meta::template_args<pt>()[0];
+                    this.ensure_events<ev>();
+                } else if compile_time (is_span_type<pt>()) {
                     compile_time type t = std::meta::template_args<pt>()[0];
                     if compile_time (is_component<t>()) {
                         _ = this.component<t>();
@@ -1424,6 +1507,82 @@ namespace std::ecs {
         }
 
         // The memory of the resource with type id `id`; panics when it isn't set.
+        // Makes the (empty) list of events of type E if the world has none yet.
+        template<type E>
+        void ensure_events() mut {
+            u64 id = std::meta::type_id<E>();
+            if (this.events_by_type.contains(id)) { return; }
+            unsafe {
+                block memory = allocate_block(std::size_of<event_store<E>>(), std::align_of<event_store<E>>());
+                std::raw::write(cast::reinterpret<std::raw_ptr<mut event_store<E>>>(memory.data), event_store<E>{});
+                mut component_info info = info_of<event_store<E>>();
+                std::fn_ptr<void(std::raw_ptr<mut u8>)> frame = [](std::raw_ptr<mut u8> at) -> void {
+                    unsafe {
+                        mut event_store<E>& l = *cast::reinterpret<std::raw_ptr<mut event_store<E>>>(at);
+                        usize older = l.older;
+                        mut usize seen = 0;
+                        l.items.retain([mut &seen, older](E& x) {
+                            seen += 1;
+                            return seen > older;
+                        });
+                        l.first += cast<u64>(older);
+                        l.older = l.items.length();
+                    }
+                };
+                this.events_by_type.insert(id, box{ .info = info, .memory = memory, .frame = std::some(frame) });
+            }
+        }
+
+        // What an `std::ecs::events<E>&` parameter refers to: the events from number `*cursor` on
+        // (all of them without a cursor), written to `view`.
+        template<type E>
+        unsafe void event_view(std::raw_ptr<mut u8> view, std::raw_ptr<u64> cursor) {
+            compile_time check (std::size_of<std::ecs::events<E>>() == 2 * std::size_of<usize>()) else "std::ecs::events is one span";
+            std::raw_ptr<event_store<E>> store = cast::reinterpret<std::raw_ptr<event_store<E>>>(this.events_memory(std::meta::type_id<E>()));
+            usize n = (*store).items.length();
+            mut usize skip = 0;
+            if (cursor != nullptr && *cursor > (*store).first) {
+                u64 seen = *cursor - (*store).first;
+                skip = if (seen >= cast<u64>(n)) { n } else { cast::truncate<usize>(seen) };
+            }
+            std::raw::write(cast::reinterpret<std::raw_ptr<mut std::ecs::events<E>>>(view),
+                            std::ecs::events<E>{ .list = std::span<E>::from_raw((*store).items.as_span().as_ptr().offset(skip), n - skip) });
+        }
+
+        // The list `ensure_events` made.
+        std::raw_ptr<mut u8> events_memory(u64 id) {
+            match (this.events_by_type.get(id)) {
+                std::some(b) => { return b.memory.data; },
+                std::none => { std::panic("internal error: an event list is missing"); },
+            }
+        }
+
+        // Calls a callable that takes nothing per entity: once, with its resources, events and
+        // commands.
+        template<type F>
+        void run_once(mut F& fn, std::raw_ptr<mut std::ecs::commands> cmds, std::raw_ptr<u64> cursors) {
+            mut std::array<std::raw_ptr<mut u8>, std::meta::parameters_of<F>().length() + 1> at = default;
+            mut std::array<std::array<usize, 2>, std::meta::parameters_of<F>().length() + 1> views = default;
+            unsafe {
+                for compile_time (std::meta::parameter p : std::meta::parameters_of<F>()) {
+                    compile_time type t = p.type;
+                    if compile_time (std::is_same<t, std::ecs::commands>()) {
+                        at[p.index] = cast::reinterpret<std::raw_ptr<mut u8>>(cmds);
+                    } else if compile_time (is_events_type<t>()) {
+                        compile_time type ev = std::meta::template_args<t>()[0];
+                        at[p.index] = cast::reinterpret<std::raw_ptr<mut u8>>(mut &views[p.index]);
+                        this.event_view<ev>(at[p.index], if (cursors != nullptr) { cursors.offset(p.index) } else { cursors });
+                    } else if compile_time (std::meta::has_annotation<std::ecs::resource, t>()) {
+                        at[p.index] = this.resource_memory(std::meta::type_id<t>(), std::type_name<t>());
+                    }
+                }
+                fn(for compile_time (std::meta::parameter p : std::meta::parameters_of<F>()) {
+                    compile_time type t = p.type;
+                    p.pass(*cast::reinterpret<std::raw_ptr<mut t>>(at[p.index]))
+                });
+            }
+        }
+
         std::raw_ptr<mut u8> resource_memory(u64 id, std::static_str name) {
             match (this.resources.get(id)) {
                 std::some(b) => { return b.memory.data; },
@@ -1448,13 +1607,14 @@ namespace std::ecs {
         // Calls `fn` for rows `from..to` of the query's matched table `m`. It only reads the world;
         // components are changed through the column pointers, so threads may run disjoint rows.
         template<type F>
-        void run_rows(mut F& fn, u32 q, u32 m, usize from, usize to, std::raw_ptr<mut std::ecs::commands> cmds, u32 since) {
+        void run_rows(mut F& fn, u32 q, u32 m, usize from, usize to, std::raw_ptr<mut std::ecs::commands> cmds, u32 since, std::raw_ptr<u64> cursors) {
                         query& qu = this.queries[cast<usize>(q)];
             table& tb = this.tables[cast<usize>(qu.matched[cast<usize>(m)])];
             usize terms = qu.with.length();
             usize base = cast<usize>(m) * terms;
             mut std::array<std::raw_ptr<mut u8>, std::meta::parameters_of<F>().length() + 1> cols = default;
             mut std::array<std::raw_ptr<mut u32>, std::meta::parameters_of<F>().length() + 1> marks = default;
+            mut std::array<std::array<usize, 2>, std::meta::parameters_of<F>().length() + 1> views = default;
             mut usize term = 0;
             unsafe {
                 for compile_time (std::meta::parameter p : std::meta::parameters_of<F>()) {
@@ -1463,6 +1623,10 @@ namespace std::ecs {
                         cols[p.index] = cast::reinterpret<std::raw_ptr<mut u8>>(tb.entities.as_span().as_ptr());
                     } else if compile_time (std::is_same<t, std::ecs::commands>()) {
                         cols[p.index] = cast::reinterpret<std::raw_ptr<mut u8>>(cmds);
+                    } else if compile_time (is_events_type<t>()) {
+                        compile_time type ev = std::meta::template_args<t>()[0];
+                        cols[p.index] = cast::reinterpret<std::raw_ptr<mut u8>>(mut &views[p.index]);
+                        this.event_view<ev>(cols[p.index], if (cursors != nullptr) { cursors.offset(p.index) } else { cursors });
                     } else if compile_time (std::meta::has_annotation<std::ecs::resource, t>()) {
                         cols[p.index] = this.resource_memory(std::meta::type_id<t>(), std::type_name<t>());
                     } else {
@@ -1562,14 +1726,74 @@ namespace std::ecs {
 
         // ---- systems ----
 
-        // The stages of a schedule: runs of systems (in the order they were added) of which none
-        // conflicts with another.
+        // The systems of a schedule that are on, in the order they run: the order they were added,
+        // changed as little as the rules of `order` need.
+        std::darray<u32> system_order(std::static_str schedule) {
+            mut std::darray<u32> ids = default;
+            for (usize i : 0..this.systems.length()) {
+                if (this.systems[i].schedule == schedule && this.systems[i].enabled) { ids.push(cast::truncate<u32>(i)); }
+            }
+            usize n = ids.length();
+            // For every rule: the positions of its two systems in `ids`.
+            mut std::darray<usize> from = default;
+            mut std::darray<usize> to = default;
+            mut std::darray<u32> waiting = default;
+            waiting.resize(n, 0);
+            for (order_rule& rule : this.rules) {
+                if (rule.schedule != schedule) { continue; }
+                mut usize a = n;
+                mut usize b = n;
+                for (usize k : 0..n) {
+                    if (this.systems[cast<usize>(ids[k])].name == rule.first) { a = k; }
+                    if (this.systems[cast<usize>(ids[k])].name == rule.then) { b = k; }
+                }
+                if (a == n || b == n) {
+                    // A system that is off takes its rules with it; one that doesn't exist is a mistake.
+                    bool known_first = this.has_system(schedule, rule.first);
+                    bool known_then = this.has_system(schedule, rule.then);
+                    std::static_str missing = if (known_first) { rule.then } else { rule.first };
+                    run_time check (known_first && known_then) else f"order: the schedule '{schedule}' has no system '{missing}'";
+                    continue;
+                }
+                from.push(a);
+                to.push(b);
+                waiting[b] += 1;
+            }
+            mut std::darray<bool> placed = default;
+            placed.resize(n, false);
+            mut std::darray<u32> out = default;
+            for (usize step : 0..n) {
+                mut usize next = n;
+                for (usize k : 0..n) {
+                    if (!placed[k] && waiting[k] == 0) {
+                        next = k;
+                        break;
+                    }
+                }
+                run_time check (next != n) else f"order: the rules of the schedule '{schedule}' go in a circle";
+                placed[next] = true;
+                out.push(ids[next]);
+                for (usize e : 0..from.length()) {
+                    if (from[e] == next) { waiting[to[e]] -= 1; }
+                }
+            }
+            return out;
+        }
+
+        bool has_system(std::static_str schedule, std::static_str name) {
+            for (system_record& s : this.systems) {
+                if (s.schedule == schedule && s.name == name) { return true; }
+            }
+            return false;
+        }
+
+        // The stages of a schedule: runs of systems (in their order) of which none conflicts with
+        // another.
         std::darray<std::darray<u32>> stage_list(std::static_str schedule) {
             mut std::darray<std::darray<u32>> out = default;
             mut std::darray<u32> current = default;
-            for (usize i : 0..this.systems.length()) {
-                system_record& s = this.systems[i];
-                if (s.schedule != schedule) { continue; }
+            for (u32 i : this.system_order(schedule)) {
+                system_record& s = this.systems[cast<usize>(i)];
                 mut bool clash = false;
                 for (u32 other : current) {
                     if (conflict(this.systems[cast<usize>(other)], s)) { clash = true; }
@@ -1578,14 +1802,24 @@ namespace std::ecs {
                     out.push(move current);
                     current = std::darray<u32>{};
                 }
-                current.push(cast::truncate<u32>(i));
+                current.push(i);
             }
             if (!current.is_empty()) { out.push(move current); }
             return out;
         }
 
+        // The kept stages of a schedule (made on its first run after a change).
+        usize plan_of(std::static_str schedule) mut {
+            for (usize i : 0..this.plans.length()) {
+                if (this.plans[i].schedule == schedule) { return i; }
+            }
+            this.plans.push(schedule_plan{ .schedule = schedule, .stages = this.stage_list(schedule) });
+            return this.plans.length() - 1;
+        }
+
         void run_schedule(std::static_str schedule, std::option<std::raw_ptr<std::thread_pool>> pool) mut {
-            std::darray<std::darray<u32>> list = this.stage_list(schedule);
+            usize plan = this.plan_of(schedule);
+            std::darray<std::darray<u32>> list = this.plans[plan].stages.clone();
             for (std::darray<u32>& stage : list) {
                 mut std::darray<work_item> items = default;
                 for (u32 s : stage) {
@@ -1619,6 +1853,13 @@ namespace std::ecs {
                         for (work_item it : items) { unsafe { this.run_item(it); } }
                     },
                 }
+                // The systems have seen the events up to here; what their commands send now is new.
+                for (u32 s : stage) {
+                    unsafe {
+                        mut system_record& rec = this.systems[cast<usize>(s)];
+                        rec.seen(cast::reinterpret<std::raw_ptr<mut u8>>(mut &this), cast::reinterpret<std::raw_ptr<mut u64>>(mut &rec.cursors[0]));
+                    }
+                }
                 for (u32 s : stage) {
                     unsafe {
                         std::raw_ptr<mut std::ecs::commands> cmds = cast::reinterpret<std::raw_ptr<mut std::ecs::commands>>(&*this.systems[cast<usize>(s)].commands);
@@ -1633,7 +1874,7 @@ namespace std::ecs {
         unsafe void run_item(work_item it) {
             system_record& s = this.systems[cast<usize>(it.system)];
             u32 since = s.last_run;
-            s.run(s.body, cast::reinterpret<std::raw_ptr<mut u8>>(&this), s.query, it.match, it.from, it.to, cast::reinterpret<std::raw_ptr<mut std::ecs::commands>>(&*s.commands), since);
+            s.run(s.body, cast::reinterpret<std::raw_ptr<mut u8>>(&this), s.query, it.match, it.from, it.to, cast::reinterpret<std::raw_ptr<mut std::ecs::commands>>(&*s.commands), since, s.cursors.as_span().as_ptr());
         }
     }
 
@@ -1667,11 +1908,29 @@ namespace std::ecs {
         return name.starts_with("std::span<") || name.starts_with("std::span_mut<");
     }
 
+    // Whether a parameter type is `std::ecs::events<E>`.
+    private template<type T>
+    compile_time bool is_events_type() {
+        return std::type_name<T>().starts_with("std::ecs::events<");
+    }
+
     // Whether a parameter type (not a span) is a component.
     private template<type T>
     compile_time bool is_component() {
         return !std::is_same<T, std::ecs::entity>() && !std::is_same<T, std::ecs::commands>() &&
-               !std::meta::has_annotation<std::ecs::resource, T>();
+               !std::meta::has_annotation<std::ecs::resource, T>() && !is_events_type<T>();
+    }
+
+    // Whether a callable takes something per entity (the entity, a component or a column). One
+    // that doesn't runs once.
+    private template<type F>
+    compile_time bool per_entity() {
+        mut bool any = false;
+        for compile_time (std::meta::parameter p : std::meta::parameters_of<F>()) {
+            compile_time type t = p.type;
+            if compile_time (std::is_same<t, std::ecs::entity>() || is_span_type<t>() || is_component<t>()) { any = true; }
+        }
+        return any;
     }
 
     private template<type T>
@@ -1683,7 +1942,7 @@ namespace std::ecs {
     // How far a parameter's pointer moves per row: 1 for a column, 0 for a resource or commands.
     private template<type T>
     compile_time usize row_step() {
-        if (std::is_same<T, std::ecs::commands>() || std::meta::has_annotation<std::ecs::resource, T>()) { return 0; }
+        if (std::is_same<T, std::ecs::commands>() || std::meta::has_annotation<std::ecs::resource, T>() || is_events_type<T>()) { return 0; }
         return 1;
     }
 
@@ -1716,6 +1975,13 @@ namespace std::ecs {
             } else if compile_time (std::is_same<t, std::ecs::entity>()) {
                 if compile_time (p.passing != std::meta::passing::by_value) {
                     std::compile_error("write 'std::ecs::entity name' (a copy)");
+                }
+            } else if compile_time (is_events_type<t>()) {
+                if compile_time (spans) {
+                    std::compile_error("each_table takes columns and resources; read events with world.events<E>()");
+                }
+                if compile_time (p.passing != std::meta::passing::by_reference) {
+                    std::compile_error(f"events are read: write '{std::type_name<t>()}&' (send with world.send or commands.send)");
                 }
             } else if compile_time (std::meta::has_annotation<std::ecs::resource, t>()) {
                 if compile_time (p.passing == std::meta::passing::by_value) {

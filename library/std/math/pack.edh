@@ -1,0 +1,46 @@
+// The Edax standard library: module std::math::pack (math.md), vectors in the packed formats
+// of vertex buffers and G-buffers.
+//
+//     namespace pack = std::math::pack;
+//     vertex.color  = pack::unorm8(tint.to_vec4());                         // 4 bytes instead of 16
+//     vertex.normal = pack::snorm10a2(std::math::vec4::from_xyz(n, 0.0));   // 4 bytes instead of 12
+//
+// `unorm` formats hold numbers from 0 to 1, `snorm` formats from -1 to 1, as unsigned or signed
+// integers of the given width; values outside are clamped, and packing rounds to the nearest
+// step. The first component is in the lowest bits, which is the byte order of the matching
+// graphics formats on little-endian machines: `unorm8` is VK_FORMAT_R8G8B8A8_UNORM and
+// GL_RGBA + GL_UNSIGNED_BYTE, `unorm10a2` is VK_FORMAT_A2B10G10R10_UNORM_PACK32 and
+// GL_UNSIGNED_INT_2_10_10_10_REV. Half floats need no function: `v.to<f16>()`.
+//
+// Loaded when a program names `std::math`.
+
+namespace std::math::pack {
+
+    // Four numbers from 0 to 1 in four bytes (x in the lowest), and back.
+    template<type T = f32> compile_time run_time u32 unorm8(std::math::vec4<T> v);
+    template<type T = f32> compile_time run_time std::math::vec4<T> unpack_unorm8(u32 p);
+
+    // Four numbers from -1 to 1 in four signed bytes (127 steps each way), and back.
+    template<type T = f32> compile_time run_time u32 snorm8(std::math::vec4<T> v);
+    template<type T = f32> compile_time run_time std::math::vec4<T> unpack_snorm8(u32 p);
+
+    // Two numbers from 0 to 1, or from -1 to 1, in 16 bits each (x in the lower half), and back.
+    template<type T = f32> compile_time run_time u32 unorm16(std::math::vec2<T> v);
+    template<type T = f32> compile_time run_time std::math::vec2<T> unpack_unorm16(u32 p);
+    template<type T = f32> compile_time run_time u32 snorm16(std::math::vec2<T> v);
+    template<type T = f32> compile_time run_time std::math::vec2<T> unpack_snorm16(u32 p);
+
+    // Three numbers in 10 bits each and a fourth in 2 bits (x in the lowest bits, w in the highest
+    // two): normals and tangents with a sign, HDR-ish colours. `unorm10a2` is 0 to 1, `snorm10a2` is
+    // -1 to 1 (w: -1, 0 or 1).
+    template<type T = f32> compile_time run_time u32 unorm10a2(std::math::vec4<T> v);
+    template<type T = f32> compile_time run_time std::math::vec4<T> unpack_unorm10a2(u32 p);
+    template<type T = f32> compile_time run_time u32 snorm10a2(std::math::vec4<T> v);
+    template<type T = f32> compile_time run_time std::math::vec4<T> unpack_snorm10a2(u32 p);
+
+    // A unit vector as two numbers from -1 to 1 (the octahedral mapping), and back: a normal in
+    // two channels of a G-buffer, or with `snorm16` in four bytes, with an even error of well under a
+    // tenth of a degree at 16 bits per channel.
+    template<type T = f32> compile_time run_time std::math::vec2<T> octahedral(std::math::vec3<T> n);
+    template<type T = f32> compile_time run_time std::math::vec3<T> unpack_octahedral(std::math::vec2<T> e);
+}

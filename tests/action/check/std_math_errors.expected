@@ -2,16 +2,16 @@ exit: 1
 --- stdout
 --- stderr
 error[E4010]: expected 'std::math::radians', found a float literal
- --> tests/action/check/std_math_errors.ed:7:20
+ --> tests/action/check/std_math_errors.ed:7:26
   |
-7 |     f32 a = m::sin(45.0);                                        // a number is not an angle
-  |                    ^^^^ this is a float literal
+7 |     m::radians quarter = 90.0;                                   // a number is not an angle: m::deg(90.0)
+  |                          ^^^^ this is a float literal
 
-error[E4010]: expected 'std::math::radians', found a float literal
- --> tests/action/check/std_math_errors.ed:8:38
+error[E4010]: expected 'std::math::radians_f64', found 'std::math::radians'
+ --> tests/action/check/std_math_errors.ed:8:30
   |
-8 |     m::mat4 turn = m::mat4::rotation(90.0, m::vec3::unit_y());   // nor here
-  |                                      ^^^^ this is a float literal
+8 |     m::radians_f64 precise = m::deg(90.0);                       // nor an f32 angle an f64 one: m::widen(a)
+  |                              ^^^^^^^^^^^^ this is 'std::math::radians'
 
 error[E4010]: expected 'std::math::vec3<f64>', found 'std::math::vec3<f32>'
   --> tests/action/check/std_math_errors.ed:10:22

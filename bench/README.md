@@ -35,6 +35,11 @@ Requirements: a C++20 compiler; optionally `libabsl-dev`, `libboost-dev`, EnTT (
 | `ecs_world` | `std::ecs`: spawn 1M entities, add components, 100 frames of two queries, 1M lookups, add/remove churn, destroy (C++: EnTT 3.13, `cpp/ecs_world.entt.cpp`; needs `entt/entt.hpp`: `libentt-dev`, or `EDAX_BENCH_INCLUDE=<folder>`). `EDAX_BENCH_PHASES=1` prints each phase's time |
 | `math_scene` | `std::math`: 20k nodes in a tree, 300 frames of building local matrices from position, interpolated rotation and scale, multiplying them down the tree, moving every node's box to world space and culling it (C++: GLM 1.0.1, `cpp/math_scene.glm.cpp`; needs `glm/glm.hpp`: `libglm-dev`, or `EDAX_BENCH_INCLUDE=<folder>`). Measured: Edax 0.195 s, GLM 0.350 s (GCC 13), 0.377 s (Clang 18) |
 
+The `ecs` row's gap to g++ (loops over `vec3` columns) depends on the size of the data: with 4096
+entities, where the arrays stay in the cache, the same three loops take 3.8 s in LLVM's code (Edax,
+clang++) and 11.4 s in g++'s for 100 000 frames; only with a million entities, when memory is the
+limit, g++ is ahead (1.2 s against 1.65 s for 400 frames).
+
 ## Results (spec 34, x86-64 baseline, GCC 13 `-O2` for C++)
 
 Measured in a shared container (best of 5; the times vary by about 10%). Abseil and Boost were not

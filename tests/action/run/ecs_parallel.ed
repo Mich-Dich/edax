@@ -1,0 +1,94 @@
+// RUN: edaxc run %s
+// The same schedule on one thread and on a pool must leave the same world.
+import std;
+import std::ecs;
+namespace ecs = std::ecs;
+
+struct position { f32 x = 0.0; f32 y = 0.0; }
+struct velocity { f32 x = 0.0; f32 y = 0.0; }
+@ecs::tracked
+struct health { i32 value = 100; }
+struct age { u32 frames = 0; }
+struct poisoned { }
+struct expired { ecs::entity who = default; }
+
+@ecs::resource
+struct clock { f32 dt = 0.016; u32 frame = 0; }
+@ecs::resource
+struct stats { u64 deaths = 0; u64 seen_events = 0; u64 changed = 0; }
+
+void setup(mut ecs::world& w, usize n) {
+    w.set_resource(clock{});
+    w.set_resource(stats{});
+    mut u32 seed = 2024;
+    for (usize i : 0..n) {
+        seed = seed *% 1664525 +% 1013904223;
+        f32 r = cast::round<f32>(seed >> 8) / 16777216.0;
+        ecs::entity e = w.spawn(position{ .x = r }, velocity{ .x = r - 0.5, .y = 0.25 }, age{});
+        if (i % 3 == 0) { w.add(e, health{ .value = cast::truncate<i32>(i % 50) + 5 }); }
+        if (i % 7 == 0) { w.add(e, poisoned{}); }
+    }
+    w.add_system("update", "clock", [](mut clock& c) { c.frame += 1; });
+    w.add_system("update", "move", [](mut position& p, velocity& v, clock& c) {
+        p.x += v.x * c.dt;
+        p.y += v.y * c.dt;
+    });
+    w.add_system("update", "age", [](mut age& a) { a.frames += 1; });
+    w.add_system("update", "poison", ecs::filter::make().with<poisoned>(), [](mut health& h) { h.value -= 1; });
+    w.add_system("update", "bounce", [](position& p, mut velocity& v) {
+        if (p.x > 1.0 || p.x < 0.0) { v.x = -v.x; }
+    });
+    w.add_system("update", "die", [](ecs::entity e, health& h, mut ecs::commands& cmd) {
+        if (h.value <= 0) {
+            cmd.destroy(e);
+            cmd.send(expired{ .who = e });
+            _ = cmd.spawn(position{ .x = 0.5 }, velocity{ .x = 0.125 }, age{}, health{ .value = 40 }, poisoned{});
+        }
+    });
+    w.add_system("update", "count deaths", [](ecs::events<expired>& gone, mut stats& s) {
+        s.deaths += cast<u64>(gone.length());
+        s.seen_events += cast<u64>(gone.length());
+    });
+    w.add_system("update", "count changes", ecs::filter::make().changed<health>(), [](health& h, mut stats& s) { s.changed += 1; });
+    w.order("update", "die", "count deaths");
+}
+
+struct summary {
+    usize entities = 0;
+    f64 positions = 0.0;
+    i64 health = 0;
+    u64 ages = 0;
+    u64 deaths = 0;
+    u64 changed = 0;
+    bool operator==(summary& other) = default;
+}
+
+summary play(usize n, u32 frames, std::option<std::thread_pool&> pool) {
+    mut ecs::world w = ecs::world::make();
+    setup(mut w, n);
+    for (u32 f : 0..frames) {
+        match (pool) {
+            std::some(p) => { w.run("update", p); },
+            std::none => { w.run("update"); },
+        }
+        w.update();
+    }
+    mut summary s = summary{ .entities = w.count(), .deaths = w.resource<stats>().deaths, .changed = w.resource<stats>().changed };
+    w.each([mut &s](position& p, age& a) {
+        s.positions += cast<f64>(p.x) + cast<f64>(p.y);
+        s.ages += cast<u64>(a.frames);
+    });
+    w.each([mut &s](health& h) { s.health += cast<i64>(h.value); });
+    return s;
+}
+
+i32 main(std::span<std::str> args) {
+    usize n = if (args.length() > 1) { args[1].parse<usize>().expect("entities") } else { 20000 };
+    u32 frames = if (args.length() > 2) { args[2].parse<u32>().expect("frames") } else { 30 };
+    summary alone = play(n, frames, std::none);
+    mut std::thread_pool pool = std::thread_pool::make(std::thread_pool::options{ .threads = 4 });
+    summary shared = play(n, frames, std::some(pool));
+    std::println(f"{alone.entities} entities, {alone.deaths} deaths, health {alone.health}, ages {alone.ages}, {alone.changed} changes seen");
+    std::println(f"the pool gives the same: {alone == shared}");
+    return if (alone == shared) { 0 } else { 1 };
+}

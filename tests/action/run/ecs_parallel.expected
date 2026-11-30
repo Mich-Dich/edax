@@ -1,0 +1,5 @@
+exit: 0
+--- stdout
+20000 entities, 477 deaths, health 187918, ages 591324, 34304 changes seen
+the pool gives the same: true
+--- stderr

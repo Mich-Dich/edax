@@ -1,0 +1,4 @@
+// RUN: edaxc run --root=%S/module_roots_project/plugin/renderer --out-dir=%t renderer
+// Module roots: the plugin's names start in src/ (`.modules`), and `engine::...` comes from what
+// the core project exports (g.export_modules / g.import_modules). The engine's own files import
+// each other with the engine's names (util::util), which are not the plugin's util::util.

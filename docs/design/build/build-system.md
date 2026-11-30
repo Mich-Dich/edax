@@ -156,6 +156,33 @@ g.output_dir(terrain, "{build}/launcher/{mode}/plugins");      // optional: wher
 - `edaxc build --root=core` builds one project from another folder.
 - `edaxc build` in the dependency's own folder still builds it on its own.
 
+### Module roots
+Module names are folders and files (see [Headers, Sources and Modules](../language/organization/modules.md)). A target says where its names start, and which other folders it reads modules from, each under a name of its own:
+```edax
+// core/build.ed
+std::build::target engine = g.add_executable(std::build::edax_target{
+    .name = "engine", .root = "src/entry_point.ed", .modules = "src" });   // import util::log; is src/util/log.edh
+g.export_modules(engine, "engine", "src");                                // other projects import it as engine::...
+
+// plugins/renderer/build.ed
+std::build::project core = g.dependency(std::build::local{ .path = "../../core" });
+std::build::target renderer = g.add_plugin(std::build::edax_target{
+    .name = "renderer", .root = "src/plugin.ed", .modules = "src" });
+g.import_modules(renderer, core, "engine");          // import engine::plugin_system::i_plugin;
+g.mount(renderer, "shaders", "../../shared/shader_types");   // a plain folder: import shaders::material;
+```
+- **`.modules`** is the folder the target's own names start in, relative to the project; "" (the default) is the project's folder.
+- **The first word of an import picks the folder.** A word that names a mount reads from the mounted folder; any other import reads from `.modules`. There is no search path: a name means one file, and adding a mount never changes what an existing import finds. `std` is the standard library's root.
+- **A mount's name can't also be a folder (or module) of the target's own root:** `import engine::x` would mean two files, so that's an error that names both.
+- **`g.export_modules(t, name, folder)`** says what other projects get when they import this project's modules as `name`: `folder`, relative to the project. Exporting only an API folder (`"src/api"`) keeps the rest out of other projects' imports.
+- **`g.import_modules(t, project, name)`** mounts what `project` (a `g.dependency`) exports as `name`. The exported files keep their own project's names among themselves: the engine's files import `util::util` from the engine's `src`, while the plugin's `util::util` is its own.
+- **`g.mount(t, name, folder)`** mounts a plain folder of the project (shared code, generated files). Its files import each other with the mount's name (`shaders::common`), like the target's own files do.
+- **A file is one module whatever it's called:** the engine names a file `plugin_system::i_plugin` and a plugin names the same file `engine::plugin_system::i_plugin`; it is one module, with the same types.
+- **Projects may import each other's modules:** the engine can build its plugins first (`g.depends_on`) while the plugins import the engine's modules. Each project's `build.ed` is read once.
+- **Imported modules are compiled into the target that imports them** (like the standard library into each plugin). Interfaces, structs and templates (a plugin API) are what imports are for; state that has to be shared at run time belongs in a shared library that both link.
+- **A file on its own** (`edaxc check file.ed`, the editor's completion and go to definition) gets the module roots of the target in the nearest `build.ed` whose `.modules` folder holds it. `--modules=DIR` and `--mount=NAME=DIR` give them by hand.
+- Errors name the folder and where the mount was declared: "cannot find module 'engine::util::nope': looked for ../../core/src/util/nope.edh; 'engine' is the folder ../../core/src (g.import_modules in build.ed, exported by ../../core/build.ed)".
+
 ### Names from `build.ed`
 - `build.ed` declares everything in `namespace build`, and **every target of the project imports it automatically**. Code names its declarations like any other: `build::profile` in a mode list (`run_time(build::profile) check`), `build::vulkan_validation.value()` for a setting, and types the build defines for shared use.
 - `build.ed` itself can't declare global names; `namespace build` is reserved for it.

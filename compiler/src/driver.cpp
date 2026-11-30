@@ -121,6 +121,9 @@ constexpr std::string_view usage_text =
     "  --stop-on-error                   don't start other targets after one fails\n"
     "  --root=DIR                        project root for imports and build.ed (default: the file's\n"
     "                                    directory; for build.ed the current directory)\n"
+    "  --modules=DIR                     a file on its own: where its module names start (relative to\n"
+    "                                    --root); default: its target's in the nearest build.ed\n"
+    "  --mount=NAME=DIR                  a file on its own: imports starting with NAME come from DIR\n"
     "  --stop-after=PHASE                lex, parse, resolve, types or ownership\n"
     "  --mode=MODE                       debug (default), development, release, release_with_debug_info,\n"
     "                                    or a mode of build.ed\n"
@@ -181,6 +184,13 @@ struct Options {
     bool             details_given = false;
     bool             no_log_file = false;      // --no-log-file
     bool             stop_on_error = false;    // --stop-on-error
+    // A file outside a build: where its module names start, and named module roots
+    // (--modules=src, --mount=engine=../core/src; build-system.md, "Module roots").
+    std::string      modules;
+    std::vector<std::pair<std::string, std::string>> mounts;
+    // Dependencies that aren't on this machine yet are an error instead of a download (the
+    // editor's commands read build.ed without fetching).
+    bool             offline = false;
 };
 
 // Whether `program` can be started through PATH.
@@ -417,6 +427,15 @@ std::optional<ExitCode> parse_options(std::span<const std::string_view> args, Op
             opts.color_auto = true;
         } else if (arg.starts_with("--root=")) {
             opts.root = std::string(arg.substr(7));
+        } else if (arg.starts_with("--modules=")) {
+            opts.modules = std::string(arg.substr(10));
+        } else if (arg.starts_with("--mount=")) {
+            std::string_view spec = arg.substr(8);
+            std::size_t      eq   = spec.find('=');
+            if (eq == std::string_view::npos || eq == 0 || eq + 1 == spec.size()) {
+                return usage_error(s, std::format("--mount={}: write --mount=<name>=<folder>", spec));
+            }
+            opts.mounts.emplace_back(std::string(spec.substr(0, eq)), std::string(spec.substr(eq + 1)));
         } else if (arg == "--stop-after=lex") {
             opts.stop_after = Phase::lex;
         } else if (arg == "--stop-after=parse") {
@@ -837,6 +856,9 @@ ExitCode run_backend(const Options& opts, sema::Program& program, SourceManager&
 }
 
 // `edaxc definition <file> <line>:<column>` (editors' go to definition): prints
+std::shared_ptr<const ModuleContext> file_module_roots(const struct Options& opts, const std::string& file);
+std::string describe_roots(const ModuleContext& ctx, std::set<const ModuleContext*>& seen);
+
 // `<file>:<line>:<column>` of the declaration of the name there, or nothing (exit 1). The
 // program is checked as far as it goes; diagnostics are not printed.
 ExitCode run_definition(const Options& opts, DriverStreams& s) {
@@ -868,7 +890,12 @@ ExitCode run_definition(const Options& opts, DriverStreams& s) {
         std::ofstream(entry) << "import std;\nimport " << module << ";\ni32 main() { return 0; }\n";
         input = entry.string();
     }
-    sema::Program program = load_program(input, [&] { LoadOptions o; o.root = opts.root; return o; }(), sources, diags);
+    sema::Program program = load_program(input, [&] {
+        LoadOptions o;
+        o.root    = opts.root;
+        o.modules = wanted_name.empty() ? file_module_roots(opts, input) : nullptr;
+        return o;
+    }(), sources, diags);
     if (!wanted_name.empty()) fs::remove(input, ec);
     if (!diags.has_errors()) resolve_program(program, diags);
     program.build_mode = opts.mode;
@@ -913,9 +940,15 @@ ExitCode run_complete(std::span<const std::string_view> args, DriverStreams& s) 
     std::vector<std::string> positional;
     bool                     from_stdin = false;
     std::string              root;
+    Options                  root_options;
     for (std::string_view a : args) {
         if (a == "--stdin") from_stdin = true;
         else if (a.starts_with("--root=")) root = std::string(a.substr(7));
+        else if (a.starts_with("--modules=")) root_options.modules = std::string(a.substr(10));
+        else if (a.starts_with("--mount=") && a.find('=', 8) != std::string_view::npos) {
+            std::size_t eq = a.find('=', 8);
+            root_options.mounts.emplace_back(std::string(a.substr(8, eq - 8)), std::string(a.substr(eq + 1)));
+        }
         else if (a.starts_with("-")) return usage_error(s, std::format("unknown option '{}' for 'edaxc complete'", a));
         else positional.emplace_back(a);
     }
@@ -1002,6 +1035,8 @@ ExitCode run_complete(std::span<const std::string_view> args, DriverStreams& s) 
         attempts.push_back(std::move(more));
     }
     fs::path wanted = fs::weakly_canonical(input, ec);
+    root_options.root = root;
+    std::shared_ptr<const ModuleContext> file_roots = file_module_roots(root_options, input);
     for (std::size_t a = 0; a <= attempts.size(); ++a) {
         std::string attempt;
         if (a < attempts.size()) {
@@ -1013,7 +1048,8 @@ ExitCode run_complete(std::span<const std::string_view> args, DriverStreams& s) 
         DiagnosticEngine diags;
         tried.set_text(input, attempt);
         LoadOptions o;
-        o.root = root;
+        o.root    = root;
+        o.modules = file_roots;
         sema::Program p = load_program(input, o, tried, diags);
         std::optional<FileId> id;
         for (FileId i = 0; i < tried.count(); ++i) {
@@ -1107,7 +1143,7 @@ ExitCode run_frontend(const Options& opts, DriverStreams& s) {
     }
     if (opts.command == "definition") return run_definition(opts, s);
     // Each phase only runs on input the previous phase accepted, so errors don't cascade.
-    sema::Program program = load_program(input, [&] { LoadOptions o; o.root = opts.root; return o; }(), sources, diags);
+    sema::Program program = load_program(input, [&] { LoadOptions o; o.root = opts.root; o.modules = file_module_roots(opts, input); return o; }(), sources, diags);
     bool resolved = false;
     bool typed    = false;
     if (!diags.has_errors() && opts.stop_after >= Phase::resolve) {
@@ -1267,6 +1303,10 @@ std::string build_edax_target(const Options& opts, const std::filesystem::path& 
     for (const auto& [id, level] : opts.warn) signature += std::format(" --warn={}={}", id, level);
     for (const std::string& l : libraries) signature += " " + l;
     for (const std::string& r : extra_roots) signature += " root=" + r;
+    if (t.module_context) {
+        std::set<const ModuleContext*> seen;
+        signature += describe_roots(*t.module_context, seen);
+    }
     for (const std::string& d : t.shared_library_dirs) signature += " shared=" + d;
     {
         auto edaxc_time = fs::last_write_time("/proc/self/exe", ec);
@@ -1330,6 +1370,7 @@ std::string build_edax_target(const Options& opts, const std::filesystem::path& 
     load.root         = base.lexically_normal().string();
     load.build_script = (base / "build.ed").lexically_normal().string();
     load.extra_roots  = extra_roots;
+    load.modules      = t.module_context;
     sema::Program program = load_program(entry.string(), load, sources, diags);
     if (!diags.has_errors()) resolve_program(program, diags);
     std::size_t source_units = 0;
@@ -2507,6 +2548,10 @@ bool evaluate_build(EvaluatedBuild& b, const Options& opts, const std::filesyste
         std::error_code ec;
         fs::path dir;
         std::string key, hash;
+        if (d.is_package && opts.offline) {
+            error = "packages aren't fetched here";
+            return {};
+        }
         if (d.is_package) return fetch_package(b.root, out, d, lock, lock_errors, error);
         if (d.kind == "local") {
             dir = fs::weakly_canonical(fs::path(d.source).is_absolute() ? fs::path(d.source) : b.root / d.source, ec);
@@ -2518,6 +2563,10 @@ bool evaluate_build(EvaluatedBuild& b, const Options& opts, const std::filesyste
         } else {
             std::string repo = fs::path(d.source).stem().string();
             dir = out / "deps" / (repo + "-" + d.commit.substr(0, 12));
+            if (!fs::is_directory(dir, ec) && opts.offline) {
+                error = "not fetched yet";
+                return {};
+            }
             if (!fs::is_directory(dir, ec)) {
                 std::string output;
                 fs::create_directories(dir.parent_path(), ec);
@@ -2566,6 +2615,176 @@ bool evaluate_build(EvaluatedBuild& b, const Options& opts, const std::filesyste
     diags.sort_by_location();
     render_all(s.err, diags, b.sources, opts.render);
     return !diags.has_errors();
+}
+
+// Module roots (build-system.md, "Module roots"): the contexts Edax targets are loaded with.
+// Projects that export modules are evaluated once (their build.ed), and contexts are made once
+// per project and target, so projects that import each other's modules don't loop.
+struct ModuleRoots {
+    const Options&                      opts;
+    std::filesystem::path               out;
+    DriverStreams&                      s;
+    std::map<std::string, std::string>& lock;
+    std::vector<std::string>&           lock_errors;
+    std::deque<EvaluatedBuild>&         builds;
+    std::map<std::string, std::shared_ptr<ModuleContext>> made;
+    std::string                         error;
+
+    // A path for messages: relative to the working directory when it is inside it.
+    static std::string shown(const std::string& p) {
+        std::error_code ec;
+        std::filesystem::path rel = std::filesystem::path(p).lexically_relative(std::filesystem::current_path(ec));
+        return !ec && !rel.empty() && !rel.generic_string().starts_with("..") ? rel.generic_string() : p;
+    }
+
+    static std::string canonical(const std::filesystem::path& p) {
+        std::error_code ec;
+        return std::filesystem::weakly_canonical(std::filesystem::absolute(p, ec), ec).generic_string();
+    }
+
+    EvaluatedBuild* project_at(const std::filesystem::path& dir) {
+        std::string key = canonical(dir);
+        for (EvaluatedBuild& b : builds) {
+            if (canonical(b.root) == key) return &b;
+        }
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(std::filesystem::path(key) / "build.ed", ec)) {
+            error = std::format("'{}' has no build.ed, so it exports no modules", shown(key));
+            return nullptr;
+        }
+        EvaluatedBuild& b = builds.emplace_back();
+        b.root            = key;
+        Options dep_opts  = opts;
+        dep_opts.defines.clear();
+        if (!evaluate_build(b, dep_opts, out / "deps-build" / std::filesystem::path(key).filename(), s, lock, lock_errors)) {
+            error = std::format("the build.ed of '{}' has errors", shown(key));
+            return nullptr;
+        }
+        return &b;
+    }
+
+    // The context target `t` of the project in `project_root` loads its modules with; `prefix`
+    // is "" for the program being built, the mount's name for a project it imports from.
+    std::shared_ptr<const ModuleContext> context_of(const std::filesystem::path& project_root, const ct::BuildTarget& t, const std::string& prefix) {
+        std::string key = canonical(project_root) + "|" + t.name + "|" + prefix;
+        if (auto it = made.find(key); it != made.end()) return it->second;
+        auto ctx     = std::make_shared<ModuleContext>();
+        made[key]    = ctx;   // before the mounts: an import back into this project finds it
+        ctx->root    = canonical(project_root / t.modules);
+        ctx->project = prefix.empty() ? std::string() : canonical(project_root);
+        ctx->prefix  = prefix;
+        std::string here = (std::filesystem::path(canonical(project_root)) / "build.ed").generic_string();
+        for (const ct::BuildTarget::Mount& m : t.mounts) {
+            ModuleMount mount;
+            mount.name = m.name;
+            if (m.dependency == 0) {
+                mount.folder = canonical(project_root / m.folder);
+                mount.origin = std::format("g.mount in {}", shown(here));
+                std::error_code ec;
+                if (!std::filesystem::is_directory(mount.folder, ec)) {
+                    error = std::format("target '{}': the module root '{}' is the folder {}, which doesn't exist ({})", t.name, m.name, shown(mount.folder), shown(here));
+                    return ctx;
+                }
+                ctx->mounts.push_back(std::move(mount));
+                continue;
+            }
+            EvaluatedBuild* exporter = project_at(m.dependency_dir);
+            if (!exporter) return ctx;
+            const ct::BuildTarget* from   = nullptr;
+            std::string            folder;
+            std::string            offered;
+            for (const ct::BuildTarget& other : exporter->graph.targets) {
+                if (!other.base.empty()) continue;   // a target of one of its dependencies
+                for (const auto& [ename, efolder] : other.exports) {
+                    offered += (offered.empty() ? "" : ", ") + ename;
+                    if (ename == m.name) from = &other, folder = efolder;
+                }
+            }
+            if (!from) {
+                error = std::format("target '{}': the project '{}' exports no modules as '{}' ({}){}", t.name, shown(canonical(m.dependency_dir)), m.name, shown(here),
+                                    offered.empty() ? std::string("; it has no g.export_modules") : std::format("; it exports: {}", offered));
+                return ctx;
+            }
+            mount.folder  = canonical(exporter->root / folder);
+            mount.origin  = std::format("g.import_modules in {}, exported by {}", shown(here), shown((exporter->root / "build.ed").lexically_normal().generic_string()));
+            mount.context = context_of(exporter->root, *from, m.name);
+            ctx->mounts.push_back(std::move(mount));
+        }
+        return ctx;
+    }
+};
+
+// A text that changes when the module roots of a context change (the up-to-date stamp).
+std::string describe_roots(const ModuleContext& ctx, std::set<const ModuleContext*>& seen) {
+    if (!seen.insert(&ctx).second) return "";
+    std::string text = " modules=" + ctx.root;
+    for (const ModuleMount& m : ctx.mounts) {
+        text += " mount=" + m.name + ":" + m.folder;
+        if (m.context) text += describe_roots(*m.context, seen);
+    }
+    return text;
+}
+
+// The module roots of a file checked, run or edited on its own: --modules and --mount when
+// given; otherwise those of the target, in the nearest build.ed above the file, whose module
+// folder holds it. Null when there are none (names start in the file's folder or --root).
+std::shared_ptr<const ModuleContext> file_module_roots(const Options& opts, const std::string& file) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (!opts.modules.empty() || !opts.mounts.empty()) {
+        fs::path base = opts.root.empty() ? fs::path(".") : fs::path(opts.root);
+        auto     ctx  = std::make_shared<ModuleContext>();
+        ctx->root     = ModuleRoots::canonical(base / opts.modules);
+        for (const auto& [name, folder] : opts.mounts) {
+            ModuleMount m;
+            m.name   = name;
+            m.folder = ModuleRoots::canonical(fs::path(folder));
+            m.origin = "--mount";
+            ctx->mounts.push_back(std::move(m));
+        }
+        return ctx;
+    }
+    fs::path dir = fs::weakly_canonical(fs::absolute(file, ec), ec).parent_path();
+    while (!dir.empty() && !fs::is_regular_file(dir / "build.ed", ec)) {
+        if (dir == dir.parent_path()) return nullptr;
+        dir = dir.parent_path();
+    }
+    if (dir.empty()) return nullptr;
+    // Only a build.ed that uses module roots is read: the others change nothing.
+    {
+        std::ifstream in(dir / "build.ed");
+        std::string   text = read_rest(in);
+        if (text.find(".modules") == std::string::npos && text.find("mount(") == std::string::npos &&
+            text.find("import_modules") == std::string::npos) {
+            return nullptr;
+        }
+    }
+    std::ostringstream                 quiet;
+    DriverStreams                      silent{quiet, quiet};
+    Options                            o = opts;
+    o.offline                            = true;
+    o.defines.clear();
+    std::map<std::string, std::string> lock;
+    std::vector<std::string>           lock_errors;
+    std::deque<EvaluatedBuild>         builds;
+    EvaluatedBuild&                    main = builds.emplace_back();
+    main.root                             = dir;
+    if (!evaluate_build(main, o, dir / "build", silent, lock, lock_errors)) return nullptr;
+    ModuleRoots roots{o, dir / "build", silent, lock, lock_errors, builds, {}, {}};
+    std::string wanted = fs::weakly_canonical(fs::absolute(file, ec), ec).generic_string();
+    for (std::size_t i = 0; i < main.graph.targets.size(); ++i) {
+        const ct::BuildTarget& t = main.graph.targets[i];
+        if (!t.base.empty() || (t.modules.empty() && t.mounts.empty()) || t.kind == ct::BuildTarget::Kind::c_library ||
+            t.kind == ct::BuildTarget::Kind::system_library || t.kind == ct::BuildTarget::Kind::foreign) {
+            continue;
+        }
+        std::string folder = ModuleRoots::canonical(dir / t.modules);
+        if (wanted.starts_with(folder + "/")) {
+            std::shared_ptr<const ModuleContext> ctx = roots.context_of(dir, t, "");
+            return roots.error.empty() ? ctx : nullptr;
+        }
+    }
+    return nullptr;
 }
 
 ExitCode run_project(const Options& opts, DriverStreams& s) {
@@ -2667,6 +2886,21 @@ ExitCode run_project(const Options& opts, DriverStreams& s) {
         std::string project = fs::weakly_canonical(root, ec).filename().string();
         for (ct::BuildTarget& t : graph.targets) {
             if (t.project.empty()) t.project = project;
+        }
+    }
+    {   // Module roots of the Edax targets.
+        ModuleRoots roots{opts, out, s, lock, lock_errors, builds, {}, {}};
+        for (ct::BuildTarget& t : graph.targets) {
+            if (t.kind == ct::BuildTarget::Kind::c_library || t.kind == ct::BuildTarget::Kind::system_library ||
+                t.kind == ct::BuildTarget::Kind::foreign) {
+                continue;
+            }
+            if (t.modules.empty() && t.mounts.empty()) continue;
+            t.module_context = roots.context_of(t.base.empty() ? root : fs::path(t.base), t, "");
+            if (!roots.error.empty()) {
+                s.err << "edaxc: error: " << roots.error << "\n";
+                return ExitCode::compile_error;
+            }
         }
     }
     if (!lock_errors.empty()) {
@@ -3267,7 +3501,8 @@ ExitCode run_project(const Options& opts, DriverStreams& s) {
         }
         if (plugin || opts.command == "build") continue;
         if (opts.command == "run") {
-            if (any_failed) continue;
+            // Programs built first (g.depends_on) aren't the one to run.
+            if (any_failed || (opts.targets.size() == 1 && t.name != opts.targets[0])) continue;
             if (report) report->end(true), ender.ended = true;
             s.out.flush();
             s.err.flush();

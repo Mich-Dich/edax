@@ -1,0 +1,15 @@
+import std;
+import util::util;
+import engine::plugin_system::i_plugin;
+import engine::util::util;
+
+class renderer : api::plugin {
+public:
+    std::static_str name() override { return "renderer"; }
+}
+
+std::exit_code main() {
+    renderer r = renderer{};
+    std::println(f"plugin {r.name()}: own util {renderer_util::answer()}, host {api::host_name()}, engine util {core_util::engine_name()}");
+    return std::exit_code::success;
+}

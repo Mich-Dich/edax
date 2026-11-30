@@ -1,0 +1,3 @@
+// RUN: edaxc check %S/module_roots_project/plugin/renderer/src/plugin.ed
+// A file checked on its own (as the editor does) gets the module roots of its target in the
+// nearest build.ed.

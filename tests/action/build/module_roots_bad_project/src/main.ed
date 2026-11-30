@@ -1,0 +1,5 @@
+import std;
+import tools::format_helpers;
+std::exit_code main() {
+    return std::exit_code::success;
+}

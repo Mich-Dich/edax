@@ -1,0 +1,491 @@
+// RUN: edaxc run %s
+// std::ecs against a model: random operations on a world and on plain arrays that say what the
+// world must hold, compared after every batch.
+import std;
+import std::ecs;
+
+namespace ecs = std::ecs;
+
+struct uid { u64 v = 0; }
+struct health { i32 v = 0; }
+@ecs::tracked
+struct pos { f32 x = 0.0; f32 y = 0.0; }
+struct name { std::string text = default; }
+struct frozen { }
+struct big { std::array<u64, 12> data = default; }
+
+struct record {
+    bool alive = false;
+    ecs::entity e = default;
+    bool has_health = false;
+    i32 health = 0;
+    bool has_pos = false;
+    f32 x = 0.0;
+    bool has_name = false;
+    u64 name = 0;
+    bool has_frozen = false;
+    bool has_big = false;
+    u64 big = 0;
+    i64 parent = -1;
+    std::darray<usize> kids = default;
+}
+
+struct rng {
+    u64 s = 88172645463325252;
+    u32 next() mut {
+        this.s = this.s ^ (this.s << 13);
+        this.s = this.s ^ (this.s >> 7);
+        this.s = this.s ^ (this.s << 17);
+        return cast::truncate<u32>(this.s >> 16);
+    }
+    u32 below(u32 n) mut { return this.next() % n; }
+}
+
+std::string text_of(u64 n) { return std::format(f"entity number {n} with a name long enough to live on the heap"); }
+
+big big_of(u64 n) {
+    mut big b = default;
+    for (usize i : 0..12) { b.data[i] = n + cast<u64>(i); }
+    return b;
+}
+
+class fuzzer {
+public:
+    ecs::world w = ecs::world::make();
+    std::darray<record> model = default;
+    rng r = default;
+    u64 ops = 0;
+    u64 counter = 1;
+    usize live = 0;
+
+    // A random live record, or none.
+    std::option<usize> pick() mut {
+        if (this.model.is_empty()) { return std::none; }
+        for (u32 tries : 0..24) {
+            usize i = cast<usize>(this.r.below(cast::truncate<u32>(this.model.length())));
+            if (this.model[i].alive) { return std::some(i); }
+        }
+        return std::none;
+    }
+
+    // Any record, also a dead one (a stale handle).
+    std::option<usize> pick_any() mut {
+        if (this.model.is_empty()) { return std::none; }
+        return std::some(cast<usize>(this.r.below(cast::truncate<u32>(this.model.length()))));
+    }
+
+    usize new_record() mut {
+        this.model.push(record{ .alive = true });
+        this.live += 1;
+        return this.model.length() - 1;
+    }
+
+    void unlink(usize i) mut {
+        i64 p = this.model[i].parent;
+        if (p >= 0) {
+            usize parent = cast::truncate<usize>(p);
+            mut usize at = 0;
+            while (this.model[parent].kids[at] != i) { at += 1; }
+            _ = this.model[parent].kids.remove(at);
+            this.model[i].parent = -1;
+        }
+    }
+
+    void kill(usize i) mut {
+        this.unlink(i);
+        std::darray<usize> kids = this.model[i].kids.clone();
+        for (usize k : kids) { this.model[k].parent = -1; }
+        this.model[i].kids.clear();
+        this.model[i].alive = false;
+        this.live -= 1;
+    }
+
+    void kill_tree(usize i) mut {
+        this.unlink(i);
+        mut std::darray<usize> stack = default;
+        stack.push(i);
+        while (!stack.is_empty()) {
+            usize at = stack.pop().expect("not empty");
+            for (usize k : this.model[at].kids) { stack.push(k); }
+            this.model[at].kids.clear();
+            this.model[at].parent = -1;
+            this.model[at].alive = false;
+            this.live -= 1;
+        }
+    }
+
+    bool is_ancestor(usize maybe, usize of) {
+        mut i64 at = cast::truncate<i64>(of);
+        while (at >= 0) {
+            if (cast::truncate<usize>(at) == maybe) { return true; }
+            at = this.model[cast::truncate<usize>(at)].parent;
+        }
+        return false;
+    }
+
+    void link(usize child, usize parent) mut {
+        this.unlink(child);
+        this.model[child].parent = cast::truncate<i64>(parent);
+        this.model[parent].kids.push(child);
+    }
+
+    // ---- operations done directly ----
+
+    void spawn() mut {
+        usize i = this.new_record();
+        u32 shape = this.r.below(6);
+        u64 n = this.counter;
+        this.counter += 1;
+        if (shape == 0) {
+            this.model[i].e = this.w.spawn(uid{ .v = cast<u64>(i) });
+        } else if (shape == 1) {
+            this.model[i].e = this.w.spawn(uid{ .v = cast<u64>(i) }, health{ .v = cast::truncate<i32>(n) });
+            this.model[i].has_health = true;
+            this.model[i].health = cast::truncate<i32>(n);
+        } else if (shape == 2) {
+            this.model[i].e = this.w.spawn(uid{ .v = cast<u64>(i) }, pos{ .x = cast::round<f32>(n) }, name{ .text = text_of(n) });
+            this.model[i].has_pos = true;
+            this.model[i].x = cast::round<f32>(n);
+            this.model[i].has_name = true;
+            this.model[i].name = n;
+        } else if (shape == 3) {
+            this.model[i].e = this.w.spawn(frozen{}, uid{ .v = cast<u64>(i) }, big_of(n), health{ .v = 7 });
+            this.model[i].has_frozen = true;
+            this.model[i].has_big = true;
+            this.model[i].big = n;
+            this.model[i].has_health = true;
+            this.model[i].health = 7;
+        } else if (shape == 4) {
+            this.model[i].e = this.w.create();
+            this.w.add(this.model[i].e, uid{ .v = cast<u64>(i) });
+        } else {
+            this.model[i].e = this.w.spawn(uid{ .v = cast<u64>(i) }, health{ .v = 1 }, pos{ .x = 2.0 }, name{ .text = text_of(n) }, frozen{}, big_of(n));
+            this.model[i].has_health = true;
+            this.model[i].health = 1;
+            this.model[i].has_pos = true;
+            this.model[i].x = 2.0;
+            this.model[i].has_name = true;
+            this.model[i].name = n;
+            this.model[i].has_frozen = true;
+            this.model[i].has_big = true;
+            this.model[i].big = n;
+        }
+    }
+
+    void change(usize i) mut {
+        ecs::entity e = this.model[i].e;
+        u32 what = this.r.below(10);
+        u64 n = this.counter;
+        this.counter += 1;
+        if (what == 0) {
+            this.w.add(e, health{ .v = cast::truncate<i32>(n) });
+            this.model[i].has_health = true;
+            this.model[i].health = cast::truncate<i32>(n);
+        } else if (what == 1) {
+            this.w.remove<health>(e);
+            this.model[i].has_health = false;
+        } else if (what == 2) {
+            this.w.add(e, pos{ .x = cast::round<f32>(n) });
+            this.model[i].has_pos = true;
+            this.model[i].x = cast::round<f32>(n);
+        } else if (what == 3) {
+            this.w.remove<pos>(e);
+            this.model[i].has_pos = false;
+        } else if (what == 4) {
+            this.w.add(e, name{ .text = text_of(n) });
+            this.model[i].has_name = true;
+            this.model[i].name = n;
+        } else if (what == 5) {
+            this.w.remove<name>(e);
+            this.model[i].has_name = false;
+        } else if (what == 6) {
+            this.w.add(e, frozen{});
+            this.model[i].has_frozen = true;
+        } else if (what == 7) {
+            this.w.remove<frozen>(e);
+            this.model[i].has_frozen = false;
+        } else if (what == 8) {
+            this.w.add(e, big_of(n));
+            this.model[i].has_big = true;
+            this.model[i].big = n;
+        } else {
+            this.w.remove<big>(e);
+            this.model[i].has_big = false;
+        }
+    }
+
+    void touch(usize i) mut {
+        ecs::entity e = this.model[i].e;
+        if (this.model[i].has_health) {
+            this.w.get_mut<health>(e).v += 3;
+            this.model[i].health += 3;
+        }
+        match (this.w.find_mut<name>(e)) {
+            std::some(n) => {
+                n.text.push_str("!");
+                run_time check (this.model[i].has_name) else "find_mut found a name the model doesn't have";
+            },
+            std::none => { run_time check (!this.model[i].has_name) else "find_mut missed a name"; },
+        }
+        if (this.model[i].has_name) {
+            // put the plain text back so the model's number says it all
+            this.w.get_mut<name>(e).text = text_of(this.model[i].name);
+        }
+    }
+
+    void reparent() mut {
+        match (this.pick()) {
+            std::some(child) => {
+                match (this.pick()) {
+                    std::some(parent) => {
+                        if (child != parent && !this.is_ancestor(child, parent)) {
+                            this.w.set_parent(this.model[child].e, this.model[parent].e);
+                            this.link(child, parent);
+                        }
+                    },
+                    std::none => {},
+                }
+            },
+            std::none => {},
+        }
+    }
+
+    // ---- a batch of commands, some of them on entities that die earlier in the batch ----
+
+    void command_batch() mut {
+        mut ecs::commands cmd = ecs::commands::make();
+        usize first_new = this.model.length();
+        u32 n = this.r.below(40) + 1;
+        for (u32 k : 0..n) {
+            u32 what = this.r.below(12);
+            u64 v = this.counter;
+            this.counter += 1;
+            if (what < 3) {
+                usize i = this.new_record();
+                if (what == 0) {
+                    _ = cmd.spawn(uid{ .v = cast<u64>(i) }, health{ .v = cast::truncate<i32>(v) });
+                    this.model[i].has_health = true;
+                    this.model[i].health = cast::truncate<i32>(v);
+                } else if (what == 1) {
+                    ecs::entity made = cmd.create();
+                    cmd.add(made, uid{ .v = cast<u64>(i) });
+                    cmd.add(made, name{ .text = text_of(v) });
+                    this.model[i].has_name = true;
+                    this.model[i].name = v;
+                } else {
+                    // a child of an existing entity, made and linked in the same batch
+                    ecs::entity made = cmd.spawn(uid{ .v = cast<u64>(i) }, pos{ .x = 1.5 });
+                    this.model[i].has_pos = true;
+                    this.model[i].x = 1.5;
+                    match (this.pick()) {
+                        std::some(parent) => {
+                            if (parent != i && parent < first_new) {
+                                cmd.set_parent(made, this.model[parent].e);
+                                this.link(i, parent);
+                            }
+                        },
+                        std::none => {},
+                    }
+                }
+                continue;
+            }
+            // the rest act on entities that existed before the batch, dead ones included
+            std::option<usize> target = this.pick_any();
+            if (target.is_none()) { continue; }
+            usize i = target.expect("some");
+            if (i >= first_new) { continue; }
+            ecs::entity e = this.model[i].e;
+            bool alive = this.model[i].alive;
+            if (what == 3) {
+                cmd.destroy(e);
+                if (alive) { this.kill(i); }
+            } else if (what == 4) {
+                cmd.destroy_recursive(e);
+                if (alive) { this.kill_tree(i); }
+            } else if (what == 5 || what == 6) {
+                cmd.add(e, health{ .v = cast::truncate<i32>(v) });
+                if (alive) {
+                    this.model[i].has_health = true;
+                    this.model[i].health = cast::truncate<i32>(v);
+                }
+            } else if (what == 7) {
+                cmd.add(e, name{ .text = text_of(v) });
+                if (alive) {
+                    this.model[i].has_name = true;
+                    this.model[i].name = v;
+                }
+            } else if (what == 8) {
+                cmd.remove<name>(e);
+                if (alive) { this.model[i].has_name = false; }
+            } else if (what == 9) {
+                cmd.remove<health>(e);
+                if (alive) { this.model[i].has_health = false; }
+            } else if (what == 10) {
+                cmd.add(e, frozen{});
+                if (alive) { this.model[i].has_frozen = true; }
+            } else {
+                std::option<usize> parent = this.pick_any();
+                if (parent.is_some()) {
+                    usize p = parent.expect("some");
+                    if (p < first_new && p != i) {
+                        bool both = alive && this.model[p].alive;
+                        if (!both || !this.is_ancestor(i, p)) {
+                            cmd.set_parent(e, this.model[p].e);
+                            if (both) { this.link(i, p); }
+                        }
+                    }
+                }
+            }
+        }
+        this.w.apply(mut cmd);
+        // the entities the batch made: found by their uid
+        mut std::darray<ecs::entity> found = default;
+        found.resize(this.model.length() - first_new, ecs::entity::null());
+        this.w.each([mut &found, first_new](ecs::entity e, uid& u) {
+            if (cast::truncate<usize>(u.v) >= first_new) { found[cast::truncate<usize>(u.v) - first_new] = e; }
+        });
+        for (usize i : first_new..this.model.length()) {
+            this.model[i].e = found[i - first_new];
+            run_time check (!this.model[i].alive || !found[i - first_new].is_null()) else "an entity made by commands is missing";
+        }
+    }
+
+    // ---- queries that change things ----
+
+    void sweep() mut {
+        this.w.each([](mut health& h, pos& p) { h.v += 1; });
+        for (usize i : 0..this.model.length()) {
+            if (this.model[i].alive && this.model[i].has_health && this.model[i].has_pos) { this.model[i].health += 1; }
+        }
+        ecs::filter f = ecs::filter::make().with<frozen>().without<name>();
+        this.w.each(f, [](mut pos& p) { p.x += 0.5; });
+        for (usize i : 0..this.model.length()) {
+            record& m = this.model[i];
+            if (m.alive && m.has_pos && m.has_frozen && !m.has_name) { this.model[i].x += 0.5; }
+        }
+    }
+
+    // ---- the comparison ----
+
+    void compare() mut {
+        run_time check (this.w.count() == this.live) else f"count {this.w.count()}, the model has {this.live}";
+        mut usize with_health = 0;
+        mut i64 health_sum = 0;
+        mut usize frozen_unnamed = 0;
+        for (usize i : 0..this.model.length()) {
+            record& m = this.model[i];
+            ecs::entity e = m.e;
+            run_time check (this.w.alive(e) == m.alive) else f"alive({e}) is {this.w.alive(e)}, record {i}";
+            if (!m.alive) {
+                run_time check (!this.w.has<uid>(e) && this.w.find<health>(e).is_none()) else "a dead entity has components";
+                continue;
+            }
+            run_time check (this.w.get<uid>(e).v == cast<u64>(i)) else "uid differs";
+            run_time check (this.w.has<health>(e) == m.has_health) else f"has<health> of record {i}";
+            run_time check (this.w.has<pos>(e) == m.has_pos) else f"has<pos> of record {i}";
+            run_time check (this.w.has<name>(e) == m.has_name) else f"has<name> of record {i}";
+            run_time check (this.w.has<frozen>(e) == m.has_frozen) else f"has<frozen> of record {i}";
+            run_time check (this.w.has<big>(e) == m.has_big) else f"has<big> of record {i}";
+            if (m.has_health) {
+                run_time check (this.w.get<health>(e).v == m.health) else f"health of record {i}: {this.w.get<health>(e).v}, the model has {m.health}";
+                with_health += 1;
+                health_sum += cast<i64>(m.health);
+            }
+            if (m.has_pos) { run_time check (this.w.get<pos>(e).x == m.x) else f"pos of record {i}"; }
+            if (m.has_name) { run_time check (this.w.get<name>(e).text == text_of(m.name)) else f"name of record {i}"; }
+            if (m.has_big) {
+                big& b = this.w.get<big>(e);
+                run_time check (b.data[0] == m.big && b.data[11] == m.big + 11) else f"big of record {i}";
+            }
+            if (m.has_frozen && !m.has_name) { frozen_unnamed += 1; }
+            match (this.w.parent_of(e)) {
+                std::some(p) => { run_time check (m.parent >= 0 && this.model[cast::truncate<usize>(m.parent)].e == p) else f"parent of record {i}"; },
+                std::none => { run_time check (m.parent < 0) else f"record {i} lost its parent"; },
+            }
+            std::span<ecs::entity> kids = this.w.children_of(e);
+            run_time check (kids.length() == m.kids.length()) else f"record {i} has {kids.length()} children, the model {m.kids.length()}";
+            for (usize k : 0..kids.length()) {
+                run_time check (kids[k] == this.model[m.kids[k]].e) else f"child {k} of record {i}";
+            }
+        }
+        run_time check (this.w.count_with<health>() == with_health) else "count_with<health>";
+        mut usize seen = 0;
+        mut u64 uid_sum = 0;
+        this.w.each([mut &seen, mut &uid_sum](ecs::entity e, uid& u) {
+            seen += 1;
+            uid_sum += u.v;
+        });
+        run_time check (seen == this.live) else f"each visited {seen} of {this.live}";
+        mut i64 sum = 0;
+        mut usize n = 0;
+        this.w.each([mut &sum, mut &n](health& h) {
+            sum += cast<i64>(h.v);
+            n += 1;
+        });
+        run_time check (n == with_health && sum == health_sum) else f"each<health>: {n} entities, sum {sum}; the model has {with_health}, {health_sum}";
+        mut usize fu = 0;
+        ecs::filter f = ecs::filter::make().with<frozen>().without<name>();
+        this.w.each(f, [mut &fu](uid& u) { fu += 1; });
+        run_time check (fu == frozen_unnamed) else f"filtered each: {fu}, the model has {frozen_unnamed}";
+        mut usize rows = 0;
+        this.w.each_table([mut &rows](std::span<ecs::entity> es, std::span<uid> us) { rows += es.length(); });
+        run_time check (rows == this.live) else "each_table rows";
+    }
+
+    void step() mut {
+        this.ops += 1;
+        u32 what = this.r.below(100);
+        if (what < 22) {
+            this.spawn();
+        } else if (what < 52) {
+            match (this.pick()) { std::some(i) => { this.change(i); }, std::none => {}, }
+        } else if (what < 62) {
+            match (this.pick()) { std::some(i) => { this.touch(i); }, std::none => {}, }
+        } else if (what < 72) {
+            this.reparent();
+        } else if (what < 76) {
+            match (this.pick()) {
+                std::some(i) => {
+                    this.w.remove_parent(this.model[i].e);
+                    this.unlink(i);
+                },
+                std::none => {},
+            }
+        } else if (what < 86) {
+            match (this.pick_any()) {
+                std::some(i) => {
+                    this.w.destroy(this.model[i].e);
+                    if (this.model[i].alive) { this.kill(i); }
+                },
+                std::none => {},
+            }
+        } else if (what < 89) {
+            match (this.pick()) {
+                std::some(i) => {
+                    this.w.destroy_recursive(this.model[i].e);
+                    this.kill_tree(i);
+                },
+                std::none => {},
+            }
+        } else if (what < 95) {
+            this.command_batch();
+        } else if (what < 98) {
+            this.sweep();
+        } else {
+            this.w.update();
+        }
+    }
+}
+
+i32 main(std::span<std::str> args) {
+    u64 rounds = if (args.length() > 1) { args[1].parse<u64>().expect("a number of operations") } else { 20000 };
+    mut fuzzer f = fuzzer{};
+    if (args.length() > 2) { f.r.s = args[2].parse<u64>().expect("a seed"); }
+    for (u64 i : 0..rounds) {
+        f.step();
+        if (i % 500 == 499) { f.compare(); }
+    }
+    f.compare();
+    std::println(f"{rounds} operations, {f.model.length()} entities made, {f.live} alive at the end: the world and the model agree");
+    return 0;
+}

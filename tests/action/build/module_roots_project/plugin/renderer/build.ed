@@ -1,0 +1,8 @@
+import std;
+namespace build {
+compile_time void build(mut std::build::graph& g) {
+    std::build::project core = g.dependency(std::build::local{ .path = "../../core" });
+    std::build::target renderer = g.add_executable(std::build::edax_target{ .name = "renderer", .root = "src/plugin.ed", .modules = "src" });
+    g.import_modules(renderer, core, "engine");
+}
+}

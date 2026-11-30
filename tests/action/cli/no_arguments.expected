@@ -59,6 +59,9 @@ options:
   --stop-on-error                   don't start other targets after one fails
   --root=DIR                        project root for imports and build.ed (default: the file's
                                     directory; for build.ed the current directory)
+  --modules=DIR                     a file on its own: where its module names start (relative to
+                                    --root); default: its target's in the nearest build.ed
+  --mount=NAME=DIR                  a file on its own: imports starting with NAME come from DIR
   --stop-after=PHASE                lex, parse, resolve, types or ownership
   --mode=MODE                       debug (default), development, release, release_with_debug_info,
                                     or a mode of build.ed

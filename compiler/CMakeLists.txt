@@ -34,7 +34,7 @@ target_include_directories(edax PUBLIC include)
 # filesystem.*. The first one is the core module.
 set(EDAX_STD_MODULES std filesystem env build build/mode thread time meta derive log parallel
     graphics windowing/core windowing/bindings windowing/x11 windowing
-    math math/ease math/noise image text/font ui ui/opengl ui/immediate ui/platform ui/routing ui/plot ui/debug ui/dock ui/nodes args ecs
+    math math/ease math/noise math/pack image text/font ui ui/opengl ui/immediate ui/platform ui/routing ui/plot ui/debug ui/dock ui/nodes args ecs
     graphics/vulkan/memory graphics/vulkan/device graphics/vulkan/resources graphics/vulkan/frames
     graphics/vulkan/descriptors graphics/vulkan/pipelines graphics/graph graphics/graph/vulkan)
 set(EDAX_STD_ENTRIES "")

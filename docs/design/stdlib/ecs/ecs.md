@@ -71,7 +71,15 @@ w.each_table([](std::span<mut position> ps, std::span<velocity> vs) {
 
 ### 3. Resources and events
 - A **resource** is one value per world (the frame time, input, a random generator). Its type is marked `@ecs::resource`; `w.set_resource(r)`, `w.resource<R>()`, `w.resource_mut<R>()`, `w.has_resource<R>()`, `w.take_resource<R>()`. Queries and systems get it as a parameter.
-- **Events:** `w.send(e)` and `w.events<E>()` (a span, oldest first). An event stays readable until the second `w.update()` after it was sent, so a reader that looks once per frame sees every event, whenever in the frame it was sent.
+- **Events:** `w.send(e)` and `w.events<E>()` (a span, oldest first). An event stays in the world until the second `w.update()` after it was sent.
+- **Events as a parameter:** `ecs::events<E>& hits` in a query or system. A **system gets every event exactly once**: the events it hasn't seen yet, whether they were sent before or after it in the frame (the world remembers, per system, how far it has read). It has to run at least every second `update()`; a system that was off for longer misses the events dropped in between. `w.each` with such a parameter, like `w.events<E>()`, gets everything the world still holds.
+  ```edax
+  w.add_system("update", "damage", [](ecs::events<hit>& hits, ecs::entity e, mut health& h) {
+      for (hit& x : hits.all()) {
+          if (x.target == e) { h.value -= x.damage; }
+      }
+  });
+  ```
 
 ### 4. Change detection
 - A component type marked `@ecs::tracked` gets two ticks per entity: when it was added and when it was last changed. Untracked components cost nothing for this.
@@ -94,11 +102,13 @@ w.apply(mut cmd);
 - `create`, `spawn`, `destroy`, `destroy_recursive`, `add`, `remove`, `set_parent` and `send` are recorded and carried out by `w.apply(mut cmd)`, in order.
 - Entities a command buffer creates are **provisional**: their handles can be used by the following commands (`cmd.add(corpse, ...)`) and become real entities when applied.
 - Component values are moved into the buffer's own memory, not boxed one by one; dropping a buffer without applying it drops them.
+- **A command for an entity that is gone does nothing** (its component value is dropped). Two systems may destroy the same entity in one frame, or one may change what another destroys: with thousands of entities dying per frame that is the normal case, not a bug to panic on. A `set_parent` that would make a cycle still panics.
+- After `w.apply(mut cmd)`, `cmd.entity_of(provisional)` is the entity a `create` or `spawn` made, until the next `apply`.
 
 ### 6. Hierarchy
 - `w.set_parent(child, parent)` gives the child an `ecs::parent` component and appends it to the parent's `ecs::children` list (ordinary components, so queries can ask for them). Making an entity its own ancestor panics.
 - `w.remove_parent(child)`, `w.parent_of(e)`, `w.children_of(e)` (a span), `w.each_descendant(root, fn)` (parents before their children: transform propagation).
-- `w.destroy(e)` leaves its children without a parent; `w.destroy_recursive(e)` destroys the subtree.
+- `w.destroy(e)` leaves its children without a parent; `w.destroy_recursive(e)` destroys the subtree. `w.clear()` destroys every entity and keeps resources, events and systems (a level change).
 
 ### 7. Systems
 ```edax
@@ -112,7 +122,11 @@ w.run("update", pool);   // or w.run("update") on this thread
 - **What a system reads and writes is its signature.** `run` makes **stages** of the schedule's systems in the order they were added: a system joins the current stage unless it writes something another system there reads or writes, or reads what another writes. The systems of a stage run at the same time, their rows split across the pool; then the stage's commands are applied in the order of the systems.
 - A system that changes a resource or records commands runs on one thread (its rows aren't split), but still at the same time as the other systems of its stage.
 - `w.stages("update")` shows the stages, for tools and for checking that two systems really run together.
-- Systems must be `std::shareable` and must not change their captures. The order of systems is the order they were added; there are no explicit "before/after" constraints yet.
+- **A system that takes no component and no entity runs once per `run`**: only resources, events and commands (`[](mut clock& c) { c.frame += 1; }`, a spawner, a system that counts events). The same holds for `w.each`.
+- **Order:** systems run in the order they were added. `w.order("update", "input", "physics")` puts `input` before `physics` wherever the two were added, for systems that different parts of a program register; the order changes as little as the rules need. A circle of rules, or a rule that names a system the schedule doesn't have, panics at the next `run`.
+- **Switching systems off:** `w.set_system_enabled("update", "ai", false)` (a paused game, a debug view), `w.system_enabled(...)`. A system that is off doesn't run and its rules wait for it. The stages of a schedule are worked out once and kept until a system is added, switched or ordered.
+- **A fixed time step** is a loop around `run`: `accumulated += dt; while (accumulated >= step) { w.run("fixed", pool); accumulated -= step; }`.
+- Systems must be `std::shareable` and must not change their captures.
 
 ### 8. How it is stored
 - **Archetype tables.** Every set of component types has a table; each component is one column, aligned to the cache line (`std::cache_line_size`), plus one column of entity handles. An entity is a row.
@@ -143,8 +157,13 @@ Calls with parameters a query can't hand out are compile errors at the call, wit
 - **Safe by default.** Handles carry generations; references borrow the world; structural changes inside queries go through commands; systems that would race are put in different stages, and lambdas that would race are compile errors.
 - **One way.** Systems are the same lambdas as `each`; filters are values; commands are the only deferred mutation.
 
+## How it is tested
+- **Against a model** (`tests/action/run/ecs_fuzz.ed`): random spawns, adds, removes, destroys, re-parenting, command batches (with commands on entities that die earlier in the batch) and queries, mirrored in plain arrays and compared in full every 500 operations: liveness of every handle ever made, every component value, parents and children, counts, and what `each`, filters and `each_table` visit. Millions of operations over many seeds agree, also under AddressSanitizer.
+- **Threads against one thread** (`tests/action/run/ecs_parallel.ed`): the same schedule (eight systems with conflicts, a filter, change detection, commands that destroy and spawn, events) run on a pool and on one thread must leave the same world. Clean under ThreadSanitizer.
+- **Many tables:** 500 000 entities spread over 4096 archetypes: 3.5 million adds in 0.28 s; a query over all 4096 tables takes 0.7 ms, one that matches an eighth of them 0.05 ms.
+
 ## Not yet
-- System ordering constraints (`before`/`after`), run conditions and fixed-timestep schedules.
-- Events and the world itself as system parameters (systems read events through resources for now).
+- Run conditions as functions, and the world itself as a system parameter (an exclusive system is a function called between two `run`s for now).
+- Batched structural changes: adding a component to many entities moves them one by one (about 50 ns each while the tables fit the cache, three times that when they don't; EnTT's sparse sets are about three times faster at this, and two to six times slower at queries).
 - Relationships beyond parent/child, prefabs, serialization of a world (reflection makes it a library function).
 - Sparse-set storage for components that are added and removed every frame.

@@ -1,0 +1,10 @@
+import std;
+namespace build {
+compile_time void build(mut std::build::graph& g) {
+    std::build::target engine = g.add_executable(std::build::edax_target{ .name = "engine", .root = "src/entry_point.ed", .modules = "src" });
+    g.export_modules(engine, "engine", "src");
+    // The engine's plugins are built first; they import the engine's modules back.
+    std::build::project renderer = g.dependency(std::build::local{ .path = "../plugin/renderer" });
+    g.depends_on(engine, g.target_of(renderer, "renderer"));
+}
+}

@@ -1,0 +1,81 @@
+// The Edax standard library: module std::math::pack (see pack.edh).
+
+namespace std::math::pack {
+
+    // `x` in [0, 1] as an integer from 0 to `top`, and `x` in [-1, 1] as the low `bits` bits of a
+    // signed integer from -`top` to `top`.
+    private template<type T>
+    compile_time run_time u32 to_unorm(T x, T top) {
+        T c = std::math::saturate(x);
+        return cast::truncate<u32>(c * top + 0.5);
+    }
+
+    private template<type T>
+    compile_time run_time u32 to_snorm(T x, T top, u32 mask) {
+        T c = std::math::clamp(x, -1.0, 1.0) * top;
+        T half = 0.5;
+        return std::bit_cast<u32>(cast::truncate<i32>(c + half.copysign(c))) & mask;
+    }
+
+    // The signed value of the low `bits` bits of `v`, as a number from -1 to 1.
+    private template<type T>
+    compile_time run_time T from_snorm(u32 v, u32 bits, T top) {
+        i32 s = std::bit_cast<i32>(v << (32 - bits)) >> (32 - bits);
+        return std::math::max(cast::round<T>(s) / top, -1.0);
+    }
+
+    template<type T>
+    compile_time run_time u32 unorm8(std::math::vec4<T> v) { return to_unorm<T>(v.x, 255.0) | (to_unorm<T>(v.y, 255.0) << 8) | (to_unorm<T>(v.z, 255.0) << 16) | (to_unorm<T>(v.w, 255.0) << 24); }
+
+    template<type T>
+    compile_time run_time std::math::vec4<T> unpack_unorm8(u32 p) { return std::math::vec4<T>{ .x = cast::round<T>(p & 0xFF) / 255.0, .y = cast::round<T>((p >> 8) & 0xFF) / 255.0, .z = cast::round<T>((p >> 16) & 0xFF) / 255.0, .w = cast::round<T>(p >> 24) / 255.0 }; }
+
+    template<type T>
+    compile_time run_time u32 snorm8(std::math::vec4<T> v) { return to_snorm<T>(v.x, 127.0, 0xFF) | (to_snorm<T>(v.y, 127.0, 0xFF) << 8) | (to_snorm<T>(v.z, 127.0, 0xFF) << 16) | (to_snorm<T>(v.w, 127.0, 0xFF) << 24); }
+
+    template<type T>
+    compile_time run_time std::math::vec4<T> unpack_snorm8(u32 p) { return std::math::vec4<T>{ .x = from_snorm<T>(p, 8, 127.0), .y = from_snorm<T>(p >> 8, 8, 127.0), .z = from_snorm<T>(p >> 16, 8, 127.0), .w = from_snorm<T>(p >> 24, 8, 127.0) }; }
+
+    template<type T>
+    compile_time run_time u32 unorm16(std::math::vec2<T> v) { return to_unorm<T>(v.x, 65535.0) | (to_unorm<T>(v.y, 65535.0) << 16); }
+
+    template<type T>
+    compile_time run_time std::math::vec2<T> unpack_unorm16(u32 p) { return std::math::vec2<T>{ .x = cast::round<T>(p & 0xFFFF) / 65535.0, .y = cast::round<T>(p >> 16) / 65535.0 }; }
+
+    template<type T>
+    compile_time run_time u32 snorm16(std::math::vec2<T> v) { return to_snorm<T>(v.x, 32767.0, 0xFFFF) | (to_snorm<T>(v.y, 32767.0, 0xFFFF) << 16); }
+
+    template<type T>
+    compile_time run_time std::math::vec2<T> unpack_snorm16(u32 p) { return std::math::vec2<T>{ .x = from_snorm<T>(p, 16, 32767.0), .y = from_snorm<T>(p >> 16, 16, 32767.0) }; }
+
+    template<type T>
+    compile_time run_time u32 unorm10a2(std::math::vec4<T> v) { return to_unorm<T>(v.x, 1023.0) | (to_unorm<T>(v.y, 1023.0) << 10) | (to_unorm<T>(v.z, 1023.0) << 20) | (to_unorm<T>(v.w, 3.0) << 30); }
+
+    template<type T>
+    compile_time run_time std::math::vec4<T> unpack_unorm10a2(u32 p) { return std::math::vec4<T>{ .x = cast::round<T>(p & 0x3FF) / 1023.0, .y = cast::round<T>((p >> 10) & 0x3FF) / 1023.0, .z = cast::round<T>((p >> 20) & 0x3FF) / 1023.0, .w = cast::round<T>(p >> 30) / 3.0 }; }
+
+    template<type T>
+    compile_time run_time u32 snorm10a2(std::math::vec4<T> v) { return to_snorm<T>(v.x, 511.0, 0x3FF) | (to_snorm<T>(v.y, 511.0, 0x3FF) << 10) | (to_snorm<T>(v.z, 511.0, 0x3FF) << 20) | (to_snorm<T>(v.w, 1.0, 0x3) << 30); }
+
+    template<type T>
+    compile_time run_time std::math::vec4<T> unpack_snorm10a2(u32 p) { return std::math::vec4<T>{ .x = from_snorm<T>(p, 10, 511.0), .y = from_snorm<T>(p >> 10, 10, 511.0), .z = from_snorm<T>(p >> 20, 10, 511.0), .w = from_snorm<T>(p >> 30, 2, 1.0) }; }
+
+    template<type T>
+    compile_time run_time std::math::vec2<T> octahedral(std::math::vec3<T> n) {
+        T sum = n.x.abs() + n.y.abs() + n.z.abs();
+        T x = n.x / sum;
+        T y = n.y / sum;
+        if (n.z >= 0.0) { return std::math::vec2<T>{ .x = x, .y = y }; }
+        T one = 1.0;
+        return std::math::vec2<T>{ .x = (1.0 - y.abs()) * one.copysign(x), .y = (1.0 - x.abs()) * one.copysign(y) };
+    }
+
+    template<type T>
+    compile_time run_time std::math::vec3<T> unpack_octahedral(std::math::vec2<T> e) {
+        T z = 1.0 - e.x.abs() - e.y.abs();
+        T t = std::math::max(-z, 0.0);
+        T x = e.x - t.copysign(e.x);
+        T y = e.y - t.copysign(e.y);
+        return std::math::normalize(std::math::vec3<T>{ .x = x, .y = y, .z = z });
+    }
+}

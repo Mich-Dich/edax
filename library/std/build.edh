@@ -95,6 +95,9 @@ namespace std::build {
     struct edax_target {
         std::static_str name = "";
         std::static_str root = "";
+        // The folder the target's module names start in, relative to the project: with "src",
+        // `import util::log;` is src/util/log.edh. "" is the project's folder.
+        std::static_str modules = "";
     }
 
     // A static library compiled from C or C++ sources (`g.add_sources`).
@@ -448,6 +451,17 @@ namespace std::build {
         // The output folder of one target instead of the project's pattern; also for a target of a
         // dependency (`g.target_of`).
         compile_time void output_dir(std::build::target t, std::static_str pattern) mut;
+        // Module roots: imports of `t` that start with `name` come from another folder. The
+        // first word of an import picks the folder, so a name always means one file.
+        // `name::a::b` of `t` is `<folder>/a/b.edh`; `folder` is relative to the project.
+        compile_time void mount(std::build::target t, std::static_str name, std::static_str folder) mut;
+        // What other projects get when they import this project's modules as `name`: `folder`
+        // (relative to the project). The files keep `t`'s own names among themselves (its
+        // `modules` folder and mounts), so they import each other as they always do.
+        compile_time void export_modules(std::build::target t, std::static_str name, std::static_str folder) mut;
+        // `name::...` imports of `t` come from what the project `p` exports as `name`
+        // (g.export_modules in its build.ed).
+        compile_time void import_modules(std::build::target t, std::build::project p, std::static_str name) mut;
         // A library of the system, linked by name.
         compile_time std::build::target add_system_library(std::build::system_library lib) mut;
         // Another project: its build.ed adds its targets (`g.target_of(p, "name")`).

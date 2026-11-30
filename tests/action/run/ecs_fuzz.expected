@@ -1,0 +1,4 @@
+exit: 0
+--- stdout
+20000 operations, 10735 entities made, 6088 alive at the end: the world and the model agree
+--- stderr

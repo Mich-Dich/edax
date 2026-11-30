@@ -1,0 +1,64 @@
+// RUN: edaxc run %s
+// std::event::router: inboxes per subscriber, posters from pool threads, capacity and dropped events,
+// @std::event::request with claim (a second claim fails, unclaimed requests are counted and logged),
+// unsubscribing by destroying an inbox, delivery of what is left when the router goes.
+import std;
+
+struct loaded { std::string path = default; u32 bytes = 0; }
+
+@std::event::request
+struct quit_requested { i32 code = 0; }
+
+struct counter {
+    std::event::inbox<loaded> files;
+    u32 seen = 0;
+    void drain() mut {
+        for (loaded l : this.files) { this.seen += l.bytes; }
+    }
+}
+
+i32 main() {
+    mut std::event::router events = std::event::router::make();
+    mut std::event::inbox<loaded> a = events.subscribe<loaded>(std::event::inbox_options{});
+    mut counter b = counter{ .files = events.subscribe<loaded>(std::event::inbox_options{ .capacity = 2 }) };
+
+    events.post(loaded{ .path = std::string::from("one"), .bytes = 1 });
+    std::event::poster p = events.poster();
+    {
+        std::thread_pool pool = std::thread_pool::make(std::thread_pool::options{ .threads = 2 });
+        std::event::poster p1 = p.clone();
+        std::event::poster p2 = p.clone();
+        pool.spawn([move p1]() { _ = p1.post(loaded{ .path = std::string::from("two"), .bytes = 2 }); }).join();   // in a fixed order:
+        pool.spawn([move p2]() { _ = p2.post(loaded{ .path = std::string::from("three"), .bytes = 4 }); }).join(); // b keeps the first two
+    }
+    std::println(f"delivered {events.deliver()}, subscribers {events.subscriber_count<loaded>()}");
+    mut u32 sum = 0;
+    for (loaded l : a) { sum += l.bytes; }
+    b.drain();
+    std::println(f"a got {sum}, b got {b.seen} with {b.files.dropped()} dropped");
+
+    events.post(quit_requested{ .code = 3 });
+    _ = events.deliver();
+    std::println(f"unclaimed {events.unclaimed()}");
+    mut std::event::inbox<quit_requested> quits = match (events.claim<quit_requested>(std::event::inbox_options{})) {
+        std::ok(i) => move i,
+        std::error(e) => std::panic(f"claim {e}"),
+    };
+    bool second = events.claim<quit_requested>(std::event::inbox_options{}).is_error();
+    events.post(quit_requested{ .code = 7 });
+    _ = events.deliver();
+    match (quits.next()) {
+        std::some(q) => std::println(f"quit with {q.code}, a second claim failed: {second}"),
+        std::none => std::println("no quit"),
+    }
+    {
+        std::event::inbox<loaded> gone = move a;   // unsubscribes at the end of this block
+    }
+    events.post(loaded{ .path = std::string::from("four"), .bytes = 8 });
+    _ = events.deliver();
+    std::println(f"subscribers after one is gone {events.subscriber_count<loaded>()}");
+    b.drain();
+    std::println(f"b got {b.seen}");
+    events.post(loaded{ .path = std::string::from("left over"), .bytes = 16 });   // delivered when the router goes
+    return 0;
+}

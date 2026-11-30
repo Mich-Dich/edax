@@ -57,6 +57,8 @@ public:
         }
     }
 
+    bool hot_reload_ = false;   // LoadOptions::hot_reload
+
     sema::Program run(const std::string& entry, const std::string& build_script = {}, const std::vector<std::string>& extra = {}) {
         fs::path    entry_path(entry);
         std::string name = module_name_for(entry, own_->root);
@@ -187,7 +189,7 @@ private:
     // std::graphics comes with std::windowing, which uses it (std modules' own text doesn't count
     // as naming a module).
     static std::vector<std::string_view> on_demand_triggers(std::string_view name) {
-        if (name == "std::log") return {name, "std::ui::debug"};
+        if (name == "std::log") return {name, "std::ui::debug", "std::event"};   // std::event logs unclaimed requests
         // The Vulkan helpers make devices for windows, so naming Vulkan brings the windows too.
         if (name == "std::windowing" || name.starts_with("std::windowing::")) return {"std::windowing", "std::graphics::vulkan"};
         if (name == "std::graphics") return {"std::graphics", "std::windowing"};
@@ -200,22 +202,35 @@ private:
         if (name == "std::graphics::graph" || name == "std::graphics::graph::vulkan") return {"std::graphics::graph"};
         // std::ui and the modules it builds on; its OpenGL renderer only for programs that also
         // name OpenGL (see ui_opengl_named).
-        if (name == "std::ui" || name == "std::ui::opengl" || name == "std::ui::platform") return {"std::ui"};
+        if (name == "std::ui" || name == "std::ui::opengl" || name == "std::ui::platform") return {"std::ui", "std::render"};
         // The plots, the debug tools and docking are built on std::ui::immediate; the debug tools use plots and
         // std::log (log_view is a log sink).
-        if (name == "std::ui::immediate" || name == "std::ui::routing") return {"std::ui::immediate", "std::ui::plot", "std::ui::debug", "std::ui::dock"};
+        if (name == "std::ui::immediate" || name == "std::ui::routing") return {"std::ui::immediate", "std::ui::plot", "std::ui::debug", "std::ui::dock", "std::ui::styled"};
         if (name == "std::ui::plot") return {"std::ui::plot", "std::ui::debug"};
         if (name == "std::ui::debug") return {"std::ui::debug"};
         if (name == "std::ui::dock") return {"std::ui::dock"};
+        // The technical look (settings, skin, widgets), for programs that name it.
+        if (name == "std::ui::styled") return {"std::ui::styled"};
+        // Ready-made renderers: the shared types, and each renderer for the programs that name it.
+        if (name == "std::render") return {"std::render"};
+        if (name == "std::render::minimal") return {"std::render::minimal"};
         // The node editor, for programs that name it.
         if (name == "std::ui::nodes") return {"std::ui::nodes"};
-        if (name == "std::math" || name == "std::image" || name == "std::text::font") return {name, "std::ui"};
+        if (name == "std::math" || name == "std::image" || name == "std::text::font") return {name, "std::ui", "std::render"};
         // Easing curves, noise and packed formats, for programs that name std::math (std::ui alone doesn't need them).
         if (name == "std::math::ease" || name == "std::math::noise" || name == "std::math::pack") return {"std::math"};
         // Command-line arguments, for programs that name them.
         if (name == "std::args") return {"std::args"};
         // The entity component system, for programs that name it.
         if (name == "std::ecs") return {"std::ecs"};
+        // Events: the bus, inboxes and the router, for programs that name them.
+        if (name == "std::event" || name.starts_with("std::event::")) return {"std::event"};
+        // Starting other programs, for programs that name it.
+        // windowing's file dialogs run the desktop's dialog programs, so whatever brings the windows brings it too
+        if (name == "std::process") return {"std::process", "std::windowing", "std::graphics::vulkan", "std::hot_reload"};
+        // The runtime of hot-reloaded programs: for the programs edaxc builds for hot reload (and
+        // programs that name it).
+        if (name == "std::hot_reload") return {"std::hot_reload"};
         return {};
     }
     static bool on_demand(std::string_view name) { return !on_demand_triggers(name).empty(); }
@@ -239,17 +254,18 @@ private:
     // (`ui::opengl::renderer` after `namespace ui = std::ui;`), and it brings std::windowing,
     // std::graphics and std::graphics::opengl, which it uses.
     bool ui_opengl_named() const {
-        return program_names({"std::ui::opengl"}) || (program_names({"std::ui"}) && program_names({"opengl"}));
+        return program_names({"std::ui::opengl", "std::render::minimal"}) || (program_names({"std::ui"}) && program_names({"opengl"}));
     }
 
     bool wanted(std::string_view name) const {
+        if (hot_reload_ && (name == "std::hot_reload" || name == "std::process")) return true;
         bool ui_gl = ui_opengl_named();
         if (name == "std::ui::opengl") return ui_gl;
         // std::ui::platform (input from a window) for programs that use std::ui with windows.
         if (name == "std::ui::platform") return program_names({"std::ui"}) && (ui_gl || program_names({"std::windowing"}));
         // std::ui::routing (the immediate context as an input layer) when both are used.
         if (name == "std::ui::routing") {
-            return program_names({"std::ui::immediate", "std::ui::plot", "std::ui::debug", "std::ui::dock", "std::ui::nodes"}) && (ui_gl || program_names({"std::windowing"}));
+            return program_names({"std::ui::immediate", "std::ui::plot", "std::ui::debug", "std::ui::dock", "std::ui::nodes", "std::ui::styled"}) && (ui_gl || program_names({"std::windowing"}));
         }
         if (name == "std::graphics::graph::vulkan") return program_names({"std::graphics::graph"}) && program_names({"std::graphics::vulkan"});
         if (ui_gl && (name == "std::windowing" || name.starts_with("std::windowing::") || name == "std::graphics" ||
@@ -566,7 +582,9 @@ std::string module_name_for(const std::string& path, const std::string& root) {
 
 sema::Program load_program(const std::string& entry_path, const LoadOptions& options,
                            SourceManager& sources, DiagnosticEngine& diags) {
-    return Loader(root_or_default(entry_path, options.root), sources, diags, options.extra_roots, options.modules).run(entry_path, options.build_script, options.extra_modules);
+    Loader loader(root_or_default(entry_path, options.root), sources, diags, options.extra_roots, options.modules);
+    loader.hot_reload_ = options.hot_reload;
+    return loader.run(entry_path, options.build_script, options.extra_modules);
 }
 
 } // namespace edax

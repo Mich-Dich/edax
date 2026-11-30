@@ -1,0 +1,13 @@
+// build.ed for std::plugin_library: a plugin with an entry class and exports, and a plugin that
+// only exports a constant. The program finds them in `plugins` next to it.
+import std;
+
+namespace build {
+    compile_time void build(mut std::build::graph& g) {
+        std::build::target renderer  = g.add_plugin(std::build::edax_target{ .name = "renderer", .root = "renderer/renderer.ed" });
+        std::build::target info_only = g.add_plugin(std::build::edax_target{ .name = "info_only", .root = "info_only/info.ed" });
+        g.output_dir(renderer, "{build}/{mode}/plugins");
+        g.output_dir(info_only, "{build}/{mode}/plugins");
+        _ = g.add_executable(std::build::edax_target{ .name = "app", .root = "app/main.ed" });
+    }
+}

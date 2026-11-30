@@ -1,0 +1,50 @@
+// RUN: edaxc run %s
+// Singletons: one object per program, made before main in import order (in a module, in the
+// order written) and destroyed after main in the reverse order. Free functions use them with no
+// parameter and no unsafe; pool tasks borrow the fields they touch until they are joined.
+import std;
+
+class noisy {
+public:
+    std::string name = default;
+    ~noisy() { std::println(f"destroyed {name.as_str()}"); }
+}
+
+struct counters {
+    u32 a = 0;
+    u32 b = 0;
+}
+
+struct registry {
+    std::darray<std::string> names = default;
+}
+
+singleton noisy    first = noisy{ .name = std::string::from("first") };
+singleton noisy    second = noisy{ .name = std::string::from("second") };
+singleton counters state;
+singleton registry plugins;
+
+void add(std::str name) { plugins.names.push(std::string::from(name)); }
+std::str first_name() { return plugins.names[0].as_str(); }
+mut counters& the_counters() { return state; }
+void work_a() { state.a += 1; }
+void work_b() { state.b += 1; }
+
+i32 main() {
+    add("vk");
+    add("gl");
+    std::println(f"{plugins.names.length()} plugins, the first is {first_name()}");
+    mut counters& c = the_counters();
+    c.a = 100;
+    std::thread_pool pool = std::thread_pool::make(std::thread_pool::options{ .threads = 2 });
+    for (u32 pass : 0..3) {
+        {
+            auto ta = pool.spawn([]() { work_a(); });
+            auto tb = pool.spawn([]() { work_b(); });
+        }   // joined: the fields are free again
+        state.a += 10;
+    }
+    std::println(f"a {state.a}, b {state.b}");
+    std::println(f"{first.name.as_str()} {second.name.as_str()}");
+    return 0;
+}

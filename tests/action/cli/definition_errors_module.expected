@@ -1,0 +1,4 @@
+exit: 0
+--- stdout
+tests/action/cli/definition_errors_project/parts/broken.edh:5:10
+--- stderr

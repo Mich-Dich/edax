@@ -6,7 +6,7 @@ i32 main() {
     table.push(1);
     std::string name = std::string::from("a name longer than twenty-three bytes");
     std::seal_heap();
-    std::println(f"sealed: {std::is_heap_sealed()}, {table.len()} value, {name.len()} bytes");
+    std::println(f"sealed: {std::is_heap_sealed()}, {table.length()} value, {name.length()} bytes");
     table.push(2);   // fits in the capacity: no allocation
     std::println("still running");
     mut u32 i = 0;

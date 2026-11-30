@@ -37,9 +37,9 @@ commands:
   pack <folder> <archive> [--exclude=GLOB]...
                         pack the files of a folder into one archive that std::filesystem::archive
                         reads (build.ed: g.add_archive)
-  definition <file> <line>:<column>
+  definition <file> <line>:<column> [--stdin]
                         where the name at that place is declared, as <file>:<line>:<column>
-                        (editors' go to definition)
+                        (editors' go to definition; --stdin: the file's unsaved text)
   explain [code|id]     describe a diagnostic code or a warning id, or list all codes
   registry opengl|vulkan [--source]
                         print std::graphics::opengl or ::vulkan, the module edaxc makes from the

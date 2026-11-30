@@ -14,15 +14,15 @@ f32 total(std::darray<f32>& xs) {
 
 @std::no_checks_left
 void scale(mut std::darray<f32>& a, std::darray<f32>& b) {
-    for (usize i : 0..a.len()) {
+    for (usize i : 0..a.length()) {
         a[i] *= b[i];
     }
 }
 
 @std::no_checks_left
 void scale_assumed(mut std::darray<f32>& a, std::darray<f32>& b) {
-    usize n = a.len();
-    std::assume(b.len() == n);
+    usize n = a.length();
+    std::assume(b.length() == n);
     for (usize i : 0..n) {
         a[i] *= b[i];
     }

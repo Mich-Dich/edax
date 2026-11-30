@@ -18,6 +18,7 @@ namespace std {
     compile_time bool returns();
 
     // A value that may be absent.
+    @std::owns_values
     template<type T>
     enum option : u8 {
         some(T),
@@ -25,6 +26,7 @@ namespace std {
     }
 
     // The result of an operation that can fail.
+    @std::owns_values
     template<type T, type E>
     enum result : u8 {
         ok(T),
@@ -181,6 +183,7 @@ namespace std {
 
     // A growable array (spec 20) with its memory from the allocator `A`. `a[i]` panics when `i`
     // is out of bounds. An empty one is `default` (when `A` has a default).
+    @std::owns_values
     template<type T, type A = std::global_allocator>
     class darray : unsafe std::sendable(std::implements<T, std::sendable>() && std::implements<A, std::sendable>()),
                    unsafe std::shareable(std::implements<T, std::shareable>()) {
@@ -208,6 +211,12 @@ namespace std {
 
         // Removes the last element and returns it, or `none` when empty.
         std::option<T> pop() mut;
+
+        // A stream that hands out the elements in order as values, moved out: `for (T x :
+        // list.drain())` (the array moves into the stream; `std::take(mut list).drain()` keeps an
+        // empty one). Elements a loop leaves behind (a `break`) are destroyed with the stream; for
+        // @std::must_consume elements that is a run-time error instead.
+        darray_drain<T, A> drain() move;
 
         // Destroys every element; the capacity is kept.
         void clear() mut;
@@ -282,6 +291,16 @@ namespace std {
         T remove(usize i) mut;
 
         ~darray();
+    }
+
+    // The elements of a darray moved out one at a time (`darray::drain`).
+    template<type T, type A = std::global_allocator>
+    class darray_drain : unsafe std::sendable(std::implements<T, std::sendable>() && std::implements<A, std::sendable>()) {
+    public:
+        // The next element, or `none` after the last.
+        std::option<T> next() mut;
+
+        ~darray_drain();
     }
 
     // A view of elements stored somewhere else (spec 20): `a[i]` panics when out of bounds.
@@ -475,7 +494,7 @@ namespace std {
 
     // Something text and bytes are written to in order: a file, a rotating log file, the standard
     // output. Log sinks and formatters write to any writer.
-    interface writer {
+    interface writer : std::sendable {
         // Writes `text`; returns the bytes written.
         std::result<usize, io_error> write(std::str text) mut;
         // Hands buffered writes on.
@@ -500,17 +519,22 @@ namespace std {
     class file : unsafe std::sendable, unsafe std::shareable, std::writer {
     public:
         // Opens an existing file for reading, through the calling file's table (filesystem.md).
+        @std::diagnostic_frame{ .hide = true }
         static std::result<file, io_error> open(std::filesystem::path& path, implicit compile_time std::call_site where);
 
         // Opens the file named by `path`. A relative path written in the code is warned about
         // (`std::relative_path`).
+        @std::diagnostic_frame{ .hide = true }
         static std::result<file, io_error> open(std::str path, implicit compile_time std::call_site where);
 
         // Creates (or empties) a file for writing.
+        @std::diagnostic_frame{ .hide = true }
         static std::result<file, io_error> create(std::filesystem::path& path, implicit compile_time std::call_site where);
+        @std::diagnostic_frame{ .hide = true }
         static std::result<file, io_error> create(std::str path, implicit compile_time std::call_site where);
 
         // Opens a file for writing at its end, creating it if it doesn't exist.
+        @std::diagnostic_frame{ .hide = true }
         static std::result<file, io_error> append(std::filesystem::path& path, implicit compile_time std::call_site where);
 
         // A file over a source's open stream: what a `std::filesystem::source` hands out.
@@ -555,7 +579,7 @@ namespace std {
         ~file_lines();
     }
 
-    // Why `std::plugin<I>::load` failed.
+    // Why opening, reading or creating a plugin failed.
     enum plugin_error : u8 {
         // No library at that path, or the operating system couldn't load it.
         not_found,
@@ -567,23 +591,76 @@ namespace std {
         // `reload`: a field of the plugin's @std::hot_reload_state object has another type in the
         // new build; the old plugin stays loaded.
         state_changed,
+        // `std::plugin_library::value` / `function`: the plugin exports nothing by that name.
+        symbol_not_found,
+        // `std::plugin_library::value` / `function`: the export has another type or signature, or
+        // is a function where a constant was asked for (or the other way round).
+        symbol_type_mismatch,
+        // `std::plugin<I>::create`: the plugin has no @std::plugin_entry class.
+        no_entry,
+        // `std::plugin<I>::create`: the plugin has singletons, which belong to one object, and
+        // this loaded library made one already (open the plugin once).
+        already_created,
     }
 
     // Marks the class a plugin provides (`g.add_plugin`): it implements the plugin's interface
-    // and has `static T make()`, which the loader calls. Exactly one class of a plugin has it.
+    // and has `static T make()`, which `std::plugin<I>::create` calls. A plugin has at most one;
+    // a plugin without one only exports constants and functions (@std::plugin_export).
     annotation(std::meta::target::type)
     struct plugin_entry { }
 
-    // A Edax plugin loaded at run time (dynamic libraries): the object of its
-    // `@std::plugin_entry` class, used through the interface `I` both sides import. Loading
-    // checks that the plugin implements this `I` (the same compiled interface) and was built by
-    // the same edaxc. Destroying it destroys the object and unloads the library.
-    template<type I>
-    class plugin : unsafe std::sendable {
+    // Marks what a plugin exports by name (`g.add_plugin`): a `compile_time` constant of plain
+    // data (numbers, bool, char, simple enums, std::str, structs and spans of these) or a free
+    // function. Text is std::str, a view of the library: a std::static_str would outlive it. A program reads them with std::plugin_library before (or without) making
+    // the plugin's object. Names are unique in a plugin; the namespace isn't part of them.
+    annotation(std::meta::target::variable, std::meta::target::function)
+    struct plugin_export { }
+
+    // An Edax plugin opened at run time (dynamic libraries), with nothing of it made yet: its
+    // exported constants and functions (@std::plugin_export) can be read, then
+    // `std::plugin<I>::create` makes its object, or the library is dropped again. Opening checks
+    // that the file is a plugin built by the same edaxc; plugin code runs only from `create` or a
+    // call of an exported function (the library's globals are initialized then). Destroying it
+    // unloads the library.
+    class plugin_library : unsafe std::sendable {
     public:
-        // Loads the plugin at `path`, resolved through the calling file's mount table
+        // Opens the plugin at `path`, resolved through the calling file's mount table
         // (std::filesystem); it must end up at a file on disk. Needs a target with dynamic libraries.
+        static std::result<plugin_library, plugin_error> open(std::filesystem::path& path, implicit compile_time std::call_site where);
+
+        // The constant the plugin exports as `name`, which must be of type T (its name and shape,
+        // `std::meta::layout_hash<T>()`): a reference into the library. T must be a type a plugin
+        // can export (@std::plugin_export), or the call is a compile error.
+        template<type T>
+        std::result<T&, plugin_error> value(std::str name);
+
+        // The function the plugin exports as `name`, which must have the signature F (`R(A...)`):
+        // `std::plugin_library::function<R(A...)>`, a view of the library, called like any function.
+        template<type F>
+        std::result<std::plugin_library::function<F>, plugin_error> function(std::str name);
+
+        // Whether the plugin's @std::plugin_entry class implements I (nothing is made).
+        template<type I>
+        bool provides();
+
+        ~plugin_library();
+    }
+
+    // A Edax plugin loaded at run time (dynamic libraries): the object of its
+    // `@std::plugin_entry` class, used through the interface `I` both sides import. Making it
+    // checks that the plugin implements this `I` (the same compiled interface) and was built by
+    // the same edaxc. Destroying it destroys the object and unloads the library. Several threads may
+    // use it at once when I requires std::shareable (`interface I : std::shareable`): then the
+    // plugin's entry class was checked to be shareable when the plugin was built.
+    template<type I>
+    class plugin : unsafe std::sendable, unsafe std::shareable(std::implements<I, std::shareable>()) {
+    public:
+        // Opens the plugin at `path` (std::plugin_library::open) and makes its object (create).
         static std::result<plugin<I>, plugin_error> load(std::filesystem::path& path, implicit compile_time std::call_site where);
+
+        // Makes the object of the opened plugin's @std::plugin_entry class with its `make()`. The
+        // plugin owns the library from then on; on an error the library is unloaded.
+        static std::result<plugin<I>, plugin_error> create(std::plugin_library library);
 
         // Replaces the plugin with the build at `path` (checked like `load`). When the plugin's
         // object is of a type marked @std::hot_reload_state in both builds, its fields move into
@@ -591,6 +668,9 @@ namespace std {
         // new `make()` gave it, a removed field is destroyed with the old object. A field whose
         // type changed is `std::plugin_error::state_changed`, and nothing is replaced.
         std::result<void, plugin_error> reload(std::filesystem::path& path, implicit compile_time std::call_site where) mut;
+
+        // Like `reload(path)`, with a build opened already: its exports can be read first.
+        std::result<void, plugin_error> reload(std::plugin_library library) mut;
 
         // The plugin's object, through its interface: a reference into the plugin.
         I& operator*();
@@ -633,6 +713,7 @@ namespace std {
 
     // The sole owner of a value on the heap (spec 13). Never null; moved, not copied. Destroying it
     // destroys the value (through its class's destructor, also when the pointer's type is a base).
+    @std::owns_values
     template<type T, type A = std::global_allocator>
     class unique_ptr : unsafe std::sendable(std::implements<T, std::sendable>() && std::implements<A, std::sendable>()),
                        unsafe std::shareable(std::implements<T, std::shareable>()) {
@@ -657,6 +738,7 @@ namespace std {
 
     // One of several owners of a value on the heap (spec 13). `clone()` adds an owner; the value is
     // destroyed with its last owner. The value is read-only through a shared pointer.
+    @std::owns_values
     template<type T>
     class shared_ptr : unsafe std::sendable(std::implements<T, std::sendable>() && std::implements<T, std::shareable>()),
                        unsafe std::shareable(std::implements<T, std::sendable>() && std::implements<T, std::shareable>()) {
@@ -753,6 +835,7 @@ namespace std {
     // An open-addressing table in the style of Abseil's SwissTable: one control byte per slot (7 bits
     // of the hash, or empty/deleted) scanned 8 at a time, and keys stored next to their values.
     // Lookups touch one group of control bytes and usually one slot. Load factor at most 7/8.
+    @std::owns_values
     template<type K, type V, type A = std::global_allocator>
     class hash_map : unsafe std::sendable(std::implements<K, std::sendable>() && std::implements<V, std::sendable>() && std::implements<A, std::sendable>()),
                      unsafe std::shareable(std::implements<K, std::shareable>() && std::implements<V, std::shareable>()) {
@@ -815,6 +898,7 @@ namespace std {
     // A B-tree: nodes of up to 15 keys keep lookups to a few cache lines per level and make the
     // ordered walk of `entries()` fast; nothing is reached through one pointer per key.
     // Its nodes come from the allocator `A` (allocators).
+    @std::owns_values
     template<type K, type V, type A = std::global_allocator>
     class tree_map : unsafe std::sendable(std::implements<K, std::sendable>() && std::implements<V, std::sendable>() &&
                                           std::implements<A, std::sendable>()),
@@ -1025,6 +1109,7 @@ namespace std {
     // Data `T` that one thread at a time can lock and change (spec 27). The mutex owns the data:
     // there is no way to reach it without locking. Inline, no heap: `T` plus one 32-bit word.
     @std::interior_mutable
+    @std::owns_values
     template<type T>
     class mutex : unsafe std::sendable(std::implements<T, std::sendable>()),
                   unsafe std::shareable(std::implements<T, std::sendable>()) {
@@ -1062,6 +1147,7 @@ namespace std {
     // writer. Writers are not starved: once a writer waits, new readers wait behind it. One
     // 32-bit word next to `T`, like `std::mutex`.
     @std::interior_mutable
+    @std::owns_values
     template<type T>
     class rw_mutex : unsafe std::sendable(std::implements<T, std::sendable>()),
                      unsafe std::shareable(std::implements<T, std::sendable>() && std::implements<T, std::shareable>()) {
@@ -1148,6 +1234,7 @@ namespace std {
     // A thread-safe queue (spec 27): values go in at a `std::channel_sender<T>` and come out at a
     // `std::channel_receiver<T>`, in order. The channel object makes the ends and closes the
     // channel. Each value is received exactly once.
+    @std::owns_values
     template<type T>
     class channel : unsafe std::sendable(std::implements<T, std::sendable>()),
                     unsafe std::shareable(std::implements<T, std::sendable>()) {
@@ -1171,6 +1258,7 @@ namespace std {
     }
 
     // The end of a channel that puts values in.
+    @std::owns_values
     template<type T>
     class channel_sender : unsafe std::sendable(std::implements<T, std::sendable>()),
                            unsafe std::shareable(std::implements<T, std::sendable>()) {
@@ -1193,6 +1281,7 @@ namespace std {
 
     // The end of a channel that takes values out. A stream: `for (T x : receiver)` runs until the
     // channel is closed and empty.
+    @std::owns_values
     template<type T>
     class channel_receiver : unsafe std::sendable(std::implements<T, std::sendable>()),
                              unsafe std::shareable(std::implements<T, std::sendable>()) {
@@ -1289,6 +1378,87 @@ namespace std {
         R reduce_chunks(std::span<T> data, usize chunk_size, R identity, M map, C combine);
 
         ~thread_pool();
+    }
+
+    // --- versions, handles and deferred destruction (singletons) ---------------------------------
+
+    // A value that is replaced as a whole while other threads keep reading it: copy on write
+    // (read-copy-update). `current()` gives the version of the moment, which stays alive and
+    // unchanged while it is held; `publish` makes a new one current. A version is destroyed when
+    // its last holder lets it go. Reading is one short lock to take the version; holders never wait
+    // for each other or for a writer.
+    @std::owns_values
+    template<type T>
+    class versioned : unsafe std::sendable(std::implements<T, std::sendable>() && std::implements<T, std::shareable>()),
+                      unsafe std::shareable(std::implements<T, std::sendable>() && std::implements<T, std::shareable>()) {
+    public:
+        // `value` as the first version.
+        static versioned<T> make(T value);
+
+        // The current version; it is read-only, and a later `publish` doesn't change it.
+        std::shared_ptr<T> current();
+
+        // Makes `value` the current version. Holders of older versions keep them.
+        void publish(T value);
+
+        // How many versions were published after the first (0 at first).
+        u64 published();
+    }
+
+    // Refers to a value in a `std::handle_pool<T>` by index and generation, without borrowing it.
+    // A handle whose value was removed finds nothing, even when its slot holds a newer value.
+    template<type T>
+    struct handle {
+        u32 index      = 4294967295;
+        u32 generation = 0;
+
+        // The handle of no value.
+        static handle<T> null();
+        bool is_null();
+        bool operator==(handle<T>& other) = default;
+        u64 hash();
+    }
+
+    // Values reached through `std::handle<T>`s: copyable ids that may be stored anywhere (other
+    // threads, recorded commands) without keeping the values borrowed. Removing a value makes its
+    // handles stale; a stale handle finds `none`, never another value. Free slots are reused.
+    template<type T>
+    class handle_pool {
+    public:
+        static handle_pool<T> make();
+
+        handle<T> insert(T value) mut;
+
+        // The value, taken out; `none` for a stale handle.
+        std::option<T> remove(handle<T> h) mut;
+
+        std::option<T&> get(handle<T> h);
+        std::option<mut T&> get_mut(handle<T> h) mut;
+        bool contains(handle<T> h);
+
+        // The number of values.
+        usize length();
+    }
+
+    // Values whose destruction waits for a counter to reach a number: what a device still uses
+    // (destroyed once the work submitted as number n has finished), buffers until an I/O request
+    // completes, memory other threads may read until they passed a point.
+    template<type T>
+    class retire_queue {
+    public:
+        static retire_queue<T> make();
+
+        // Keeps `value` until `release` is called with a number of at least `after`.
+        void retire(T value, u64 after) mut;
+
+        // Destroys the values whose number is at most `reached`, the oldest first; returns how many.
+        usize release(u64 reached) mut;
+
+        // Destroys every value (nothing uses them anymore).
+        usize release_all() mut;
+
+        // The number of values waiting.
+        usize length();
     }
 
     // --- facts for the optimizer (spec 34) ---------------------------------------------------------
@@ -1413,6 +1583,35 @@ namespace std {
     // takes no parameters and returns nothing; it passes when it returns.
     annotation(std::meta::target::function)
     struct test { }
+
+    // A value of this type is never destroyed implicitly: every one must be moved into a function
+    // that takes it (`gpu.release(move buffer, after)`, a consuming method), on every path. A local
+    // that goes out of scope still holding one, a value overwritten, or a result thrown away is an
+    // error. For resources whose end is a protocol (device memory freed after the device finished,
+    // a transaction committed or rolled back). A type with a field of such a type must have the
+    // annotation too.
+    annotation(std::meta::target::type)
+    struct must_consume { }
+
+    // On a parameter of a method: the object keeps the callable passed here and runs it later, from
+    // its methods marked `@std::runs_kept`. Code kept this way doesn't run at the call that hands
+    // it over, so that call doesn't touch what the callable touches of the singletons; a call of a
+    // `@std::runs_kept` method does (for every callable kept by any object of that type). For
+    // types that store callables without std::function (type-erased storage), whose later calls
+    // the compiler can't follow otherwise.
+    // On a template type: it owns values of its type arguments (a container, an optional value, a
+    // smart pointer), so an instance with a `@std::must_consume` argument must be consumed too
+    // (`std::darray<gpu_buffer>`). Types that keep values in fields need nothing: the compiler sees
+    // the fields.
+    annotation(std::meta::target::type)
+    struct owns_values { }
+
+    annotation(std::meta::target::parameter)
+    struct kept { }
+
+    // On a method: it may run the callables its type keeps (see `@std::kept`).
+    annotation(std::meta::target::function)
+    struct runs_kept { }
 
     // On a plugin's entry class (dynamic libraries, "Hot reload"): `std::plugin::reload` moves
     // the object's fields into the new build's object by name.

@@ -10,6 +10,7 @@ const vscode = require("vscode");
 const cp = require("child_process");
 const fs = require("fs");
 const path = require("path");
+const os = require("os");
 
 const { InsightsController, EDAX_SELECTOR, isEdax } = require("./insights");
 
@@ -47,17 +48,27 @@ function activate(context) {
 // --- go to definition ---------------------------------------------------------------------------
 
 /**
- * Ctrl+click / F12: `edaxc definition <file> <line>:<column>` prints where the name at that place is
- * declared. The project root is the nearest folder above the file with a build.ed (else the
- * file's folder), so imports resolve as they do when the program is built. edaxc reads the file
- * from disk: in a file with unsaved changes the places are those of the saved text.
+ * Ctrl+click / F12: `edaxc definition <file> <line>:<column> --stdin` prints where the name at that
+ * place is declared. The editor's text goes on stdin, so unsaved changes count. The project root
+ * is the nearest folder above the file with a build.ed (else the file's folder), so imports
+ * resolve as they do when the program is built. Errors elsewhere in the program (a typo in
+ * another module) don't stop it: edaxc leaves out the lines with errors and tries again.
  */
 class EdaxDefinitionProvider {
-    async provideDefinition(document, position) {
+    async provideDefinition(document, position, token) {
         const file = document.uri.fsPath;
         const folder = folderOf(file);
-        const args = ["definition", `--root=${projectRootOf(file)}`, file, `${position.line + 1}:${position.character + 1}`];
-        const result = await run(compilerPath(folder), args, path.dirname(file));
+        const compiler = compilerPath(folder);
+        const args = ["definition", `--root=${projectRootOf(file)}`, file, `${position.line + 1}:${position.character + 1}`, "--stdin"];
+        const result = await run(compiler, args, path.dirname(file), document.getText());
+        // Every lookup is in the Edax output panel: what ran and what came back.
+        output.appendLine(`go to definition: ${compiler} ${args.join(" ")} -> exit ${result.code}${result.stdout.trim() ? ": " + result.stdout.trim() : ""}`);
+        if (result.stderr && result.stderr.trim()) output.appendLine(`  ${result.stderr.trim()}`);
+        if (token && token.isCancellationRequested) return undefined;
+        if (result.error) {   // no edaxc there
+            output.appendLine(`  '${compiler}' was not found: set edax.compilerPath, or put edaxc on the PATH`);
+            return undefined;
+        }
         if (result.code !== 0) return undefined;
         const match = /^(.*):(\d+):(\d+)\s*$/.exec(result.stdout.trim());
         if (!match) return undefined;
@@ -253,6 +264,14 @@ function compilerPath(folder) {
             if (fs.existsSync(p)) return p;
         }
     }
+    // On the PATH, else where `cmake --install` puts it: VS Code started from a desktop menu may not
+    // have ~/.local/bin on its PATH.
+    for (const dir of (process.env.PATH || "").split(path.delimiter)) {
+        if (dir && fs.existsSync(path.join(dir, "edaxc"))) return path.join(dir, "edaxc");
+    }
+    for (const p of [path.join(os.homedir(), ".local", "bin", "edaxc"), "/usr/local/bin/edaxc"]) {
+        if (fs.existsSync(p)) return p;
+    }
     return "edaxc";
 }
 
@@ -330,7 +349,10 @@ function run(command, args, cwd, input) {
             const code = error && typeof error.code === "number" ? error.code : error ? -1 : 0;
             resolve({ code, stdout: stdout || "", stderr: stderr || "", error: error && error.code === "ENOENT" ? error : undefined });
         });
-        if (input !== undefined && child.stdin) child.stdin.end(input);
+        if (input !== undefined && child.stdin) {
+            child.stdin.on("error", () => {});   // edaxc may exit before reading it all
+            child.stdin.end(input);
+        }
     });
 }
 

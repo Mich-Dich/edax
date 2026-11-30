@@ -1,0 +1,65 @@
+// The Edax standard library: module std::render::minimal, the smallest renderer: a window that
+// shows std::ui's draw lists, through OpenGL 3.3.
+//
+//     mut std::windowing::system sys = std::windowing::system::start()?;
+//     mut std::render::minimal::renderer r = std::render::minimal::renderer::open(mut sys,
+//         std::render::window_options{ .title = "Tool", .decorated = false })?;
+//     std::ui::texture logo = r.upload(picture);
+//     mut std::ui::immediate::context ctx = std::ui::immediate::context::create(theme);
+//     while (!r.window().should_close()) {
+//         sys.poll();
+//         r.window().drain_events(mut events);
+//         ... a frame of ctx ...
+//         r.draw(ctx.draw_data(), ctx.fonts(), theme.colors.background);
+//     }
+//
+// A program whose windows are made elsewhere draws into them with a painter instead.
+//
+// Loaded for programs that name std::render::minimal; it brings std::windowing, std::graphics::opengl
+// and std::ui::opengl.
+import std;
+
+namespace std::render::minimal {
+    // The OpenGL the renderer asks for.
+    compile_time std::graphics::api api = std::graphics::api{
+        .name = std::graphics::api_name::opengl_core, .version = std::version{ .major = 3, .minor = 3 } };
+
+    // The GL objects that draw std::ui's lists into an OpenGL window someone else owns (an engine's
+    // window system): the same as renderer, without the window. The window's context must be of
+    // `api` or newer (core profile), and the window must outlive the painter.
+    class painter {
+    public:
+        // Makes the GL objects in the context of `win`.
+        static std::result<painter, std::render::error> make(mut std::windowing::gl_window& win);
+
+        // An image as a texture for draw_list.image(); linear filtering, clamped edges.
+        std::ui::texture upload(std::image::rgba8& picture) mut;
+        // Frees a texture made by upload().
+        void release(std::ui::texture t) mut;
+
+        // One frame of `win`: clears to `background`, draws `list` with the glyphs of `fonts`, presents.
+        void draw(mut std::windowing::gl_window& win, std::ui::draw_list& list, std::ui::fonts& fonts, std::ui::color background) mut;
+        // The same, and what the frame showed, top row first (screenshots, tests).
+        std::image::rgba8 draw_and_capture(mut std::windowing::gl_window& win, std::ui::draw_list& list, std::ui::fonts& fonts, std::ui::color background) mut;
+    }
+
+    // A window and the GL objects that draw std::ui's lists into it.
+    class renderer {
+    public:
+        // Opens the window and makes the GL objects in its context.
+        static std::result<renderer, std::render::error> open(mut std::windowing::system& sys, std::render::window_options options);
+
+        // The window: events, input, size, closing, the title bar's actions.
+        mut std::windowing::gl_window& window() mut;
+
+        // An image as a texture for draw_list.image(); linear filtering, clamped edges.
+        std::ui::texture upload(std::image::rgba8& picture) mut;
+        // Frees a texture made by upload().
+        void release(std::ui::texture t) mut;
+
+        // One frame: clears to `background`, draws `list` with the glyphs of `fonts`, presents.
+        void draw(std::ui::draw_list& list, std::ui::fonts& fonts, std::ui::color background) mut;
+        // The same, and what the frame showed, top row first (screenshots, tests).
+        std::image::rgba8 draw_and_capture(std::ui::draw_list& list, std::ui::fonts& fonts, std::ui::color background) mut;
+    }
+}

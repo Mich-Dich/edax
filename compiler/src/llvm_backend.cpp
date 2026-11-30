@@ -1,5 +1,6 @@
 #include "edax/simd_intrinsics.hpp"
 #include "edax/llvm_backend.hpp"
+#include "edax/hot_image.hpp"
 #include "edax/lower_aggregates.hpp"
 #include "edax/thin_lto.hpp"
 #include "edax/std_library.hpp"
@@ -9,6 +10,7 @@
 #include "edax/compile_time.hpp"
 #include "edax/types.hpp"
 
+#include <fstream>
 #include <functional>
 #include <regex>
 
@@ -715,7 +717,7 @@ private:
                 for (const Symbol* s : m->item_order) add(s);
             }
         }
-        if (program_.is_plugin && program_.plugin_class) emit_plugin_entry();
+        if (program_.is_plugin) emit_plugin_entry();
         std::vector<llvm::Function*> test_fns;
         for (const Symbol* t : tests) test_fns.push_back(function_of(t));
         // Edax functions exported to C exist even when no Edax code calls them: C may (spec 13).
@@ -724,6 +726,16 @@ private:
                 if (s->kind != SymbolKind::function) continue;
                 const FunctionDecl* f = body_decl(s);
                 if (f && f->is_extern && f->body && !f->is_template) function_of(s);
+            }
+        }
+        if (options_.hot_reload) hot_reload_start();   // the entry calls it (dynamic libraries)
+        // Every singleton exists, also when no code names it: its initializer and destructor run.
+        for (auto& [name, m] : program_.modules) {
+            for (Symbol* s : m->item_order) {
+                if (s->kind == SymbolKind::global && s->decl && s->decl->kind == DeclKind::variable &&
+                    s->decl->as<VariableDecl>().storage == Storage::singleton_) {
+                    global_of(s);
+                }
             }
         }
         if (options_.all_functions) {
@@ -774,8 +786,11 @@ private:
             // No `main`: the library's globals are initialized when it is loaded.
             llvm::Function* init = emit_init_globals();
             llvm::appendToGlobalCtors(*mod_, init, 65535);
+            llvm::appendToGlobalDtors(*mod_, emit_drop_singletons(), 65535);
         } else if (program_.is_plugin) {
-            // A plugin has no `main`: the library's only entry is edax_plugin_entry.
+            // A plugin has no `main`: its globals are initialized by the first `create` or call of
+            // an exported function (std::plugin_library: opening it runs no plugin code).
+            fill_plugin_init();
         } else if (!tests.empty()) {
             emit_test_entry(tests, test_fns, main);
         } else if (main) {
@@ -844,34 +859,54 @@ private:
         return nullptr;
     }
 
-    // `ptr @edax_plugin_entry()`: the plugin's descriptor (std::plugin_descriptor in std.ed):
-    // a magic number, the hash of its interface, the edaxc version and its `create` function.
+    // `ptr @edax_plugin_entry()`: the plugin's descriptor (std::plugin_descriptor in std.ed): a
+    // magic number, the hash of its interface, the edaxc version, its `create` function (null
+    // without an @std::plugin_entry class), the hot-reload state table and the export table.
     void emit_plugin_entry() {
-        auto* i64 = llvm::Type::getInt64Ty(ctx_);
-        auto* st  = llvm::StructType::get(ctx_, {i64, i64, ptr_type(), ptr_type()});
-        // create(out): the object on the heap, made by T::make(), written to `out` as a
-        // std::raw_ptr<mut I>: the object and T's table for I.
-        auto* create = llvm::Function::Create(llvm::FunctionType::get(llvm::Type::getVoidTy(ctx_), {ptr_type()}, false),
+        auto*           i64      = llvm::Type::getInt64Ty(ctx_);
+        llvm::Constant* null_ptr = llvm::ConstantPointerNull::get(llvm::PointerType::get(ctx_, 0));
+        llvm::Constant* create   = null_ptr;
+        llvm::Constant* layout   = null_ptr;
+        const Symbol*   cls      = program_.plugin_class;
+        if (cls) {
+            // create(out): the object on the heap, made by T::make(), written to `out` as a
+            // std::raw_ptr<mut I>: the object and T's table for I.
+            auto* fn = llvm::Function::Create(llvm::FunctionType::get(llvm::Type::getVoidTy(ctx_), {ptr_type()}, false),
                                               llvm::Function::InternalLinkage, "edax.plugin.create", mod_.get());
-        {
-            llvm::IRBuilder<> b(llvm::BasicBlock::Create(ctx_, "entry", create));
-            llvm::Type*     t     = user_type(program_.plugin_class);
-            std::uint64_t   size  = mod_->getDataLayout().getTypeAllocSize(t).getFixedValue();
-            llvm::Value*    obj   = b.CreateCall(libc("malloc", ptr_type(), {i64}), {llvm::ConstantInt::get(i64, size ? size : 1)});
-            llvm::Value*    value = b.CreateCall(function_of(program_.plugin_make), {});
+            llvm::IRBuilder<> b(llvm::BasicBlock::Create(ctx_, "entry", fn));
+            if (plugin_has_singletons()) {
+                // Its singletons belong to one entry object: a second `create` of the same loaded
+                // library gets a null object (std::plugin_error::already_created).
+                auto* i8   = llvm::Type::getInt8Ty(ctx_);
+                auto* live = new llvm::GlobalVariable(*mod_, i8, false, llvm::GlobalValue::InternalLinkage, llvm::ConstantInt::get(i8, 0),
+                                                      "edax.plugin.created");
+                llvm::Value*      was  = b.CreateAtomicRMW(llvm::AtomicRMWInst::Xchg, live, llvm::ConstantInt::get(i8, 1), llvm::MaybeAlign(1),
+                                                           llvm::AtomicOrdering::SequentiallyConsistent);
+                llvm::BasicBlock* twice = llvm::BasicBlock::Create(ctx_, "twice", fn);
+                llvm::BasicBlock* first = llvm::BasicBlock::Create(ctx_, "first", fn);
+                b.CreateCondBr(b.CreateICmpNE(was, llvm::ConstantInt::get(i8, 0)), twice, first);
+                b.SetInsertPoint(twice);
+                auto* fat0 = llvm::StructType::get(ctx_, {ptr_type(), ptr_type()});
+                b.CreateStore(llvm::Constant::getNullValue(fat0), fn->getArg(0));
+                b.CreateRetVoid();
+                b.SetInsertPoint(first);
+            }
+            b.CreateCall(plugin_init());
+            llvm::Type*   t     = user_type(cls);
+            std::uint64_t size  = mod_->getDataLayout().getTypeAllocSize(t).getFixedValue();
+            llvm::Value*  obj   = b.CreateCall(libc("malloc", ptr_type(), {i64}), {llvm::ConstantInt::get(i64, size ? size : 1)});
+            llvm::Value*  value = b.CreateCall(function_of(program_.plugin_make), {});
             b.CreateStore(value, obj);
-            auto*        fat   = llvm::StructType::get(ctx_, {ptr_type(), ptr_type()});
-            llvm::Value* as_i  = b.CreateInsertValue(b.CreateInsertValue(llvm::UndefValue::get(fat), obj, 0),
-                                                     itable_of(program_.plugin_class, program_.plugin_interface), 1);
-            b.CreateStore(as_i, create->getArg(0));
+            auto*        fat  = llvm::StructType::get(ctx_, {ptr_type(), ptr_type()});
+            llvm::Value* as_i = b.CreateInsertValue(b.CreateInsertValue(llvm::UndefValue::get(fat), obj, 0), itable_of(cls, program_.plugin_interface), 1);
+            b.CreateStore(as_i, fn->getArg(0));
             b.CreateRetVoid();
+            create = fn;
         }
         // Hot reload (dynamic libraries): an entry class marked @std::hot_reload_state carries a table
         // of its fields, { name, offset, size, type hash } each, so that `reload` can move the
         // state of the old build's object into the new one field by field, by name.
-        llvm::Constant* layout = llvm::ConstantPointerNull::get(llvm::PointerType::get(ctx_, 0));
-        const Symbol*   cls    = program_.plugin_class;
-        if (cls->decl && sema::find_annotation(cls->decl->annotations, "std::hot_reload_state")) {
+        if (cls && cls->decl && sema::find_annotation(cls->decl->annotations, "std::hot_reload_state")) {
             const llvm::StructLayout* sl    = mod_->getDataLayout().getStructLayout(llvm::cast<llvm::StructType>(user_type(cls)));
             auto*                     entry = llvm::StructType::get(ctx_, {ptr_type(), i64, i64, i64});
             std::vector<llvm::Constant*> rows;
@@ -883,22 +918,122 @@ private:
                 rows.push_back(llvm::ConstantStruct::get(entry, {string_global(f->name), llvm::ConstantInt::get(i64, sl->getElementOffset(field_index(f))),
                                                                  llvm::ConstantInt::get(i64, size), llvm::ConstantInt::get(i64, hash)}));
             }
-            rows.push_back(llvm::ConstantStruct::get(entry, {llvm::ConstantPointerNull::get(llvm::PointerType::get(ctx_, 0)), llvm::ConstantInt::get(i64, 0),
-                                                             llvm::ConstantInt::get(i64, 0), llvm::ConstantInt::get(i64, 0)}));   // the end
+            rows.push_back(llvm::ConstantStruct::get(entry, {null_ptr, llvm::ConstantInt::get(i64, 0), llvm::ConstantInt::get(i64, 0),
+                                                             llvm::ConstantInt::get(i64, 0)}));   // the end
             auto* array = llvm::ArrayType::get(entry, rows.size());
             layout = new llvm::GlobalVariable(*mod_, array, true, llvm::GlobalValue::InternalLinkage, llvm::ConstantArray::get(array, rows),
                                               "edax.plugin.state_layout");
         }
-        auto* st2 = llvm::StructType::get(ctx_, {i64, i64, ptr_type(), ptr_type(), ptr_type()});
-        llvm::Constant* fields[] = {llvm::ConstantInt::get(i64, 0x5249465450474C32ull), llvm::ConstantInt::get(i64, program_.plugin_interface_hash),
-                                    string_global(EDAX_VERSION_TEXT), create, layout};
-        auto* descriptor = new llvm::GlobalVariable(*mod_, st2, true, llvm::GlobalValue::InternalLinkage, llvm::ConstantStruct::get(st2, fields),
+        auto* st = llvm::StructType::get(ctx_, {i64, i64, ptr_type(), ptr_type(), ptr_type(), ptr_type()});
+        llvm::Constant* fields[] = {llvm::ConstantInt::get(i64, 0x5249465450474C33ull), llvm::ConstantInt::get(i64, cls ? program_.plugin_interface_hash : 0),
+                                    string_global(EDAX_VERSION_TEXT), create, layout, plugin_exports()};
+        auto* descriptor = new llvm::GlobalVariable(*mod_, st, true, llvm::GlobalValue::InternalLinkage, llvm::ConstantStruct::get(st, fields),
                                                     "edax.plugin.descriptor");
-        (void)st;
         auto* entry = llvm::Function::Create(llvm::FunctionType::get(ptr_type(), {}, false), llvm::Function::ExternalLinkage,
                                              "edax_plugin_entry", mod_.get());
         llvm::IRBuilder<> b(llvm::BasicBlock::Create(ctx_, "entry", entry));
         b.CreateRet(descriptor);
+    }
+
+    // The export table of a plugin: { name, type hash, kind (0 constant, 1 function), address }
+    // per @std::plugin_export, then a row with a null name. A constant is stored as read-only data;
+    // a function is reached through a wrapper that initializes the plugin's globals first.
+    llvm::Constant* plugin_exports() {
+        auto*                        i64      = llvm::Type::getInt64Ty(ctx_);
+        llvm::Constant*              null_ptr = llvm::ConstantPointerNull::get(llvm::PointerType::get(ctx_, 0));
+        auto*                        row      = llvm::StructType::get(ctx_, {ptr_type(), i64, i64, ptr_type()});
+        std::vector<llvm::Constant*> rows;
+        for (const Symbol* s : program_.plugin_exports) {
+            if (s->kind == SymbolKind::function) {
+                llvm::Function*          target = function_of(s);
+                const FunctionDecl*      f      = body_decl(s);
+                std::vector<const types::Type*> params;
+                for (const Param& p : f->params) params.push_back(tc_.lower(*p.type));
+                const types::Type* result = f->result ? result_type(*f, nullptr) : tc_.void_();
+                std::uint64_t      hash   = tc_.layout_hash(tc_.plugin_function(std::move(params), result));
+                auto* wrapper = llvm::Function::Create(target->getFunctionType(), llvm::Function::InternalLinkage, "edax.plugin.export." + s->name,
+                                                       mod_.get());
+                llvm::IRBuilder<> b(llvm::BasicBlock::Create(ctx_, "entry", wrapper));
+                b.CreateCall(plugin_init());
+                std::vector<llvm::Value*> args;
+                for (llvm::Argument& a : wrapper->args()) args.push_back(&a);
+                llvm::CallInst* r = b.CreateCall(target, args);
+                if (r->getType()->isVoidTy()) {
+                    b.CreateRetVoid();
+                } else {
+                    b.CreateRet(r);
+                }
+                rows.push_back(llvm::ConstantStruct::get(row, {string_global(s->name), llvm::ConstantInt::get(i64, hash), llvm::ConstantInt::get(i64, 1),
+                                                               wrapper}));
+                continue;
+            }
+            const types::Type* t  = tc_.lower(*s->decl->as<VariableDecl>().type);
+            llvm::Type*        lt = lower_type(t);
+            llvm::Constant*    c  = s->ct_value ? constant_of(*s->ct_value, lt) : nullptr;
+            if (!c) unsupported(s->span, std::format("exporting a constant of type '{}' from a plugin", types::to_string(t)));
+            auto* g = new llvm::GlobalVariable(*mod_, lt, true, llvm::GlobalValue::InternalLinkage, c, "edax.plugin.export." + s->name);
+            rows.push_back(llvm::ConstantStruct::get(row, {string_global(s->name), llvm::ConstantInt::get(i64, tc_.layout_hash(t)),
+                                                           llvm::ConstantInt::get(i64, 0), g}));
+        }
+        rows.push_back(llvm::ConstantStruct::get(row, {null_ptr, llvm::ConstantInt::get(i64, 0), llvm::ConstantInt::get(i64, 0), null_ptr}));   // the end
+        auto* array = llvm::ArrayType::get(row, rows.size());
+        return new llvm::GlobalVariable(*mod_, array, true, llvm::GlobalValue::InternalLinkage, llvm::ConstantArray::get(array, rows),
+                                        "edax.plugin.exports");
+    }
+
+    // `void edax.plugin.init()`: runs the plugin's global initializers the first time it is called.
+    // Its body is made last (fill_plugin_init), when every global the plugin uses is known.
+    llvm::Function* plugin_init() {
+        if (!plugin_init_) {
+            plugin_init_ = llvm::Function::Create(llvm::FunctionType::get(llvm::Type::getVoidTy(ctx_), {}, false), llvm::Function::InternalLinkage,
+                                                  "edax.plugin.init", mod_.get());
+        }
+        return plugin_init_;
+    }
+
+    void fill_plugin_init() {
+        llvm::Function* fn   = plugin_init();
+        auto*           i1   = llvm::Type::getInt1Ty(ctx_);
+        auto*           done = new llvm::GlobalVariable(*mod_, i1, false, llvm::GlobalValue::InternalLinkage, llvm::ConstantInt::getFalse(ctx_),
+                                                        "edax.plugin.initialized");
+        llvm::Function* init = emit_init_globals();
+        llvm::IRBuilder<> b(llvm::BasicBlock::Create(ctx_, "entry", fn));
+        llvm::BasicBlock* run  = llvm::BasicBlock::Create(ctx_, "run", fn);
+        llvm::BasicBlock* exit = llvm::BasicBlock::Create(ctx_, "done", fn);
+        b.CreateCondBr(b.CreateLoad(i1, done), exit, run);
+        b.SetInsertPoint(run);
+        b.CreateStore(llvm::ConstantInt::getTrue(ctx_), done);
+        b.CreateCall(init);
+        b.CreateBr(exit);
+        b.SetInsertPoint(exit);
+        b.CreateRetVoid();
+        if (plugin_has_singletons()) {
+            // Unloading the plugin destroys its singletons (when they were made), in reverse order.
+            auto* fini = llvm::Function::Create(llvm::FunctionType::get(llvm::Type::getVoidTy(ctx_), {}, false), llvm::Function::InternalLinkage,
+                                                "edax.plugin.fini", mod_.get());
+            llvm::IRBuilder<> f(llvm::BasicBlock::Create(ctx_, "entry", fini));
+            llvm::BasicBlock* drop = llvm::BasicBlock::Create(ctx_, "drop", fini);
+            llvm::BasicBlock* end  = llvm::BasicBlock::Create(ctx_, "end", fini);
+            f.CreateCondBr(f.CreateLoad(i1, done), drop, end);
+            f.SetInsertPoint(drop);
+            f.CreateCall(emit_drop_singletons());
+            f.CreateBr(end);
+            f.SetInsertPoint(end);
+            f.CreateRetVoid();
+            llvm::appendToGlobalDtors(*mod_, fini, 65535);
+        }
+    }
+
+    bool plugin_has_singletons() const {
+        for (const sema::Module* m : program_.plugin_own_modules) {
+            for (const Symbol* item : m->item_order) {
+                if (item->kind == SymbolKind::global && item->decl && item->decl->kind == DeclKind::variable &&
+                    item->decl->as<VariableDecl>().storage == Storage::singleton_) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     Symbol* find_main() {
@@ -989,6 +1124,18 @@ private:
         return std::string(prefix) + short_hash(where);
     }
 
+    // A lambda's name in a program built for hot reload: its file and its text, so that it keeps
+    // its name when code elsewhere moves it (a closure made before a reload then runs the
+    // lambda's new code only when the lambda itself didn't change: a changed lambda is new).
+    std::string hot_lambda_name(const LambdaExpr& l) {
+        Span             span = static_cast<const Expr&>(l).span;
+        std::string_view text = sources_.file(span.file).text().substr(span.begin, span.size());
+        std::string      key  = std::format("{}@{}", sources_.file(span.file).path(), text);
+        unsigned         n    = hot_lambda_names_[key]++;
+        return "rl_" + short_hash(n == 0 ? key : std::format("{}#{}", key, n));
+    }
+    std::map<std::string, unsigned> hot_lambda_names_;
+
     // --- object-cache units --------------------------------------------------------------------
     //
     // build_executable compiles a debug build in units and caches each unit's object code. A unit
@@ -1055,8 +1202,8 @@ private:
     // a program; through the dynamic loader in a plugin or shared library, which may be loaded
     // (dlopen) after the program's threads exist (local-exec can't be linked into a shared object).
     llvm::GlobalValue::ThreadLocalMode own_tls_model() const {
-        return program_.is_plugin || program_.is_shared_library ? llvm::GlobalValue::LocalDynamicTLSModel
-                                                                : llvm::GlobalValue::LocalExecTLSModel;
+        return program_.is_plugin || program_.is_shared_library || options_.hot_reload ? llvm::GlobalValue::LocalDynamicTLSModel
+                                                                                       : llvm::GlobalValue::LocalExecTLSModel;
     }
     bool from_shared_library(const Symbol* s) const {
         return !program_.shared_modules.empty() && !generic(s) && program_.shared_modules.contains(owner_module(s));
@@ -1831,8 +1978,17 @@ private:
         for (std::size_t i = 0; i + 1 < t->args.size(); ++i) params.push_back(lower_type(t->args[i]));
         llvm::Type* ret = is_void(t->args.back()) ? llvm::Type::getVoidTy(ctx_) : lower_type(t->args.back());
         auto* fn = llvm::Function::Create(llvm::FunctionType::get(ret, params, false), llvm::Function::InternalLinkage,
-                                          local_helper_name("rl_", l.span), mod_.get());
+                                          options_.hot_reload ? hot_lambda_name(l) : local_helper_name("rl_", l.span), mod_.get());
         fn->addFnAttr(llvm::Attribute::NoUnwind);
+        if (options_.hot_reload) {   // what a closure made by an older image must agree on with this code
+            std::string env;
+            for (llvm::Type* e : closure_type(t)->elements()) {
+                llvm::raw_string_ostream os(env);
+                e->print(os, false, true);
+                os << ",";
+            }
+            fn->addFnAttr("edax-env", env);
+        }
         inherit_unit(fn, cur_fn_);
         {   // a lambda is optimized like the code around it: its file's level, the library's own level (spec 34)
             std::string level = file_optimization(l.span);
@@ -4394,6 +4550,14 @@ private:
         b.CreateRet(llvm::ConstantInt::get(i32, 0));
     }
 
+    // std::hot_reload::start, which the entry point of a program built for hot reload calls first.
+    llvm::Function* hot_reload_start() {
+        auto          m     = program_.modules.find("std::hot_reload");
+        const Symbol* start = m == program_.modules.end() ? nullptr : m->second->item("std::hot_reload::start");
+        if (!start) unsupported(Span{}, "hot reload without std::hot_reload::start");
+        return function_of(start);
+    }
+
     // The C entry point: runs Edax's `main` and returns its status.
     void emit_entry(const Symbol* main) {
         const FunctionDecl* f      = body_decl(main);
@@ -4407,6 +4571,7 @@ private:
         llvm::FunctionCallee main_args = mod_->getOrInsertFunction("edax_main_args", llvm::FunctionType::get(ptr, {i32, ptr}, false));
         llvm::Value*        array  = b.CreateCall(main_args, {entry->getArg(0), entry->getArg(1)});
         b.CreateCall(emit_init_globals());
+        if (options_.hot_reload) b.CreateCall(hot_reload_start());   // the runtime of hot reload watches the program's image
         std::vector<llvm::Value*> main_in;
         if (!f->params.empty()) {   // main(std::span<std::str> args): { data, count }
             llvm::Type*  span = lower_type(tc_.lower(*f->params[0].type, nullptr));
@@ -4416,6 +4581,7 @@ private:
             main_in.push_back(v);
         }
         llvm::CallInst*     call   = b.CreateCall(edax_main_, main_in);
+        b.CreateCall(emit_drop_singletons());
         b.CreateCall(mod_->getOrInsertFunction("free", llvm::FunctionType::get(llvm::Type::getVoidTy(ctx_), {ptr}, false)), {array});
         const types::Type*  result = f->result ? tc_.lower(*f->result, sema::substitution_of(main)) : nullptr;
         if (result && result->is_integer()) {
@@ -6137,6 +6303,21 @@ private:
         open_scope();
         llvm::Value* obj = object_address(*f.iterable);   // a temporary iterable lives until the loop ends
         (void)ct;
+        if (f.drain_symbol) {   // the loop owns the container: its elements come out as values
+            const FunctionDecl* df = body_decl(f.drain_symbol);
+            const types::Type*  st = tc_.lower(*df->result, sema::substitution_of(f.drain_symbol));
+            llvm::Value*        sv = call_symbol(f.drain_symbol, obj, {}, f.iterable->span);
+            moved_out(*f.iterable);
+            release_temporary(obj);
+            llvm::AllocaInst* slot = entry_alloca(lower_type(st), "each.drain");
+            b_.CreateStore(sv, slot);
+            if (needs_drop(st)) {
+                llvm::AllocaInst* flag = entry_alloca(llvm::Type::getInt1Ty(ctx_), "df_drain");
+                b_.CreateStore(llvm::ConstantInt::getTrue(ctx_), flag);
+                scopes_.back().locals.push_back(OwnedLocal{slot, flag, drop_function(st)});
+            }
+            obj = slot;
+        }
         const types::Type* vt = f.symbol ? f.symbol->type : nullptr;
         llvm::BasicBlock* cond_bb = llvm::BasicBlock::Create(ctx_, "each.cond", cur_fn_);
         llvm::BasicBlock* body_bb = llvm::BasicBlock::Create(ctx_, "each.body", cur_fn_);
@@ -6146,7 +6327,7 @@ private:
         llvm::Value*      len     = nullptr;
         llvm::AllocaInst* opt     = nullptr;
         const Symbol*     some    = nullptr;
-        if (f.len_symbol) {
+        if (f.len_symbol && !f.drain_symbol) {
             len = b_.CreateCall(function_of(f.len_symbol), {obj});
             b_.CreateStore(llvm::ConstantInt::get(i64, 0), iv);
         } else {
@@ -6411,6 +6592,28 @@ private:
             if (!t || !t->is(Kind::user) || has_payloads(t->symbol)) return nullptr;
             return tag_constant(alternative(t->symbol, v.symbol->name));
         case ct::Value::Kind::list: {   // a std::raw::array
+            if (t && types::is_std_instance(t, "span") && !t->symbol->template_args.empty()) {   // the elements in read-only memory
+                llvm::Type* et = lower_type(t->symbol->template_args[0]);
+                std::vector<llvm::Constant*> parts;
+                for (const ct::Value& e : v.elements) {
+                    llvm::Constant* c = constant_of(e, et);
+                    if (!c) return nullptr;
+                    parts.push_back(c);
+                }
+                auto* at = llvm::ArrayType::get(et, parts.size());
+                auto* g  = new llvm::GlobalVariable(*mod_, at, true, llvm::GlobalValue::PrivateLinkage, llvm::ConstantArray::get(at, parts), "span");
+                auto* st = llvm::dyn_cast<llvm::StructType>(lt);
+                std::vector<const Symbol*> fields = fields_of(t->symbol);
+                if (!st || fields.size() != st->getNumElements()) return nullptr;
+                std::vector<llvm::Constant*> members;
+                for (std::size_t i = 0; i < fields.size(); ++i) {
+                    llvm::Type* ft = st->getElementType(static_cast<unsigned>(i));
+                    if (fields[i]->name == "data") members.push_back(g);
+                    else if (fields[i]->name == "count") members.push_back(llvm::ConstantInt::get(ft, parts.size()));
+                    else return nullptr;
+                }
+                return llvm::ConstantStruct::get(st, members);
+            }
             auto* at = llvm::dyn_cast<llvm::ArrayType>(lt);
             if (!at || at->getNumElements() != v.elements.size()) return nullptr;
             std::vector<llvm::Constant*> parts;
@@ -6829,6 +7032,7 @@ private:
 
     std::map<const Symbol*, llvm::GlobalVariable*> globals_;
     std::map<const Symbol*, llvm::Function*>       global_inits_;
+    std::map<const Symbol*, llvm::Function*>       singleton_drops_;   // the destructor of each singleton that needs one
     std::deque<const Symbol*>                      global_queue_;
 
     // The storage of a global variable. Its initializer runs at startup (edax_init_globals).
@@ -6837,7 +7041,7 @@ private:
         cur_ = g->span;
         const auto&              v     = g->decl->as<VariableDecl>();
         const types::Type*       vt    = tc_.lower(*v.type, sema::substitution_of(g));
-        if (needs_drop(vt)) unsupported(v.span, "global variables that need a destructor");
+        if (needs_drop(vt) && v.storage != Storage::singleton_) unsupported(v.span, "global variables that need a destructor");
         llvm::Type*              t     = lower_type(vt);
         std::vector<std::string> parts = symbol_scope(g);
         parts.push_back(g->name);
@@ -6883,13 +7087,36 @@ private:
         locals_.clear();
         loops_.clear();
         b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", init));
-        if (v.init) b_.CreateStore(gen_expr(*v.init), gv);
+        if (v.init) {
+            b_.CreateStore(gen_expr(*v.init), gv);
+        } else if (v.storage == Storage::singleton_) {   // `singleton T name;`: T's default
+            b_.CreateStore(default_value(tc_.lower(*v.type, sema::substitution_of(g)), v.span), gv);
+        }
         b_.CreateRetVoid();
         cur_fn_ = saved_fn;
         self_   = saved_self;
         locals_ = saved_locals;
         b_.restoreIP(saved_ip);
         global_inits_[g] = init;
+        if (v.storage == Storage::singleton_) {   // destroyed after main, in the reverse order (singletons)
+            const types::Type* vt = tc_.lower(*v.type, sema::substitution_of(g));
+            if (needs_drop(vt)) singleton_drops_[g] = drop_function(vt);
+        }
+    }
+
+    // edax_drop_singletons: destroys the singletons the program made, the last made first.
+    llvm::Function* emit_drop_singletons() {
+        llvm::Function* fn = llvm::Function::Create(llvm::FunctionType::get(llvm::Type::getVoidTy(ctx_), {}, false),
+                                                    llvm::Function::InternalLinkage, "edax_drop_singletons", mod_.get());
+        llvm::IRBuilder<>      b(llvm::BasicBlock::Create(ctx_, "entry", fn));
+        std::vector<const Module*> order = module_order();
+        for (auto m = order.rbegin(); m != order.rend(); ++m) {
+            for (auto it = (*m)->item_order.rbegin(); it != (*m)->item_order.rend(); ++it) {
+                if (auto d = singleton_drops_.find(*it); d != singleton_drops_.end()) b.CreateCall(d->second, {globals_.at(*it)});
+            }
+        }
+        b.CreateRetVoid();
+        return fn;
     }
 
     // The modules in the order they are initialized: imported modules first (as in the C backend).
@@ -8022,6 +8249,7 @@ private:
     LlvmOptions                                       options_;
     llvm::LLVMContext&                                ctx_;
     std::unique_ptr<llvm::Module>                     mod_;
+    llvm::Function*                                   plugin_init_ = nullptr;   // edax.plugin.init (a plugin build)
     llvm::IRBuilder<>                                 b_;
     Span                                              cur_{};
     llvm::Function*                                   cur_fn_ = nullptr;
@@ -8657,7 +8885,7 @@ void spell_calls_like_text(llvm::Module& mod) {
                 args.push_back(a);
             }
             auto* nc = llvm::CallInst::Create(llvm::FunctionType::get(ft->getReturnType(), types, false), call->getCalledOperand(), args, "",
-                                              call);
+                                              call->getIterator());
             nc->takeName(call);
             nc->setAttributes(call->getAttributes());
             nc->setCallingConv(call->getCallingConv());
@@ -9183,11 +9411,126 @@ std::string unit_bitcode(const llvm::Module& part) {
     return bytes;
 }
 
+// llvm::CloneModule with `defined` deciding which definitions are copied, but only with what they
+// use: CloneModule declares every function and variable of the program in each unit (and maps
+// their debug info), which made splitting a program of 239 units take 4 s.
+std::unique_ptr<llvm::Module> clone_part(const llvm::Module& whole, llvm::ValueToValueMapTy& map,
+                                         const std::function<bool(const llvm::GlobalValue*)>& defined) {
+    if (!whole.alias_empty() || !whole.ifunc_empty()) return llvm::CloneModule(whole, map, defined);
+    // What the copied definitions use, and what that uses when it's copied too.
+    std::vector<const llvm::GlobalValue*> needed;
+    std::set<const llvm::GlobalValue*>    seen;
+    std::vector<const llvm::Value*>       work;
+    auto need = [&](const llvm::GlobalValue* gv) {
+        if (!seen.insert(gv).second) return;
+        needed.push_back(gv);
+        if (gv->isDeclaration() || !defined(gv)) return;
+        if (const auto* fn = llvm::dyn_cast<llvm::Function>(gv)) {
+            for (const llvm::Instruction& i : llvm::instructions(*fn)) {
+                for (const llvm::Use& op : i.operands()) work.push_back(op.get());
+            }
+            if (fn->hasPersonalityFn()) work.push_back(fn->getPersonalityFn());
+        } else if (const auto* g = llvm::dyn_cast<llvm::GlobalVariable>(gv); g && g->hasInitializer()) {
+            work.push_back(g->getInitializer());
+        }
+    };
+    for (const llvm::GlobalVariable& g : whole.globals()) {
+        if (!g.isDeclaration() && defined(&g) && !Units::copied(g)) need(&g);
+    }
+    for (const llvm::Function& fn : whole) {
+        if (!fn.isDeclaration() && defined(&fn)) need(&fn);
+    }
+    std::set<const llvm::Value*> visited;
+    while (!work.empty()) {
+        const llvm::Value* v = work.back();
+        work.pop_back();
+        if (!llvm::isa<llvm::Constant>(v) || !visited.insert(v).second) continue;
+        if (const auto* gv = llvm::dyn_cast<llvm::GlobalValue>(v)) {
+            need(gv);
+            continue;
+        }
+        for (const llvm::Use& op : llvm::cast<llvm::Constant>(v)->operands()) work.push_back(op.get());
+    }
+    // Shells in the whole module's order, then initializers and bodies (as CloneModule does).
+    std::set<const llvm::GlobalValue*> wanted(needed.begin(), needed.end());
+    auto part = std::make_unique<llvm::Module>(whole.getModuleIdentifier(), whole.getContext());
+    part->setSourceFileName(whole.getSourceFileName());
+    part->setDataLayout(whole.getDataLayout());
+    part->setTargetTriple(whole.getTargetTriple());
+    part->setModuleInlineAsm(whole.getModuleInlineAsm());
+#if LLVM_VERSION_MAJOR >= 19
+    part->IsNewDbgInfoFormat = whole.IsNewDbgInfoFormat;
+#endif
+    auto copy_comdat = [&](llvm::GlobalObject* to, const llvm::GlobalObject* from) {
+        if (const llvm::Comdat* c = from->getComdat()) {
+            llvm::Comdat* own = part->getOrInsertComdat(c->getName());
+            own->setSelectionKind(c->getSelectionKind());
+            to->setComdat(own);
+        }
+    };
+    for (const llvm::GlobalVariable& g : whole.globals()) {
+        if (!wanted.count(&g)) continue;
+        auto* copy = new llvm::GlobalVariable(*part, g.getValueType(), g.isConstant(), g.getLinkage(), nullptr, g.getName(), nullptr,
+                                              g.getThreadLocalMode(), g.getType()->getAddressSpace());
+        copy->copyAttributesFrom(&g);
+        map[&g] = copy;
+    }
+    for (const llvm::Function& fn : whole) {
+        if (!wanted.count(&fn)) continue;
+        llvm::Function* copy = llvm::Function::Create(fn.getFunctionType(), fn.getLinkage(), fn.getAddressSpace(), fn.getName(), part.get());
+        copy->copyAttributesFrom(&fn);
+        map[&fn] = copy;
+    }
+    for (const llvm::GlobalVariable& g : whole.globals()) {
+        if (!wanted.count(&g)) continue;
+        auto* copy = llvm::cast<llvm::GlobalVariable>(map[&g]);
+        llvm::SmallVector<std::pair<unsigned, llvm::MDNode*>, 1> mds;
+        g.getAllMetadata(mds);
+        for (const auto& [kind, md] : mds) copy->addMetadata(kind, *llvm::MapMetadata(md, map));
+        if (g.isDeclaration()) continue;
+        if (!defined(&g)) {
+            copy->setLinkage(llvm::GlobalValue::ExternalLinkage);
+            continue;
+        }
+        if (g.hasInitializer()) copy->setInitializer(llvm::MapValue(g.getInitializer(), map));
+        copy_comdat(copy, &g);
+    }
+    for (const llvm::Function& fn : whole) {
+        if (!wanted.count(&fn)) continue;
+        auto* copy = llvm::cast<llvm::Function>(map[&fn]);
+        if (fn.isDeclaration()) {
+            llvm::SmallVector<std::pair<unsigned, llvm::MDNode*>, 1> mds;
+            fn.getAllMetadata(mds);
+            for (const auto& [kind, md] : mds) copy->addMetadata(kind, *llvm::MapMetadata(md, map));
+            continue;
+        }
+        if (!defined(&fn)) {
+            copy->setLinkage(llvm::GlobalValue::ExternalLinkage);
+            copy->setPersonalityFn(nullptr);
+            continue;
+        }
+        auto to = copy->arg_begin();
+        for (const llvm::Argument& a : fn.args()) {
+            to->setName(a.getName());
+            map[&a] = &*to++;
+        }
+        llvm::SmallVector<llvm::ReturnInst*, 8> returns;
+        llvm::CloneFunctionInto(copy, &fn, map, llvm::CloneFunctionChangeType::ClonedModule, returns);
+        if (fn.hasPersonalityFn()) copy->setPersonalityFn(llvm::MapValue(fn.getPersonalityFn(), map));
+        copy_comdat(copy, &fn);
+    }
+    for (const llvm::NamedMDNode& nmd : whole.named_metadata()) {
+        llvm::NamedMDNode* own = part->getOrInsertNamedMetadata(nmd.getName());
+        for (const llvm::MDNode* n : nmd.operands()) own->addOperand(llvm::MapMetadata(n, map));
+    }
+    return part;
+}
+
 std::unique_ptr<llvm::Module> unit_module(llvm::Module& whole, const Units& units, const std::string& unit) {
     llvm::ValueToValueMapTy map;
     const std::set<const llvm::Function*>* imported = nullptr;
     if (auto it = units.imports.find(unit); it != units.imports.end()) imported = &it->second;
-    std::unique_ptr<llvm::Module> part = llvm::CloneModule(whole, map, [&](const llvm::GlobalValue* gv) {
+    std::unique_ptr<llvm::Module> part = clone_part(whole, map, [&](const llvm::GlobalValue* gv) {
         auto it = units.of.find(gv);
         if (it != units.of.end() && (it->second == unit || it->second.empty())) return true;
         const auto* fn = llvm::dyn_cast<llvm::Function>(gv);
@@ -9483,6 +9826,8 @@ bool compile_thin(llvm::Module& mod, const llvm::Target* target, const std::stri
 namespace {
 bool build_module(std::unique_ptr<llvm::Module> mod, const std::string& out_path, const std::string& linker, std::string& error,
                   const CodegenOptions& codegen, const std::vector<std::string>& extra_inputs);
+bool build_hot_runner(const llvm::Target* target, const std::string& triple_name, const std::string& out_path,
+                      const std::filesystem::path& image, const std::string& linker, std::string& error);
 } // namespace
 
 bool build_executable(std::string_view ir, const std::string& out_path, const std::string& linker, std::string& error,
@@ -9514,6 +9859,8 @@ bool build_executable(GeneratedProgram& program, const std::string& out_path, co
 namespace {
 bool build_module(std::unique_ptr<llvm::Module> mod, const std::string& out_path, const std::string& linker, std::string& error,
                   const CodegenOptions& codegen, const std::vector<std::string>& extra_inputs) {
+    bool hot = !codegen.hot_image.empty();
+    if (hot && !prepare_hot_image(*mod, error)) return false;
     std::string bad;
     llvm::raw_string_ostream verify_out(bad);
     if (llvm::verifyModule(*mod, &verify_out)) {
@@ -9619,7 +9966,7 @@ bool build_module(std::unique_ptr<llvm::Module> mod, const std::string& out_path
         bool             on   = how == "on" || how == "1" ? (level == "speed" || level == "basic")
                               : how == "off" || how == "0" ? false
                                                            : level == "basic";
-        if (on && own_code_optimized && !codegen.shared && !pgo && !asan && !tsan) thin_dir = object_cache_dir();
+        if (on && own_code_optimized && !codegen.shared && !pgo && !asan && !tsan && !hot) thin_dir = object_cache_dir();
     }
     if (!thin_dir.empty()) {
         set_target_triple(*mod, triple_name);
@@ -9641,7 +9988,12 @@ bool build_module(std::unique_ptr<llvm::Module> mod, const std::string& out_path
         }
         objects.push_back(object_path);
     }
-    std::string command = linker + (codegen.shared ? " -shared" : "") + " -o '" + out_path + "'";
+    // A hot-reloaded program: the code goes into the image, written under another name and renamed,
+    // so that a running program never sees a half-written file (and keeps the old file mapped).
+    std::filesystem::path image(codegen.hot_image);
+    std::string           written = hot ? codegen.hot_image + ".part" : out_path;
+    std::string command = linker + (codegen.shared || hot ? " -shared" : "") + " -o '" + written + "'";
+    if (hot) command += " -Wl,-soname," + image.filename().string();
     for (const std::string& object : objects) command += " '" + object + "'";
     for (const std::string& input : extra_inputs) command += " '" + input + "'";
     if (!profile_runtime.empty()) command += " -u __llvm_profile_runtime '" + profile_runtime + "'";
@@ -9652,6 +10004,54 @@ bool build_module(std::unique_ptr<llvm::Module> mod, const std::string& out_path
     }
     if (status != 0) {
         error = "the linker '" + linker + "' failed";
+        return false;
+    }
+    if (hot) {
+        std::error_code ec;
+        std::filesystem::rename(written, image, ec);
+        if (ec) {
+            error = std::format("can't replace '{}': {}", image.string(), ec.message());
+            return false;
+        }
+        return build_hot_runner(target, triple_name, out_path, image, linker, error);
+    }
+    return true;
+}
+
+// The runner of a hot-reloaded program: `main` calls the image's `edax_hot_main`; the image is
+// found next to it. Written only when it changed: a program that watches its own executable
+// (to restart after a rebuild) shouldn't see a new one for every build.
+bool build_hot_runner(const llvm::Target* target, const std::string& triple_name, const std::string& out_path,
+                      const std::filesystem::path& image, const std::string& linker, std::string& error) {
+    llvm::LLVMContext ctx;
+    llvm::Module      mod("runner", ctx);
+    set_target_triple(mod, triple_name);
+    std::unique_ptr<llvm::TargetMachine> machine(make_target_machine(target, triple_name, llvm::TargetOptions(), llvm::CodeGenOptLevel::None));
+    mod.setDataLayout(machine->createDataLayout());
+    fill_hot_runner(mod);
+    std::string object = out_path + ".runner.o";
+    if (!emit_object(mod, target, triple_name, "none", false, false, object, error, "", "")) return false;
+    std::string part    = out_path + ".part";
+    std::string command = std::format("{} -o '{}' '{}' -L'{}' -l:{} '-Wl,-rpath,$ORIGIN'", linker, part, object,
+                                      image.parent_path().empty() ? std::string(".") : image.parent_path().string(), image.filename().string());
+    int status = std::system(command.c_str());
+    llvm::sys::fs::remove(object);
+    if (status != 0) {
+        error = "the linker '" + linker + "' failed (the runner)";
+        return false;
+    }
+    auto bytes = [](const std::string& path) {
+        std::ifstream in(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    };
+    std::error_code ec;
+    if (std::filesystem::exists(out_path, ec) && bytes(out_path) == bytes(part)) {
+        std::filesystem::remove(part, ec);
+        return true;
+    }
+    std::filesystem::rename(part, out_path, ec);
+    if (ec) {
+        error = std::format("can't replace '{}': {}", out_path, ec.message());
         return false;
     }
     return true;

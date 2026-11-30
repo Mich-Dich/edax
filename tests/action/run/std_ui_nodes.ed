@@ -2,7 +2,9 @@
 // std::ui::nodes without a window: nodes with pins and bodies, links drawn under the nodes,
 // dragging a node, linking two pins, dropping a link on the canvas, selecting links by clicks and
 // by the box, box selection, Delete, the add-node request, zoom at the cursor, subway links in 8
-// directions (sharp and rounded), topological order with a cycle, draw_list::insert and polyline.
+// directions (sharp and rounded), topological order with a cycle, draw_list::insert and polyline;
+// then widgets in nodes (a slider drags its value, not the node), inline pin widgets hidden while
+// linked, collapsing, reroute points (added, moved, removed) and arranging the selection.
 import std;
 namespace ui = std::ui;
 namespace im = std::ui::immediate;
@@ -11,7 +13,14 @@ namespace nodes = std::ui::nodes;
 struct graph {
     std::array<ui::vec2, 3> at = [ui::vec2{ .x = 20.0, .y = 20.0 }, ui::vec2{ .x = 280.0, .y = 40.0 }, ui::vec2{ .x = 280.0, .y = 220.0 }];
     std::darray<nodes::link_request> links = default;
+    std::darray<std::darray<ui::vec2>> via = default;
     f32 gain = 0.5;
+    f32 level = 0.25;
+}
+
+void add_link(mut graph& g, nodes::link_request r) {
+    g.links.push(r);
+    g.via.push(std::darray<ui::vec2>{});
 }
 
 nodes::edits frame_of(mut im::context& ctx, mut nodes::view_state& view, mut graph& g, ui::input in) {
@@ -25,8 +34,12 @@ nodes::edits frame_of(mut im::context& ctx, mut nodes::view_state& view, mut gra
             for (usize i : 0..3) {
                 u64 id = cast<u64>(i) + 1;
                 mut nodes::node_view n = ed.node(id, mut g.at[i], titles[i], nodes::node_look{ .symbol = ui::icon::bolt });
-                if (i > 0) {
+                if (i == 1) {
                     n.input(id * 10, "in", nodes::pin_style{});
+                }
+                if (i == 2) {
+                    mut im::scope field = n.input_widget(id * 10, "in", nodes::pin_style{});
+                    _ = field.slider("", mut g.level, 0.0, 1.0);
                 }
                 if (i == 1) {
                     mut im::scope body = n.body();
@@ -37,7 +50,7 @@ nodes::edits frame_of(mut im::context& ctx, mut nodes::view_state& view, mut gra
                 }
             }
             for (usize k : 0..g.links.length()) {
-                ed.link(cast<u64>(k) + 100, g.links[k].from, g.links[k].to);
+                ed.link_via(cast<u64>(k) + 100, g.links[k].from, g.links[k].to, mut g.via[k]);
             }
             out = ed.finish();
         }
@@ -68,6 +81,20 @@ ui::vec2 on_link(nodes::view_state& view, u64 id, f32 share) {
         }
     }
     return ui::vec2{};
+}
+
+// Whether link `id`'s polyline passes within a pixel of `p`.
+bool path_near(nodes::view_state& view, u64 id, ui::vec2 p) {
+    for (nodes::link_place l : view.links) {
+        if (l.id == id) {
+            for (u32 k : 0..l.count) {
+                if (std::math::length(view.path[cast<usize>(l.first + k)] - p) < 1.0) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
 }
 
 // Whether every run of every link is horizontal, vertical or at 45°; and how many points they have.
@@ -128,9 +155,9 @@ void main() {
     // Link Time's output to Scale's input, and Scale's to Output's.
     nodes::edits e = drag(mut ctx, mut view, mut g, pin_at(view, 11), pin_at(view, 20));
     std::println(f"created {e.created.length()}: {e.created[0].from} -> {e.created[0].to}");
-    g.links.push(e.created[0]);
+    add_link(mut g, e.created[0]);
     nodes::edits e2 = drag(mut ctx, mut view, mut g, pin_at(view, 21), pin_at(view, 30) + ui::vec2{ .x = 6.0 });
-    g.links.push(e2.created[0]);
+    add_link(mut g, e2.created[0]);
     _ = frame_of(mut ctx, mut view, mut g, at(ui::vec2{ .x = 899.0, .y = 599.0 }));
     std::println(f"links drawn {view.links.length()}, linked pins {view.linked.length()}");
 
@@ -200,4 +227,71 @@ void main() {
         std::ok(order) => std::println(f"order of {order.length()}"),
         std::error(n) => std::println(f"cycle at node {n}"),
     }
+
+    // ---- a second graph: widgets in nodes, collapsing, reroute points, arranging ----
+    mut im::context c2 = im::context::create(ui::theme::studio(ui::color::hex(0x3b82f6), ui::brightness::dark));
+    c2.skin() = ui::skin::studio();
+    mut nodes::view_state v = default;
+    mut graph h = default;
+    ui::vec2 corner = ui::vec2{ .x = 899.0, .y = 599.0 };
+    _ = frame_of(mut c2, mut v, mut h, at(corner));
+    _ = frame_of(mut c2, mut v, mut h, at(corner));
+
+    // Dragging the slider in Scale's body changes its value; Scale stays where it is.
+    ui::vec2 slider = ui::vec2{ .x = h.at[1].x + 80.0, .y = (pin_at(v, 20).y + pin_at(v, 21).y) * 0.5 };
+    f32 gain_before = h.gain;
+    _ = drag(mut c2, mut v, mut h, slider, slider + ui::vec2{ .x = 30.0 });
+    std::println(f"body slider: value changed {h.gain != gain_before}, node at {h.at[1].x}, {h.at[1].y}, selected {v.selected.length()}");
+
+    // The inline widget of Output's input works while unlinked, and is hidden once linked.
+    ui::vec2 field = ui::vec2{ .x = h.at[2].x + 50.0, .y = pin_at(v, 30).y };
+    _ = drag(mut c2, mut v, mut h, field, field + ui::vec2{ .x = 20.0 });
+    f32 level_unlinked = h.level;
+    add_link(mut h, nodes::link_request{ .from = 21, .to = 30 });
+    _ = frame_of(mut c2, mut v, mut h, at(corner));
+    _ = frame_of(mut c2, mut v, mut h, at(corner));
+    _ = drag(mut c2, mut v, mut h, field, field - ui::vec2{ .x = 60.0 });
+    std::println(f"inline widget: moved while unlinked {level_unlinked != 0.25}, the node stayed {h.at[2].x == 280.0 || h.at[2].x < 280.0}; once linked it is gone: value kept {h.level == level_unlinked}, the press moved the node to {h.at[2].x}");
+
+    // The chevron collapses Time to its header; its pin moves to the header's edge.
+    ui::rect time_box = v.boxes[0].bounds;
+    ui::vec2 chevron = ui::vec2{ .x = time_box.right() - 16.0, .y = time_box.y + 15.0 };
+    _ = drag(mut c2, mut v, mut h, chevron, chevron);
+    _ = frame_of(mut c2, mut v, mut h, at(corner));
+    std::println(f"collapsed: height {time_box.height} -> {v.boxes[0].bounds.height}, pin at the header's middle {pin_at(v, 11).y == v.boxes[0].bounds.y + 15.0}");
+    _ = drag(mut c2, mut v, mut h, chevron, chevron);
+    _ = frame_of(mut c2, mut v, mut h, at(corner));
+    std::println(f"open again: height {v.boxes[0].bounds.height}");
+
+    // Alt and a click on a link adds a reroute point; dragging it moves it; Alt and a click on it
+    // removes it.
+    add_link(mut h, nodes::link_request{ .from = 11, .to = 20 });
+    _ = frame_of(mut c2, mut v, mut h, at(corner));
+    ui::vec2 spot = on_link(v, 101, 0.5);
+    _ = frame_of(mut c2, mut v, mut h, ui::input{ .cursor = spot, .mouse_down = true, .mouse_pressed = true, .alt = true, .dt = 0.016 });
+    nodes::edits added = frame_of(mut c2, mut v, mut h, ui::input{ .cursor = spot, .mouse_released = true, .alt = true, .dt = 0.016 });
+    std::println(f"reroute added: {h.via[1].length()} point, where clicked {std::math::length(h.via[1][0] - spot) < 0.01}, reported {added.rerouted.length()}, panned {v.pan.x != 0.0}");
+    _ = frame_of(mut c2, mut v, mut h, at(corner));
+    ui::vec2 point = h.via[1][0];
+    _ = drag(mut c2, mut v, mut h, point, point + ui::vec2{ .y = 40.0 });
+    std::println(f"reroute moved by {h.via[1][0].y - point.y}, {v.reroutes.length()} drawn, link passes it {path_near(v, 101, h.via[1][0])}");
+    ui::vec2 moved_point = h.via[1][0];
+    _ = frame_of(mut c2, mut v, mut h, ui::input{ .cursor = moved_point, .mouse_down = true, .mouse_pressed = true, .alt = true, .dt = 0.016 });
+    _ = frame_of(mut c2, mut v, mut h, ui::input{ .cursor = moved_point, .mouse_released = true, .alt = true, .dt = 0.016 });
+    std::println(f"reroute removed: {h.via[1].length()} left");
+
+    // Lining up: tops of Time and Scale, then the same space down for all three.
+    v.selected.clear();
+    v.selected.push(1);
+    v.selected.push(2);
+    v.arrange_next = std::some(nodes::arrangement::top);
+    nodes::edits lined = frame_of(mut c2, mut v, mut h, at(corner));
+    std::println(f"aligned tops: {h.at[0].y} {h.at[1].y}, moved {lined.moved.length()}");
+    v.selected.push(3);
+    v.arrange_next = std::some(nodes::arrangement::spread_y);
+    _ = frame_of(mut c2, mut v, mut h, at(corner));
+    _ = frame_of(mut c2, mut v, mut h, at(corner));
+    f32 gap1 = v.boxes[1].bounds.y - v.boxes[0].bounds.bottom();
+    f32 gap2 = v.boxes[2].bounds.y - v.boxes[1].bounds.bottom();
+    std::println(f"spread down: equal gaps {(gap1 - gap2).abs() < 1.5}");
 }

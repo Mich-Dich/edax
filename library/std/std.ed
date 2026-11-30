@@ -304,7 +304,17 @@ namespace std {
             unsafe { return std::some(std::raw::read(this.data.offset(this.count))); }
         }
 
+        darray_drain<T, A> drain() move {
+            darray_drain<T, A> out = darray_drain<T, A>{ .data = this.data, .at = 0, .end = this.count, .room = this.room,
+                                                          .alloc = std::take(mut this.alloc) };
+            this.data = nullptr;   // the stream owns the memory and the elements now
+            this.count = 0;
+            this.room = 0;
+            return out;
+        }
+
         void clear() mut {
+            compile_time check (!std::meta::must_consume<T>()) else f"{std::type_name<T>()} is @std::must_consume, and clear() destroys the elements; take them out and consume each";
             while (this.count > 0) {
                 this.count -= 1;
                 unsafe { std::raw::drop(this.data.offset(this.count)); }
@@ -326,6 +336,7 @@ namespace std {
 
         template<type F>
         void retain(mut F keep) mut {
+            compile_time check (!std::meta::must_consume<T>()) else f"{std::type_name<T>()} is @std::must_consume, and retain() destroys the elements it drops; take them out and consume each";
             mut usize kept = 0;
             mut usize i = 0;
             while (i < this.count) {
@@ -396,6 +407,7 @@ namespace std {
         usize capacity() { return this.room; }
 
         void truncate(usize n) mut {
+            compile_time check (!std::meta::must_consume<T>()) else f"{std::type_name<T>()} is @std::must_consume, and truncate() destroys the elements past n; take them out and consume each";
             while (this.count > n) {
                 this.count -= 1;
                 unsafe { std::raw::drop(this.data.offset(this.count)); }
@@ -421,6 +433,7 @@ namespace std {
         }
 
         void resize(usize n, T value) mut {
+            compile_time check (!std::meta::must_consume<T>()) else f"{std::type_name<T>()} is @std::must_consume, and resize() destroys elements when it shrinks; take them out and consume each";
             if (n <= this.count) {
                 this.truncate(n);
                 return;
@@ -511,7 +524,10 @@ namespace std {
         }
 
         ~darray() {
-            this.clear();
+            while (this.count > 0) {   // not clear(): that one refuses @std::must_consume elements
+                this.count -= 1;
+                unsafe { std::raw::drop(this.data.offset(this.count)); }
+            }
             unsafe {
                 std::raw_ptr<mut T> old = this.data;
                 usize spare = this.room;
@@ -531,6 +547,38 @@ namespace std {
             if (this.room > 0) { next = this.room * 2; }
             this.reserve(next);
         }
+    }
+
+    template<type T, type A>
+    class darray_drain {
+    public:
+        std::option<T> next() mut {
+            if (this.at >= this.end) { return std::none; }
+            usize i = this.at;
+            this.at += 1;
+            unsafe { return std::some(std::raw::read(this.data.offset(i))); }
+        }
+
+        ~darray_drain() {
+            if compile_time (std::meta::must_consume<T>()) {
+                run_time check (this.at >= this.end)
+                    else f"{this.end - this.at} {std::type_name<T>()} left in a drained darray: they are @std::must_consume, so take every one out";
+            }
+            while (this.at < this.end) {
+                unsafe { std::raw::drop(this.data.offset(this.at)); }
+                this.at += 1;
+            }
+            unsafe {
+                if (this.data) { free_in<T, A>(mut this.alloc, this.data, this.room); }
+            }
+        }
+
+    private:
+        std::raw_ptr<mut T> data = nullptr;
+        usize at = 0;
+        usize end = 0;
+        usize room = 0;
+        A alloc = default;
     }
 
     // --- sorting (spec 20) ---------------------------------------------------------------------------
@@ -1696,11 +1744,13 @@ namespace std {
     }
 
     // --- Edax plugins ----------------------------------------------------------------------------
-    // A plugin exports `edax_plugin_entry`, which edaxc generates for its @std::plugin_entry class:
-    // it returns the plugin's descriptor. `create` makes the object with T::make() and writes it,
-    // as a `std::raw_ptr<mut I>` (the object and its interface table), to `out`.
+    // A plugin exports `edax_plugin_entry`, which edaxc generates: it returns the plugin's
+    // descriptor. `create` (null without an @std::plugin_entry class) makes the object with
+    // T::make() and writes it, as a `std::raw_ptr<mut I>` (the object and its interface table), to
+    // `out`. `exports` lists the @std::plugin_export constants and functions.
 
-    private compile_time u64 plugin_magic = 0x5249465450474C32;   // "EDAXPGL2"
+    private compile_time u64 plugin_magic          = 0x5249465450474C33;   // "EDAXPGL3"
+    private compile_time u64 plugin_magic_previous = 0x5249465450474C32;   // v2: built by an older edaxc
 
     // One field of a plugin object's state (hot reload); a row with a null name ends the table.
     private struct plugin_state_field {
@@ -1710,20 +1760,28 @@ namespace std {
         u64              type_hash;
     }
 
-    private struct plugin_descriptor {
-        u64                                     magic;
-        u64                                     interface_hash;
-        std::raw_ptr<u8>                        compiler;   // the edaxc version, NUL-terminated
-        std::fn_ptr<void(std::raw_ptr<mut u8>)> create;
-        std::raw_ptr<plugin_state_field>        state;      // null: the object carries no state over
+    // One export of a plugin; a row with a null name ends the table.
+    private struct plugin_export_row {
+        std::raw_ptr<u8> name;        // NUL-terminated
+        u64              type_hash;   // std::meta::layout_hash of the constant's type or of the function's
+        u64              kind;        // 0: a constant, 1: a function
+        std::raw_ptr<u8> address;
     }
 
-    template<type I>
-    class plugin {
+    private struct plugin_descriptor {
+        u64                              magic;
+        u64                              interface_hash;
+        std::raw_ptr<u8>                 compiler;   // the edaxc version, NUL-terminated
+        std::raw_ptr<u8>                 create;     // void(std::raw_ptr<mut u8>), null: no entry class
+        std::raw_ptr<plugin_state_field> state;      // null: the object carries no state over
+        std::raw_ptr<plugin_export_row>  exports;
+    }
+
+    class plugin_library {
     public:
-        static std::result<plugin<I>, plugin_error> load(std::filesystem::path& path, implicit compile_time std::call_site where) {
+        static std::result<plugin_library, plugin_error> open(std::filesystem::path& path, implicit compile_time std::call_site where) {
             compile_time check (std::build::target_has(std::build::capability::dynamic_libraries))
-                else "std::plugin needs a target with dynamic libraries";
+                else "std::plugin_library needs a target with dynamic libraries";
             // The operating system loads it: the path through the calling file's table must end
             // up at a file on disk (not in an archive).
             std::filesystem::path on_disk = match (std::filesystem::table_at(where)) {
@@ -1744,20 +1802,92 @@ namespace std {
                 }
                 std::fn_ptr<std::raw_ptr<plugin_descriptor>()> describe = cast::reinterpret<std::fn_ptr<std::raw_ptr<plugin_descriptor>()>>(entry);
                 std::raw_ptr<plugin_descriptor> d = describe();
-                if (!d || (*d).magic != plugin_magic) {
+                if (!d || ((*d).magic != plugin_magic && (*d).magic != plugin_magic_previous)) {
                     _ = dlclose(handle);
                     return std::error(plugin_error::not_a_plugin);
                 }
                 compile_time std::static_str ours = std::meta::compiler_version();
-                std::str theirs = std::raw::str_from((*d).compiler, strlen((*d).compiler));
-                if ((*d).interface_hash != std::meta::interface_hash<I>() || theirs != ours) {
+                if ((*d).magic != plugin_magic || std::raw::str_from((*d).compiler, strlen((*d).compiler)) != ours) {
                     _ = dlclose(handle);
                     return std::error(plugin_error::incompatible);
                 }
+                return std::ok(plugin_library{ .handle = handle, .descriptor = d });
+            }
+        }
+
+        template<type T>
+        std::result<T&, plugin_error> value(std::str name) {
+            unsafe {
+                std::raw_ptr<plugin_export_row> row = plugin_export_find(this.descriptor, name);
+                if (!row) { return std::error(plugin_error::symbol_not_found); }
+                if ((*row).kind != 0 || (*row).type_hash != std::meta::layout_hash<T>()) { return std::error(plugin_error::symbol_type_mismatch); }
+                std::raw_ptr<T> constant = cast::reinterpret<std::raw_ptr<T>>((*row).address);
+                return std::result<T&, plugin_error>::ok(*constant);
+            }
+        }
+
+        template<type F>
+        std::result<std::plugin_library::function<F>, plugin_error> function(std::str name) {
+            unsafe {
+                std::raw_ptr<plugin_export_row> row = plugin_export_find(this.descriptor, name);
+                if (!row) { return std::error(plugin_error::symbol_not_found); }
+                if ((*row).kind != 1 || (*row).type_hash != std::meta::layout_hash<std::plugin_library::function<F>>()) {
+                    return std::error(plugin_error::symbol_type_mismatch);
+                }
+                return std::ok(cast::reinterpret<std::plugin_library::function<F>>((*row).address));
+            }
+        }
+
+        template<type I>
+        bool provides() {
+            unsafe { return (*this.descriptor).create && (*this.descriptor).interface_hash == std::meta::interface_hash<I>(); }
+        }
+
+        ~plugin_library() {
+            unsafe { _ = dlclose(this.handle); }
+        }
+
+    private:
+        std::raw_ptr<mut u8>            handle;
+        std::raw_ptr<plugin_descriptor> descriptor;
+    }
+
+    // The export called `wanted` in a plugin's table, or null.
+    private unsafe std::raw_ptr<plugin_export_row> plugin_export_find(std::raw_ptr<plugin_descriptor> d, std::str wanted) {
+        std::raw_ptr<plugin_export_row> table = (*d).exports;
+        if (!table) { return nullptr; }
+        mut usize i = 0;
+        while ((*table.offset(i)).name) {
+            std::raw_ptr<u8> name = (*table.offset(i)).name;
+            if (std::raw::str_from(name, strlen(name)) == wanted) { return table.offset(i); }
+            i += 1;
+        }
+        return nullptr;
+    }
+
+    template<type I>
+    class plugin {
+    public:
+        static std::result<plugin<I>, plugin_error> load(std::filesystem::path& path, implicit compile_time std::call_site where) {
+            plugin_library library = plugin_library::open(path, where)?;
+            return plugin<I>::create(move library);
+        }
+
+        static std::result<plugin<I>, plugin_error> create(std::plugin_library library) {
+            compile_time check (std::build::target_has(std::build::capability::dynamic_libraries))
+                else "std::plugin needs a target with dynamic libraries";
+            unsafe {
+                std::raw_ptr<plugin_descriptor> d = library.descriptor;
+                if (!(*d).create) { return std::error(plugin_error::no_entry); }
+                if ((*d).interface_hash != std::meta::interface_hash<I>()) { return std::error(plugin_error::incompatible); }
+                std::fn_ptr<void(std::raw_ptr<mut u8>)> make = cast::reinterpret<std::fn_ptr<void(std::raw_ptr<mut u8>)>>((*d).create);
                 mut std::raw::array<u64, 2> slot = default;
-                (*d).create(cast::reinterpret<std::raw_ptr<mut u8>>(mut &slot));
+                make(cast::reinterpret<std::raw_ptr<mut u8>>(mut &slot));
+                if (std::raw::read(cast::reinterpret<std::raw_ptr<u64>>(mut &slot)) == 0) {   // the object's address
+                    return std::error(plugin_error::already_created);
+                }
                 std::raw_ptr<mut I> object = std::raw::read(cast::reinterpret<std::raw_ptr<mut std::raw_ptr<mut I>>>(mut &slot));
-                return std::ok(plugin<I>{ .handle = handle, .object = object, .state = (*d).state });
+                return std::ok(plugin<I>{ .loaded = move library, .object = object });
             }
         }
 
@@ -1765,49 +1895,55 @@ namespace std {
             compile_time check (std::build::target_has(std::build::capability::dynamic_libraries))
                 else "std::plugin needs a target with dynamic libraries";
             if compile_time (std::build::target_has(std::build::capability::dynamic_libraries)) {
-                mut plugin<I> fresh = plugin<I>::load(path, where)?;
-                unsafe {
-                    if (this.state && fresh.state) {
-                        // Every field both builds have must have kept its type.
-                        mut usize i = 0;
-                        while ((*this.state.offset(i)).name) {
-                            std::raw_ptr<plugin_state_field> old = this.state.offset(i);
-                            std::raw_ptr<plugin_state_field> now = plugin_state_find(fresh.state, (*old).name);
-                            if (now && ((*now).type_hash != (*old).type_hash || (*now).size != (*old).size)) {
-                                return std::error(plugin_error::state_changed);
-                            }
-                            i += 1;
-                        }
-                        // Swap them: the new object gets the old values, the old object (destroyed with
-                        // the old build below) the new defaults. Fields only one side has stay put.
-                        std::raw_ptr<mut u8> old_object = std::raw::read(cast::reinterpret<std::raw_ptr<std::raw_ptr<mut u8>>>(mut &this.object));
-                        std::raw_ptr<mut u8> new_object = std::raw::read(cast::reinterpret<std::raw_ptr<std::raw_ptr<mut u8>>>(mut &fresh.object));
-                        i = 0;
-                        while ((*this.state.offset(i)).name) {
-                            std::raw_ptr<plugin_state_field> old = this.state.offset(i);
-                            std::raw_ptr<plugin_state_field> now = plugin_state_find(fresh.state, (*old).name);
-                            if (now) {
-                                std::raw_ptr<mut u8> a = old_object.offset(cast::truncate<usize>((*old).offset));
-                                std::raw_ptr<mut u8> b = new_object.offset(cast::truncate<usize>((*now).offset));
-                                mut usize k = 0;
-                                while (k < cast::truncate<usize>((*old).size)) {
-                                    u8 t = std::raw::read(a.offset(k));
-                                    std::raw::write(a.offset(k), std::raw::read(b.offset(k)));
-                                    std::raw::write(b.offset(k), t);
-                                    k += 1;
-                                }
-                            }
-                            i += 1;
-                        }
-                    }
-                }
-                std::swap(mut this.handle, mut fresh.handle);
-                std::swap(mut this.object, mut fresh.object);
-                std::swap(mut this.state, mut fresh.state);
-                return std::ok();   // `fresh` now holds the old build: its object is destroyed, then it is unloaded
+                plugin_library library = plugin_library::open(path, where)?;
+                return this.reload(move library);
             } else {
                 return std::error(plugin_error::not_found);   // never runs: the check above
             }
+        }
+
+        std::result<void, plugin_error> reload(std::plugin_library library) mut {
+            mut plugin<I> fresh = plugin<I>::create(move library)?;
+            unsafe {
+                std::raw_ptr<plugin_state_field> old_state = (*this.loaded.descriptor).state;
+                std::raw_ptr<plugin_state_field> new_state = (*fresh.loaded.descriptor).state;
+                if (old_state && new_state) {
+                    // Every field both builds have must have kept its type.
+                    mut usize i = 0;
+                    while ((*old_state.offset(i)).name) {
+                        std::raw_ptr<plugin_state_field> old = old_state.offset(i);
+                        std::raw_ptr<plugin_state_field> now = plugin_state_find(new_state, (*old).name);
+                        if (now && ((*now).type_hash != (*old).type_hash || (*now).size != (*old).size)) {
+                            return std::error(plugin_error::state_changed);
+                        }
+                        i += 1;
+                    }
+                    // Swap them: the new object gets the old values, the old object (destroyed with
+                    // the old build below) the new defaults. Fields only one side has stay put.
+                    std::raw_ptr<mut u8> old_object = std::raw::read(cast::reinterpret<std::raw_ptr<std::raw_ptr<mut u8>>>(mut &this.object));
+                    std::raw_ptr<mut u8> new_object = std::raw::read(cast::reinterpret<std::raw_ptr<std::raw_ptr<mut u8>>>(mut &fresh.object));
+                    i = 0;
+                    while ((*old_state.offset(i)).name) {
+                        std::raw_ptr<plugin_state_field> old = old_state.offset(i);
+                        std::raw_ptr<plugin_state_field> now = plugin_state_find(new_state, (*old).name);
+                        if (now) {
+                            std::raw_ptr<mut u8> a = old_object.offset(cast::truncate<usize>((*old).offset));
+                            std::raw_ptr<mut u8> b = new_object.offset(cast::truncate<usize>((*now).offset));
+                            mut usize k = 0;
+                            while (k < cast::truncate<usize>((*old).size)) {
+                                u8 t = std::raw::read(a.offset(k));
+                                std::raw::write(a.offset(k), std::raw::read(b.offset(k)));
+                                std::raw::write(b.offset(k), t);
+                                k += 1;
+                            }
+                        }
+                        i += 1;
+                    }
+                }
+            }
+            std::swap(mut this.loaded, mut fresh.loaded);
+            std::swap(mut this.object, mut fresh.object);
+            return std::ok();   // `fresh` now holds the old build: its object is destroyed, then it is unloaded
         }
 
         I& operator*() {
@@ -1822,14 +1958,12 @@ namespace std {
             unsafe {
                 std::raw::drop(this.object);
                 std::raw::free(this.object);
-                _ = dlclose(this.handle);
             }
-        }
+        }   // then `loaded` unloads the library
 
     private:
-        std::raw_ptr<mut u8> handle;
+        std::plugin_library loaded;
         std::raw_ptr<mut I>  object;
-        std::raw_ptr<plugin_state_field> state = nullptr;
     }
 
     // The field called `name` in a state table, or null.
@@ -2304,13 +2438,31 @@ namespace std {
         return fold_multiply(h ^ hash_k0, hash_k1);
     }
 
-    // Per-process salt for hashing: the address of this variable, which the operating system
-    // randomizes (ASLR). Inputs chosen to collide (hash flooding) can't be precomputed, and nobody
-    // can rely on an iteration order that changes from run to run.
+    // Per-process salt for hashing. Inputs chosen to collide (hash flooding) can't be precomputed, and
+    // nobody can rely on an iteration order that changes from run to run. Where shared libraries and
+    // plugins exist it comes from the random bytes the kernel gives the process (AT_RANDOM), so every
+    // binary of the process hashes alike: a hash_map filled by a plugin's code is found by the
+    // program's. Elsewhere it is the address of this variable, which the operating system randomizes.
     private static u8 hash_anchor = 0;
+    private static std::atomic<u64> process_seed = default;     // 0 until first computed
+
+    private extern(std::build::language::c) {
+        u64 getauxval(u64 kind);
+    }
 
     u64 hash_seed() {
-        unsafe { return fold_multiply(cast::reinterpret<u64>(&hash_anchor) ^ hash_k2, hash_k0); }
+        if compile_time (std::build::target_has(std::build::capability::dynamic_libraries)) {
+            u64 known = process_seed.load(std::memory_order::relaxed);
+            if (known != 0) { return known; }
+            unsafe {
+                std::raw_ptr<u64> random = cast::reinterpret<std::raw_ptr<u64>>(getauxval(25));   // AT_RANDOM: 16 bytes
+                u64 seed = fold_multiply(std::raw::read(random) ^ hash_k2, hash_k0) | 1;
+                process_seed.store(seed, std::memory_order::relaxed);       // every thread computes the same value
+                return seed;
+            }
+        } else {
+            unsafe { return fold_multiply(cast::reinterpret<u64>(&hash_anchor) ^ hash_k2, hash_k0); }
+        }
     }
 
     u64 hash_combine(u64 a, u64 b) {
@@ -2406,6 +2558,7 @@ namespace std {
         }
 
         mut V& get_or_insert(K key, V value) mut {
+            compile_time check (!std::meta::must_consume<V>()) else f"{std::type_name<V>()} is @std::must_consume, and get_or_insert() destroys `value` when the key is there; take them out and consume each";
             u64 h = hash(key);
             mut usize at = this.find(key, h);
             if (at == no_slot) { at = this.put(move key, move value, h); }
@@ -2470,6 +2623,7 @@ namespace std {
         }
 
         void clear() mut {
+            compile_time check (!std::meta::must_consume<V>()) else f"{std::type_name<V>()} is @std::must_consume, and clear() destroys the values; take them out and consume each";
             if (this.count > 0) {
                 mut usize i = 0;
                 usize cap = this.capacity();
@@ -2485,7 +2639,16 @@ namespace std {
         }
 
         ~hash_map() {
-            this.clear();
+            if (this.count > 0) {   // not clear(): that one refuses @std::must_consume values
+                mut usize i = 0;
+                usize cap = this.capacity();
+                while (i < cap) {
+                    unsafe {
+                        if (std::raw::read(this.ctrl.offset(i)) < 0x80u8) { std::raw::drop(this.slots.offset(i)); }
+                    }
+                    i += 1;
+                }
+            }
             unsafe {
                 std::raw_ptr<mut u8> control = this.ctrl;
                 std::raw_ptr<mut hash_slot<K, V>> slot_base = this.slots;
@@ -2938,6 +3101,7 @@ namespace std {
         }
 
         mut V& get_or_insert(K key, V value) mut {
+            compile_time check (!std::meta::must_consume<V>()) else f"{std::type_name<V>()} is @std::must_consume, and get_or_insert() destroys `value` when the key is there; take them out and consume each";
             std::raw_ptr<mut V> v = this.place(move key, move value);
             unsafe { return *v; }
         }
@@ -2968,6 +3132,7 @@ namespace std {
         }
 
         void clear() mut {
+            compile_time check (!std::meta::must_consume<V>()) else f"{std::type_name<V>()} is @std::must_consume, and clear() destroys the values; take them out and consume each";
             unsafe {
                 if (this.root) { bt_destroy<K, V, A>(mut this.alloc, this.root); }
             }
@@ -2975,7 +3140,11 @@ namespace std {
             this.count = 0;
         }
 
-        ~tree_map() { this.clear(); }
+        ~tree_map() {
+            unsafe {   // not clear(): that one refuses @std::must_consume values
+                if (this.root) { bt_destroy<K, V, A>(mut this.alloc, this.root); }
+            }
+        }
 
     private:
         std::raw_ptr<mut btree_node<K, V>> root = nullptr;
@@ -4660,6 +4829,159 @@ namespace std {
     private:
         std::raw_ptr<mut std::string> out;
         std::format_spec              hole;
+    }
+}
+
+
+namespace std {
+    template<type T>
+    class versioned {
+    public:
+        static versioned<T> make(T value) {
+            return versioned<T>{ .latest = std::mutex<std::shared_ptr<T>>::make(std::shared_ptr<T>::make(move value)),
+                                 .count = std::atomic<u64>::make(0) };
+        }
+
+        std::shared_ptr<T> current() {
+            std::mutex_guard<std::shared_ptr<T>> held = this.latest.lock();
+            return (*held).clone();
+        }
+
+        void publish(T value) {
+            mut std::shared_ptr<T> other = std::shared_ptr<T>::make(move value);
+            {
+                mut std::mutex_guard<std::shared_ptr<T>> held = this.latest.lock();
+                std::swap(mut *held, mut other);
+            }
+            _ = this.count.fetch_wrapping_add(1, std::memory_order::relaxed);
+        }   // `other`, the old version, is let go after the lock: destroyed with its last holder
+
+        u64 published() { return this.count.load(std::memory_order::relaxed); }
+
+    private:
+        std::mutex<std::shared_ptr<T>> latest;   // the current version
+        std::atomic<u64>               count;    // versions published after the first
+    }
+
+    template<type T>
+    struct handle {
+        static handle<T> null() { return handle<T>{}; }
+
+        bool is_null() { return this.index == 4294967295; }
+
+        u64 hash() { return std::hash_combine(std::hash(this.index), std::hash(this.generation)); }
+    }
+
+    // One slot of a handle_pool: where its value is in the dense array, and how often the slot
+    // was emptied (the generation its handles must have).
+    private struct handle_slot {
+        usize dense = 0;
+        u32   generation = 0;
+        bool  used = false;
+    }
+
+    template<type T>
+    class handle_pool {
+    public:
+        static handle_pool<T> make() { return handle_pool<T>{}; }
+
+        handle<T> insert(T value) mut {
+            this.values.push(move value);
+            match (this.free.pop()) {
+                std::some(index) => {
+                    this.slots[index].dense = this.values.length() - 1;
+                    this.slots[index].used  = true;
+                    this.owners.push(index);
+                    return handle<T>{ .index = cast::truncate<u32>(index), .generation = this.slots[index].generation };
+                },
+                std::none => {
+                    this.slots.push(handle_slot{ .dense = this.values.length() - 1, .used = true });
+                    this.owners.push(this.slots.length() - 1);
+                    return handle<T>{ .index = cast::truncate<u32>(this.slots.length() - 1), .generation = 0 };
+                },
+            }
+        }
+
+        std::option<T> remove(handle<T> h) mut {
+            if (!this.contains(h)) { return std::none; }
+            usize i = cast<usize>(h.index);
+            usize d = this.slots[i].dense;
+            usize last = this.values.length() - 1;
+            if (d != last) {   // the last value moves into the hole: its slot follows it
+                usize moved = this.owners[last];
+                this.slots[moved].dense = d;
+                this.owners[d] = moved;
+            }
+            _ = this.owners.swap_remove(d);
+            this.slots[i].used = false;
+            this.slots[i].generation += 1;   // every handle to the old value is stale now
+            this.free.push(i);
+            return std::some(this.values.swap_remove(d));
+        }
+
+        std::option<T&> get(handle<T> h) {
+            if (!this.contains(h)) { return std::none; }
+            return std::some(this.values[this.slots[cast<usize>(h.index)].dense]);
+        }
+
+        std::option<mut T&> get_mut(handle<T> h) mut {
+            if (!this.contains(h)) { return std::none; }
+            usize d = this.slots[cast<usize>(h.index)].dense;
+            return std::some(mut this.values[d]);
+        }
+
+        bool contains(handle<T> h) {
+            usize i = cast<usize>(h.index);
+            return i < this.slots.length() && this.slots[i].used && this.slots[i].generation == h.generation;
+        }
+
+        usize length() { return this.values.length(); }
+
+    private:
+        std::darray<T>           values = default;   // dense, in no particular order
+        std::darray<usize>       owners = default;   // the slot of each value
+        std::darray<handle_slot> slots = default;
+        std::darray<usize>       free = default;     // the indexes of empty slots
+    }
+
+    // A value waiting in a retire_queue, with the number it waits for.
+    private template<type T>
+    struct retired {
+        T   value;
+        u64 after = 0;
+    }
+
+    template<type T>
+    class retire_queue {
+    public:
+        static retire_queue<T> make() { return retire_queue<T>{}; }
+
+        void retire(T value, u64 after) mut { this.waiting.push(retired<T>{ .value = move value, .after = after }); }
+
+        usize release(u64 reached) mut {
+            mut std::darray<retired<T>> keep = default;
+            mut usize count = 0;
+            for (retired<T> r : std::take(mut this.waiting).drain()) {
+                if (r.after > reached) {
+                    keep.push(move r);
+                } else {
+                    count += 1;   // destroyed here: this is where retired values end
+                }
+            }
+            this.waiting = move keep;
+            return count;
+        }
+
+        usize release_all() mut {
+            mut usize count = 0;
+            for (retired<T> r : std::take(mut this.waiting).drain()) { count += 1; }
+            return count;
+        }
+
+        usize length() { return this.waiting.length(); }
+
+    private:
+        std::darray<retired<T>> waiting = default;   // in the order they were retired
     }
 }
 

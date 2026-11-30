@@ -30,6 +30,8 @@ std::string quoted(const Type* t) { return "'" + types::to_string(t) + "'"; }
 struct State {
     bool                           reachable = true;
     std::map<const Symbol*, Span>  moved;   // local -> where it was moved
+    // Locals of a @std::must_consume type that may still hold their value (on some path).
+    std::map<const Symbol*, Span>  must_alive;
 
     static State unreachable() {
         State s;
@@ -38,7 +40,7 @@ struct State {
     }
     bool operator==(const State& o) const {
         if (reachable != o.reachable) return false;
-        if (moved.size() != o.moved.size()) return false;
+        if (moved.size() != o.moved.size() || must_alive.size() != o.must_alive.size()) return false;
         for (const auto& [sym, span] : moved) {
             if (!o.moved.count(sym)) return false;
         }
@@ -51,10 +53,12 @@ State merge(const State& a, const State& b) {
     if (!b.reachable) return a;
     State out = a;
     for (const auto& [sym, span] : b.moved) out.moved.emplace(sym, span);
+    for (const auto& [sym, span] : b.must_alive) out.must_alive.emplace(sym, span);
     return out;
 }
 
 struct LoopContext {
+    int           depth     = 0;   // the block depth outside the loop
     State         breaks    = State::unreachable();
     State         continues = State::unreachable();
     const Symbol* borrowed  = nullptr;   // container the loop iterates by reference
@@ -70,6 +74,10 @@ struct Borrow {
     const Symbol* root;
     Span          decl;
     std::uint32_t live_end;
+    // A singleton's fields are separate places (singletons): the fields borrowed, and whether the
+    // reference is `mut` (then reading them conflicts too).
+    std::vector<std::string> path      = {};
+    bool                     exclusive = true;
 };
 
 // A view held in a local (`holder`) that borrows `root` (spec 12, 27): a lambda with reference
@@ -91,6 +99,8 @@ public:
         : program_(program), diags_(diags), tc_(*program.types) {}
 
     void run() {
+        compute_singleton_effects();
+        check_plugin_singletons();
         for (auto& [name, m] : program_.modules) {
             module_ = m.get();
             check_types_and_signatures(*m);
@@ -210,8 +220,8 @@ private:
         if (auto it = copy_memo_.find(s); it != copy_memo_.end()) return it->second;
         copy_memo_[s] = Copy::unknown;   // recursion guard
         Copy c = Copy::yes;
-        if (s->kind == SymbolKind::interface) {
-            c = Copy::no;
+        if (s->kind == SymbolKind::interface || (s->decl && sema::find_annotation(s->decl->annotations, "std::must_consume"))) {
+            c = Copy::no;   // a value that must be consumed once can't be copied
         } else if (s->kind == SymbolKind::enum_) {
             for (const Symbol* a : s->member_order) {
                 if (a->alternative && a->alternative->payload) c = combine(c, copy_kind(lower(*a->alternative->payload, a)));
@@ -235,7 +245,7 @@ private:
 
     bool is_view(const Type* t) {
         if (!t) return false;
-        if (t->is_c_function()) return true;   // a view of its std::c_library
+        if (t->is_c_function() || t->is_plugin_function()) return true;   // a view of its std::c_library / std::plugin_library
         switch (t->kind) {
         case Kind::reference: return true;
         case Kind::array: return is_view(t->inner);
@@ -332,6 +342,16 @@ private:
 
     void check_types_and_signatures(Module& m) {
         for (Symbol* s : m.item_order) {
+            if (s->kind == SymbolKind::global && s->decl && s->decl->kind == DeclKind::variable && s->decl->as<VariableDecl>().type) {
+                const auto& v = s->decl->as<VariableDecl>();
+                if (v.storage != Storage::compile_time && must_consume(lower(*v.type))) {
+                    note(error(DiagCode::E5031, v.type->span,
+                               std::format("'{}' has type {}, which is @std::must_consume, but a module-level variable is destroyed "
+                                           "implicitly after main", s->name, quoted(lower(*v.type))),
+                               "never consumed"),
+                         "keep it in a type with a destructor that ends it (that destructor is where it is consumed)");
+                }
+            }
             if (s->kind == SymbolKind::struct_ || s->kind == SymbolKind::class_) {
                 bool view = s->decl->as<TypeDecl>().is_view;
                 for (Symbol* f : s->member_order) {
@@ -394,6 +414,9 @@ private:
             if (is_view(t) || (f->is_template && t && t->kind == Kind::error)) sources.push_back(&p);
         }
         if (sources.size() == 1) return;
+        if (sources.empty() && has_singletons_) {   // `mut renderer& renderer()`: borrows a singleton's field
+            if (auto it = summaries_.find(body_of(&s)); it != summaries_.end() && it->second.returns) return;
+        }
         if (sources.empty()) {
             Diagnostic& d = error(DiagCode::E5012, f->result->span,
                                   std::format("'{}' returns {} but has no reference parameter to borrow from", f->name,
@@ -453,6 +476,12 @@ private:
                                   : fn.result ? lower(*fn.result) : nullptr;
         frame_.returns_view = result && is_view(result);
         compute_live_ranges(*fn.body);
+        for (const Param& p : fn.params) {   // a by-value parameter that must be consumed ends with the body
+            if (p.symbol && p.type && p.type->kind != ast::TypeKind::reference && must_consume(lower(*p.type))) {
+                frame_.state.must_alive[p.symbol] = p.span;
+                holder_depth_[p.symbol]          = 1;
+            }
+        }
         walk_block(*fn.body);
         frame_ = std::move(saved);
     }
@@ -600,7 +629,10 @@ private:
     // The local an expression's place is rooted in: `a.b[i].c` -> a. `this` has its own root.
     const Symbol* root_of(const Expr& e) {
         switch (e.kind) {
-        case ExprKind::path: return local_of(e);
+        case ExprKind::path: {
+            if (const Symbol* s = e.as<PathExpr>().symbol; is_singleton(s)) return s;
+            return local_of(e);
+        }
         case ExprKind::this_: return &this_root_;
         case ExprKind::member: return e.as<MemberExpr>().arrow ? nullptr : root_of(*e.as<MemberExpr>().object);
         case ExprKind::index: return root_of(*e.as<IndexExpr>().object);
@@ -653,7 +685,13 @@ private:
                 note(d, std::format("'{}' refers into '{}' for the whole loop", l.var, root->name), l.span);
             }
         }
+        std::vector<std::string> changed;   // the fields changed, for a singleton's separate places
+        if (is_singleton(root)) {
+            bool ended = false;
+            if (const Expr* at = place ? place : place_) field_path(*at, changed, ended);
+        }
         for (const Borrow& b : frame_.borrows) {
+            if (is_singleton(root) && !overlaps(b.path, changed)) continue;
             if (b.root == root && span.begin > b.decl.end && span.begin < b.live_end) {
                 Diagnostic& d = error(DiagCode::E5022, span,
                                       std::format("cannot {} '{}' while '{}' refers to it", action, root->name, b.ref->name),
@@ -735,6 +773,21 @@ private:
         ++frame_.depth;
         for (StmtPtr& s : b.statements) walk_stmt(*s);
         if (b.tail) walk(*b.tail);
+        if (b.tail) {   // a block's value moves out of it
+            if (const Symbol* l = local_of(*b.tail)) frame_.state.must_alive.erase(l);
+        }
+        if (frame_.state.reachable) {   // the block's locals end here
+            for (auto it = frame_.state.must_alive.begin(); it != frame_.state.must_alive.end();) {
+                auto d = holder_depth_.find(it->first);
+                if (d != holder_depth_.end() && d->second >= frame_.depth) {
+                    must_consume_error(it->first, Span{b.span.file, b.span.end > 0 ? b.span.end - 1 : 0, b.span.end},
+                                       "goes out of scope without being consumed");
+                    it = frame_.state.must_alive.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
         frame_.borrows.resize(borrows);   // references declared in the block are gone
         int d = frame_.depth--;
         std::erase_if(frame_.views, [&](const ViewBorrow& v) { return v.depth >= d; });   // so are its views
@@ -798,6 +851,18 @@ private:
         case ExprKind::path:
             if (const Symbol* l = local_of(e)) add_holder(l);
             return out;
+        case ExprKind::member: {   // a view field of a view or of a reference: `info.name` borrows what `info` borrows
+            const auto& me = e.as<MemberExpr>();
+            if (me.arrow || !e.type || !is_view(e.type)) return out;
+            if (const Symbol* root = root_of(*me.object)) {
+                add_holder(root);
+                for (const Borrow& b : frame_.borrows) {
+                    if (b.ref == root) out.push_back({b.root, false});
+                }
+                return out;
+            }
+            return temporary_sources(*me.object);
+        }
         case ExprKind::unary: {
             const auto& u = e.as<UnaryExpr>();
             if (u.op == UnaryOp::move || u.op == UnaryOp::mut_marker) return borrows_of(*u.operand);
@@ -816,6 +881,8 @@ private:
                     if (!root) {   // a method of a temporary view: `list.as_mut_span().chunks(n)`
                         for (auto b : borrows_of(*me.object)) out.push_back(b);
                     }
+                } else if (!me.symbol) {
+                    for (auto b : passed_on(*me.object)) out.push_back(b);
                 }
             }
             // A function's view result borrows what its view arguments borrow (spec 12):
@@ -830,6 +897,52 @@ private:
         }
         default: return out;
         }
+    }
+
+    // What a method the compiler provides (`expect`, `value_or` of option and result) passes on
+    // from its receiver `object`: the views the option or result holds.
+    std::vector<std::pair<const Symbol*, bool>> passed_on(const Expr& object) {
+        std::vector<std::pair<const Symbol*, bool>> out;
+        if (const Symbol* root = root_of(object)) {
+            for (const ViewBorrow& v : frame_.views) {
+                if (v.holder == root) out.push_back({v.root, v.exclusive});
+            }
+            return out;
+        }
+        return borrows_of(object);
+    }
+
+    // The roots a reference local borrows when its value comes from a call on a temporary:
+    // `list.get(0).expect("first")` borrows `list` as `list.get(0)` does.
+    std::vector<std::pair<const Symbol*, bool>> reference_sources(const Expr& e) {
+        if (e.kind != ExprKind::call) return {};
+        const auto& c = e.as<CallExpr>();
+        if (c.callee->kind != ExprKind::member) return {};
+        const auto& me = c.callee->as<MemberExpr>();
+        if (me.symbol) return {};
+        return passed_on(*me.object);
+    }
+
+    // What a temporary borrows, whose field is read: `lib.value<T>(n).expect(n).name`. A reference
+    // result borrows the receiver of the method that returned it.
+    std::vector<std::pair<const Symbol*, bool>> temporary_sources(const Expr& object) {
+        if (!object.type || !object.type->is(Kind::reference)) return borrows_of(object);
+        if (object.kind != ExprKind::call) return {};
+        if (std::vector<std::pair<const Symbol*, bool>> from = reference_sources(object); !from.empty()) return from;
+        const auto& c = object.as<CallExpr>();
+        if (c.callee->kind != ExprKind::member) return {};
+        const auto&         me = c.callee->as<MemberExpr>();
+        const FunctionDecl* fn = me.symbol ? me.symbol->function() : nullptr;
+        if (!fn || fn->is_static) return {};
+        if (const Symbol* root = root_of(*me.object)) {
+            if (root == &this_root_) return {};
+            std::vector<std::pair<const Symbol*, bool>> out{{root, fn->is_mut}};
+            for (const ViewBorrow& v : frame_.views) {
+                if (v.holder == root) out.push_back({v.root, v.exclusive});
+            }
+            return out;
+        }
+        return borrows_of(*me.object);
     }
 
     // `holder` (declared at `at`) now borrows what `value` borrows.
@@ -851,7 +964,7 @@ private:
             field_path(object, receiver_path, ended);
         }
         for (auto [root, exclusive] : borrows_of(value)) {
-            if (root == holder) continue;
+            if (root == holder || is_singleton(root)) continue;   // a singleton's fields: hold_singletons
             bool known = std::any_of(frame_.views.begin(), frame_.views.end(), [&](const ViewBorrow& v) {
                 return v.holder == holder && v.root == root && v.at.begin == at.begin;
             });
@@ -932,10 +1045,24 @@ private:
                 frame_.state.moved.erase(v.symbol);
                 const Type* t = v.symbol->type;
                 holder_depth_[v.symbol] = frame_.depth;
+                if (v.init && must_consume(t)) frame_.state.must_alive[v.symbol] = v.span;
                 if (t && !t->is(Kind::reference) && is_view(t) && v.init) hold(v.symbol, *v.init, v.span);
+                if (t && !t->is(Kind::reference) && v.init && has_singletons_) hold_singletons(v.symbol, *v.init, v.span);
                 if (t && t->is(Kind::reference) && v.init) {
                     if (const Symbol* root = root_of(*v.init); root && root != &this_root_) {
-                        frame_.borrows.push_back(Borrow{v.symbol, root, v.span, frame_.live_end[v.symbol]});
+                        Borrow b{v.symbol, root, v.span, frame_.live_end[v.symbol]};
+                        if (is_singleton(root)) {
+                            bool ended = false;
+                            field_path(*v.init, b.path, ended);
+                            b.exclusive = t->is_mut;
+                        }
+                        frame_.borrows.push_back(std::move(b));
+                    } else if (std::optional<Effect> place = singleton_place(*v.init)) {   // `mut renderer& r = renderer();`
+                        frame_.borrows.push_back(Borrow{v.symbol, place->root, v.span, frame_.live_end[v.symbol], place->path, t->is_mut});
+                    } else if (!root) {
+                        for (const auto& source : reference_sources(*v.init)) {
+                            if (source.first != &this_root_) frame_.borrows.push_back(Borrow{v.symbol, source.first, v.span, frame_.live_end[v.symbol]});
+                        }
                     }
                 }
             }
@@ -947,16 +1074,32 @@ private:
             const Symbol* target_local = local_of(*a.target);
             if (a.op == TokenKind::eq && target_local) {
                 mutation(target_local, a.target->span, "assign to");
+                if (frame_.state.must_alive.count(target_local)) {
+                    must_consume_error(target_local, a.target->span, "is overwritten while it still holds a value");
+                }
                 frame_.state.moved.erase(target_local);   // a moved-from variable is alive again
+                if (must_consume(target_local->type)) frame_.state.must_alive[target_local] = a.target->span;
             } else {
                 walk(*a.target);
                 mutation(root_of(*a.target), a.target->span, "change", a.target.get());
+                if (a.op == TokenKind::eq && must_consume(types::strip_ref(a.target->type)) && silent_ == 0) {
+                    note(error(DiagCode::E5031, a.target->span,
+                               std::format("assigning here destroys the {} this place holds", quoted(types::strip_ref(a.target->type))),
+                               "the old value isn't consumed"),
+                         "take the old value out first and consume it: 'consume(std::replace(mut place, new_value));'");
+                }
             }
             if (a.op == TokenKind::eq) consume(*a.value, a.target->type);
             return;
         }
-        case StmtKind::discard: walk(*s.as<DiscardStmt>().value); return;
-        case StmtKind::expression: walk(*s.as<ExprStmt>().expr); return;
+        case StmtKind::discard:
+            walk(*s.as<DiscardStmt>().value);
+            discarded(*s.as<DiscardStmt>().value);
+            return;
+        case StmtKind::expression:
+            walk(*s.as<ExprStmt>().expr);
+            discarded(*s.as<ExprStmt>().expr);
+            return;
         case StmtKind::destructure: {   // consumes the tuple: its elements move into the new variables
             auto& d = s.as<DestructureStmt>();
             walk(*d.init);
@@ -976,6 +1119,7 @@ private:
         switch (e.kind) {
         case ExprKind::path:
             if (const Symbol* s = local_of(e)) use(s, e.span);
+            if (const Symbol* s = e.as<PathExpr>().symbol; is_singleton(s)) singleton_read(s, e.span);
             return;
         case ExprKind::unary: {
             auto& u = e.as<UnaryExpr>();
@@ -983,7 +1127,10 @@ private:
             if (u.op == UnaryOp::move) {
                 if (const Symbol* s = local_of(*u.operand)) {
                     mutation(s, e.span, "move");
-                    if (frame_.state.reachable) frame_.state.moved[s] = e.span;
+                    if (frame_.state.reachable) {
+                        frame_.state.moved[s] = e.span;
+                        frame_.state.must_alive.erase(s);
+                    }
                 }
             } else if (u.op == UnaryOp::address_of_mut) {
                 mutation(root_of(*u.operand), e.span, "take a mutable pointer to");
@@ -1022,6 +1169,10 @@ private:
                         ft = lower(*it->second.front()->decl->as<VariableDecl>().type, it->second.front());
                     }
                 }
+                // A field of a type not known here (`holder<C>` in a template's own body): a reference
+                // given to it may be bound to a reference field, so it isn't taken as a copy. The
+                // instances are checked with the field types known.
+                if (!ft && f.value->type && f.value->type->is(Kind::reference)) continue;
                 consume(*f.value, ft);
             }
             return;
@@ -1067,6 +1218,10 @@ private:
         case ExprKind::match: {
             auto& m = e.as<MatchExpr>();
             walk(*m.scrutinee);
+            // Bindings of a match on a place are references into it: a returned binding borrows the place.
+            if (root_of(*m.scrutinee)) {
+                for (MatchArm& arm : m.arms) note_place_bindings(*arm.pattern, *m.scrutinee);
+            }
             State before = frame_.state;
             State after  = State::unreachable();
             for (MatchArm& arm : m.arms) {
@@ -1090,6 +1245,7 @@ private:
             auto& f = e.as<ForExpr>();
             if (f.unrolled) {   // the copies run one after the other; break/continue leave a copy
                 frame_.loops.push_back(LoopContext{});
+                frame_.loops.back().depth = frame_.depth;
                 for (BlockPtr& copy : f.copies) {
                     walk_block(*copy);
                     frame_.state                    = merge(frame_.state, frame_.loops.back().continues);
@@ -1110,6 +1266,18 @@ private:
                                                                   : f.type->kind == TypeKind::reference;
             if (by_ref) borrowed = root_of(*f.iterable);
             if (borrowed == &this_root_) borrowed = nullptr;
+            if (f.drain_symbol && (by_ref || !f.symbol || !f.symbol->type || copy_kind(f.symbol->type) != Copy::no)) {
+                f.drain_symbol = nullptr;   // copies of the elements are enough
+                f.next_symbol  = nullptr;
+            }
+            if (!by_ref && f.len_symbol && !f.drain_symbol && f.symbol && f.symbol->type && copy_kind(f.symbol->type) == Copy::no && silent_ == 0) {
+                note(error(DiagCode::E5001, f.type->span,
+                           std::format("the elements of a container are {}, which isn't a copy type: they can't be taken by value",
+                                       quoted(f.symbol->type)),
+                           "would copy each element"),
+                     std::format("write '{}&' (or 'mut {}&'), or take them out with a stream that hands out values: 'list.drain()'",
+                                 types::to_string(f.symbol->type), types::to_string(f.symbol->type)));
+            }
             bool is_mut = by_ref && f.symbol && f.symbol->type ? f.symbol->type->is_mut : by_ref && f.type->as<ReferenceType>().is_mut;
             loop_path_.clear();
             if (borrowed) {   // `for (f32& v : w.b)` borrows w.b, not w.a (spec 34)
@@ -1123,17 +1291,23 @@ private:
             auto& r = e.as<ReturnExpr>();
             if (r.value) {
                 walk(*r.value);
+                if (const Symbol* l = local_of(*r.value)) frame_.state.must_alive.erase(l);   // `return x;` moves x
                 if (!frame_.returns_view) consume(*r.value, nullptr, /*is_return=*/true);   // a reference is not a copy
                 if (frame_.returns_view) check_returned_reference(*r.value);
+            }
+            if (frame_.state.reachable) {
+                for (const auto& [l, at] : frame_.state.must_alive) must_consume_error(l, e.span, "isn't consumed before this return");
             }
             frame_.state = State::unreachable();
             return;
         }
         case ExprKind::break_:
+            leave_loop_body(e.span);
             if (!frame_.loops.empty()) frame_.loops.back().breaks = merge(frame_.loops.back().breaks, frame_.state);
             frame_.state = State::unreachable();
             return;
         case ExprKind::continue_:
+            leave_loop_body(e.span);
             if (!frame_.loops.empty()) frame_.loops.back().continues = merge(frame_.loops.back().continues, frame_.state);
             frame_.state = State::unreachable();
             return;
@@ -1166,6 +1340,21 @@ private:
         return overlaps(path, l.path);
     }
 
+    void note_place_bindings(const Pattern& p, const Expr& place) {
+        switch (p.kind) {
+        case PatternKind::binding:
+            if (p.as<BindingPattern>().symbol) binding_places_[p.as<BindingPattern>().symbol] = &place;
+            return;
+        case PatternKind::enum_alternative:
+            if (p.as<EnumPattern>().payload) note_place_bindings(*p.as<EnumPattern>().payload, place);
+            return;
+        case PatternKind::struct_:
+            for (const FieldPattern& f : p.as<StructPattern>().fields) note_place_bindings(*f.pattern, place);
+            return;
+        default: return;
+        }
+    }
+
     void forget_bindings(const Pattern& p) {
         switch (p.kind) {
         case PatternKind::binding:
@@ -1181,6 +1370,13 @@ private:
         }
     }
 
+    // A stream's element of a @std::must_consume type: each must be consumed by the end of its pass.
+    void own_loop_value(const Symbol* loop_var, Span span) {
+        if (!loop_var || !loop_var->type || !must_consume(loop_var->type)) return;
+        holder_depth_[loop_var]               = frame_.depth + 1;
+        frame_.state.must_alive[loop_var]     = loop_var->span.end > 0 ? loop_var->span : span;
+    }
+
     void walk_loop(Expr* cond, BlockExpr& body, const Symbol* loop_var, const Symbol* borrowed, bool borrow_mut,
                    Span span, std::string var, bool forever) {
         State pre   = frame_.state;
@@ -1190,10 +1386,12 @@ private:
         for (int pass = 0; pass < 4; ++pass) {
             ++silent_;
             LoopContext ctx;
+            ctx.depth = frame_.depth;
             frame_.loops.push_back(ctx);
             frame_.state = entry;
             if (loop_var) frame_.state.moved.erase(loop_var);
             if (cond) walk(*cond);
+            own_loop_value(loop_var, span);
             walk_block(body);
             State end = merge(frame_.state, frame_.loops.back().continues);
             frame_.loops.pop_back();
@@ -1203,6 +1401,7 @@ private:
             entry = next;
         }
         LoopContext ctx;
+        ctx.depth      = frame_.depth;
         ctx.borrowed   = borrowed;
         ctx.borrow_mut = borrow_mut;
         ctx.path       = std::move(loop_path_);
@@ -1214,6 +1413,7 @@ private:
         if (loop_var) frame_.state.moved.erase(loop_var);
         if (cond) walk(*cond);
         State on_exit = forever ? State::unreachable() : frame_.state;
+        own_loop_value(loop_var, span);
         walk_block(body);
         State end    = merge(frame_.state, frame_.loops.back().continues);
         State breaks = frame_.loops.back().breaks;
@@ -1223,6 +1423,7 @@ private:
     }
 
     void walk_call(CallExpr& c) {
+        if (has_singletons_) check_call_effects(c);
         Expr&         callee = *c.callee;
         const FunctionDecl* fn = nullptr;
         const Symbol*       owner_sym = nullptr;
@@ -1265,6 +1466,7 @@ private:
                     }
                     if (frame_.state.reachable) {
                         frame_.state.moved[l] = me.name.span;
+                        frame_.state.must_alive.erase(l);
                         consumed_by_[me.name.span.begin] = fn->name;
                     }
                     return;
@@ -1455,7 +1657,10 @@ private:
             use(outer, cap.span);
             if (cap.kind == CaptureKind::move) {
                 mutation(outer, cap.span, "move");
-                if (frame_.state.reachable) frame_.state.moved[outer] = cap.span;
+                if (frame_.state.reachable) {
+                    frame_.state.moved[outer] = cap.span;
+                    frame_.state.must_alive.erase(outer);
+                }
             } else if (cap.kind == CaptureKind::copy && copy_kind(types::strip_ref(outer->type)) == Copy::no) {
                 Diagnostic& d = error(DiagCode::E5001, cap.span,
                                       std::format("capturing '{}' by copy would copy a {}", outer->name,
@@ -1557,7 +1762,7 @@ private:
             }
         }
         const Symbol* root = root_of(value);
-        if (root == &this_root_) return;
+        if (root == &this_root_ || is_singleton(root)) return;   // a singleton lives until after main
         if (!root) {
             if (value.kind == ExprKind::struct_literal) {
                 // A new view value borrows what its fields borrow (spec 12); a reference to the
@@ -1585,12 +1790,906 @@ private:
             return;
         }
         if (root->is_reference || is_view(root->type) || root->local_kind == LocalKind::ref_param) return;
+        if (auto bound = binding_places_.find(root); bound != binding_places_.end()) {   // a binding into a matched place
+            check_returned_reference(const_cast<Expr&>(*bound->second));
+            return;
+        }
         Diagnostic& d = error(DiagCode::E5013, value.span,
                               std::format("returns a reference into {} '{}', which is destroyed when '{}' returns",
                                           root->local_kind == LocalKind::value_param ? "by-value parameter" : "local",
                                           root->name, frame_.name),
                               "does not outlive the function");
         note(d, "return an owning value instead, or borrow from a reference parameter");
+    }
+
+    // --- values that must be consumed (@std::must_consume) -----------------------------------
+
+    // std's own code is where held values end (containers, retire queues); its methods that would
+    // destroy such values refuse them at compile time instead (`clear()` of a darray of them).
+    bool must_consume(const Type* t) {
+        if (!t || t->is(Kind::reference)) return false;
+        if (module_ && module_->project == "std") return false;
+        auto it = must_consume_memo_.find(t);
+        if (it != must_consume_memo_.end()) return it->second;
+        return must_consume_memo_[t] = sema::must_consume_type(tc_, t);
+    }
+    std::map<const Type*, bool> must_consume_memo_;
+
+    void must_consume_error(const Symbol* local, Span span, std::string_view what) {
+        if (silent_ != 0 || !reported_.insert({local, span.begin}).second) return;
+        Diagnostic& d = error(DiagCode::E5031, span, std::format("'{}' {}", local->name, what), "not consumed");
+        note(d, std::format("{} is @std::must_consume: move it into the function that ends it (a consuming method, or "
+                            "the owner's release function)", quoted(types::strip_ref(local->type))),
+             local->span);
+    }
+
+    // A value thrown away (an expression statement, `_ = ...`) is destroyed right there.
+    void discarded(const Expr& value) {
+        if (!must_consume(value.type) || value.kind == ExprKind::path || silent_ != 0) return;
+        note(error(DiagCode::E5031, value.span, std::format("this {} is thrown away", quoted(value.type)), "not consumed"),
+             "it is @std::must_consume: keep it in a variable or move it into the function that ends it");
+    }
+
+    // `break` / `continue`: the locals of the loop's body end.
+    void leave_loop_body(Span span) {
+        if (frame_.loops.empty() || !frame_.state.reachable) return;
+        int depth = frame_.loops.back().depth;
+        for (auto it = frame_.state.must_alive.begin(); it != frame_.state.must_alive.end();) {
+            auto d = holder_depth_.find(it->first);
+            if (d != holder_depth_.end() && d->second > depth) {
+                must_consume_error(it->first, span, "isn't consumed before leaving the loop");
+                it = frame_.state.must_alive.erase(it);   // it ends here
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    // --- singletons ---------------------------------------------------------------------------
+    // A singleton's fields are borrowed like a local's fields. What a function touches of them,
+    // also through the functions and lambdas it calls, is worked out over the whole program, so
+    // a call that writes a field someone holds is an error at the call, and so is work handed to
+    // another thread that touches what this one holds (singletons).
+
+    struct Effect {
+        const Symbol*            root  = nullptr;   // the singleton
+        std::vector<std::string> path;              // the fields from it ("[]" ends at an element)
+        bool                     write = false;
+        bool operator==(const Effect& o) const { return root == o.root && path == o.path && write == o.write; }
+    };
+
+    // What one function body (or lambda) touches: `direct` in its own code, `effects` also through
+    // what it calls. `returns`: the singleton place a returned reference or view borrows.
+    struct Summary {
+        std::string                 name;
+        std::vector<Effect>         direct;
+        std::vector<Effect>         effects;
+        std::vector<const void*>    callees;   // FunctionDecl or LambdaExpr
+        std::vector<const Symbol*>  dispatched;   // interface and virtual methods: every implementation counts
+        std::optional<Effect>       returns;
+        std::vector<const void*>    returns_via;   // a function whose result this one returns
+        std::vector<const types::Type*> indirect;  // callable types it calls values of (std::function, fn_ptr)
+        std::vector<const Symbol*>  runs_kept;     // types whose kept callables it runs (@std::runs_kept)
+    };
+
+    std::map<const void*, Summary> summaries_;
+    // The code that may run when a value of a callable type is called: every lambda and function
+    // converted to that type anywhere in the program.
+    std::map<const types::Type*, std::vector<const void*>> callable_sources_;
+    // The callables handed to a type's `@std::kept` parameters, run by its `@std::runs_kept` methods.
+    std::map<const Symbol*, std::vector<const void*>> kept_;
+    std::set<const void*>                             lambda_keys_;   // the keys of callable_sources_ that are lambdas
+    std::vector<const Symbol*>     all_types_;
+    bool                           has_singletons_ = false;
+
+    static bool is_singleton(const Symbol* s) {
+        return s && s->kind == SymbolKind::global && s->decl && s->decl->kind == DeclKind::variable &&
+               s->decl->as<VariableDecl>().storage == Storage::singleton_;
+    }
+
+    static const FunctionDecl* body_of(const Symbol* s) {
+        if (!s) return nullptr;
+        if (s->definition && s->definition->kind == DeclKind::function) return &s->definition->as<FunctionDecl>();
+        return s->function();
+    }
+
+    static bool add_effect(std::vector<Effect>& to, const Effect& e) {
+        if (std::find(to.begin(), to.end(), e) != to.end()) return false;
+        to.push_back(e);
+        return true;
+    }
+
+    static std::string place_text(const Effect& e) {
+        std::string t = e.root->name;
+        for (const std::string& part : e.path) {
+            if (part == "[]") {
+                t += "[...]";
+                break;
+            }
+            t += "." + part;
+        }
+        return t;
+    }
+
+    // The singleton a place expression is rooted in: `plugins.services.renderer` -> plugins.
+    const Symbol* singleton_root(const Expr& e) {
+        switch (e.kind) {
+        case ExprKind::path: return is_singleton(e.as<PathExpr>().symbol) ? e.as<PathExpr>().symbol : nullptr;
+        case ExprKind::member: return e.as<MemberExpr>().arrow ? nullptr : singleton_root(*e.as<MemberExpr>().object);
+        case ExprKind::index: return singleton_root(*e.as<IndexExpr>().object);
+        case ExprKind::unary: {
+            UnaryOp op = e.as<UnaryExpr>().op;
+            return op == UnaryOp::move || op == UnaryOp::mut_marker ? singleton_root(*e.as<UnaryExpr>().operand) : nullptr;
+        }
+        default: return nullptr;
+        }
+    }
+
+    // The singleton place a value borrows, when it is one: a place of it, a method's reference or
+    // view into such a place, the result of a function that returns one, `.expect()` of those.
+    std::optional<Effect> singleton_place(const Expr& e) {
+        if (const Symbol* root = singleton_root(e)) {
+            Effect p{root, {}, e.type && e.type->is(Kind::reference) && e.type->is_mut};
+            bool   ended = false;
+            field_path(e, p.path, ended);
+            return p;
+        }
+        if (e.kind != ExprKind::call) return std::nullopt;
+        const auto& c = e.as<CallExpr>();
+        bool exclusive = e.type && e.type->is(Kind::reference) && e.type->is_mut;
+        if (c.callee->kind == ExprKind::member && !c.callee->as<MemberExpr>().arrow) {
+            const auto&         me = c.callee->as<MemberExpr>();
+            const FunctionDecl* fn = me.symbol ? me.symbol->function() : nullptr;
+            if (!me.symbol) return singleton_place(*me.object);   // `.expect()`, `.value_or()` pass on what they hold
+            if (fn && !fn->is_static && (e.type && (e.type->is(Kind::reference) || is_view(e.type)))) {
+                if (std::optional<Effect> p = singleton_place(*me.object)) {
+                    p->write = p->write || exclusive || fn->is_mut;
+                    return p;
+                }
+            }
+            return std::nullopt;
+        }
+        if (c.callee->kind == ExprKind::path) {
+            const Symbol* s = c.callee->as<PathExpr>().symbol;
+            if (s && (s->kind == SymbolKind::function || s->kind == SymbolKind::method)) {
+                if (auto it = summaries_.find(body_of(s)); it != summaries_.end() && it->second.returns) {
+                    Effect p = *it->second.returns;
+                    p.write  = p.write || exclusive;
+                    return p;
+                }
+            }
+        }
+        return std::nullopt;
+    }
+
+    void compute_singleton_effects() {
+        for (auto& [name, m] : program_.modules) {
+            for (const Symbol* item : m->item_order) {
+                if (is_singleton(item)) has_singletons_ = true;
+                if (item->kind == SymbolKind::struct_ || item->kind == SymbolKind::class_) all_types_.push_back(item);
+            }
+        }
+        if (!has_singletons_) return;
+        for (const Symbol* inst : program_.instances) {
+            if (inst->kind == SymbolKind::struct_ || inst->kind == SymbolKind::class_) all_types_.push_back(inst);
+        }
+        // Every body of the program: functions, methods, and the members of template instances.
+        std::function<void(Decl&, const Decl*)> visit_decl = [&](Decl& d, [[maybe_unused]] const Decl* owner) {
+            if (d.kind == DeclKind::function) {
+                auto& f = d.as<FunctionDecl>();
+                if (f.body) summarize(&f, f.name, *f.body, f.is_unsafe);
+            } else if (d.kind == DeclKind::struct_ || d.kind == DeclKind::class_ || d.kind == DeclKind::interface) {
+                for (DeclPtr& m : d.as<TypeDecl>().members) visit_decl(*m, &d);
+            }
+        };
+        for (auto& [name, m] : program_.modules) {
+            if (m->header) {
+                for (DeclPtr& d : m->header->ast.decls) visit_decl(*d, nullptr);
+            }
+            if (m->source) {
+                for (DeclPtr& d : m->source->ast.decls) visit_decl(*d, nullptr);
+            }
+        }
+        for (ast::Decl* copy : program_.instance_copies) {
+            if (copy) visit_decl(*copy, nullptr);
+        }
+        // Through calls: until nothing changes (calls may form cycles).
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (auto& [key, sum] : summaries_) {
+                for (const void* callee : edges(sum)) {
+                    auto it = summaries_.find(callee);
+                    if (it == summaries_.end() || &it->second == &sum) continue;
+                    for (const Effect& e : it->second.effects) changed = add_effect(sum.effects, e) || changed;
+                }
+                if (!sum.returns) {
+                    for (const void* via : sum.returns_via) {
+                        auto it = summaries_.find(via);
+                        if (it != summaries_.end() && it->second.returns) {
+                            sum.returns = it->second.returns;
+                            changed     = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // What the code of `sum` may run: what it calls, every implementation of what it calls
+    // dynamically, what may be inside the callable values it calls, and the kept callables it runs.
+    std::vector<const void*> edges(const Summary& sum) {
+        std::vector<const void*> out = sum.callees;
+        for (const Symbol* m : sum.dispatched) {
+            for (const FunctionDecl* impl : implementations_of(m)) out.push_back(impl);
+        }
+        for (const types::Type* t : sum.indirect) {
+            if (auto it = callable_sources_.find(t); it != callable_sources_.end()) out.insert(out.end(), it->second.begin(), it->second.end());
+        }
+        for (const Symbol* owner : sum.runs_kept) {
+            if (auto it = kept_.find(owner); it != kept_.end()) out.insert(out.end(), it->second.begin(), it->second.end());
+        }
+        return out;
+    }
+
+    // A callable type whose values hold this program's code: std::function, std::inline_function
+    // and std::fn_ptr, not functions of C libraries or plugins (other binaries).
+    static bool program_callable(const types::Type* t) {
+        return t && (t->is(Kind::function) || (t->is(Kind::fn_ptr) && !t->is_c_function() && !t->is_plugin_function()));
+    }
+
+    // The lambda an argument is: written there, or a local holding one.
+    const void* lambda_key(const Expr& a) {
+        if (a.kind == ExprKind::lambda) return &a;
+        const types::Type* t = types::strip_ref(a.type);
+        if (t && t->is(Kind::closure)) return tc_.lambda_of(t);
+        return nullptr;
+    }
+
+    // The type whose method `s` is.
+    static const Symbol* owner_of(const Symbol* s) { return s ? s->parent : nullptr; }
+
+    // `@std::runs_kept` on the function `s` (or on the template it is an instance of).
+    static bool runs_kept(const Symbol* s) {
+        for (const Symbol* x : {s, s ? s->template_of : nullptr}) {
+            const FunctionDecl* f = x ? x->function() : nullptr;
+            if (f && sema::find_annotation(f->annotations, "std::runs_kept")) return true;
+        }
+        return false;
+    }
+
+    // Which arguments of a call to `s` the callee keeps to run later (`@std::kept` parameters).
+    static std::vector<bool> kept_params(const Symbol* s, std::size_t n) {
+        std::vector<bool>   out(n, false);
+        const Symbol*       generic = s && s->template_of ? s->template_of : s;
+        const FunctionDecl* f       = generic ? generic->function() : nullptr;
+        if (!f) f = s ? s->function() : nullptr;
+        if (!f) return out;
+        for (std::size_t i = 0; i < f->params.size() && i < n; ++i) {
+            out[i] = sema::find_annotation(f->params[i].annotations, "std::kept") != nullptr;
+        }
+        return out;
+    }
+
+    // --- singletons of a plugin ------------------------------------------------------------------
+    // A plugin's singletons belong to its one entry object (one per load): the program reaches
+    // them only through that object, so its borrow of the object orders every use. Code the
+    // program can run without the object (exported functions, objects of other classes handed out
+    // through its interfaces, lambdas handed out as callable values) must not touch them. The
+    // entry object can move to another thread (fields must be std::sendable); the non-mut methods
+    // of a std::shareable interface may run on several threads at once (they only read, and only
+    // std::shareable fields).
+
+    static bool interface_requires(const Symbol* iface, std::string_view what, int depth = 0) {
+        if (!iface || !iface->decl || depth > 32) return false;
+        for (const TypePtr& b : iface->decl->as<TypeDecl>().bases) {
+            if (ast::to_string(*b) == what) return true;
+        }
+        for (const Symbol* b : iface->bases) {
+            if (b->kind == SymbolKind::interface && interface_requires(b, what, depth + 1)) return true;
+        }
+        return false;
+    }
+
+    const sema::Program::ThreadSafety* thread_safety_of(const Effect& e) {
+        std::string key = e.root->key() + ":";
+        for (std::size_t k = 0; k < e.path.size() && e.path[k] != "[]"; ++k) key += (k ? "." : "") + e.path[k];
+        auto ts = program_.singleton_thread_safety.find(key);
+        return ts == program_.singleton_thread_safety.end() ? nullptr : &ts->second;
+    }
+
+    bool plugin_own(const Symbol* s) const { return s && program_.plugin_own_modules.contains(s->module); }
+
+    // Whether `t` implements an interface of the program (declared outside the plugin's folder).
+    bool implements_host_interface(const Symbol* t, int depth = 0) {
+        if (!t || depth > 32) return false;
+        for (const Symbol* b : t->bases) {
+            if (b->kind == SymbolKind::interface && !plugin_own(b)) return true;
+            if (implements_host_interface(b, depth + 1)) return true;
+        }
+        return false;
+    }
+
+    // The callable types inside `t`: `std::function<...>`, also as an argument (`std::darray<...>`).
+    void callables_in(const Type* t, std::set<const Type*>& out, int depth = 0) {
+        if (!t || depth > 8) return;
+        if (program_callable(t)) out.insert(t);
+        if (t->inner) callables_in(t->inner, out, depth + 1);
+        for (const Type* a : t->args) callables_in(a, out, depth + 1);
+        if (t->is(Kind::user) && t->symbol) {
+            for (const Type* a : t->symbol->template_args) callables_in(a, out, depth + 1);
+        }
+    }
+
+    void plugin_error_at(Span at, const void* from, const Effect& e, std::string what, std::string why) {
+        if (silent_ != 0 || !reported_.insert({e.root, at.begin}).second) return;
+        Diagnostic& d = error(DiagCode::E4233, at, std::format("{} {} '{}', a singleton of the plugin", what, e.write ? "changes" : "reads",
+                                                               place_text(e)),
+                              "the program may run this at any time");
+        note(d, why);
+        note(d, std::format("through {}", effect_chain(from, e)));
+    }
+
+    void check_plugin_singletons() {
+        if (!program_.is_plugin || !has_singletons_) return;
+        auto effects_of = [&](const void* key) -> const std::vector<Effect>* {
+            auto it = summaries_.find(key);
+            return it == summaries_.end() ? nullptr : &it->second.effects;
+        };
+        std::set<const Type*> handed_out;   // callable types the program can get from the plugin
+        auto signature_callables = [&](const FunctionDecl& f, const Symbol* s) {
+            if (f.result) callables_in(lower(*f.result, s), handed_out);
+            for (const Param& p : f.params) {
+                if (p.type && p.type->kind == TypeKind::reference && p.type->as<ReferenceType>().is_mut) callables_in(lower(*p.type, s), handed_out);
+            }
+        };
+        // Exported functions: called through std::plugin_library::function from anywhere.
+        for (const Symbol* x : program_.plugin_exports) {
+            const FunctionDecl* f = body_of(x);
+            if (!f || !f->body) continue;
+            signature_callables(*f, x);
+            if (const auto* fx = effects_of(f)) {
+                for (const Effect& e : *fx) {
+                    plugin_error_at(x->span, f, e, std::format("the exported function '{}'", x->name),
+                                    "the program can call an exported function from any thread at any time; a plugin's "
+                                    "singletons are reached only through its @std::plugin_entry object");
+                }
+            }
+        }
+        const Symbol* entry     = program_.plugin_class;
+        bool          shareable = entry && interface_requires(program_.plugin_interface, "std::shareable");
+        for (const Symbol* t : all_types_) {
+            bool is_entry = t == entry;
+            if (!is_entry && !implements_host_interface(t)) continue;
+            for (const Symbol* m : t->member_order) {
+                if (m->kind != SymbolKind::method || m->is_static) continue;
+                const FunctionDecl* f = body_of(m);
+                if (!f || !f->body) continue;
+                signature_callables(*f, m);
+                const auto* fx = effects_of(f);
+                if (!fx) continue;
+                for (const Effect& e : *fx) {
+                    if (!is_entry) {
+                        plugin_error_at(m->span, f, e, std::format("'{}::{}'", t->name, m->name),
+                                        std::format("'{}' implements an interface of the program, so the program may call it "
+                                                    "while it holds no borrow of the plugin's entry object; keep the state in the "
+                                                    "entry object's class or pass it in", t->name));
+                        continue;
+                    }
+                    if (f->is_destructor) continue;
+                    const sema::Program::ThreadSafety* ts = thread_safety_of(e);
+                    bool shared_call = shareable && !f->is_mut && !f->is_move;
+                    if (shared_call && e.write) {
+                        plugin_error_at(m->span, f, e, std::format("'{}::{}', which isn't 'mut',", t->name, m->name),
+                                        std::format("'{}' is std::shareable, so the program may call this method from several "
+                                                    "threads at once; changing the plugin's state needs a 'mut' method",
+                                                    program_.plugin_interface->name));
+                    } else if (shared_call && ts && !ts->shareable) {
+                        plugin_error_at(m->span, f, e, std::format("'{}::{}', which isn't 'mut',", t->name, m->name),
+                                        std::format("several threads may run it at once, but '{}' can't be shared between threads{}",
+                                                    ts->type, ts->why.empty() ? "" : ": " + ts->why));
+                    } else if (ts && !ts->sendable) {
+                        plugin_error_at(m->span, f, e, std::format("'{}::{}'", t->name, m->name),
+                                        std::format("the plugin's object may move to another thread, but '{}' can't be handed "
+                                                    "over{}", ts->type, ts->why.empty() ? "" : ": " + ts->why));
+                    }
+                }
+            }
+        }
+        // Lambdas made into callable values that the program can get.
+        for (const Type* t : handed_out) {
+            auto it = callable_sources_.find(t);
+            if (it == callable_sources_.end()) continue;
+            for (const void* k : it->second) {
+                const auto* fx = lambda_keys_.contains(k) ? effects_of(k) : nullptr;
+                if (!fx) continue;
+                const auto* l = static_cast<const LambdaExpr*>(k);
+                for (const Effect& e : *fx) {
+                    plugin_error_at(l->span, k, e, std::format("this lambda, a {} the program can get,", quoted(t)),
+                                    "the program may call it at any time, without the plugin's entry object");
+                }
+            }
+        }
+    }
+
+    // The methods that a call of the interface or virtual method `m` may run: the overrides in
+    // every class of this program that has m's owner as a base. A plugin's code is another binary,
+    // with singletons of its own, so it touches none of this program's.
+    std::vector<const FunctionDecl*> implementations_of(const Symbol* m) {
+        std::vector<const FunctionDecl*> out;
+        const Symbol*                    owner = m->parent;
+        if (!owner) return out;
+        std::function<bool(const Symbol*, int)> derives = [&](const Symbol* t, int depth) {
+            if (depth > 32) return false;
+            for (const Symbol* b : t->bases) {
+                if (b == owner || derives(b, depth + 1)) return true;
+            }
+            return false;
+        };
+        for (const Symbol* t : all_types_) {
+            if (!derives(t, 0)) continue;
+            if (auto it = t->members.find(m->name); it != t->members.end()) {
+                for (const Symbol* impl : it->second) {
+                    if (const FunctionDecl* f = body_of(impl); f && f->body) out.push_back(f);
+                }
+            }
+        }
+        return out;
+    }
+
+    void summarize(const void* key, std::string name, BlockExpr& body, bool is_unsafe = false) {
+        if (summaries_.count(key)) return;
+        summaries_[key].name = std::move(name);
+        int outer      = unsafe_depth_;
+        unsafe_depth_  = is_unsafe ? 1 : 0;
+        collect_block(body, key);
+        if (body.tail) note_return(*body.tail, key);
+        unsafe_depth_  = outer;
+        summaries_[key].effects = summaries_[key].direct;
+    }
+
+    // Inside `unsafe` code, calls of callable values aren't followed: code that erases the types of
+    // callables (raw pointers, `std::raw::write`) states what runs where itself, with a handle that
+    // holds the effects (std::thread_pool) or with `@std::kept` / `@std::runs_kept`.
+    int unsafe_depth_ = 0;
+
+    void record(const void* key, Effect e) { add_effect(summaries_[key].direct, e); }
+
+    void collect_block(BlockExpr& b, const void* key) {
+        if (b.is_unsafe) ++unsafe_depth_;
+        collect_statements(b, key);
+        if (b.is_unsafe) --unsafe_depth_;
+    }
+
+    void collect_statements(BlockExpr& b, const void* key) {
+        for (StmtPtr& st : b.statements) {
+            switch (st->kind) {
+            case StmtKind::variable:
+                if (st->as<VariableStmt>().init) collect(*st->as<VariableStmt>().init, false, key);
+                break;
+            case StmtKind::assign:
+                collect(*st->as<AssignStmt>().target, true, key);
+                collect(*st->as<AssignStmt>().value, false, key);
+                break;
+            case StmtKind::discard: collect(*st->as<DiscardStmt>().value, false, key); break;
+            case StmtKind::destructure: collect(*st->as<DestructureStmt>().init, false, key); break;
+            case StmtKind::expression: collect(*st->as<ExprStmt>().expr, false, key); break;
+            case StmtKind::check: {
+                Check& c = st->as<CheckStmt>().check;
+                if (c.run_active && c.condition) collect(*c.condition, false, key);
+                break;
+            }
+            }
+        }
+        if (b.tail) collect(*b.tail, false, key);
+    }
+
+    void note_return(Expr& value, const void* key) {
+        if (std::optional<Effect> p = singleton_place_static(value, key)) {
+            Summary& sum = summaries_[key];
+            if (!sum.returns) {
+                sum.returns = *p;
+            } else if (sum.returns->root == p->root) {   // several returns: their common place
+                std::size_t n = 0;
+                while (n < sum.returns->path.size() && n < p->path.size() && sum.returns->path[n] == p->path[n]) ++n;
+                sum.returns->path.resize(n);
+                sum.returns->write = sum.returns->write || p->write;
+            }
+        }
+    }
+
+    // `singleton_place` while summaries are still being made: a call of another function is noted
+    // as `returns_via` and resolved by the fixpoint.
+    std::optional<Effect> singleton_place_static(const Expr& e, const void* key) {
+        if (e.kind == ExprKind::call && e.as<CallExpr>().callee->kind == ExprKind::path) {
+            const Symbol* s = e.as<CallExpr>().callee->as<PathExpr>().symbol;
+            if (s && (s->kind == SymbolKind::function || s->kind == SymbolKind::method) && e.type &&
+                (e.type->is(Kind::reference) || is_view(e.type))) {
+                summaries_[key].returns_via.push_back(body_of(s));
+                return std::nullopt;
+            }
+        }
+        return singleton_place(e);
+    }
+
+    void note_callee(const Symbol* s, const void* key) {
+        const FunctionDecl* f = body_of(s);
+        if (!f) return;
+        if (f->body) summaries_[key].callees.push_back(f);
+        bool dispatch = f->is_abstract || f->is_virtual || f->is_override || (s->parent && s->parent->kind == SymbolKind::interface);
+        if (dispatch) summaries_[key].dispatched.push_back(s);
+    }
+
+    // A lambda or function made into a callable value: it may run wherever a value of that type
+    // is called.
+    void note_callable_source(const Expr& e) {
+        if (e.conversion == Expr::Conversion::to_callable && e.converted_to && program_callable(e.converted_to)) {
+            if (const types::Type* c = types::strip_ref(e.type); c && c->is(Kind::closure)) {
+                if (const void* l = tc_.lambda_of(c)) {
+                    add_unique(callable_sources_[e.converted_to], l);
+                    lambda_keys_.insert(l);
+                }
+            }
+        }
+        if (const void* f = function_value(e)) {
+            const types::Type* t = e.converted_to ? e.converted_to : types::strip_ref(e.type);
+            if (program_callable(t)) add_unique(callable_sources_[t], f);
+        }
+    }
+
+    // A function named as a value (`std::fn_ptr<void()> f = tick;`): its body.
+    const void* function_value(const Expr& e) {
+        if (e.kind != ExprKind::path) return nullptr;
+        const Symbol* s = e.as<PathExpr>().symbol;
+        if (!s || (s->kind != SymbolKind::function && s->kind != SymbolKind::method)) return nullptr;
+        const FunctionDecl* f = body_of(s);
+        return f && f->body ? f : nullptr;
+    }
+
+    // Calling a value: a lambda's own code, or whatever may be inside a callable value.
+    void note_callable_call(const Expr& callee, const void* key) {
+        const types::Type* t = types::strip_ref(callee.type);
+        if (!t || unsafe_depth_ > 0) return;
+        if (t->is(Kind::closure)) {
+            if (const void* l = tc_.lambda_of(t)) summaries_[key].callees.push_back(l);
+        } else if (program_callable(t)) {
+            add_unique(summaries_[key].indirect, t);
+        }
+    }
+
+    void add_kept(const Symbol* owner, const void* code) {
+        if (owner) add_unique(kept_[owner], code);
+    }
+
+    template<typename T>
+    static void add_unique(std::vector<T>& to, T v) {
+        if (std::find(to.begin(), to.end(), v) == to.end()) to.push_back(v);
+    }
+
+    // `write`: the place is changed (assigned, passed `mut`, the receiver of a mut method).
+    void collect(Expr& e, bool write, const void* key) {
+        note_callable_source(e);
+        if (const Symbol* root = singleton_root(e)) {
+            Effect ef{root, {}, write};
+            bool   ended = false;
+            field_path(e, ef.path, ended);
+            record(key, ef);
+            collect_indexes(e, key);
+            return;
+        }
+        switch (e.kind) {
+        case ExprKind::unary: {
+            auto& u = e.as<UnaryExpr>();
+            collect(*u.operand, write || u.op == UnaryOp::mut_marker || u.op == UnaryOp::address_of_mut || u.op == UnaryOp::move, key);
+            return;
+        }
+        case ExprKind::call: {
+            auto&         c      = e.as<CallExpr>();
+            const Symbol* called = nullptr;
+            if (c.callee->kind == ExprKind::member) {
+                auto&               me = c.callee->as<MemberExpr>();
+                const FunctionDecl* fn = me.symbol ? me.symbol->function() : nullptr;
+                bool mutating = (fn && (fn->is_mut || fn->is_move)) ||
+                                (!me.symbol && types::is_mutating_library_method(types::strip_ref(me.object->type), me.name.segments.back().name));
+                collect(*me.object, mutating, key);
+                if (me.symbol && (me.symbol->kind == SymbolKind::method || me.symbol->kind == SymbolKind::function)) {
+                    note_callee(me.symbol, key);
+                    called = me.symbol;
+                }
+            } else if (c.callee->kind == ExprKind::path) {
+                const Symbol* s = c.callee->as<PathExpr>().symbol;
+                if (s && (s->kind == SymbolKind::function || s->kind == SymbolKind::method)) {
+                    note_callee(s, key);
+                    called = s;
+                } else {
+                    collect(*c.callee, false, key);
+                    note_callable_call(*c.callee, key);
+                }
+            } else {
+                collect(*c.callee, false, key);
+                note_callable_call(*c.callee, key);
+            }
+            if (called && runs_kept(called)) summaries_[key].runs_kept.push_back(owner_of(called));
+            std::vector<bool> kept = kept_params(called, c.args.size());
+            for (std::size_t i = 0; i < c.args.size(); ++i) {
+                if (kept[i] && c.args[i]->kind == ExprKind::lambda) {   // kept to run later: not run by this call
+                    auto& l = c.args[i]->as<LambdaExpr>();
+                    for (Capture& cap : l.captures) {
+                        if (cap.init) collect(*cap.init, false, key);
+                    }
+                    summarize(&l, "the lambda", *l.body);
+                } else {
+                    collect(*c.args[i], false, key);
+                }
+                if (kept[i]) {
+                    if (const void* lk = lambda_key(*c.args[i])) add_kept(owner_of(called), lk);
+                    else if (const void* fk = function_value(*c.args[i])) add_kept(owner_of(called), fk);
+                }
+            }
+            if (c.wrapped) collect_block(*c.wrapped, key);
+            return;
+        }
+        case ExprKind::lambda: {
+            auto& l = e.as<LambdaExpr>();
+            for (Capture& cap : l.captures) {
+                if (cap.init) collect(*cap.init, false, key);
+            }
+            summarize(&l, "the lambda", *l.body);
+            // Made into a std::function or fn_ptr, it runs where that value is called (above), not here.
+            if (e.conversion != Expr::Conversion::to_callable) summaries_[key].callees.push_back(&l);
+            return;
+        }
+        case ExprKind::block: collect_block(e.as<BlockExpr>(), key); return;
+        case ExprKind::if_: {
+            // `if (false) { ... }` (a call written only to check its types) and the branch an
+            // `if compile_time` didn't take never run.
+            auto& i     = e.as<IfExpr>();
+            bool  never = i.condition && i.condition->kind == ExprKind::bool_literal && !i.condition->as<LiteralExpr>().bool_value;
+            if (i.is_compile_time && i.taken >= 0) {
+                if (i.taken == 0 && i.then_block) collect_block(*i.then_block, key);
+                if (i.taken == 1 && i.else_branch) collect(*i.else_branch, false, key);
+                return;
+            }
+            if (i.condition && !never) collect(*i.condition, false, key);
+            if (i.then_block && !never) collect_block(*i.then_block, key);
+            if (i.else_branch) collect(*i.else_branch, false, key);
+            return;
+        }
+        case ExprKind::return_:
+            if (e.as<ReturnExpr>().value) {
+                collect(*e.as<ReturnExpr>().value, false, key);
+                note_return(*e.as<ReturnExpr>().value, key);
+            }
+            return;
+        case ExprKind::for_: {
+            auto& f = e.as<ForExpr>();
+            if (f.unrolled) {
+                for (BlockPtr& copy : f.copies) collect_block(*copy, key);
+                return;
+            }
+            bool by_mut_ref = f.is_mut || (f.type && f.type->kind == ast::TypeKind::reference && f.type->as<ReferenceType>().is_mut);
+            collect(*f.iterable, by_mut_ref, key);
+            collect_block(*f.body, key);
+            return;
+        }
+        default: for_each_child(e, [&](Expr& x) { collect(x, false, key); }); return;
+        }
+    }
+
+    // The indexes inside a place: `plugins.list[i]` reads `i`.
+    void collect_indexes(Expr& e, const void* key) {
+        switch (e.kind) {
+        case ExprKind::member: collect_indexes(*e.as<MemberExpr>().object, key); return;
+        case ExprKind::index:
+            collect_indexes(*e.as<IndexExpr>().object, key);
+            collect(*e.as<IndexExpr>().index, false, key);
+            return;
+        case ExprKind::unary: collect_indexes(*e.as<UnaryExpr>().operand, key); return;
+        default: return;
+        }
+    }
+
+    // What the call `c` touches of the singletons: its function's effects (with every
+    // implementation for a dynamic call) and those of the lambdas it is given.
+    std::vector<std::pair<Effect, const void*>> call_effects(const CallExpr& c) {
+        std::vector<std::pair<Effect, const void*>> out;
+        auto add_from = [&](const void* key) {
+            auto it = summaries_.find(key);
+            if (it == summaries_.end()) return;
+            for (const Effect& e : it->second.effects) out.push_back({e, key});
+        };
+        const Symbol* s = nullptr;
+        if (c.callee->kind == ExprKind::member) s = c.callee->as<MemberExpr>().symbol;
+        else if (c.callee->kind == ExprKind::path) s = c.callee->as<PathExpr>().symbol;
+        if (s && (s->kind == SymbolKind::function || s->kind == SymbolKind::method)) {
+            add_from(body_of(s));
+            const FunctionDecl* f = body_of(s);
+            if (f && (f->is_abstract || f->is_virtual || f->is_override || (s->parent && s->parent->kind == SymbolKind::interface))) {
+                for (const FunctionDecl* impl : implementations_of(s)) add_from(impl);
+            }
+            if (runs_kept(s)) {
+                if (auto it = kept_.find(owner_of(s)); it != kept_.end()) {
+                    for (const void* k : it->second) add_from(k);
+                }
+            }
+        } else if (const types::Type* t = types::strip_ref(c.callee->type)) {   // calling a value
+            if (t->is(Kind::closure)) {
+                add_from(tc_.lambda_of(t));
+            } else if (program_callable(t)) {
+                if (auto it = callable_sources_.find(t); it != callable_sources_.end()) {
+                    for (const void* k : it->second) add_from(k);
+                }
+            }
+        }
+        std::vector<bool> kept = kept_params(s, c.args.size());
+        for (std::size_t i = 0; i < c.args.size(); ++i) {
+            if (kept[i] || c.args[i]->conversion == Expr::Conversion::to_callable) continue;   // runs later, where it is called
+            if (const void* lk = lambda_key(*c.args[i])) add_from(lk);
+        }
+        return out;
+    }
+
+    // The calls from `from` that lead to code touching `e` itself, for the error's note.
+    std::string effect_chain(const void* from, const Effect& e) {
+        std::map<const void*, const void*> parent;
+        std::vector<const void*>           queue{from};
+        parent[from] = nullptr;
+        for (std::size_t i = 0; i < queue.size(); ++i) {
+            auto it = summaries_.find(queue[i]);
+            if (it == summaries_.end()) continue;
+            bool here = false;
+            for (const Effect& d : it->second.direct) {
+                if (d.root == e.root && d.path == e.path && d.write == e.write) here = true;
+            }
+            if (here) {
+                std::vector<std::string> names;
+                for (const void* k = queue[i]; k; k = parent[k]) names.insert(names.begin(), summaries_[k].name);
+                std::string text;
+                for (const std::string& n : names) text += (text.empty() ? "" : " -> ") + n;
+                return text;
+            }
+            for (const void* n : edges(it->second)) {
+                if (!parent.count(n)) {
+                    parent[n] = queue[i];
+                    queue.push_back(n);
+                }
+            }
+        }
+        return summaries_.count(from) ? summaries_[from].name : std::string("the call");
+    }
+
+    // Whether argument `i` of the call is code that runs on another thread: the parameter's type is
+    // a template parameter that must be std::sendable or std::shareable (`std::thread::spawn`,
+    // `std::thread_pool::spawn`, `for_chunks`).
+    bool runs_elsewhere(const CallExpr& c, std::size_t i) {
+        const Symbol* s = nullptr;
+        if (c.callee->kind == ExprKind::member) s = c.callee->as<MemberExpr>().symbol;
+        else if (c.callee->kind == ExprKind::path) s = c.callee->as<PathExpr>().symbol;
+        if (!s) return false;
+        const Symbol*       generic = s->template_of ? s->template_of : s;
+        const FunctionDecl* f       = generic->function();
+        if (!f || i >= f->params.size() || !f->params[i].type || f->params[i].type->kind != ast::TypeKind::named) return false;
+        const auto& segs = f->params[i].type->as<ast::NamedType>().path.segments;
+        if (segs.size() != 1) return false;
+        for (const TemplateParam& tp : f->template_params) {
+            if (tp.name != segs[0].name) continue;
+            for (const TypePtr& c2 : tp.constraints) {
+                std::string text = ast::to_string(*c2);
+                if (text == "std::sendable" || text == "std::shareable") return true;
+            }
+        }
+        return false;
+    }
+
+    // Code given to another thread may only touch singleton fields that can be shared (read) or
+    // handed over (changed) between threads.
+    void check_thread_effects(const CallExpr& c) {
+        for (std::size_t i = 0; i < c.args.size(); ++i) {
+            const void* lk = lambda_key(*c.args[i]);
+            if (!lk || !runs_elsewhere(c, i)) continue;
+            auto it = summaries_.find(lk);
+            if (it == summaries_.end()) continue;
+            for (const Effect& e : it->second.effects) {
+                std::string key = e.root->key() + ":";
+                for (std::size_t k = 0; k < e.path.size() && e.path[k] != "[]"; ++k) key += (k ? "." : "") + e.path[k];
+                auto ts = program_.singleton_thread_safety.find(key);
+                if (ts == program_.singleton_thread_safety.end()) continue;
+                bool ok = e.write ? ts->second.sendable : ts->second.shareable;
+                if (ok || silent_ != 0 || !reported_.insert({e.root, c.args[i]->span.begin}).second) continue;
+                Diagnostic& d = error(DiagCode::E4231, c.args[i]->span,
+                                      std::format("this code runs on another thread and {} '{}', but {} can't be {} between threads",
+                                                  e.write ? "changes" : "reads", place_text(e), "'" + ts->second.type + "'",
+                                                  e.write ? "handed over" : "shared"),
+                                      e.write ? "not std::sendable" : "not std::shareable");
+                if (!ts->second.why.empty()) note(d, ts->second.why);
+                note(d, std::format("through {}", effect_chain(lk, e)));
+            }
+        }
+    }
+
+    // A call touches what this function holds of a singleton: an error at the call.
+    void check_call_effects(const CallExpr& c) {
+        if (!frame_.state.reachable) return;
+        check_thread_effects(c);
+        for (const auto& [e, from] : call_effects(c)) {
+            auto report = [&](const Symbol* holder, Span held_at, bool exclusive) {
+                if (silent_ != 0 || !reported_.insert({holder, c.span.begin}).second) return;
+                std::string callee = summaries_.count(from) ? summaries_[from].name : "the call";
+                std::string chain  = effect_chain(from, e);
+                bool        given  = false;
+                for (const ExprPtr& a : c.args) given = given || lambda_key(*a) == from;
+                const Symbol* fn = c.callee->kind == ExprKind::member ? c.callee->as<MemberExpr>().symbol
+                                   : c.callee->kind == ExprKind::path ? c.callee->as<PathExpr>().symbol : nullptr;
+                bool named = fn && (fn->kind == SymbolKind::function || fn->kind == SymbolKind::method);
+                if (given) {
+                    callee = "the lambda given here";
+                } else if (named && body_of(fn) != from) {   // a kept callable it runs
+                    callee = fn->name;
+                    chain  = fn->name + " -> " + chain;
+                } else if (fn && !named) {                   // calling a value
+                    callee = fn->name;
+                }
+                Diagnostic& d = error(DiagCode::E5022, c.span,
+                                      std::format("'{}' {} '{}', which '{}' {}", callee, e.write ? "changes" : "reads", place_text(e),
+                                                  holder->name, exclusive ? "holds as 'mut'" : "borrows"),
+                                      e.write ? "changes a borrowed field" : "reads a field held as 'mut'");
+                note(d, std::format("'{}' borrows it here", holder->name), held_at);
+                note(d, std::format("through {}", chain));
+            };
+            bool done = false;   // one holder is enough to say why
+            for (const ViewBorrow& v : frame_.views) {
+                if (!done && v.root == e.root && view_active(v, c.span) && overlaps(v.path, e.path) && (e.write || v.exclusive)) {
+                    report(v.holder, v.at, v.exclusive);
+                    done = true;
+                }
+            }
+            for (const Borrow& b : frame_.borrows) {
+                if (!done && b.root == e.root && c.span.begin > b.decl.end && c.span.begin < b.live_end && overlaps(b.path, e.path) &&
+                    (e.write || b.exclusive)) {
+                    report(b.ref, b.decl, b.exclusive);
+                    done = true;
+                }
+            }
+        }
+    }
+
+    // Reading a singleton's place directly: a `mut` reference to it must not be alive.
+    void singleton_read(const Symbol* root, Span span) {
+        std::vector<std::string> read;
+        bool                     ended = false;
+        if (place_) field_path(*place_, read, ended);
+        for (const Borrow& b : frame_.borrows) {
+            if (b.root != root || !b.exclusive || !(span.begin > b.decl.end && span.begin < b.live_end) || !overlaps(b.path, read)) continue;
+            if (silent_ != 0 || !reported_.insert({b.ref, span.begin}).second) continue;
+            Effect      e{root, read, false};
+            Diagnostic& d = error(DiagCode::E5023, span, std::format("'{}' is held as 'mut' by '{}'", place_text(e), b.ref->name),
+                                  "borrowed mutably");
+            note(d, std::format("'{}' borrows it here and is used later", b.ref->name), b.decl);
+        }
+        for (const ViewBorrow& v : frame_.views) {
+            if (v.root == root && v.exclusive && view_active(v, span) && overlaps(v.path, read)) view_conflict(v, span, "read");
+        }
+    }
+
+    // A local made from a call that hands lambdas to other code (`std::thread::spawn`,
+    // `pool.spawn`): it keeps what those lambdas touch of the singletons borrowed until it is
+    // joined or destroyed. A local that is a reference or view into a singleton borrows its place.
+    void hold_singletons(const Symbol* holder, const Expr& value, Span at) {
+        int  depth  = holder_depth_.contains(holder) ? holder_depth_[holder] : frame_.depth;
+        bool to_end = drops(types::strip_ref(holder->type));
+        if (value.kind == ExprKind::call) {
+            for (const auto& [e, from] : call_effects(value.as<CallExpr>())) {
+                bool lambda = false;
+                for (const ExprPtr& a : value.as<CallExpr>().args) lambda = lambda || lambda_key(*a) == from;
+                if (!lambda) continue;
+                frame_.views.push_back(ViewBorrow{holder, e.root, e.write, at, to_end, depth, e.path});
+            }
+        }
+        if (is_view(types::strip_ref(holder->type))) {
+            if (std::optional<Effect> p = singleton_place(value)) {
+                frame_.views.push_back(ViewBorrow{holder, p->root, p->write, at, to_end, depth, p->path});
+            }
+        }
     }
 
     sema::Program&                         program_;
@@ -1605,6 +2704,8 @@ private:
     std::map<const Symbol*, Copy>          copy_memo_;
     std::map<const Symbol*, bool>          view_memo_;
     Symbol                                 this_root_;   // stands for `this` in root_of()
+    // The place each binding of a match on a place refers into (`match (mut slot.window) { std::some(w) => ... }`)
+    std::unordered_map<const Symbol*, const Expr*> binding_places_;
 };
 
 } // namespace

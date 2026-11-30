@@ -1,0 +1,7 @@
+import std;
+import shared::registry;
+
+namespace imports {
+    @std::plugin_export
+    compile_time u32 version = 1;
+}

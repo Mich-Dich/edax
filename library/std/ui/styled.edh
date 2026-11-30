@@ -1,0 +1,203 @@
+// The Edax standard library: module std::ui::styled, a technical look for immediate-mode UIs: mono
+// capitals for labels, cut corners, hairlines, a glow on what is active, a dotted backdrop.
+//
+// The look is one value, `settings`, set once and changed at any time; everything else reads it
+// from the theme the context uses, so a change (another accent, light instead of dark) fades in
+// for std's own widgets and for the ones here alike:
+//
+//     namespace styled = std::ui::styled;
+//     mut styled::settings look = styled::settings::parse(text_of_style_file);   // or `default`
+//     styled::apply_now(mut ctx, look);                    // theme and skin
+//     ...
+//     {
+//         mut im::scope page = frame.window("Projects");
+//         styled::page_header(mut page, "// 01 · workspace", "Projects", "7 registered");
+//         if (styled::button(mut page, ui::icon::plus, "New project", ui::variant::primary, 0.0)) { ... }
+//         if (styled::options(mut page, ["Dark", "OLED", "Light"], mut chosen)) {
+//             look = look.with_shade(styled::shade_at(chosen));
+//             styled::apply(mut ctx, look);                // fades to the new look
+//         }
+//     }
+//
+// The text styles use the theme's three faces: `regular` for body text, `semibold` for titles
+// (a display face fits: the launcher uses Chakra Petch) and `mono` for labels and data.
+//
+// Loaded for programs that name std::ui::styled.
+
+namespace std::ui::styled {
+    // ---- the settings -------------------------------------------------------------------------------
+
+    // How light the look is: dark, black surfaces for OLED screens, or light (`brightness` in the file).
+    enum shade : u8 {
+        dark,
+        oled,
+        light,
+    }
+
+    // The colours of a look, by role.
+    @std::derive::formattable
+    struct color_set {
+        // Behind everything, the window's bars (title, side and status bar), panels and cards,
+        // inputs and wells.
+        std::ui::color base = default;
+        std::ui::color chrome = default;
+        std::ui::color panel = default;
+        std::ui::color sunken = default;
+        // Hairlines between areas, and the outlines of controls.
+        std::ui::color line = default;
+        std::ui::color line_strong = default;
+        std::ui::color text = default;
+        std::ui::color muted = default;
+        std::ui::color faint = default;
+        std::ui::color warn = default;
+        std::ui::color danger = default;
+
+        // The colours of `mode`.
+        static color_set defaults(shade mode);
+        bool operator==(color_set& other) = default;
+    }
+
+    // The look: what a program sets once and a user changes in its settings. `to_text`/`parse`
+    // keep it in a file (`key = value` lines) that several programs can share.
+    @std::derive::formattable
+    struct settings {
+        std::ui::color             accent = std::ui::color::hex(0x19E01F);
+        shade                      mode = shade::dark;
+        std::ui::corner_style      corners = std::ui::corner_style::cut;
+        // 0.8 compact, 1 normal, 1.2 comfortable.
+        f32                        density = 1.0;
+        // 0 none, 0.35 subtle, 0.7 full: the light around active and selected things.
+        f32                        glow = 0.35;
+        std::ui::backdrop_style    backdrop = std::ui::backdrop_style::dots;
+        color_set                  colors = color_set::defaults(shade::dark);
+
+        // The theme std::ui's widgets and the functions here draw with.
+        std::ui::theme theme();
+        // The same look in shade `m`, with that shade's colours.
+        settings with_shade(shade m);
+        // `accent = #19E01F`, `brightness = dark`, ..., `color.base = #0E1112`: one setting a line.
+        std::string to_text();
+        // What `to_text` wrote; `#` starts a comment. A missing or wrong value keeps its default,
+        // missing colours are the shade's own.
+        static settings parse(std::str text);
+        bool operator==(settings& other) = default;
+    }
+
+    // The skin: the painters of std's widgets (fields, toggles, popups, lists, scroll bars, cards,
+    // tooltips) in this look. They read the theme, so they follow every change of it.
+    std::ui::skin make_skin();
+
+    // Makes `s` the context's look: the theme fades to it, the skin is set.
+    void apply(mut std::ui::immediate::context& ctx, settings& s);
+    // The same at once (at start).
+    void apply_now(mut std::ui::immediate::context& ctx, settings& s);
+
+    // `#RRGGBB` (the alpha is left out).
+    std::string hex_text(std::ui::color c);
+    // `#19E01F` or `19E01F`; none when it isn't six hex digits.
+    std::option<std::ui::color> parse_hex(std::str text);
+    // The names written in the file.
+    std::static_str name_of(shade mode);
+    std::static_str name_of(std::ui::corner_style corners);
+    std::static_str name_of(std::ui::backdrop_style backdrop);
+    // The shade of option `index` of a row in the order dark, OLED, light, and back.
+    shade shade_at(usize index);
+    usize index_of(shade mode);
+
+    // The colours of the theme in use, by the short names of `color_set`, with the accent: for
+    // drawing by hand. `of(s.theme())` follows the theme as it fades.
+    @std::derive::formattable
+    struct tokens {
+        std::ui::color base = default;
+        std::ui::color chrome = default;
+        std::ui::color panel = default;
+        std::ui::color sunken = default;
+        std::ui::color line = default;
+        std::ui::color line_strong = default;
+        std::ui::color text = default;
+        std::ui::color muted = default;
+        std::ui::color faint = default;
+        std::ui::color accent = default;
+        std::ui::color accent_hover = default;
+        // Text on the accent.
+        std::ui::color on_accent = default;
+        std::ui::color warn = default;
+        std::ui::color danger = default;
+        std::ui::corner_style corners = std::ui::corner_style::cut;
+        std::ui::backdrop_style backdrop = std::ui::backdrop_style::dots;
+        f32 glow = 0.0;
+        f32 density = 1.0;
+        bool light = false;
+
+        static tokens of(std::ui::theme& t);
+    }
+
+    // ---- text ---------------------------------------------------------------------------------------
+
+    // Capitals in the mono face, letter-spaced: labels, section markers, data. Write the text with
+    // std::ui::upper.
+    std::ui::text_style caps(std::ui::color c);
+    // The mono face at `size`.
+    std::ui::text_style mono(f32 size, std::ui::color c);
+    // The semibold (display) face at `size`: titles and headings.
+    std::ui::text_style display(f32 size, std::ui::color c);
+    // The regular face at `size`: descriptions and body text.
+    std::ui::text_style body(f32 size, std::ui::color c);
+
+    // ---- shapes -------------------------------------------------------------------------------------
+
+    // A box with the theme's corners: cut `cut` deep, square, or rounded.
+    void box(mut std::ui::painter& p, std::ui::rect r, std::ui::color fill, f32 cut);
+    // Its outline, `width` wide, inside `r`.
+    void outline(mut std::ui::painter& p, std::ui::rect r, std::ui::color c, f32 cut, f32 width);
+    // The light around an active or selected thing, as strong as the theme's glow (nothing at 0).
+    void glow(mut std::ui::painter& p, std::ui::rect r, std::ui::color c, f32 strength);
+    // The backdrop of a content area: dots, a grid or nothing.
+    void backdrop(mut std::ui::painter& p, std::ui::rect r);
+
+    // What a tag says with its colour.
+    enum tone : u8 {
+        neutral,
+        ok,
+        warn,
+        danger,
+    }
+
+    std::ui::color tone_color(tokens& t, tone kind);
+    // A small tag: capitals in a thin frame, tinted by `kind`. Returns its width.
+    f32 tag(mut std::ui::painter& p, std::ui::vec2 at, std::str text, tone kind);
+    // How wide `tag` draws `text`.
+    f32 tag_width(mut std::ui::painter& p, std::str text);
+    // A status dot with its glow.
+    void dot(mut std::ui::painter& p, std::ui::vec2 center, std::ui::color c);
+    // A segmented bar: `lit` of `count` segments in the accent.
+    void segments(mut std::ui::painter& p, std::ui::vec2 at, u32 count, u32 lit, f32 width, f32 height);
+
+    // ---- widgets ------------------------------------------------------------------------------------
+
+    // A button in the flow: capitals in the mono face, an optional icon before them, cut corners.
+    // `primary` (and `success`) are filled with the accent, `danger` is outlined in red, the rest
+    // are outlined. `width` 0: as wide as its label. True in the frame it was clicked.
+    bool button(mut std::ui::immediate::scope& s, std::ui::icon symbol, std::str label, std::ui::variant look, f32 width,
+                implicit compile_time std::call_site where);
+    // The same at `r`, not placed in the flow: buttons on cards and overlays.
+    bool button_at(mut std::ui::immediate::scope& s, std::ui::rect r, std::ui::icon symbol, std::str label, std::ui::variant look, u64 id);
+    // A page's header: a `// 01 · section` marker over the title and a muted note after it. As
+    // wide as its text, so a row holds it and the page's buttons.
+    void page_header(mut std::ui::immediate::scope& s, std::str marker, std::str title, std::str note);
+    // A section marker: an accent number, a label and a line to the right.
+    void section(mut std::ui::immediate::scope& s, std::str number, std::str title);
+    // A text field with a label in capitals above it. True in the frames `content` changed.
+    bool text_field(mut std::ui::immediate::scope& s, std::str label_text, mut std::string& content, std::str hint,
+                    implicit compile_time std::call_site where);
+    // A row of options, the chosen one filled with the accent. True in the frame `chosen` changed.
+    bool options(mut std::ui::immediate::scope& s, std::span<std::str> labels, mut usize& chosen, implicit compile_time std::call_site where);
+    // A small square toggle with a mono label after it. True in the frame `on` changed.
+    bool toggle(mut std::ui::immediate::scope& s, std::str label_text, mut bool& on, implicit compile_time std::call_site where);
+    // A line of text in the flow.
+    void line(mut std::ui::immediate::scope& s, std::str text, std::ui::text_style style);
+    // Text as wide as it is (a row's label), as high as a button, centred vertically.
+    void text(mut std::ui::immediate::scope& s, std::str content, std::ui::text_style style);
+    // Empty space in the flow.
+    void gap(mut std::ui::immediate::scope& s, f32 height);
+}

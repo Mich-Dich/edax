@@ -1,0 +1,19 @@
+// RUN: edaxc run %s
+// An `else if` chain whose branches are string literals and a std::str: the inner if takes the
+// declared type too (was a code generation error: the inner if kept no type).
+import std;
+
+std::str pick(bool a, bool b, std::string& s) {
+    std::str d = if (a) { "first" } else if (b) { "second" } else { s.as_str() };
+    return d;
+}
+
+i32 main(std::span<std::str> args) {
+    std::string s = std::string::from("third");
+    std::println(pick(true, false, s));
+    std::println(pick(false, true, s));
+    std::println(pick(false, false, s));
+    std::str m = match (args.length()) { 0 => "none", _ => if (args.length() > 3) { "many" } else { s.as_str() }, };
+    std::println(m);
+    return 0;
+}

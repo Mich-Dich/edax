@@ -58,7 +58,7 @@ real CMake as a last resort (`cmake_external`), or only headers; `edaxc package
 list|fetch|status|update|convert`), **C and C++ interop** (`g.import_c_headers` turns C headers into a Edax module,
 `g.wrap_cpp` wraps C++ classes through generated C wrappers with exceptions as
 `std::cpp_exception` errors, structs passed by value to and from C as the C calling convention
-does on x86-64 and AArch64), shared Edax, C and C++ libraries and Edax plugins (`g.add_shared_library`, `g.add_plugin`, `std::plugin<I>` with hot reload, `std::c_library`, `std::filesystem::watch`), allocators (`std::allocator`, arenas,
+does on x86-64 and AArch64), shared Edax, C and C++ libraries and Edax plugins (`g.add_shared_library`, `g.add_plugin`, `std::plugin_library` with typed exports, `std::plugin<I>` with hot reload, `std::c_library`, `std::filesystem::watch`), allocators (`std::allocator`, arenas,
 `g.set_global_allocator`, a sealable heap), target platforms and CPU levels (`--target`, `--cpu`,
 target descriptions), step verification, parameter packs, file annotation checks, SIMD
 multiversioning, `must_vectorize`, raw SIMD intrinsics and `edaxc simd-report`, `std::rw_mutex`

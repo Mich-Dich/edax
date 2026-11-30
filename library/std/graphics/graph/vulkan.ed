@@ -505,7 +505,7 @@ namespace std::graphics::graph {
             for (u64 v : frame_views) {
                 gpu.retire(vk::retired_kind::image_view, v, vk::allocation{});
             }
-            for (timing_slot t : timing_slots) {
+            for (timing_slot& t : timing_slots) {
                 gpu.retire(vk::retired_kind::query_pool, t.pool, vk::allocation{});
             }
         }

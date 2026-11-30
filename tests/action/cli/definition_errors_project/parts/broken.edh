@@ -1,0 +1,6 @@
+import std;
+
+namespace parts {
+    // Has errors in its body (broken.ed).
+    void helper();
+}

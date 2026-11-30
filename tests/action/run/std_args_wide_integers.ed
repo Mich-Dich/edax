@@ -1,0 +1,21 @@
+// RUN: edaxc run %s -- --frames 40000000000 --offset -7 --limited 9
+// std::args: u64 and i64 options, also with @std::args::range (its check converts to f64 with rounding).
+import std;
+
+struct options {
+    u64 frames = 0;
+    i64 offset = 0;
+    @std::args::range{ .min = 0.0, .max = 10.0 }
+    u64 limited = 0;
+}
+
+i32 main(std::span<std::str> args) {
+    options o = std::args::parse<options>(args).expect("the command line");
+    std::println(f"{o.frames} {o.offset} {o.limited}");
+    std::string too_big = match (std::args::parse<options>(["prog", "--limited", "11"])) {
+        std::ok(_) => std::string::from("accepted"),
+        std::error(e) => std::string::from(e.message),
+    };
+    std::println(too_big.as_str());
+    return 0;
+}

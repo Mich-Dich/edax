@@ -1,6 +1,6 @@
 # 32 - Events (`std::event`) — DRAFT
 
-> **Status:** design draft for review. Nothing here is implemented.
+> **Status:** the bus, subscriptions and the router (pull, across threads and plugins) are implemented: see [Events](../stdlib/events/events.md). The rest of this draft (static delivery, signals, broadcasts) is not. Open question 52 (dynamic libraries) is answered there: across plugins, subscribers pull from their own inboxes.
 > **Source:** the C++ event bus of the GLT engine (`event.h`, `event_bus.h/.inl/.cpp`, `input_event.h`), translated to Edax's rules and widened into a family of dispatchers.
 
 An **event** is a value that says something happened. The code that sends it doesn't know who reacts. `std::event` is **one vocabulary** (events, `flow`, handlers, subscriptions, `@std::event::on`) and **several dispatchers**, each with a visible cost:

@@ -1,0 +1,11 @@
+// A program whose other module has a syntax error and an unknown name: go to definition still
+// finds the names of this file.
+import std;
+import parts::broken;
+
+i32 main() {
+    std::option<u32> first = std::some(1u32);
+    std::darray<u32> list = default;
+    parts::helper();
+    return 0;
+}

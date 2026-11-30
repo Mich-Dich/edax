@@ -39,6 +39,7 @@ annotation(std::meta::target::field) struct range {
 | `parameter` | a function parameter |
 | `alternative` | an enum alternative |
 | `file` | a `.ed` file: `@name{ ... };` after the imports (section 7) |
+| `variable` | a variable or constant outside a function (`static`, `compile_time`, `singleton`) |
 
 - Fields must be compile-time-capable types: numbers, `bool`, `char`, `std::static_str`, `type`, simple enums, other structs of these, `std::span`s of these.
 - An annotation is otherwise a normal struct: it has a namespace (see [Namespaces](../organization/namespaces.md)), it can be `private` to its module, and it can have default field values.
@@ -135,6 +136,10 @@ annotation(std::meta::target::type) struct hashable {
 | `@std::simd::multiversion{ .levels = [...] }` | function | Compiled once per CPU level; the best one is chosen at the first call (see [SIMD](../simd/simd.md)) |
 | `@std::simd::must_vectorize` | function | Every plain `for` loop in it must become vector code, or the build fails with the reason |
 | `@std::check_result` | function | The function returns `bool` and reports its own failure; a call to it may be followed by `else { ... }` (see [Control Flow](../basics/control-flow.md)) |
+| `@std::must_consume` | type | A value of the type is never destroyed implicitly: on every path it is moved into a function, ended by a `move` method, returned, or stored in a field of another `@std::must_consume` type (error E5031). See [Singletons](../memory/singletons.md) |
+| `@std::owns_values` | type | A template type owns values of its type arguments (a container, an optional value, a smart pointer): an instance with a `@std::must_consume` argument must be consumed too. See [Singletons](../memory/singletons.md) |
+| `@std::kept` | parameter | The object keeps the callable passed here and runs it later, from its `@std::runs_kept` methods: the call handing it over doesn't run it. For type-erased storage (`std::ecs::world::add_system`). See [Singletons](../memory/singletons.md) |
+| `@std::runs_kept` | function | The method may run the callables its type keeps (`std::ecs::world::run`) |
 | `@std::must_use` | function, type | Ignoring the result is an error (as for `std::result`, see [Error Handling](../errors/error-handling.md)). Discard with `_ =` |
 | `@std::inline_always`, `@std::inline_never` | function | Overrides the optimizer's inlining decision |
 | `@std::cold` | function | The function is rarely called (error paths). The optimizer moves it, and branches to it, out of the hot path |

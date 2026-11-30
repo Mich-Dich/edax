@@ -358,7 +358,7 @@ namespace std::args {
         if compile_time (std::is_integer<V>() || std::is_float<V>()) {
             match (limits) {
                 std::some(r) => {
-                    f64 x = cast<f64>(value);
+                    f64 x = if compile_time (std::is_integer<V>()) { cast::round<f64>(value) } else { cast<f64>(value) };   // u64 and i64 too
                     if (x < r.min || x > r.max) {
                         if compile_time (std::is_integer<V>()) {
                             i64 low = cast::saturate<i64>(r.min);

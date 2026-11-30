@@ -241,7 +241,7 @@ namespace std::log {
 
     // Where records go. Sinks are owned by the log thread: they must be std::sendable, and they
     // are never shared, so they need no locks.
-    interface sink {
+    interface sink : std::sendable {
         // Whether `{color}` / `{/color}` in the pattern are written.
         bool colored();
         // Writes one record; `line` is the record rendered with the sink's pattern.

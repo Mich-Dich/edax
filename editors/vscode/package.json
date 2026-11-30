@@ -2,7 +2,7 @@
   "name": "edax-language",
   "displayName": "Edax Language",
   "description": "Edax (.ed / .edh): syntax highlighting, build, step-through debugging, and code insights that show what the compiler does implicitly",
-  "version": "0.8.0",
+  "version": "0.8.3",
   "publisher": "dominikm",
   "license": "MIT",
   "engines": {

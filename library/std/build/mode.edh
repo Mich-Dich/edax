@@ -26,6 +26,10 @@ namespace std::build::mode {
         // Whether a panic stops an attached debugger at the line that panicked (true in every
         // built-in mode). Without a debugger it changes nothing.
         compile_time bool stop_debugger_on_panic();
+        // Whether the programs that ask for it (`g.hot_reload(t)`) are built for hot reload: the
+        // program's code in a library that a small runner loads, and loads again when it is rebuilt
+        // (dynamic libraries, "Hot reload of programs"). True in `debug` and `development`.
+        compile_time bool hot_reload();
     }
 
     // No optimization, full debug info, every check (the default mode).
@@ -45,6 +49,7 @@ namespace std::build::mode {
         compile_time std::build::optimization std_optimization() override;
         compile_time std::option<std::static_str> profile_guided() override;
         compile_time bool stop_debugger_on_panic() override;
+        compile_time bool hot_reload() override;
     }
 
     // Optimized for speed, no debug info, every check.
@@ -64,6 +69,7 @@ namespace std::build::mode {
         compile_time std::build::optimization std_optimization() override;
         compile_time std::option<std::static_str> profile_guided() override;
         compile_time bool stop_debugger_on_panic() override;
+        compile_time bool hot_reload() override;
     }
 
     // `debug` with light optimization: every check of `debug` and full debug info, but code that

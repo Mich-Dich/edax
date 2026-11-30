@@ -16,7 +16,8 @@ void casts(u32 small, i32 s, f64 f, bool flag, mode m, shape sh) {
     u8  e     = cast::saturate<u8>(small);
     i32 g     = cast::saturate<i32>(3.9);
     f32 h     = cast::round<f32>(f);
-    u8  i     = cast::truncate<u8>(f);        //~ error[E4091]: cast::truncate cannot convert 'f64'
+    u8  i     = cast::truncate<u8>(f);        // float → integer: the fraction is dropped
+    f32 i2    = cast::truncate<f32>(f);       //~ error[E4091]: cast::truncate cannot convert 'f64'
     u8  j     = cast<u8>(sh);                 //~ error[E4091]: cannot convert 'shape'
     u32 k     = cast::magic<u32>(small);      //~ error[E4092]
     usize l   = cast::reinterpret<usize>(small);   //~ error[E4103]

@@ -15,13 +15,14 @@ A `ui::theme` is a plain struct of **design tokens**; widgets ask it for a role 
 | Field | Type | Holds |
 |---|---|---|
 | `mode` | `brightness` | `dark` or `light` |
-| `colors` | `palette` | `background`, `surface`, `surface_raised`, `surface_sunken`, `primary`, `primary_hover`, `primary_pressed`, `on_primary`, `text`, `text_muted`, `text_faint`, `border`, `focus`, `success`, `warning`, `danger`, `shadow` |
+| `colors` | `palette` | `background`, `surface`, `surface_raised`, `surface_sunken`, `chrome` (the window's own bars), `primary`, `primary_hover`, `primary_pressed`, `on_primary`, `text`, `text_muted`, `text_faint`, `border` (outlines of controls), `line` (hairlines between areas), `focus`, `success`, `warning`, `danger`, `shadow` |
 | `typography` | `type_scale` | A `type_style` (face, size, line height) per `text_role`: `caption` 12, `body` 14, `label` 13 semibold, `title` 17, `heading` 22, `display` 32, `code` 13 mono |
 | `space` | `spacing_scale` | `xs` 4, `s` 8, `m` 12, `l` 16, `xl` 24, `xxl` 32 |
 | `radius` | `radius_scale` | `small` 4, `medium` 8, `large` 12, `full`; presets `rounded()`, `subtle()` (2/3/4/5), `sharp()` (all 0) |
 | `shadow` | `elevation_scale` | `level1` (cards), `level2` (popups), `level3` (dialogs): offset, blur, opacity |
 | `motion` | `motion_scale` | `fast`, `normal`, `slow` in seconds |
 | `controls` | `controls_style` | The component tokens: sizes and shapes of controls (below); `controls.window.tab_height` and `dock_gap` size docked stacks |
+| `shape` | `shape_style` | `corners` (`rounded`, `square`, `cut`: chamfered), `glow` (0-1: the light around active things), `backdrop` (`none`, `dots`, `grid`); the default skins ignore them, `std::ui::styled` draws with them ([Styled](styled.md)) |
 | `density` | `f32` | 1 comfortable, 0.8 compact, 1.2 touch; scales text sizes |
 
 - **`theme::from_accent(color, brightness)`** derives every colour from one accent in OKLCH: surfaces tinted with its hue, `primary` at a lightness that reads on them, `text_muted` raised until it has WCAG AA contrast (4.5:1) on `surface`, `on_primary` white or near-black by contrast. `theme::dark()` and `light()` use the library's blue.
@@ -90,6 +91,7 @@ s.slider_knob = [](mut ui::painter& p, ui::slider_part& k) {
 | `line(from, to, width, color)` | A line with round caps |
 | `image(texture, r, uv, tint, radius)` | A texture, optionally with rounded corners |
 | `fill_polygon(points, color)`, `stroke_polygon(points, closed, width, color)` | Convex and star-shaped polygons (fanned from the centroid, edges anti-aliased by a fringe of transparent vertices); outlines with round joints |
+| `fill_chamfer(r, color, cut)`, `stroke_chamfer(r, color, cut, width)`, `brackets(r, length, width, color)` | Boxes with the top-left and bottom-right corners cut off (the technical look of HUDs and tools); corner brackets that mark a selected thing without boxing it in |
 | `fill_between(upper, lower, color)`, `fill_between_gradient(upper, lower, top, bottom)` | The band between two polylines; the second fades from `top` to `bottom` |
 | `dashed_line(from, to, width, dash, gap, color)`, `arc(center, radius, from, to, width, color)`, `bezier(a, b, c, d, width, color)` | Dashes, arcs (degrees, 0 right, 90 down), cubic curves |
 | `draw_icon(icon, box, color)` | One of the 52 line icons of `ui::icon` ([tools and editors](studio.md)) |

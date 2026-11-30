@@ -105,8 +105,12 @@ view struct str {
 ```
 - A type with a field of a view type must itself be declared `view`.
 - A template instantiated with a reference or view argument is a view type: `std::darray<std::str>` and `std::option<employee&>` can be locals but can't be returned (except by the rule above) or stored in fields.
-- `std::static_str` (string literals) is **not** a view. It points to static memory and can be stored anywhere.
+- `std::static_str` (string literals) is **not** a view. It points to static memory and can be stored anywhere. That is why a plugin's exported constants hold `std::str` instead: their text is in the plugin and goes away when it is unloaded (see [Dynamic Libraries and Plugins](../../stdlib/system/dynamic-libraries.md)).
+- A view field read out of a view or a reference borrows what that view or reference borrows: `std::str name = info.name;` keeps `info`'s source borrowed, also when `info` is a temporary (`lib.value<T>(n).expect(n).name`).
 - **A view passed into a view keeps its borrow:** a function returning a view that has exactly one view parameter returns something that borrows what that parameter borrows. A view passed to a `mut` method of a view object (`parts.push(word)`) borrows for as long as that object is used. This is how a borrowing thread keeps its captures borrowed until it is joined (see [Threads](../../stdlib/concurrency/threads.md)).
+
+### Singletons
+Module-level `singleton` objects are places too. Free functions read and write their fields, and the compiler checks every call against the references that are live at that point, per field, across calls and threads. See [Singletons](singletons.md).
 
 ## Rationale
 - **Nothing costs more than it looks:** copying an `employee` would silently allocate a new `std::string`. So owning types are never copied implicitly: every allocation is a visible `.clone()` or a constructor/factory call.

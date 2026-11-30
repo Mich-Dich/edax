@@ -27,6 +27,50 @@ namespace std::image {
             this.pixels[at + 2] = cast::truncate<u8>(packed >> 16);
             this.pixels[at + 3] = cast::truncate<u8>(packed >> 24);
         }
+
+        rgba8 resized(u32 new_width, u32 new_height) {
+            u32 w = new_width.max(1);
+            u32 h = new_height.max(1);
+            mut std::darray<u8> out = std::darray<u8>::with_capacity(cast<usize>(w) * cast<usize>(h) * 4);
+            if (width == 0 || height == 0) { return rgba8::filled(w, h, 0, 0, 0, 0); }
+            f64 sx = cast::round<f64>(width) / cast::round<f64>(w);
+            f64 sy = cast::round<f64>(height) / cast::round<f64>(h);
+            for (u32 y : 0..h) {
+                u32 y0 = cast::saturate<u32>((cast::round<f64>(y) * sy).floor()).min(height - 1);
+                u32 y1 = cast::saturate<u32>((cast::round<f64>(y + 1) * sy).ceil()).max(y0 + 1).min(height);
+                for (u32 x : 0..w) {
+                    u32 x0 = cast::saturate<u32>((cast::round<f64>(x) * sx).floor()).min(width - 1);
+                    u32 x1 = cast::saturate<u32>((cast::round<f64>(x + 1) * sx).ceil()).max(x0 + 1).min(width);
+                    mut f64 r = 0.0;
+                    mut f64 g = 0.0;
+                    mut f64 b = 0.0;
+                    mut f64 a = 0.0;
+                    mut f64 count = 0.0;
+                    for (u32 yy : y0..y1) {
+                        for (u32 xx : x0..x1) {
+                            usize at = (cast<usize>(yy) * cast<usize>(width) + cast<usize>(xx)) * 4;
+                            f64 alpha = cast::round<f64>(pixels[at + 3]);
+                            r += cast::round<f64>(pixels[at]) * alpha;
+                            g += cast::round<f64>(pixels[at + 1]) * alpha;
+                            b += cast::round<f64>(pixels[at + 2]) * alpha;
+                            a += alpha;
+                            count += 1.0;
+                        }
+                    }
+                    if (a > 0.0) {
+                        out.push(cast::saturate<u8>((r / a).round()));
+                        out.push(cast::saturate<u8>((g / a).round()));
+                        out.push(cast::saturate<u8>((b / a).round()));
+                    } else {
+                        out.push(0);
+                        out.push(0);
+                        out.push(0);
+                    }
+                    out.push(cast::saturate<u8>((a / count).round()));
+                }
+            }
+            return rgba8{ .width = w, .height = h, .pixels = move out };
+        }
     }
 
     // ---- inflate (RFC 1950, 1951) --------------------------------------------------------------------
@@ -694,5 +738,378 @@ namespace std::image {
         }
         out.push(1);
         return out;
+    }
+    // ---- JPEG (baseline, ITU T.81) -------------------------------------------------------------------
+
+    // The natural (row by row) index of the zig-zag index k.
+    private compile_time std::array<u8, 64> jpeg_zigzag = [
+        0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+        35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63];
+
+    // A Huffman table as T.81 F.2.2.3 decodes it: the largest code of each length, where the
+    // values of a length start, and the values.
+    private struct jpeg_table {
+        std::array<i32, 18> max_code = default;
+        std::array<i32, 17> value_at = default;
+        std::array<i32, 17> min_code = default;
+        std::darray<u8> values = default;
+        bool defined = false;
+    }
+
+    private struct jpeg_component {
+        u8 id = 0;
+        u32 h = 1;
+        u32 v = 1;
+        usize quant = 0;
+        usize dc_table = 0;
+        usize ac_table = 0;
+        i32 dc_pred = 0;
+        // Samples, `stride` wide (whole MCUs).
+        usize stride = 0;
+        std::darray<u8> samples = default;
+    }
+
+    // The entropy-coded data: bits from `at`, with stuffed zero bytes removed; stops at a marker.
+    private struct jpeg_bits {
+        usize at = 0;
+        u32 acc = 0;
+        u32 count = 0;
+        bool at_marker = false;
+    }
+
+    private void jpeg_fill(std::span<u8> file, mut jpeg_bits& b) {
+        while (b.count <= 24) {
+            mut u32 byte = 0;
+            if (!b.at_marker && b.at < file.length()) {
+                byte = cast<u32>(file[b.at]);
+                if (byte == 0xff) {
+                    u8 next = if (b.at + 1 < file.length()) { file[b.at + 1] } else { 0xd9 };
+                    if (next == 0) {
+                        b.at += 2;
+                    } else {
+                        b.at_marker = true;   // a marker: from here on zeros
+                        byte = 0;
+                    }
+                } else {
+                    b.at += 1;
+                }
+            }
+            b.acc = b.acc | (byte << (24 - b.count));
+            b.count += 8;
+        }
+    }
+
+    private u32 jpeg_bit(std::span<u8> file, mut jpeg_bits& b) {
+        if (b.count == 0) {
+            jpeg_fill(file, mut b);
+        }
+        u32 top = b.acc >> 31;
+        b.acc = b.acc << 1;
+        b.count -= 1;
+        return top;
+    }
+
+    private i32 jpeg_receive(std::span<u8> file, mut jpeg_bits& b, u32 n) {
+        mut i32 v = 0;
+        for (u32 i : 0..n) {
+            v = (v << 1) | cast::truncate<i32>(jpeg_bit(file, mut b));
+        }
+        return v;
+    }
+
+    // `v`, `n` bits long, as the signed value it codes (T.81 F.2.2.1).
+    private i32 jpeg_extend(i32 v, u32 n) {
+        if (n == 0) { return 0; }
+        if (v < (1 << cast::truncate<i32>(n - 1))) { return v - (1 << cast::truncate<i32>(n)) + 1; }
+        return v;
+    }
+
+    private std::option<u8> jpeg_decode(std::span<u8> file, mut jpeg_bits& b, jpeg_table& t) {
+        mut i32 code = cast::truncate<i32>(jpeg_bit(file, mut b));
+        for (usize len : 1..17) {
+            if (code <= t.max_code[len]) {
+                i32 index = t.value_at[len] + code - t.min_code[len];
+                if (index < 0 || cast::saturate<usize>(index) >= t.values.length()) { return std::none; }
+                return std::some(t.values[cast::saturate<usize>(index)]);
+            }
+            code = (code << 1) | cast::truncate<i32>(jpeg_bit(file, mut b));
+        }
+        return std::none;
+    }
+
+    private jpeg_table jpeg_make_table(std::span<u8> counts, std::span<u8> values) {
+        mut jpeg_table t = default;
+        mut i32 code = 0;
+        mut i32 k = 0;
+        for (usize len : 1..17) {
+            i32 n = cast<i32>(counts[len - 1]);
+            if (n == 0) {
+                t.max_code[len] = -1;
+            } else {
+                t.value_at[len] = k;
+                t.min_code[len] = code;
+                code += n;
+                k += n;
+                t.max_code[len] = code - 1;
+            }
+            code = code << 1;
+        }
+        t.max_code[17] = 0x7fffffff;
+        for (u8 v : values) { t.values.push(v); }
+        t.defined = true;
+        return t;
+    }
+
+    // An 8x8 block of dequantized coefficients (natural order) to samples, written at `at` with `stride`.
+    private void jpeg_idct(std::array<f32, 64>& coef, mut std::darray<u8>& out, usize at, usize stride, std::array<f32, 64>& cosines) {
+        mut std::array<f32, 64> rows = default;
+        for (usize y : 0..8) {
+            for (usize x : 0..8) {
+                mut f32 sum = 0.0;
+                for (usize u : 0..8) {
+                    sum += cosines[x * 8 + u] * coef[y * 8 + u];
+                }
+                rows[y * 8 + x] = sum;
+            }
+        }
+        for (usize x : 0..8) {
+            for (usize y : 0..8) {
+                mut f32 sum = 0.0;
+                for (usize v : 0..8) {
+                    sum += cosines[y * 8 + v] * rows[v * 8 + x];
+                }
+                f32 value = (sum + 128.5).max(0.0).min(255.0);
+                out[at + y * stride + x] = cast::truncate<u8>(cast::truncate<u32>(value));
+            }
+        }
+    }
+
+    private u32 read_be16(std::span<u8> file, usize at) {
+        return (cast<u32>(file[at]) << 8) | cast<u32>(file[at + 1]);
+    }
+
+    std::result<rgba8, decode_error> decode_jpeg(std::span<u8> file) {
+        if (file.length() < 4 || file[0] != 0xff || file[1] != 0xd8) {
+            return std::error(decode_error::wrong_format);
+        }
+        mut std::array<std::array<u16, 64>, 4> quant = default;
+        mut std::darray<jpeg_table> dc = default;
+        mut std::darray<jpeg_table> ac = default;
+        for (usize i : 0..4) {
+            dc.push(jpeg_table{});
+            ac.push(jpeg_table{});
+        }
+        mut std::darray<jpeg_component> comps = default;
+        mut u32 width = 0;
+        mut u32 height = 0;
+        mut u32 restart = 0;
+        mut usize at = 2;
+        mut bool scanned = false;
+        // C(u)/2 * cos((2x + 1) u pi / 16), by [x * 8 + u]
+        mut std::array<f32, 64> cosines = default;
+        for (usize x : 0..8) {
+            for (usize u : 0..8) {
+                f32 c = if (u == 0) { 0.70710678 } else { 1.0 };
+                f32 angle = cast::round<f32>(2 * x + 1) * cast::round<f32>(u) * 3.14159265 / 16.0;
+                cosines[x * 8 + u] = 0.5 * c * angle.cos();
+            }
+        }
+
+        while (!scanned) {
+            if (at + 4 > file.length()) { return std::error(decode_error::damaged); }
+            if (file[at] != 0xff) { return std::error(decode_error::damaged); }
+            u8 marker = file[at + 1];
+            if (marker == 0xff) {
+                at += 1;   // fill bytes
+                continue;
+            }
+            if (marker == 0xd8 || (marker >= 0xd0 && marker <= 0xd7)) {
+                at += 2;
+                continue;
+            }
+            if (marker == 0xd9) { return std::error(decode_error::damaged); }
+            usize length = cast<usize>(read_be16(file, at + 2));
+            usize body = at + 4;
+            usize next = at + 2 + length;
+            if (length < 2 || next > file.length()) { return std::error(decode_error::damaged); }
+            if (marker == 0xdb) {
+                mut usize p = body;
+                while (p < next) {
+                    u8 pq = file[p] >> 4;
+                    usize tq = cast<usize>(file[p] & 15);
+                    p += 1;
+                    if (tq > 3) { return std::error(decode_error::damaged); }
+                    for (usize k : 0..64) {
+                        if (pq == 0) {
+                            quant[tq][k] = cast<u16>(file[p]);
+                            p += 1;
+                        } else {
+                            quant[tq][k] = cast::truncate<u16>(read_be16(file, p));
+                            p += 2;
+                        }
+                    }
+                }
+            } else if (marker == 0xc0 || marker == 0xc1) {
+                if (file[body] != 8) { return std::error(decode_error::unsupported); }
+                height = read_be16(file, body + 1);
+                width = read_be16(file, body + 3);
+                usize n = cast<usize>(file[body + 5]);
+                if (width == 0 || height == 0) { return std::error(decode_error::unsupported); }
+                if (width > 32768 || height > 32768) { return std::error(decode_error::too_large); }
+                if (n != 1 && n != 3) { return std::error(decode_error::unsupported); }
+                for (usize i : 0..n) {
+                    usize c = body + 6 + i * 3;
+                    comps.push(jpeg_component{
+                        .id = file[c],
+                        .h = cast<u32>(file[c + 1] >> 4).max(1),
+                        .v = cast<u32>(file[c + 1] & 15).max(1),
+                        .quant = cast<usize>(file[c + 2] & 3),
+                    });
+                }
+            } else if (marker >= 0xc2 && marker <= 0xcf && marker != 0xc4 && marker != 0xc8 && marker != 0xcc) {
+                return std::error(decode_error::unsupported);   // progressive, lossless, arithmetic
+            } else if (marker == 0xc4) {
+                mut usize p = body;
+                while (p + 17 <= next) {
+                    u8 tc = file[p] >> 4;
+                    usize th = cast<usize>(file[p] & 15);
+                    if (th > 3) { return std::error(decode_error::damaged); }
+                    mut usize total = 0;
+                    for (usize i : 0..16) { total += cast<usize>(file[p + 1 + i]); }
+                    if (p + 17 + total > next) { return std::error(decode_error::damaged); }
+                    jpeg_table t = jpeg_make_table(file.slice(p + 1, p + 17), file.slice(p + 17, p + 17 + total));
+                    if (tc == 0) { dc[th] = move t; } else { ac[th] = move t; }
+                    p += 17 + total;
+                }
+            } else if (marker == 0xdd) {
+                restart = read_be16(file, body);
+            } else if (marker == 0xda) {
+                if (comps.is_empty()) { return std::error(decode_error::damaged); }
+                usize n = cast<usize>(file[body]);
+                if (n != comps.length()) { return std::error(decode_error::unsupported); }   // one interleaved scan only
+                for (usize i : 0..n) {
+                    u8 id = file[body + 1 + i * 2];
+                    u8 tables = file[body + 2 + i * 2];
+                    for (mut jpeg_component& c : comps) {
+                        if (c.id == id) {
+                            c.dc_table = cast<usize>(tables >> 4) & 3;
+                            c.ac_table = cast<usize>(tables & 15) & 3;
+                        }
+                    }
+                }
+                scanned = true;
+            }
+            at = next;
+        }
+
+        // The MCUs: hmax x vmax blocks of 8x8 pixels each.
+        mut u32 hmax = 1;
+        mut u32 vmax = 1;
+        for (jpeg_component& c : comps) {
+            hmax = hmax.max(c.h);
+            vmax = vmax.max(c.v);
+        }
+        u32 mcu_w = 8 * hmax;
+        u32 mcu_h = 8 * vmax;
+        u32 mcus_x = (width + mcu_w - 1) / mcu_w;
+        u32 mcus_y = (height + mcu_h - 1) / mcu_h;
+        for (mut jpeg_component& c : comps) {
+            if (!dc[c.dc_table].defined || !ac[c.ac_table].defined) { return std::error(decode_error::damaged); }
+            c.stride = cast<usize>(mcus_x * c.h * 8);
+            c.samples.resize(c.stride * cast<usize>(mcus_y * c.v * 8), 0);
+        }
+        mut jpeg_bits bits = jpeg_bits{ .at = at };
+        mut std::array<f32, 64> coef = default;
+        mut u32 since_restart = 0;
+        for (u32 my : 0..mcus_y) {
+            for (u32 mx : 0..mcus_x) {
+                if (restart > 0 && since_restart == restart) {
+                    // align to the restart marker, skip it, start the predictions over
+                    mut usize p = bits.at;
+                    while (p + 1 < file.length() && !(file[p] == 0xff && file[p + 1] >= 0xd0 && file[p + 1] <= 0xd7)) { p += 1; }
+                    bits = jpeg_bits{ .at = (p + 2).min(file.length()) };
+                    for (mut jpeg_component& c : comps) { c.dc_pred = 0; }
+                    since_restart = 0;
+                }
+                since_restart += 1;
+                for (mut jpeg_component& c : comps) {
+                    for (u32 by : 0..c.v) {
+                        for (u32 bx : 0..c.h) {
+                            for (usize k : 0..64) { coef[k] = 0.0; }
+                            u8 s = match (jpeg_decode(file, mut bits, dc[c.dc_table])) {
+                                std::some(v) => v,
+                                std::none => return std::error(decode_error::damaged),
+                            };
+                            u32 dc_bits = cast<u32>(s & 15);
+                            c.dc_pred += jpeg_extend(jpeg_receive(file, mut bits, dc_bits), dc_bits);
+                            std::array<u16, 64>& q = quant[c.quant];
+                            coef[0] = cast::round<f32>(c.dc_pred) * cast<f32>(q[0]);
+                            mut usize k = 1;
+                            while (k < 64) {
+                                u8 rs = match (jpeg_decode(file, mut bits, ac[c.ac_table])) {
+                                    std::some(v) => v,
+                                    std::none => return std::error(decode_error::damaged),
+                                };
+                                usize run = cast<usize>(rs >> 4);
+                                u32 size = cast<u32>(rs & 15);
+                                if (size == 0) {
+                                    if (run == 15) {
+                                        k += 16;
+                                        continue;
+                                    }
+                                    break;
+                                }
+                                k += run;
+                                if (k > 63) { break; }
+                                i32 value = jpeg_extend(jpeg_receive(file, mut bits, size), size);
+                                coef[cast<usize>(jpeg_zigzag[k])] = cast::round<f32>(value) * cast<f32>(q[k]);
+                                k += 1;
+                            }
+                            usize x0 = cast<usize>((mx * c.h + bx) * 8);
+                            usize y0 = cast<usize>((my * c.v + by) * 8);
+                            jpeg_idct(coef, mut c.samples, y0 * c.stride + x0, c.stride, cosines);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Colours: each component sampled where the pixel is (no smoothing), YCbCr to RGB.
+        usize count = cast<usize>(width) * cast<usize>(height);
+        mut std::darray<u8> out = std::darray<u8>::with_capacity(count * 4);
+        for (u32 y : 0..height) {
+            for (u32 x : 0..width) {
+                if (comps.length() == 1) {
+                    u8 g = comps[0].samples[cast<usize>(y) * comps[0].stride + cast<usize>(x)];
+                    out.push(g);
+                    out.push(g);
+                    out.push(g);
+                    out.push(255);
+                    continue;
+                }
+                mut std::array<f32, 3> ycc = default;
+                for (usize i : 0..3) {
+                    jpeg_component& c = comps[i];
+                    usize sx = cast<usize>(x * c.h / hmax);
+                    usize sy = cast<usize>(y * c.v / vmax);
+                    ycc[i] = cast<f32>(c.samples[sy * c.stride + sx]);
+                }
+                f32 cb = ycc[1] - 128.0;
+                f32 cr = ycc[2] - 128.0;
+                std::array<f32, 3> rgb = [ycc[0] + 1.402 * cr, ycc[0] - 0.344136 * cb - 0.714136 * cr, ycc[0] + 1.772 * cb];
+                for (f32 v : rgb) {
+                    out.push(cast::truncate<u8>(cast::truncate<u32>((v + 0.5).max(0.0).min(255.0))));
+                }
+                out.push(255);
+            }
+        }
+        return std::ok(rgba8{ .width = width, .height = height, .pixels = move out });
+    }
+
+    std::result<rgba8, decode_error> decode(std::span<u8> file) {
+        if (file.length() >= 8 && file[0] == 0x89 && file[1] == 0x50 && file[2] == 0x4e && file[3] == 0x47) { return decode_png(file); }
+        if (file.length() >= 4 && file[0] == 0x71 && file[1] == 0x6f && file[2] == 0x69 && file[3] == 0x66) { return decode_qoi(file); }
+        if (file.length() >= 3 && file[0] == 0xff && file[1] == 0xd8 && file[2] == 0xff) { return decode_jpeg(file); }
+        return std::error(decode_error::wrong_format);
     }
 }

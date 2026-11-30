@@ -234,6 +234,9 @@ bool equal(const Value& a, const Value& b) {
 
 std::uint64_t interface_hash(const Symbol* iface) {
     std::string text = (iface->ns.empty() ? "" : iface->ns + "::") + iface->name;
+    if (iface->decl) {   // `: std::shareable` is part of what a plugin promises (singletons)
+        for (const ast::TypePtr& b : iface->decl->as<ast::TypeDecl>().bases) text += ":" + ast::to_string(*b);
+    }
     for (const Symbol* m : iface->member_order) {
         const FunctionDecl* f = m->function();
         if (!f) continue;
@@ -265,7 +268,8 @@ std::string builtin_name(const CallExpr& c) {
         if (n == "fields" || n == "alternatives" || n == "is_struct" || n == "is_class" || n == "is_enum" || n == "result_of" ||
             n == "is_view" || n == "methods" || n == "interfaces" || n == "template_args" || n == "annotation" || n == "has_annotation" ||
             n == "function_annotation" || n == "type_annotation" || n == "file_annotation" || n == "functions_with" ||
-            n == "types_with" || n == "interface_hash" || n == "compiler_version" || n == "type_id" || n == "parameters_of") {
+            n == "types_with" || n == "interface_hash" || n == "compiler_version" || n == "type_id" || n == "parameters_of" ||
+            n == "layout_hash" || n == "must_consume") {
             return "meta::" + n;
         }
     }
@@ -1753,6 +1757,14 @@ struct Evaluator::Impl {
             for (char ch : text) h = (h ^ static_cast<unsigned char>(ch)) * 1099511628211ull;
             return integer(h, tc.builtin("u64"));
         }
+        if (name == "meta::must_consume") {   // @std::must_consume, also through fields and owned arguments
+            if (t->is_unknown() || t->is(Kind::type_param)) unknown();
+            return Value::of_bool(sema::must_consume_type(tc, t), tc.bool_());
+        }
+        if (name == "meta::layout_hash") {   // a type's name and shape (plugin exports, dynamic libraries)
+            if (t->is_unknown()) unknown();
+            return integer(tc.layout_hash(t), tc.builtin("u64"));
+        }
         if (name == "meta::interface_hash") {   // a plugin's interface (dynamic libraries): its name and methods
             if (!t->is(Kind::user) || t->symbol->kind != SymbolKind::interface) {
                 failed(c.span, std::format("std::meta::interface_hash needs an interface, not {}", types::to_string(t)), "not an interface");
@@ -2386,6 +2398,12 @@ struct Evaluator::Impl {
             if (const Value* x = member(o, "source_row")) out.source_row = static_text(*x);
             if (const Value* x = member(o, "last_line")) out.last_line = static_text(*x);
             if (const Value* x = member(o, "failed_line")) out.failed_line = static_text(*x);
+            return Value{};
+        }
+        if (n == "hot_reload") {   // g.hot_reload(t): the driver builds the program for hot reload when the mode allows it
+            BuildTarget& t = target_of(0);
+            if (t.kind != BuildTarget::Kind::executable) failed(c.args[0]->span, "only a program (g.add_executable) can be hot reloaded", "not a program");
+            t.settings["std::hot_reload"] = std::make_shared<const Value>(Value::of_bool(true, tc.bool_()));
             return Value{};
         }
         if (n == "target_cpu") {   // g.target_cpu(t, level): the driver compiles t for the level (spec 34)

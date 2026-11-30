@@ -1,0 +1,45 @@
+// RUN: edaxc run %s
+// std::process: run captures output and the exit code, spawn starts and waits, errors for missing
+// programs and working directories, replace() (exec).
+import std;
+
+i32 main(std::span<std::str> args) {
+    if (args.length() > 1 && args[1] == "--replaced") {
+        std::println(f"replaced, now with {args.length()} arguments");
+        return 0;
+    }
+    std::process::completed out = std::process::command::make("sh").arg("-c").arg("echo hello; echo oops >&2; exit 3").run().expect("sh");
+    std::print(f"stdout [{out.stdout}]");
+    std::println(f"stderr [{out.stderr.as_str().trim()}] exited {out.status.exited} code {out.status.code} success {out.status.success()}");
+
+    std::process::completed pwd = std::process::command::make("pwd").working_dir("/tmp").run().expect("pwd");
+    std::print(f"pwd {pwd.stdout}");
+
+    mut std::process::child c = std::process::command::make("sleep").arg("0.1").stdout(std::process::stream::discard).spawn().expect("sleep");
+    std::println(f"running {c.try_wait().is_none()}");
+    std::process::exit_status s = c.wait();
+    std::println(f"waited success {s.success()} again {c.try_wait().is_some()}");
+
+    mut std::process::child long = std::process::command::make("sleep").arg("10").spawn().expect("sleep 10");
+    std::println(f"terminated {long.terminate()}");
+    std::process::exit_status t = long.wait();
+    std::println(f"signal {t.signal} exited {t.exited}");
+
+    std::str missing = match (std::process::command::make("no-such-program-edax").run()) {
+        std::ok(_) => "ran",
+        std::error(std::process::error::not_found) => "not found",
+        std::error(_) => "other",
+    };
+    std::println(missing);
+    std::str no_dir = match (std::process::command::make("pwd").working_dir("/no/such/dir").spawn()) {
+        std::ok(_) => "ran",
+        std::error(std::process::error::no_working_dir) => "no working dir",
+        std::error(_) => "other",
+    };
+    std::println(no_dir);
+
+    // replace: the same process runs the program again; nothing after it runs
+    std::process::error e = std::process::command::make("/proc/self/exe").arg("--replaced").arg("x").replace();
+    std::println("replace failed");
+    return 1;
+}

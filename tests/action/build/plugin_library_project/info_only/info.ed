@@ -1,0 +1,7 @@
+import std;
+import api::engine_api;
+
+namespace tools {
+    @std::plugin_export
+    compile_time api::plugin_info info = api::plugin_info{ .name = "asset_tools", .version = std::version{ .major = 0, .minor = 3 }, .dependencies = [] };
+}

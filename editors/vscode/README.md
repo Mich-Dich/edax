@@ -5,14 +5,16 @@ Syntax highlighting, build, and step-through debugging for the Edax language (`.
 ## Install
 
 ```sh
-code --install-extension edax-language-0.8.0.vsix
+code --install-extension edax-language-0.8.3.vsix
 ```
+
+VS Code runs the **highest version** installed: an older build with a higher number (or the old `rift-language`) wins over a newly installed lower one. Remove old copies first: `code --list-extensions --show-versions | grep -i -e edax -e rift`, then `code --uninstall-extension dominikm.edax-language` (and `dominikm.rift-language`). After changing the extension, raise `version` in package.json.
 
 Or in VS Code: Extensions view -> `…` menu -> **Install from VSIX…**. Debugging uses [CodeLLDB](https://marketplace.visualstudio.com/items?itemName=vadimcn.vscode-lldb) (`vadimcn.vscode-lldb`); VS Code installs it along with this extension.
 
 ## Go to definition
 
-Ctrl+click a name (or F12, or right-click -> **Go to Definition**) to jump to where it is declared: types, functions, methods, fields, locals, enum alternatives, struct literal fields, and modules (an `import` line opens the module's header). It works in the standard library too (`std::darray` opens `library/std/std.edh`), and from there onwards. The extension runs `edaxc definition <file> <line>:<column>` with the nearest folder above the file that has a `build.ed` as the project root. edaxc reads the saved file, so save before jumping from code you just changed.
+Ctrl+click a name (or F12, or right-click -> **Go to Definition**) to jump to where it is declared: types, functions, methods, fields, locals, enum alternatives, struct literal fields, and modules (an `import` line opens the module's header). It works in the standard library too (`std::darray` opens `library/std/std.edh`), and from there onwards. The extension runs `edaxc definition <file> <line>:<column> --stdin` with the editor's text (unsaved changes count) and the nearest folder above the file that has a `build.ed` as the project root. Errors elsewhere in the program don't stop it: a typo in another module, or a name that doesn't exist yet, only hides the names on its own line (edaxc leaves the lines with errors out and loads the program again). The `std::` files it opens are those of the library edaxc was built from: rebuild edaxc after changing `library/std`.
 
 ## Suggestions
 
@@ -137,3 +139,12 @@ Repackage after changes:
 ```sh
 npx @vscode/vsce package --allow-missing-repository
 ```
+
+
+
+```
+cd ~/workspace/edax/editors/vscode && 
+npx @vscode/vsce package --allow-missing-repository &&
+code --install-extension edax-language-$(node -p "require('./package.json').version").vsix && 
+cd -
+```sh

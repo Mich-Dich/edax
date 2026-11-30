@@ -1,0 +1,3 @@
+// RUN: edaxc definition %S/definition_errors_project/main.ed 8:10
+// edaxc definition (editors' go to definition): a syntax error and an unknown name in another
+// module don't hide the names of this file; their lines are left out and the program loaded again.

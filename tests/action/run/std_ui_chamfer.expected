@@ -1,0 +1,8 @@
+exit: 0
+--- stdout
+fill: 13 vertices, 18 triangles
+first corner 18.207108 10.5
+stroke: true
+brackets: 8 boxes
+small: 13 vertices
+--- stderr

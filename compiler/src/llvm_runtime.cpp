@@ -910,6 +910,15 @@ entry:
   ret ptr %v
 }
 
+; The C library's environment, for std::process (a child gets the parent's environment).
+@environ = external global ptr
+
+define ptr @edax_environ() {
+entry:
+  %e = load ptr, ptr @environ
+  ret ptr %e
+}
+
 ; Whether the n bytes at s are well-formed UTF-8.
 define internal i1 @edax_utf8_valid(ptr %s, i64 %n) {
 entry:

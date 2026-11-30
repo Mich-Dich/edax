@@ -5,7 +5,7 @@ import std;
 
 @std::simd::must_vectorize
 void scale(std::span<mut f32> values, f32 factor) {
-    for (usize i : 0..values.len()) {
+    for (usize i : 0..values.length()) {
         values[i] = values[i] * factor;
     }
 }
@@ -13,7 +13,7 @@ void scale(std::span<mut f32> values, f32 factor) {
 @std::simd::must_vectorize
 u64 chain(std::span<u64> values) {
     mut u64 x = 1;
-    for (usize i : 0..values.len()) {
+    for (usize i : 0..values.length()) {
         x = x *% 31 +% values[i];
     }
     return x;

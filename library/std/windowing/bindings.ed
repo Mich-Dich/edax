@@ -122,11 +122,11 @@ namespace std::windowing {
 
         std::option<A> action_for(event e) {
             return match (e) {
-                event::key(k) => match (k.action) {
+                std::windowing::event::key(k) => match (k.action) {
                     key_action::pressed => this.lookup(chord::with(k.key, k.modifiers)),
                     _                   => std::none,
                 },
-                event::mouse_button(b) => match (b.action) {
+                std::windowing::event::mouse_button(b) => match (b.action) {
                     button_action::pressed => this.lookup(chord{ .trigger = trigger::button(b.button), .modifiers = b.modifiers }),
                     _                      => std::none,
                 },

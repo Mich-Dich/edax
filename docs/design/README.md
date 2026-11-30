@@ -39,7 +39,7 @@ New to Edax? Read in this order; each step only uses what came before.
 2. **Functions:** [Functions](language/functions/functions.md) → [Lambdas](language/functions/lambdas.md) → [Generators and resumable functions](language/functions/generators.md)
 3. **Your own types:** [Structs](language/user-types/structs.md) → [Classes](language/user-types/classes.md) → [Inheritance and interfaces](language/user-types/inheritance-and-interfaces.md) → [Enums](language/user-types/enums.md) → [Memory layout](language/user-types/layout.md)
 4. **Errors:** [Error handling](language/errors/error-handling.md) → [Checks](language/errors/checks.md)
-5. **Memory:** [Ownership and references](language/memory/ownership-and-references.md) → [Raw pointers and `unsafe`](language/memory/raw-pointers-and-unsafe.md)
+5. **Memory:** [Ownership and references](language/memory/ownership-and-references.md) → [Raw pointers and `unsafe`](language/memory/raw-pointers-and-unsafe.md) → [Singletons](language/memory/singletons.md)
 6. **Organizing code:** [Namespaces](language/organization/namespaces.md) → [Headers, sources and modules](language/organization/modules.md)
 7. **Generic and compile-time code:** [Templates](language/compile-time/templates.md) → [Compile-time evaluation](language/compile-time/compile-time.md) → [Metaprogramming](language/compile-time/metaprogramming.md) → [Annotations](language/compile-time/annotations.md)
 8. **Performance:** [Performance](language/performance/performance.md) → [SIMD](language/simd/simd.md)
@@ -55,7 +55,7 @@ New to Edax? Read in this order; each step only uses what came before.
 | `functions/` | [Functions](language/functions/functions.md) (parameters, `compile_time` and `implicit` parameters, `std::call_site`, `main`), [Lambdas](language/functions/lambdas.md), [Generators and resumable functions](language/functions/generators.md) |
 | `user-types/` | [Structs](language/user-types/structs.md), [Classes](language/user-types/classes.md), [Inheritance and interfaces](language/user-types/inheritance-and-interfaces.md), [Enums](language/user-types/enums.md), [Memory layout](language/user-types/layout.md) |
 | `errors/` | [Error handling](language/errors/error-handling.md) (`std::result`, `?`, panics), [Checks](language/errors/checks.md) (`compile_time` / `run_time check`, custom compiler messages) |
-| `memory/` | [Ownership and references](language/memory/ownership-and-references.md), [Raw pointers and `unsafe`](language/memory/raw-pointers-and-unsafe.md) |
+| `memory/` | [Ownership and references](language/memory/ownership-and-references.md), [Raw pointers and `unsafe`](language/memory/raw-pointers-and-unsafe.md), [Singletons](language/memory/singletons.md) |
 | `organization/` | [Namespaces](language/organization/namespaces.md), [Headers, sources and modules](language/organization/modules.md) |
 | `compile-time/` | [Templates](language/compile-time/templates.md), [Compile-time evaluation](language/compile-time/compile-time.md), [Metaprogramming](language/compile-time/metaprogramming.md), [Annotations](language/compile-time/annotations.md) |
 | `performance/` | [Performance](language/performance/performance.md): what the optimizer is told, check removal, optimization and float control |
@@ -71,6 +71,7 @@ New to Edax? Read in this order; each step only uses what came before.
 | `containers/` | [Sequences](stdlib/containers/sequences.md) (`darray`, `array`, `span`, `bitset`), [Maps](stdlib/containers/maps.md) |
 | `memory/` | [Smart pointers](stdlib/memory/smart-pointers.md), [Allocators](stdlib/memory/allocators.md), [Raw memory](stdlib/memory/raw-memory.md) |
 | `concurrency/` | [Threads](stdlib/concurrency/threads.md), [Synchronization](stdlib/concurrency/synchronization.md), [Channels](stdlib/concurrency/channels.md), [Thread pool](stdlib/concurrency/thread-pool.md) |
+| `events/` | [Events](stdlib/events/events.md): the bus and the router |
 | `io/` | [Files, filesystem and environment](stdlib/io/io.md) |
 | `time/` | [Time](stdlib/time/time.md) |
 | `system/` | [Dynamic libraries and plugins](stdlib/system/dynamic-libraries.md) |

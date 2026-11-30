@@ -1,0 +1,5 @@
+// The Edax standard library: module std::render (see render.edh).
+import std;
+
+namespace std::render {
+}

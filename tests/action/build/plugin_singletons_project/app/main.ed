@@ -1,0 +1,22 @@
+import std;
+import api::store;
+
+i32 main() {
+    std::filesystem::path dir = std::filesystem::executable_dir() / "plugins";
+    {
+        mut std::plugin<api::store> tally = std::plugin<api::store>::load(dir / "tally.so").expect("tally");
+        tally->add(40);
+        tally->add(2);
+        std::thread_pool pool = std::thread_pool::make(std::thread_pool::options{ .threads = 2 });
+        {
+            std::plugin<api::store>& shared = tally;
+            auto a = pool.spawn([&shared]() -> u32 { return shared->total(); });
+            auto b = pool.spawn([&shared]() -> u32 { return shared->total(); });
+            std::println(f"two threads read {a.join()} and {b.join()}");
+        }
+        std::result<std::plugin<api::store>, std::plugin_error> again = std::plugin<api::store>::load(dir / "tally.so");
+        std::println(f"a second object of the same loaded plugin: {again.is_error()}");
+    }
+    std::println("unloaded");
+    return 0;
+}

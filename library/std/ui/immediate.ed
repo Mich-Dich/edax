@@ -154,7 +154,7 @@ namespace std::ui::immediate {
             // The window in front under the cursor.
             this.hover_window = 0;
             mut u64 best = 0;
-            for (layer l : this.last_windows) {
+            for (layer& l : this.last_windows) {
                 if (l.bounds.contains(this.in.cursor) && (this.hover_window == 0 || l.order > best)) {
                     this.hover_window = l.window;
                     best = l.order;

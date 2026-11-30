@@ -243,6 +243,37 @@ public:
         make_versions();
         read_codegen_annotations();
         if (program_.is_plugin) find_plugin_entry();
+        record_singleton_thread_safety();
+    }
+
+    // For the ownership checker: which fields of each singleton can go to other threads.
+    void record_singleton_thread_safety() {
+        std::function<void(const std::string&, const Type*, int)> visit = [&](const std::string& key, const Type* t, int depth) {
+            if (!t || t->is_unknown()) return;
+            sema::Program::ThreadSafety ts;
+            ts.type = types::to_string(t);
+            std::string why_send, why_share;
+            ts.sendable  = thread_safe(t, false, &why_send);
+            ts.shareable = thread_safe(t, true, &why_share);
+            ts.why       = !ts.shareable ? why_share : why_send;
+            program_.singleton_thread_safety[key] = ts;
+            if (depth > 6 || !t->is(Kind::user) || !t->symbol || !t->symbol->decl) return;
+            if (t->symbol->kind != SymbolKind::struct_ && t->symbol->kind != SymbolKind::class_) return;
+            for (const Symbol* f : t->symbol->member_order) {
+                if (f->kind != SymbolKind::field || f->is_static || !f->decl) continue;
+                visit(key + (key.ends_with(":") ? "" : ".") + f->name,
+                      tc_.lower(*f->decl->as<VariableDecl>().type, sema::substitution_of(f)), depth + 1);
+            }
+        };
+        for (auto& [name, m] : program_.modules) {
+            for (Symbol* item : m->item_order) {
+                if (item->kind != SymbolKind::global || !item->decl || item->decl->kind != DeclKind::variable ||
+                    item->decl->as<VariableDecl>().storage != Storage::singleton_) {
+                    continue;
+                }
+                visit(item->key() + ":", lower(*item->decl->as<VariableDecl>().type), 0);
+            }
+        }
     }
 
     // `@std::layout` (spec 34): the alignment is a power of two up to 128, written as a number or std::cache_line_size;
@@ -342,21 +373,47 @@ public:
         }
     }
 
-    // A plugin (`g.add_plugin`): its one `@std::plugin_entry` class T, which implements an
-    // interface I and has `static T make()`; its `create` is std::plugin_create<T, I>.
+    // A plugin (`g.add_plugin`): its `@std::plugin_entry` class T, if any, which implements an
+    // interface I and has `static T make()`, and its `@std::plugin_export` constants and functions.
     void find_plugin_entry() {
         Module* m = program_.entry;
         if (!m) return;
+        // The plugin's own modules: the entry file's and those in its folder (or below). The
+        // program's modules that a plugin imports (its interfaces) are compiled into it too.
+        auto file_of = [&](const Module& mod) -> std::string {
+            if (mod.source) return source_path(Span{mod.source->id, 0, 0});
+            if (mod.header) return source_path(Span{mod.header->id, 0, 0});
+            return {};
+        };
+        std::string folder = std::filesystem::path(file_of(*m)).parent_path().string();
+        for (auto& [name, mod] : program_.modules) {
+            std::string file = file_of(*mod);
+            bool own = mod.get() == m || (mod->project.empty() && !folder.empty() && file.starts_with(folder + "/"));
+            if (own) program_.plugin_own_modules.insert(mod.get());
+        }
+        for (auto& [name, mod] : program_.modules) {   // a plugin is another binary: it would get its own copy
+            if (program_.plugin_own_modules.contains(mod.get())) continue;
+            for (Symbol* item : mod->item_order) {
+                if (item->kind != SymbolKind::global || !item->decl || item->decl->kind != DeclKind::variable ||
+                    item->decl->as<VariableDecl>().storage != Storage::singleton_) {
+                    continue;
+                }
+                note(error(DiagCode::E4210, item->span,
+                           std::format("the plugin imports the singleton '{}' of a module outside the plugin's folder", item->name),
+                           "would be a second copy"),
+                     "a plugin is a binary of its own: it would get its own copy, not the program's. Singletons of a plugin "
+                     "are declared in its own files; the program passes what a plugin needs through its interface");
+            }
+        }
+        find_plugin_exports();
         std::vector<Symbol*> entries;
         for (Symbol* item : m->item_order) {
             if (item->is_type() && item->decl && sema::find_annotation(item->decl->annotations, "std::plugin_entry")) entries.push_back(item);
         }
-        Span where = m->source ? Span{m->source->id, 0, 0} : Span{};
-        if (entries.size() != 1) {
-            Diagnostic& d = error(DiagCode::E4210, entries.size() > 1 ? entries[1]->span : where,
-                                  entries.empty() ? "a plugin needs a class marked '@std::plugin_entry'" : "a plugin has exactly one '@std::plugin_entry' class",
-                                  entries.empty() ? "no entry class" : "a second entry class");
-            note(d, "the loader makes the plugin's object with its 'static T make()'");
+        if (entries.empty()) return;   // a plugin of exports only: std::plugin<I>::create is std::plugin_error::no_entry
+        if (entries.size() > 1) {
+            Diagnostic& d = error(DiagCode::E4210, entries[1]->span, "a plugin has at most one '@std::plugin_entry' class", "a second entry class");
+            note(d, "std::plugin<I>::create makes the plugin's object with its 'static T make()'");
             return;
         }
         Symbol*       t     = entries[0];
@@ -385,6 +442,114 @@ public:
         program_.plugin_interface      = iface;
         program_.plugin_make           = make;
         program_.plugin_interface_hash = ct::interface_hash(iface);
+    }
+
+    // `@std::plugin_export` in a plugin's own modules: compile_time constants of plain data and
+    // free functions, found by their name (without the namespace) through std::plugin_library.
+    void find_plugin_exports() {
+        std::map<std::string, const Symbol*> names;
+        for (auto& [name, m] : program_.modules) {
+            if (!m->project.empty()) continue;   // std and packages: not the plugin's own code
+            for (Symbol* item : m->item_order) {
+                const AnnotationUse* u = item->decl ? sema::find_annotation(item->decl->annotations, "std::plugin_export") : nullptr;
+                if (!u) continue;
+                if (!exportable(item, *u)) continue;
+                if (auto [it, fresh] = names.emplace(item->name, item); !fresh) {
+                    Diagnostic& d = error(DiagCode::E4210, item->span, std::format("the plugin exports '{}' twice", item->name),
+                                          "a second export of this name");
+                    note(d, "the first one", it->second->span);
+                    note(d, "exports are found by their name alone, without the namespace");
+                    continue;
+                }
+                program_.plugin_exports.push_back(item);
+            }
+        }
+    }
+
+    bool exportable(const Symbol* item, const AnnotationUse& u) {
+        if (item->kind == SymbolKind::function) {
+            const FunctionDecl* f = item->function();
+            if (!f) return false;
+            if (f->is_template) {
+                error(DiagCode::E4210, u.span, "a function template can't be exported from a plugin", "a template");
+                return false;
+            }
+            if (f->is_compile_time && !f->is_run_time) {
+                error(DiagCode::E4210, u.span, "a compile_time function can't be exported from a plugin", "runs at compile time only");
+                return false;
+            }
+            for (const Param& p : f->params) {
+                const Type* pt = tc_.lower(*p.type);
+                if (pt->is(Kind::reference) && is_interface_type(pt->inner)) {
+                    error(DiagCode::E4210, p.span, "an exported function can't take an interface reference", "an interface reference");
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (item->kind != SymbolKind::global || !item->decl || item->decl->kind != DeclKind::variable ||
+            item->decl->as<VariableDecl>().storage != Storage::compile_time) {
+            note(error(DiagCode::E4210, u.span, "a plugin exports compile_time constants and functions", "not a compile_time constant"),
+                 "write 'compile_time' before the type: the value is computed by edaxc and stored in the library");
+            return false;
+        }
+        if (!item->ct_value) return false;   // its error is reported already
+        const Type* t = tc_.lower(*item->decl->as<VariableDecl>().type);
+        if (std::string why = not_exportable(t, 0); !why.empty()) {
+            note(error(DiagCode::E4210, u.span, std::format("{} can't be exported from a plugin", quoted(t)),
+                       why.starts_with("a std::static_str") ? "would outlive the library" : "not plain data"),
+                 why + "; exported constants are numbers, bool, char, simple enums, std::str, std::span, and structs of these");
+            return false;
+        }
+        return true;
+    }
+
+    // `lib.value<T>(name)`: T must be a type a plugin can export, or the call could never succeed
+    // (and a std::static_str in it would outlive the library).
+    void check_plugin_value(const Symbol& instance, Span at) {
+        if (instance.template_args.empty() || instance.template_args[0]->is_unknown()) return;
+        const Type* t = instance.template_args[0];
+        if (std::string why = not_exportable(t, 0); !why.empty()) {
+            note(error(DiagCode::E4210, at, std::format("no plugin can export {}", quoted(t)),
+                       why.starts_with("a std::static_str") ? "would outlive the library" : "not plain data"),
+                 why + "; exported constants are numbers, bool, char, simple enums, std::str, std::span, and structs of these");
+        }
+    }
+
+    static bool is_interface_type(const Type* t) { return t && t->is(Kind::user) && t->symbol && t->symbol->kind == SymbolKind::interface; }
+
+    // Why a constant of type `t` can't be stored in a plugin as it is ("" if it can).
+    std::string not_exportable(const Type* t, int depth) {
+        if (!t || depth > 20) return "it is too deeply nested";
+        switch (t->kind) {
+        case Kind::int_: case Kind::float_: case Kind::bool_: case Kind::char_: return {};
+        case Kind::static_str:   // it would outlive the library: a std::static_str is never borrow-checked
+            return "a std::static_str is taken to live as long as the program, but this text is in the plugin and goes away "
+                   "when the library is unloaded; write std::str, a view, so that copies of it borrow the library too";
+        case Kind::external:
+            if (t->name == "std::str") return {};
+            return std::format("{} is not plain data", quoted(t));
+        case Kind::array: return not_exportable(t->inner, depth + 1);
+        case Kind::user: {
+            const Symbol* s = t->symbol;
+            if (s->kind == SymbolKind::enum_) {
+                for (const Symbol* a : s->member_order) {
+                    if (a->alternative && a->alternative->payload) return std::format("{} has alternatives with values", quoted(t));
+                }
+                return {};
+            }
+            if (types::is_std_instance(t, "span")) return s->template_args.empty() ? "?" : not_exportable(s->template_args[0], depth + 1);
+            if (s->kind != SymbolKind::struct_) return std::format("{} is not a struct", quoted(t));
+            for (const Symbol* f : s->member_order) {
+                if (f->kind != SymbolKind::field || f->is_static) continue;
+                if (std::string why = not_exportable(tc_.lower(*f->decl->as<VariableDecl>().type, sema::substitution_of(f)), depth + 1); !why.empty()) {
+                    return why;
+                }
+            }
+            return {};
+        }
+        default: return std::format("{} is not plain data", quoted(t));
+        }
     }
 
     // `@std::simd::multiversion{ .levels = [...] }`: a copy of the function per level, checked
@@ -600,7 +765,7 @@ public:
         if (!mode) return;
         for (const char* name : {"optimization", "debug_info", "overflow", "shifts", "bounds", "run_time_checks", "panic",
                                  "link_time_optimization", "allow_undefined_behavior", "float_determinism", "sanitize", "std_optimization",
-                                 "stop_debugger_on_panic"}) {
+                                 "stop_debugger_on_panic", "hot_reload"}) {
             std::shared_ptr<const ct::Value> v = evaluator().mode_setting(mode, name);
             if (!v) continue;
             program_.mode_settings[name] = v->kind == ct::Value::Kind::boolean ? (v->boolean ? "true" : "false")
@@ -1362,7 +1527,10 @@ private:
             settle_pending(e, t);
             return;
         }
-        if (t->is_unknown() || t->is(Kind::external)) {
+        // An unknown or library type takes the value as it is; the branches of an if, a match or a block still
+        // settle to it (an `else if` inside an if whose branches differ: `if (a) { "x" } else if (b) { "y" } else { s }`).
+        bool has_branches = e.kind == ExprKind::if_ || e.kind == ExprKind::match || e.kind == ExprKind::block;
+        if (t->is_unknown() || (t->is(Kind::external) && !has_branches)) {
             e.type = t;
             return;
         }
@@ -1724,7 +1892,8 @@ private:
             std::size_t   errors = diags_.error_count();
             FunctionState saved = fn_;
             fn_                 = FunctionState{};
-            fn_.is_compile_time = v.storage != Storage::local;   // static/compile_time initializers run at compile time
+            // static/compile_time initializers run at compile time; a singleton is made at run time, before main
+            fn_.is_compile_time = v.storage != Storage::local && v.storage != Storage::singleton_;
             infer(*v.init);
             const Type* declared = lower(*v.type);
             coerce(*v.init, declared);
@@ -1760,6 +1929,7 @@ private:
         case DeclKind::interface: {
             Symbol* t = symbol_for(d);
             check_promises(d.as<TypeDecl>(), d.kind);
+            if (t && t->decl == &d) check_interface_thread_requirements(t);
             bool annotation = t && t->decl && t->decl->kind == DeclKind::struct_ &&
                               t->decl->as<TypeDecl>().is_annotation;   // its checks run per use (spec 29)
             if (annotation && t->decl == &d) {   // fields hold compile-time values (spec 29, rule 1)
@@ -2532,7 +2702,8 @@ private:
             if (s->kind == SymbolKind::global) {
                 p.is_place   = true;
                 p.is_mutable = s->is_mut && (s->decl->as<VariableDecl>().storage == Storage::static_ ||
-                                             s->decl->as<VariableDecl>().storage == Storage::thread_local_);
+                                             s->decl->as<VariableDecl>().storage == Storage::thread_local_ ||
+                                             s->decl->as<VariableDecl>().storage == Storage::singleton_);
                 return p;
             }
             return p;
@@ -3712,7 +3883,7 @@ private:
                       : name == "meta::types_with"                ? list_of(tc_.type_value())
                       : name == "meta::interfaces" || name == "meta::template_args" ? list_of(tc_.type_value())
                       : name == "meta::annotation"                ? option_of_annotation(seg.template_args[0], c.span)
-                      : name == "meta::interface_hash" || name == "meta::type_id" ? tc_.builtin("u64")
+                      : name == "meta::interface_hash" || name == "meta::type_id" || name == "meta::layout_hash" ? tc_.builtin("u64")
                                                                   : tc_.bool_();
         set(c, t);
         c.constant = evaluate(c, "");
@@ -4781,7 +4952,7 @@ private:
                 // before `min(T, T)`, and a function that isn't a template before both.
                 auto specific = [](const Candidate* c) {
                     std::size_t n = 0;
-                    for (const Param& p : c->decl->params) n += param_template_symbol(*p.type) ? 0 : 1;
+                    for (const Param& p : c->decl->params) n += param_template_symbol(*p.type) ? std::size_t{0} : std::size_t{1};
                     return n + (c->decl->is_template ? 0 : 1);
                 };
                 std::size_t most = 0;
@@ -5278,6 +5449,7 @@ private:
                 Symbol* target = call_target(*chosen, c.span, t->symbol->name + "::" + name);
                 if (!target) return set(c, tc_.error());
                 me.symbol = target;
+                if (name == "value" && t->symbol->key() == "std::plugin_library") check_plugin_value(*target, me.name.span);
             }
             if (!member_visible(chosen->symbol)) {
                 note(error(DiagCode::E4071, me.name.span,
@@ -5310,10 +5482,16 @@ private:
             }
             check_compile_time_call(chosen->symbol, c.span);
             check_unsafe_call(chosen->symbol, c.span);
-            set(c, chosen->result);
+            const Type* result = chosen->result;
+            // `deduce` (`pool.spawn(f)`): the instance's result, known once its body is checked.
+            if (const FunctionDecl* tf = me.symbol ? me.symbol->function() : nullptr; tf && tf->result && tf->result->kind == TypeKind::deduce) {
+                if (!tf->deduced_result) ensure_function(me.symbol);
+                result = tf->deduced_result ? tf->deduced_result : tc_.error();
+            }
+            set(c, result);
             // A method template's checks are those of its instance (its parameters' types known).
             run_entry_checks(me.symbol ? me.symbol : chosen->symbol, c, args);
-            return chosen->result;
+            return result;
         }
 
         // Calling a value: `make()(x)`, `handlers[i](x)` on a lambda or std::function (spec 18).
@@ -6712,6 +6890,46 @@ private:
     // --- threads (spec 27): std::sendable and std::shareable ---------------------------------
 
     // `unsafe std::sendable(cond)` in a base list: the condition is evaluated per instance.
+    // Whether the interface `iface` (or one it extends) lists std::shareable / std::sendable among
+    // its bases: then every type implementing it must be that.
+    bool interface_requires(const Symbol* iface, bool shareable, int depth = 0) {
+        if (!iface || !iface->decl || depth > 32) return false;
+        for (const TypePtr& b : iface->decl->as<TypeDecl>().bases) {
+            std::string text = ast::to_string(*b);
+            if (text == (shareable ? "std::shareable" : "std::sendable")) return true;
+        }
+        for (const Symbol* b : iface->bases) {
+            if (b->kind == SymbolKind::interface && interface_requires(b, shareable, depth + 1)) return true;
+        }
+        return false;
+    }
+
+    // A type implementing an interface that requires std::shareable or std::sendable must be it.
+    void check_interface_thread_requirements(const Symbol* t) {
+        if (!t || (t->kind != SymbolKind::struct_ && t->kind != SymbolKind::class_) || !t->decl || (t->decl->is_template && !t->template_of)) return;
+        std::function<void(const Symbol*, int)> visit = [&](const Symbol* b, int depth) {
+            if (depth > 32) return;
+            if (b->kind == SymbolKind::interface) {
+                for (bool shareable : {true, false}) {
+                    if (!interface_requires(b, shareable)) continue;
+                    std::string why;
+                    std::optional<Span> where;
+                    if (thread_safe(tc_.user(t), shareable, &why, &where)) continue;
+                    Diagnostic& e = error(DiagCode::E4231, t->span,
+                                          std::format("'{}' implements '{}', which requires {}, but '{}' isn't", t->name, b->name,
+                                                      shareable ? "std::shareable" : "std::sendable", t->name),
+                                          shareable ? "not std::shareable" : "not std::sendable");
+                    note(e, why, where);
+                    note(e, "code on several threads may use it through the interface at once; use synchronized fields "
+                            "(std::atomic<T>, std::mutex<T>), or promise it with 'unsafe std::shareable' when it is safe");
+                    return;
+                }
+            }
+            for (const Symbol* bb : b->bases) visit(bb, depth + 1);
+        };
+        for (const Symbol* b : t->bases) visit(b, 0);
+    }
+
     void check_promises(TypeDecl& d, DeclKind kind) {
         for (ThreadPromise& p : d.promises) {
             std::string name = ast::to_string(p.path);
@@ -6804,6 +7022,13 @@ private:
         if (s->name == "thread_bound" && s->module && s->module->name == "std") {
             return fail("'std::thread_bound' keeps a type on the thread that made it");
         }
+        if (s->kind == SymbolKind::interface) {   // the implementations aren't known: the interface says it (singletons, plugins)
+            if (interface_requires(s, shareable)) return true;
+            return fail(std::format("{} doesn't require its implementations to be {}; add it to the interface's bases "
+                                    "(`interface {} : ..., {}`)",
+                                    quoted(t), shareable ? "std::shareable" : "std::sendable", s->name,
+                                    shareable ? "std::shareable" : "std::sendable"));
+        }
         auto key = std::make_pair(t, shareable);
         if (auto m = thread_memo_.find(key); m != thread_memo_.end() && m->second) return true;   // or in progress (a cycle)
         if (s->decl->kind != DeclKind::enum_) {
@@ -6876,6 +7101,7 @@ private:
     // captures, containers of views. The same rule as the ownership checker's.
     bool view_type(const Type* t, int depth = 0) {
         if (!t || depth > 40) return false;
+        if (t->is_plugin_function()) return true;   // a view of its std::plugin_library
         switch (t->kind) {
         case Kind::reference: return true;
         case Kind::array: return view_type(t->inner, depth + 1);
@@ -7153,6 +7379,28 @@ private:
         return tc_.error();
     }
 
+    // `for (T x : make_list())`, `for (T x : move list)`: the loop owns the container, so a value
+    // loop variable may take the elements (through `drain()`). The ownership check keeps it only
+    // for elements that aren't copy types; for other containers they stay copies.
+    void note_drain(ForExpr& f, const Type* t, const Type* var) {
+        if (var->is(Kind::reference) || var->is_unknown() || !f.iterable->type || f.iterable->type->is(Kind::reference)) return;
+        bool moved = f.iterable->kind == ExprKind::unary && f.iterable->as<UnaryExpr>().op == UnaryOp::move;
+        if (!moved) {
+            Place p = place_of(*f.iterable);
+            if (p.is_place && !p.is_temporary) return;
+        }
+        Symbol* drain = nullary_method(t, "drain");
+        const FunctionDecl* df = drain ? drain->function() : nullptr;
+        if (!df || !df->is_move || !df->result) return;
+        const Type* stream = types::strip_ref(lower_owned(drain, *df->result));
+        Symbol* next = stream && stream->is(Kind::user) ? nullary_method(stream, "next") : nullptr;
+        if (!next) return;
+        f.drain_symbol = drain;
+        f.next_symbol  = next;
+        use_method(drain, f.iterable->span);
+        use_method(next, f.iterable->span);
+    }
+
     void infer_for_over(ForExpr& f, const Type* t, const Type* var) {
         bool want_mut = var->is(Kind::reference) && var->is_mut;
         Symbol* len   = nullary_method(t, "length");
@@ -7162,6 +7410,7 @@ private:
             f.index_symbol = at;
             use_method(len, f.iterable->span);
             use_method(at, f.iterable->span);
+            note_drain(f, t, var);
             const FunctionDecl* af = &at->function_decl();
             const Type* el = af->result ? types::strip_ref(lower_owned(at, *af->result)) : tc_.error();
             if (!var->is_unknown() && !el->is_unknown() && types::strip_ref(var) != el) {

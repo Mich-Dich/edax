@@ -7,8 +7,8 @@ import std;
 @std::simd::must_vectorize
 @std::no_checks_left
 void bounce(mut std::darray<f32>& py, mut std::darray<f32>& vy, f32 dt) {
-    usize n = py.len();
-    std::assume(vy.len() == n);
+    usize n = py.length();
+    std::assume(vy.length() == n);
     for (usize i : 0..n) {
         vy[i] -= 9.81 * dt;
         py[i] += vy[i] * dt;

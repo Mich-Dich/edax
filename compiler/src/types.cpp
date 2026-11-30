@@ -4,6 +4,9 @@
 #include "edax/ast_printer.hpp"
 #include "edax/llvm_backend.hpp"
 
+#include <format>
+#include <set>
+
 namespace edax::types {
 
 bool Type::is_user(sema::SymbolKind k) const { return kind == Kind::user && symbol && symbol->kind == k; }
@@ -134,6 +137,15 @@ const Type* TypeContext::lower(const ast::TypeExpr& t, const std::map<const sema
     if (!nt.symbol && segs.size() == 3 && segs[0].name == "std" && segs[1].name == "c_library" && segs[2].name == "function" &&
         segs[2].template_args.size() == 1 && segs[2].template_args[0].type && segs[2].template_args[0].type->kind == TypeKind::function) {
         return lower(*segs[2].template_args[0].type, subst);   // `std::c_library::function<R(A...)>`
+    }
+    // `std::plugin_library::function<R(A...)>`, also `function<F>` in std with F a signature.
+    if (!nt.symbol && segs.size() == 3 && segs[0].name == "std" && segs[1].name == "plugin_library" && segs[2].name == "function" &&
+        segs[2].template_args.size() == 1 && segs[2].template_args[0].type) {
+        const Type* f = lower(*segs[2].template_args[0].type, subst);
+        if (f->is(Kind::type_param) || f->is(Kind::error)) return f;
+        if (!f->is_c_function()) return error_;
+        std::vector<const Type*> params(f->args.begin(), f->args.end() - 1);
+        return plugin_function(std::move(params), f->args.back());
     }
     if (!nt.symbol && segs.size() == 2 && segs[0].name == "std" &&
         (segs[1].name == "function" || segs[1].name == "fn_ptr" || segs[1].name == "inline_function") &&
@@ -402,6 +414,18 @@ const Type* TypeContext::c_function(std::vector<const Type*> params, const Type*
     for (std::size_t i = 0; i + 1 < params.size(); ++i) sig += (i ? ", " : "") + to_string(params[i]);
     sig += ")";
     Type t{Kind::fn_ptr, 0, false, true, nullptr, nullptr, false, "std::c_library::function<" + sig + ">", {}};
+    t.args = std::move(params);
+    return callables_[key] = make(std::move(t));
+}
+
+const Type* TypeContext::plugin_function(std::vector<const Type*> params, const Type* result) {
+    params.push_back(result);
+    auto key = std::make_tuple(Kind::array, 1u, false, false, params);   // a key of its own, apart from the other callables'
+    if (auto it = callables_.find(key); it != callables_.end()) return it->second;
+    std::string sig = to_string(result) + "(";
+    for (std::size_t i = 0; i + 1 < params.size(); ++i) sig += (i ? ", " : "") + to_string(params[i]);
+    sig += ")";
+    Type t{Kind::fn_ptr, 1, false, true, nullptr, nullptr, false, "std::plugin_library::function<" + sig + ">", {}};
     t.args = std::move(params);
     return callables_[key] = make(std::move(t));
 }
@@ -748,6 +772,66 @@ Layout TypeContext::layout(const Type* t) {
     return {align_up(offset, align), align};
 }
 
+// The text `layout_hash` hashes: the type's name, then its parts. A type met again inside itself
+// (through a pointer) is only named.
+static void layout_text(TypeContext& tc, const Type* t, std::string& out, std::set<const sema::Symbol*>& open) {
+    if (!t) {
+        out += "?";
+        return;
+    }
+    out += qualified_name(t);
+    Layout l = tc.layout(t);
+    out += std::format("/{}/{}", l.size, l.align);
+    if (t->inner) {
+        out += "[";
+        layout_text(tc, t->inner, out, open);
+        out += "]";
+    }
+    if (!t->args.empty()) {
+        out += "<";
+        for (const Type* a : t->args) {
+            layout_text(tc, a, out, open);
+            out += ",";
+        }
+        out += ">";
+    }
+    if (!t->is(Kind::user) || !t->symbol || !t->symbol->decl || !open.insert(t->symbol).second) return;
+    const sema::Symbol* s     = t->symbol;
+    const auto*         subst = sema::substitution_of(s);
+    out += "{";
+    if (const sema::Symbol* base = s->base_class()) {
+        out += "base:";
+        layout_text(tc, tc.user(base), out, open);
+        out += ";";
+    }
+    for (const sema::Symbol* m : s->member_order) {
+        if (m->kind == sema::SymbolKind::field && !m->is_static) {
+            out += m->name + ":";
+            layout_text(tc, tc.lower(*m->decl->as<ast::VariableDecl>().type, subst), out, open);
+            out += ";";
+        } else if (m->alternative) {
+            out += m->name;
+            if (m->alternative->payload) {
+                out += "(";
+                layout_text(tc, tc.lower(*m->alternative->payload, subst), out, open);
+                out += ")";
+            }
+            out += ";";
+        }
+    }
+    out += "}";
+    open.erase(s);
+}
+
+std::uint64_t TypeContext::layout_hash(const Type* t) {
+    std::string                   text;
+    std::set<const sema::Symbol*> open;
+    layout_text(*this, t, text, open);
+    std::uint64_t h = 1469598103934665603ull;   // FNV-1a
+    for (char ch : text) h = (h ^ static_cast<unsigned char>(ch)) * 1099511628211ull;
+    return h;
+}
+
 // The tag values of the enum `e` as `bits`-bit patterns, or none when one isn't a literal.
 static std::optional<std::set<std::uint64_t>> tag_patterns(const sema::Symbol* e, unsigned bits) {
     std::set<std::uint64_t> out;
@@ -914,3 +998,59 @@ std::string integer_range(const Type* t) {
 }
 
 } // namespace edax::types
+
+namespace edax::sema {
+
+namespace {
+bool must_consume_in(types::TypeContext& tc, const types::Type* t, std::set<const types::Type*>& seen) {
+    using types::Kind;
+    if (!t || !seen.insert(t).second) return false;
+    switch (t->kind) {
+    case Kind::tuple:
+        for (const types::Type* a : t->args) {
+            if (must_consume_in(tc, a, seen)) return true;
+        }
+        return false;
+    case Kind::array: return must_consume_in(tc, t->inner, seen);
+    case Kind::user: break;
+    default: return false;   // references, pointers, callables, builtins
+    }
+    const Symbol* s = t->symbol;
+    if (!s || !s->decl) return false;
+    const Symbol* generic = s->template_of ? s->template_of : s;
+    if (generic->decl && (generic->decl->kind == ast::DeclKind::struct_ || generic->decl->kind == ast::DeclKind::class_) &&
+        generic->decl->as<ast::TypeDecl>().is_view) {
+        return false;
+    }
+    if (find_annotation(s->decl->annotations, "std::must_consume")) return true;
+    if (generic->decl && find_annotation(generic->decl->annotations, "std::must_consume")) return true;
+    if (generic->decl && find_annotation(generic->decl->annotations, "std::owns_values")) {
+        for (const types::Type* a : s->template_args) {
+            if (must_consume_in(tc, a, seen)) return true;
+        }
+    }
+    // A written destructor is the code that ends what the fields hold (waiting for a device, then
+    // releasing): the type itself may be destroyed implicitly.
+    for (const Symbol* m : s->member_order) {
+        if (m->kind == SymbolKind::method && m->function() && m->function()->is_destructor) return false;
+    }
+    for (const Symbol* m : s->member_order) {
+        if (m->kind != SymbolKind::field || m->is_static || !m->decl || !m->decl->as<ast::VariableDecl>().type) continue;
+        if (must_consume_in(tc, tc.lower(*m->decl->as<ast::VariableDecl>().type, substitution_of(m)), seen)) return true;
+    }
+    for (const Symbol* m : s->member_order) {   // an enum alternative's payload
+        if (m->kind == SymbolKind::alternative && m->alternative && m->alternative->payload &&
+            must_consume_in(tc, tc.lower(*m->alternative->payload, substitution_of(m)), seen)) {
+            return true;
+        }
+    }
+    return false;
+}
+} // namespace
+
+bool must_consume_type(types::TypeContext& tc, const types::Type* t) {
+    std::set<const types::Type*> seen;
+    return must_consume_in(tc, t, seen);
+}
+
+} // namespace edax::sema

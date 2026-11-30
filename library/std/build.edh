@@ -347,6 +347,10 @@ namespace std::build {
         // code may use that level's instructions, and `target_has_cpu_feature` answers for it.
         // The program then needs a CPU of that level to run.
         compile_time void target_cpu(std::build::target t, std::build::cpu level) mut;
+        // Builds the program `t` for hot reload in the modes whose `hot_reload()` is true (debug and
+        // development): its code goes into `<name>.hot.so` next to a small runner `<name>`, and the
+        // running program picks up each rebuild of it without restarting (dynamic libraries).
+        compile_time void hot_reload(std::build::target t) mut;
         // Include directories for C/C++ code: `visibility::shared` also for what links `t`,
         // `own` for `t` only, `users` only for what links it.
         compile_time void add_include_dirs(std::build::target t, std::span<std::static_str> dirs, std::build::visibility v) mut;

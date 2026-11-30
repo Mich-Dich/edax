@@ -1,0 +1,45 @@
+import std;
+
+namespace bad {
+    interface shape {
+        f64 area();
+    }
+
+    @std::plugin_export
+    static u32 counter = 0;
+
+    @std::plugin_export
+    compile_time std::option<u32> maybe = std::some(3u32);
+
+    @std::plugin_export
+    compile_time u32 level = 3;
+
+    @std::plugin_export
+    compile_time std::static_str title = "bad";
+
+    @std::plugin_export
+    f64 measure(shape& s) { return s.area(); }
+
+    @std::plugin_export
+    template<type T>
+    T same(T value) { return value; }
+
+    @std::plugin_entry
+    class first : shape {
+    public:
+        f64 area() override { return 1.0; }
+        static first make() { return first{}; }
+    }
+
+    @std::plugin_entry
+    class second : shape {
+    public:
+        f64 area() override { return 2.0; }
+        static second make() { return second{}; }
+    }
+}
+
+namespace other {
+    @std::plugin_export
+    u32 level() { return 4; }
+}

@@ -1,0 +1,7 @@
+// A module of the program, outside the plugin's folder.
+import std;
+
+namespace shared {
+    struct table { u32 size = 0; }
+    singleton shared::table registry;
+}

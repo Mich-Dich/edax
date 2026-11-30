@@ -160,7 +160,7 @@ namespace std::thread {
         if compile_time (std::meta::is_view<F>()) {
             return scoped_handle<R>{ .thread = thread, .packet = packet };
         } else {
-            return handle<R>{ .thread = thread, .packet = packet };
+            return std::thread::handle<R>{ .thread = thread, .packet = packet };
         }
     }
 

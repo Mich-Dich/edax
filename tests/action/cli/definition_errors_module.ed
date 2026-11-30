@@ -1,0 +1,2 @@
+// RUN: edaxc definition %S/definition_errors_project/main.ed 9:12
+// edaxc definition: a function of the module that has errors is still found.

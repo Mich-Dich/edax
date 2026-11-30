@@ -271,6 +271,12 @@ inline const ast::AnnotationUse* find_annotation(const std::vector<ast::Annotati
     return nullptr;
 }
 
+// Whether a value of `t` must be consumed (@std::must_consume): the type has the annotation, a
+// field of it must be consumed, or it is an instance of a template marked `@std::owns_values`
+// (darray, option, unique_ptr, ...) with such a type argument. References, raw pointers and view
+// types don't own what they reach.
+bool must_consume_type(types::TypeContext& tc, const types::Type* t);
+
 struct Program {
     std::map<std::string, std::unique_ptr<Module>> modules;   // by module name
 
@@ -319,6 +325,8 @@ struct Program {
     std::string                                    build_target;
     // What build.ed passed to the target being compiled: `std::build::setting<T>(name)`.
     std::map<std::string, std::shared_ptr<const ct::Value>> build_settings;
+    // EDAX_HOT_RELOAD=on for a single-file build (the driver decides with the mode's hot_reload()).
+    bool hot_reload_asked = false;
     // What build.ed passed to some files of that target: `std::build::setting_at<T>(where, name)`.
     std::vector<FileSetting>                       file_settings;
     // The graph that build.ed' `build(g)` fills in; null when compiling ordinary code.
@@ -346,6 +354,20 @@ struct Program {
     const Symbol*                                  plugin_interface = nullptr;   // the interface it is used through
     const Symbol*                                  plugin_make = nullptr;        // its static make()
     std::uint64_t                                  plugin_interface_hash = 0;
+    std::vector<const Symbol*>                     plugin_exports;   // @std::plugin_export constants and functions
+    // The plugin's own modules (its entry file and those in its folder): its singletons live there.
+    std::set<const Module*>                        plugin_own_modules;
+    // Singletons (spec: singletons): for each field path of each singleton ("plugins:services.renderer",
+    // "plugins:" for the whole), whether its type can be given to another thread (sendable) and
+    // shared by several (shareable), and why not. The checker fills it; the ownership checker
+    // uses it for work handed to other threads.
+    struct ThreadSafety {
+        bool        sendable  = true;
+        bool        shareable = true;
+        std::string type;
+        std::string why;
+    };
+    std::map<std::string, ThreadSafety>            singleton_thread_safety;
     // The plain loops of `@std::simd::must_vectorize` functions, by their number in the loop
     // metadata (the backend fills it; SIMD, "Requiring vectorized code").
     std::vector<std::pair<Span, std::string>>      must_vectorize_loops;   // the loop and its LLVM function

@@ -260,6 +260,17 @@ namespace std::windowing {
         void show() mut;
         void hide() mut;
         void minimize() mut;
+        // Fills the screen's work area, keeping the window's decorations (if any); restore() gives
+        // back the size it had. Programs that draw their own title bar use these for its buttons.
+        void maximize() mut;
+        void restore() mut;
+        // Whether maximize() was called and restore() not since (a window maximized by the user
+        // through the window manager isn't seen).
+        bool is_maximized();
+        // Lets the window manager move the window with the mouse, starting now: call it when the left
+        // button goes down on a title bar the program draws itself (undecorated windows). The move ends
+        // when the button is released; the window's `moved` events follow.
+        void begin_move() mut;
         // Asks for the keyboard focus (the window manager may refuse).
         void focus() mut;
 
@@ -356,4 +367,52 @@ namespace std::windowing {
 
         ~system();
     }
+    // ---- file dialogs --------------------------------------------------------------------------------
+
+    // What a file dialog asks the user for.
+    enum dialog_kind : u8 {
+        // An existing file.
+        open_file,
+        // A file to write (it may exist; the dialog asks before replacing it).
+        save_file,
+        // A folder.
+        folder,
+    }
+
+    // How a file dialog starts.
+    view struct dialog_options {
+        dialog_kind kind = dialog_kind::open_file;
+        std::str    title = "";
+        // The folder (or file) it shows first; empty: the dialog's own choice.
+        std::str    start = "";
+        // The files it offers, as patterns separated by spaces: "*.png *.jpg"; empty: all.
+        std::str    filter = "";
+    }
+
+    // Where a file dialog is.
+    enum dialog_state : u8 {
+        // Still shown.
+        open,
+        // Closed without a choice.
+        cancelled,
+        // The absolute path the user chose.
+        chosen(std::string),
+        // The system has no file dialog this library can show (on Linux it uses the desktop's own:
+        // kdialog on KDE, zenity elsewhere; one of them must be installed).
+        unavailable,
+    }
+
+    // The desktop's own file dialog, shown beside the program: show() returns at once and the
+    // program keeps drawing; poll() says when the user is done.
+    //
+    //     mut wnd::file_dialog d = wnd::file_dialog::show(wnd::dialog_options{ .kind = wnd::dialog_kind::folder, .title = "Project folder" });
+    //     ... every frame:
+    //     match (d.poll()) { wnd::dialog_state::chosen(path) => use(path), _ => {} }
+    class file_dialog {
+    public:
+        static file_dialog show(dialog_options options);
+        // `open` until the dialog closes; then its result, the same in every later call.
+        dialog_state poll() mut;
+    }
 }
+

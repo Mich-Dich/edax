@@ -36,6 +36,7 @@ How they are derived:
   `unsafe` marks a promise the compiler can't check, as everywhere else (see [Raw Pointers and `unsafe`](../../language/memory/raw-pointers-and-unsafe.md)). The standard library's containers, strings and pointers make this promise; user code needs it only for its own `std::raw_ptr` wrappers.
 - **Opting out** uses composition: a field of type `std::thread_bound` (a zero-size struct that is neither sendable nor shareable) keeps a type on its thread even without raw pointers. Example: a wrapper around an OpenGL texture id, which is only an integer.
 - Use them as constraints like any interface: `template<type T : std::sendable>`.
+- **Interfaces:** the compiler can't see the fields behind an interface, so an interface is sendable or shareable only when it says so: `interface asset_source : std::shareable { ... }`. Every type implementing it must then be shareable (checked where the type is declared). `std::unique_ptr<I>` and `std::plugin<I>` follow `I`.
 
 ### Changing shared data: only through synchronized types
 `T&` means the object isn't changed (see [Ownership, Copies, Moves and References](../../language/memory/ownership-and-references.md)). The **only** exceptions are types whose job is synchronization. They change their state through an immutable reference, safely:
@@ -102,6 +103,7 @@ std::thread::scoped_handle<f64> half = std::thread::spawn([left]() { return sum(
 |---|---|
 | `static T x = v;` | Visible to every thread, so `T` must be `std::shareable`. Shared mutable globals are `static` synchronized types: `static std::atomic<u64> count = default;` |
 | `static mut T x = v;` | Every read and write needs `unsafe`, for every type (see [Variables](../../language/basics/variables.md), [Raw Pointers and `unsafe`](../../language/memory/raw-pointers-and-unsafe.md)) |
+| `singleton T x = v;` | One object, made before `main`. Code running on another thread may read a field only if it is `std::shareable` and write it only if it is `std::sendable`; the thread holds those fields until it is joined (see [Singletons](../../language/memory/singletons.md)) |
 | `thread_local T x = v;` / `thread_local mut T x = v;` | One copy per thread. The initializer is compile-time evaluable (like `static`); `mut` needs no `unsafe` because no other thread can see it. Values are destroyed when their thread ends, in reverse declaration order |
 
 - `thread_local` is a new keyword, a storage modifier like `static`.

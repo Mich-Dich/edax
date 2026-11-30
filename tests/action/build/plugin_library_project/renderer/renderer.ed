@@ -1,0 +1,42 @@
+import std;
+import api::engine_api;
+
+namespace vulkan_backend {
+    @std::plugin_export
+    compile_time api::plugin_info info = api::plugin_info{
+        .name         = "vulkan_renderer",
+        .version      = std::version{ .major = 1, .minor = 2, .patch = 0 },
+        .load_phase   = api::phase::late,
+        .ticks        = true,
+        .dependencies = ["window", "virtual_file_system"],
+    };
+
+    // Stored when the plugin's code first runs (create or an exported function), not when the
+    // library is opened.
+    static u32 base_level = 40;
+
+    @std::plugin_export
+    u32 feature_level(u32 extra) { return base_level + extra; }
+
+    @std::plugin_export
+    std::string describe(std::str who) { return std::format(f"vulkan for {who}"); }
+
+    @std::plugin_entry
+    class renderer : api::renderer {
+    public:
+        std::string draw(u32 sprites) mut override {
+            this.frames += 1;
+            return std::format(f"frame {this.frames}: {sprites} sprites");
+        }
+
+        static renderer make() {
+            std::println("renderer: make() runs");
+            return renderer{};
+        }
+
+        ~renderer() { std::println("renderer: the object is destroyed before the library is unloaded"); }
+
+    private:
+        u32 frames = 0;
+    }
+}

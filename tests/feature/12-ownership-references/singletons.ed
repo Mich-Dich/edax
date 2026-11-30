@@ -1,0 +1,86 @@
+// feature 12: a singleton's fields are borrowed like a local's. What a function touches of them,
+// through every function it calls, counts at the call: changing a field someone holds is an error
+// there. Separate fields are separate places, also for work handed to other threads.
+import std;
+
+struct renderer {
+    u32 frames = 0;
+    void draw() mut { frames += 1; }
+}
+
+struct physics {
+    u32 steps = 0;
+    void step() mut { steps += 1; }
+}
+
+struct services {
+    renderer                 render = default;
+    physics                  phys = default;
+    std::darray<std::string> names = default;
+    u32                      loads = 0;
+}
+
+singleton services plugins;
+
+mut renderer& the_renderer() { return plugins.render; }   // a reference into a singleton may be returned
+mut physics& the_physics() { return plugins.phys; }
+std::str first_name() { return plugins.names[0].as_str(); }
+
+void unload_renderer() { plugins.render = renderer{}; }
+void helper() { unload_renderer(); }
+void forget_all() { helper(); }
+void add(std::str name) { plugins.names.push(std::string::from(name)); }
+void count() { plugins.loads += 1; }
+u32 loads() { return plugins.loads; }
+
+void two_fields() {
+    mut renderer& r = the_renderer();
+    mut physics& p = the_physics();   // another field: both at once
+    r.draw();
+    p.step();
+    add("vk");                        // another field again
+    forget_all();                     //~ error[E5022]: 'forget_all' changes 'plugins.render', which 'r' holds as 'mut'
+    r.draw();
+}
+
+void views() {
+    add("vk");
+    std::str n = first_name();
+    count();
+    add("gl");                        //~ error[E5022]: 'add' changes 'plugins.names', which 'n' borrows
+    std::println(n);
+}
+
+void direct() {
+    mut renderer& r = the_renderer();
+    u32 f = plugins.render.frames;    //~ error[E5023]: 'plugins.render.frames' is held as 'mut' by 'r'
+    r.draw();
+}
+
+void tasks(std::thread_pool& pool) {
+    {
+        auto a = pool.spawn([]() { count(); });
+        auto b = pool.spawn([]() { add("x"); });   // another field: fine
+        plugins.loads += 1;                         //~ error[E5023]: 'plugins.loads' is already borrowed mutably by 'a'
+    }
+    plugins.loads += 1;                             // both joined
+    {
+        auto r1 = pool.spawn([]() -> u32 { return loads(); });
+        auto r2 = pool.spawn([]() -> u32 { return loads(); });   // both read: fine
+        count();                                    //~ error[E5022]: 'count' changes 'plugins.loads', which 'r1' borrows
+    }
+    {
+        auto t = std::thread::spawn([]() { count(); });
+        count();                                    //~ error[E5022]: 'count' changes 'plugins.loads', which 't' holds as 'mut'
+    }
+}
+
+void take_out() {   // a singleton can't be moved out of (the checker's E3032); std::take leaves the default
+    std::darray<std::string> taken = std::take(mut plugins.names);
+}
+
+// `singleton` is a keyword only before a declaration at file scope.
+void words() {
+    u32 singleton = 3;
+    std::println(f"{singleton}");
+}

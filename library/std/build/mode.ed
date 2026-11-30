@@ -17,6 +17,7 @@ namespace std::build::mode {
         compile_time std::build::optimization std_optimization() override { return std::build::optimization::speed; }
         compile_time std::option<std::static_str> profile_guided() override { return std::none; }
         compile_time bool stop_debugger_on_panic() override { return true; }
+        compile_time bool hot_reload() override { return true; }
     }
 
     open class release : settings {
@@ -35,6 +36,7 @@ namespace std::build::mode {
         compile_time std::build::optimization std_optimization() override { return std::build::optimization::speed; }
         compile_time std::option<std::static_str> profile_guided() override { return std::none; }
         compile_time bool stop_debugger_on_panic() override { return true; }
+        compile_time bool hot_reload() override { return false; }
     }
 
     open class development : debug {

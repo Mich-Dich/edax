@@ -94,7 +94,7 @@ namespace std::windowing {
     // ---- keys, buttons, modifiers ----------------------------------------------------------------
 
     // A key, by its place on a US keyboard layout (like GLFW): `w` is the key left of `e`, on any
-    // layout. The character a key types comes as event::text.
+    // layout. The character a key types comes as std::windowing::event::text.
     enum key : u8 {
         unknown,
         space, apostrophe, comma, minus, period, slash, semicolon, equal,
@@ -225,7 +225,7 @@ namespace std::windowing {
         position cursor();
         // How far the cursor moved this frame.
         position cursor_delta();
-        // The scrolling of this frame (see event::scrolled).
+        // The scrolling of this frame (see std::windowing::event::scrolled).
         position scroll();
         // The text typed this frame.
         std::str text();

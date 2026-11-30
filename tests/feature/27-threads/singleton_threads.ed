@@ -1,0 +1,38 @@
+// feature 27: code handed to another thread (std::thread::spawn, std::thread_pool) may read a
+// singleton field only if its type is std::shareable, and change it only if it is std::sendable.
+// An interface says it for the types implementing it (`interface assets : std::shareable`).
+import std;
+
+class unsafe_cache {
+public:
+    std::raw_ptr<mut u32> data = nullptr;
+}
+
+interface assets : std::shareable {
+    u32 find(u32 id);
+}
+
+interface tool {
+    u32 run();
+}
+
+struct world {
+    u32                                  counter = 0;
+    unsafe_cache                         cache = default;
+    std::option<std::unique_ptr<assets>> registry = std::none;
+    std::option<std::unique_ptr<tool>>   tools = std::none;
+}
+
+singleton world shared;
+
+u32 read_counter() { return shared.counter; }
+void touch_cache() { _ = shared.cache.data; }
+bool has_registry() { return shared.registry.is_some(); }
+bool has_tools() { return shared.tools.is_some(); }
+
+void spawns(std::thread_pool& pool) {
+    auto a = pool.spawn([]() -> u32 { return read_counter(); });
+    auto b = pool.spawn([]() -> bool { return has_registry(); });   // assets requires std::shareable
+    auto c = pool.spawn([]() { touch_cache(); });   //~ error[E4231]: this code runs on another thread and reads 'shared.cache.data', but 'std::raw_ptr<mut u32>' can't be shared between threads
+    auto d = pool.spawn([]() -> bool { return has_tools(); });   //~ error[E4231]: this code runs on another thread and reads 'shared.tools'
+}

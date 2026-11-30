@@ -1,0 +1,8 @@
+import std;
+
+namespace parts {
+    void helper() {
+        for ((a, b) : pairs) { }
+        u32 x = not_declared_anywhere();
+    }
+}

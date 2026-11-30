@@ -1,0 +1,28 @@
+// feature 35: the compile-time rules of std::event. Router events go to every inbox, maybe on
+// another thread: sendable and copyable. Requests are claimed, notifications subscribed. Events may
+// be kept for later, so they can't borrow.
+import std;
+
+class handle_only {
+public:
+    u32 id = 0;
+}
+
+@std::event::request
+struct quit { i32 code = 0; }
+
+struct note { u32 n = 0; }
+
+struct world { }
+
+void rules() {
+    mut std::event::router events = std::event::router::make();
+    events.post(handle_only{});   //~ error[E4210]: every inbox of 'handle_only' gets the event, so it must be a copy type or std::cloneable
+    std::event::inbox<quit> q = events.subscribe<quit>(std::event::inbox_options{});   //~ error[E4210]: 'quit' is a @std::event::request: exactly one inbox takes it, with claim<quit>()
+    bool claimed = events.claim<note>(std::event::inbox_options{}).is_ok();   //~ error[E4210]: 'note' isn't a @std::event::request: every interested inbox takes it, with subscribe<note>()
+    mut std::event::bus<world> bus = std::event::bus<world>::make(std::event::bus_options{});
+    std::str text = "text";
+    bus.enqueue(text);   //~ error[E4210]: an event may be kept for later, so it can't borrow; 'std::str' is a view
+}
+
+i32 main() { return 0; }

@@ -1,0 +1,27 @@
+exit: 0
+--- stdout
+vulkan_renderer 1.2.0 ticks=true late=true
+depends on: window, virtual_file_system
+renderer: true, physics: false
+missing name: symbol_not_found
+wrong type: symbol_type_mismatch
+a function as a constant: symbol_type_mismatch
+wrong signature: symbol_type_mismatch
+closed again without make()
+asset_tools: entry = false
+create: no_entry
+feature level 42
+vulkan for the engine
+activating: true
+renderer: make() runs
+frame 1: 100 sprites
+frame 2: 250 sprites
+wrong interface: incompatible
+renderer: the object is destroyed before the library is unloaded
+--- stderr
+edaxc run: debug, 3 targets
+ ✓ build.ed       3 targets <t>
+ ✓ renderer       6 units, 2.00 KiB <t>  %t/debug/plugins/renderer.so
+ ✓ info_only      6 units, 1011 B <t>  %t/debug/plugins/info_only.so
+ ✓ app            6 units, 3.77 KiB <t>  %t/debug/app
+built 3 targets in <t> (0 up to date): 0 errors, 0 warnings   details: %t/debug/.edax/logs/build.log

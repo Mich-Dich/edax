@@ -100,9 +100,9 @@ constexpr std::string_view usage_text =
     "  pack <folder> <archive> [--exclude=GLOB]...\n"
     "                        pack the files of a folder into one archive that std::filesystem::archive\n"
     "                        reads (build.ed: g.add_archive)\n"
-    "  definition <file> <line>:<column>\n"
+    "  definition <file> <line>:<column> [--stdin]\n"
     "                        where the name at that place is declared, as <file>:<line>:<column>\n"
-    "                        (editors' go to definition)\n"
+    "                        (editors' go to definition; --stdin: the file's unsaved text)\n"
     "  explain [code|id]     describe a diagnostic code or a warning id, or list all codes\n"
     "  registry opengl|vulkan [--source]\n"
     "                        print std::graphics::opengl or ::vulkan, the module edaxc makes from the\n"
@@ -184,6 +184,7 @@ struct Options {
     bool             details_given = false;
     bool             no_log_file = false;      // --no-log-file
     bool             stop_on_error = false;    // --stop-on-error
+    bool             from_stdin = false;       // definition --stdin: the file's text (an unsaved buffer) on standard input
     // A file outside a build: where its module names start, and named module roots
     // (--modules=src, --mount=engine=../core/src; build-system.md, "Module roots").
     std::string      modules;
@@ -427,6 +428,8 @@ std::optional<ExitCode> parse_options(std::span<const std::string_view> args, Op
             opts.color_auto = true;
         } else if (arg.starts_with("--root=")) {
             opts.root = std::string(arg.substr(7));
+        } else if (arg == "--stdin" && opts.command == "definition") {
+            opts.from_stdin = true;
         } else if (arg.starts_with("--modules=")) {
             opts.modules = std::string(arg.substr(10));
         } else if (arg.starts_with("--mount=")) {
@@ -785,9 +788,11 @@ ExitCode run_backend(const Options& opts, sema::Program& program, SourceManager&
         auto it = program.mode_settings.find(name);
         return it == program.mode_settings.end() ? std::string() : it->second;
     };
+    bool hot = program.hot_reload_asked && setting("hot_reload") == "true" && opts.command != "emit-llvm" &&
+               !opts.profile_generate;
     LlvmOptions llvm_options{opts.all_functions, setting("panic") == "trap",
                              setting("debug_info") == "full" || setting("debug_info") == "line_tables",
-                             setting("debug_info") == "full"};
+                             setting("debug_info") == "full", nullptr, hot};
     std::string      ir;          // emit-llvm: the text
     GeneratedProgram generated;   // build, run: the module itself
     if (opts.command == "emit-llvm") ir = generate_llvm_ir(program, sources, diags, llvm_options);
@@ -828,6 +833,7 @@ ExitCode run_backend(const Options& opts, sema::Program& program, SourceManager&
     codegen.sanitize     = setting("sanitize").empty() ? "none" : setting("sanitize");
     if (codegen.sanitize != "none") linker += " -fsanitize=" + codegen.sanitize;
     set_profile_options(codegen, opts, exe, setting("profile_guided"), input.parent_path());
+    if (hot) codegen.hot_image = exe.string() + ".hot.so";
     if (!build_executable(generated, exe.string(), linker, error, codegen)) {
         if (error.starts_with("the linker")) {
             s.err << std::format("edaxc: error: {}\n", error);
@@ -855,12 +861,14 @@ ExitCode run_backend(const Options& opts, sema::Program& program, SourceManager&
     return static_cast<ExitCode>(program_status);
 }
 
-// `edaxc definition <file> <line>:<column>` (editors' go to definition): prints
 std::shared_ptr<const ModuleContext> file_module_roots(const struct Options& opts, const std::string& file);
 std::string describe_roots(const ModuleContext& ctx, std::set<const ModuleContext*>& seen);
 
-// `<file>:<line>:<column>` of the declaration of the name there, or nothing (exit 1). The
-// program is checked as far as it goes; diagnostics are not printed.
+// `edaxc definition <file> <line>:<column> [--stdin]` (editors' go to definition): prints
+// `<file>:<line>:<column>` of the declaration of the name there, or nothing (exit 1). With --stdin
+// the file's text is read from standard input (an unsaved buffer). Errors anywhere in the program
+// don't stop it: lines with errors (in any file but the asked line) are blanked and the program is
+// loaded again, a few times, so a typo in one module doesn't hide the names of all the others.
 ExitCode run_definition(const Options& opts, DriverStreams& s) {
     namespace fs = std::filesystem;
     if (opts.targets.empty()) return usage_error(s, "'definition' takes a file and a place: edaxc definition <file> <line>:<column>");
@@ -874,12 +882,11 @@ ExitCode run_definition(const Options& opts, DriverStreams& s) {
         return usage_error(s, std::format("'{}' is not a place: write <line>:<column> (both from 1)", place));
     }
     std::string      input(opts.input);
-    SourceManager    sources;
-    DiagnosticEngine diags;
     std::error_code  ec;
     fs::path         wanted = fs::weakly_canonical(input, ec);
     std::string      wanted_name;   // a file of the standard library: its name in edaxc ("<std>/log.ed")
     fs::path         std_dir = fs::weakly_canonical(std_source_dir(), ec);
+    bool             temporary_entry = false;
     if (fs::path rel = wanted.lexically_relative(std_dir); !rel.empty() && !rel.string().starts_with("..")) {
         // Loaded through a program that imports the module: the library is compiled into edaxc.
         std::string module = rel.replace_extension().generic_string();
@@ -888,22 +895,70 @@ ExitCode run_definition(const Options& opts, DriverStreams& s) {
         wanted_name = "<std>/" + wanted.lexically_relative(std_dir).generic_string();
         fs::path entry = fs::temp_directory_path(ec) / std::format("edaxc-definition-{}.ed", static_cast<long>(::getpid()));
         std::ofstream(entry) << "import std;\nimport " << module << ";\ni32 main() { return 0; }\n";
-        input = entry.string();
+        input           = entry.string();
+        temporary_entry = true;
     }
-    sema::Program program = load_program(input, [&] {
-        LoadOptions o;
-        o.root    = opts.root;
-        o.modules = wanted_name.empty() ? file_module_roots(opts, input) : nullptr;
-        return o;
-    }(), sources, diags);
-    if (!wanted_name.empty()) fs::remove(input, ec);
-    if (!diags.has_errors()) resolve_program(program, diags);
-    program.build_mode = opts.mode;
-    if (!diags.has_errors()) check_types(program, sources, diags);
+    // The text of each file that differs from the disk: the unsaved buffer, and files with lines blanked.
+    std::map<std::string, std::string> texts;
+    if (opts.from_stdin) {   // read even for a library file (its text is edaxc's own), so the editor's write never fails
+        std::string unsaved = read_rest(std::cin);
+        if (wanted_name.empty()) texts[wanted.string()] = std::move(unsaved);
+    }
+    auto is_wanted = [&](const SourceFile& f) {
+        return wanted_name.empty() ? !f.path().starts_with("<") && fs::weakly_canonical(f.path(), ec) == wanted : f.path() == wanted_name;
+    };
+    std::optional<SourceManager> sources;
+    std::optional<sema::Program> program;
+    constexpr int attempts = 6;
+    for (int attempt = 0; attempt < attempts; ++attempt) {
+        SourceManager    tried;
+        DiagnosticEngine diags;
+        for (const auto& [path, text] : texts) tried.set_text(path, text);
+        sema::Program p = load_program(input, [&] {
+            LoadOptions o;
+            o.root    = opts.root;
+            o.modules = wanted_name.empty() ? file_module_roots(opts, input) : nullptr;
+            return o;
+        }(), tried, diags);
+        bool loaded = !diags.has_errors();
+        if (loaded) resolve_program(p, diags);
+        p.build_mode = opts.mode;
+        bool resolved = loaded && !diags.has_errors();
+        if (resolved) check_types(p, tried, diags);
+        if (loaded) {   // names resolve: the best so far (a later attempt may also check the types)
+            sources = std::move(tried);
+            program = std::move(p);
+        }
+        if (!diags.has_errors() || attempt + 1 == attempts) break;
+        // Blank the lines with errors, except the one asked about, in the files of the program.
+        const SourceManager& with_errors = loaded ? *sources : tried;
+        bool                 blanked     = false;
+        for (const Diagnostic& d : diags.all()) {
+            if (d.span.file >= with_errors.count()) continue;
+            const SourceFile& f = with_errors.file(d.span.file);
+            if (f.path().starts_with("<")) continue;   // the library, or no file
+            std::uint32_t l = f.line_col(d.span.begin).line;
+            if (is_wanted(f) && l == line) continue;
+            std::string key = fs::weakly_canonical(f.path(), ec).string();
+            auto [it, fresh] = texts.try_emplace(key, std::string(f.text()));
+            std::string&  text = it->second;
+            std::uint32_t from = f.line_start(l);
+            std::uint32_t to   = l < f.line_count() ? f.line_start(l + 1) : static_cast<std::uint32_t>(text.size());
+            for (std::uint32_t i = from; i < to && i < text.size(); ++i) {
+                if (text[i] != '\n' && text[i] != '\r' && text[i] != ' ') {
+                    text[i] = ' ';
+                    blanked = true;
+                }
+            }
+        }
+        if (!blanked) break;   // nothing more to take out
+    }
+    if (temporary_entry) fs::remove(input, ec);
+    if (!program) return ExitCode::compile_error;
     // The file asked about, and the byte offset of the place.
-    for (FileId id = 0; id < sources.count(); ++id) {
-        const SourceFile& f = sources.file(id);
-        if (wanted_name.empty() ? f.path().starts_with("<") || fs::weakly_canonical(f.path(), ec) != wanted : f.path() != wanted_name) continue;
+    for (FileId id = 0; id < sources->count(); ++id) {
+        const SourceFile& f = sources->file(id);
+        if (!is_wanted(f)) continue;
         if (line == 0 || line > f.line_count()) return ExitCode::compile_error;
         std::uint32_t offset = f.line_start(line);
         std::string_view text = f.text();
@@ -912,9 +967,9 @@ ExitCode run_definition(const Options& opts, DriverStreams& s) {
             std::size_t len = decode_utf8(text, offset, cp);
             offset += static_cast<std::uint32_t>(len == 0 ? 1 : len);
         }
-        std::optional<Span> at = find_definition(program, id, offset);
+        std::optional<Span> at = find_definition(*program, id, offset);
         if (!at) return ExitCode::compile_error;
-        const SourceFile& target = sources.file(at->file);
+        const SourceFile& target = sources->file(at->file);
         LineCol lc = target.line_col(at->begin);
         fs::path path(target.path());
         if (target.path().starts_with("<std>/")) {   // the library's files: installed with edaxc, or in the tree it was built from
@@ -1143,7 +1198,15 @@ ExitCode run_frontend(const Options& opts, DriverStreams& s) {
     }
     if (opts.command == "definition") return run_definition(opts, s);
     // Each phase only runs on input the previous phase accepted, so errors don't cascade.
-    sema::Program program = load_program(input, [&] { LoadOptions o; o.root = opts.root; o.modules = file_module_roots(opts, input); return o; }(), sources, diags);
+    // EDAX_HOT_RELOAD=on: `edaxc build` and `run` of a single file make a hot-reloaded program too
+    // (dynamic libraries; for trying it out, and for running edaxc's tests that way).
+    bool hot_asked = false;
+    if (const char* env = std::getenv("EDAX_HOT_RELOAD")) {
+        std::string_view v = env;
+        hot_asked = (v == "on" || v == "1") && (opts.command == "build" || opts.command == "run");
+    }
+    sema::Program program = load_program(input, [&] { LoadOptions o; o.root = opts.root; o.hot_reload = hot_asked; o.modules = file_module_roots(opts, input); return o; }(), sources, diags);
+    program.hot_reload_asked = hot_asked;
     bool resolved = false;
     bool typed    = false;
     if (!diags.has_errors() && opts.stop_after >= Phase::resolve) {
@@ -1289,6 +1352,15 @@ std::string build_edax_target(const Options& opts, const std::filesystem::path& 
     bool     shared_library = t.kind == ct::BuildTarget::Kind::library && t.shared;
     fs::path bin_dir  = !t.output_path.empty() ? fs::path(t.output_path) : opts.bin_dir.empty() ? out / mode / opts.target : fs::path(opts.bin_dir);
     fs::path exe_path = bin_dir / output_file_name(t);
+    // Hot reload of programs (dynamic libraries): asked for with g.hot_reload(t) (EDAX_HOT_RELOAD=on
+    // asks for every program, =off for none); the mode's hot_reload() decides once it is known.
+    bool hot_asked = t.kind == ct::BuildTarget::Kind::executable && t.settings.contains("std::hot_reload");
+    if (const char* env = std::getenv("EDAX_HOT_RELOAD")) {
+        std::string_view v = env;
+        if (v == "on" || v == "1") hot_asked = t.kind == ct::BuildTarget::Kind::executable;
+        if (v == "off" || v == "0") hot_asked = false;
+    }
+    fs::path image_path = bin_dir / (output_file_name(t) + ".hot.so");
     // The stamp lives with the output, in edaxc's hidden folder there.
     fs::path stamp    = bin_dir / ".edax" / "stamps" / (output_file_name(t) + ".inputs");
     {
@@ -1299,6 +1371,7 @@ std::string build_edax_target(const Options& opts, const std::filesystem::path& 
     }
     std::string signature = std::format("mode={} target={} cc={}{}", mode, opts.target, linker_command(opts),
                                         opts.profile_generate ? " profile-generate" : "");
+    if (hot_asked) signature += " hot";
     for (const auto& [name, value] : t.settings) signature += std::format(" -D{}={}", name, value ? ct::to_string(*value) : "?");
     for (const auto& [id, level] : opts.warn) signature += std::format(" --warn={}={}", id, level);
     for (const std::string& l : libraries) signature += " " + l;
@@ -1316,7 +1389,8 @@ std::string build_edax_target(const Options& opts, const std::filesystem::path& 
     if (std::ifstream in(stamp); in && fs::exists(exe_path, ec)) {
         std::string line;
         bool        fresh = std::getline(in, line) && line == signature;
-        auto        built = fs::last_write_time(exe_path, ec);
+        // A hot-reloaded program's runner is only written when it changes: its image is the output.
+        auto        built = fs::last_write_time(hot_asked && fs::exists(image_path, ec) ? image_path : exe_path, ec);
         while (fresh && std::getline(in, line)) {
             if (line.empty()) continue;
             std::error_code e2;
@@ -1370,6 +1444,7 @@ std::string build_edax_target(const Options& opts, const std::filesystem::path& 
     load.root         = base.lexically_normal().string();
     load.build_script = (base / "build.ed").lexically_normal().string();
     load.extra_roots  = extra_roots;
+    load.hot_reload   = hot_asked;
     load.modules      = t.module_context;
     sema::Program program = load_program(entry.string(), load, sources, diags);
     if (!diags.has_errors()) resolve_program(program, diags);
@@ -1436,9 +1511,10 @@ std::string build_edax_target(const Options& opts, const std::filesystem::path& 
         auto it = program.mode_settings.find(name);
         return it == program.mode_settings.end() ? std::string() : it->second;
     };
+    bool hot = hot_asked && setting("hot_reload") == "true" && !opts.profile_generate;
     if (!diags.has_errors()) generated = generate_llvm_program(program, sources, diags, LlvmOptions{false, setting("panic") == "trap",
                                                                          setting("debug_info") == "full" || setting("debug_info") == "line_tables",
-                                                                         setting("debug_info") == "full"});
+                                                                         setting("debug_info") == "full", nullptr, hot});
     if (item && !diags.has_errors()) phase(unit_code, unit_link, true);
     diags.sort_by_location();
     RenderOptions render = opts.render;
@@ -1469,6 +1545,7 @@ std::string build_edax_target(const Options& opts, const std::filesystem::path& 
     codegen.sanitize     = setting("sanitize").empty() ? "none" : setting("sanitize");
     if (codegen.sanitize != "none") linker += " -fsanitize=" + codegen.sanitize;
     codegen.shared       = plugin || shared_library;
+    if (hot) codegen.hot_image = image_path.string();
     set_profile_options(codegen, opts, exe, setting("profile_guided"), base);
     std::string error;
     if (!build_executable(generated, exe.string(), linker, error, codegen, libraries)) {
@@ -1971,7 +2048,12 @@ std::string write_archive(const std::filesystem::path& from, const std::vector<s
         if (!in) return std::format("cannot read '{}'", (from / rel).string());
         pad(bytes, 16);
         std::uint64_t offset = bytes.size();
-        bytes.append(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        in.seekg(0, std::ios::end);
+        std::streamoff size = in.tellg();
+        in.seekg(0, std::ios::beg);
+        if (size < 0) return std::format("cannot read '{}'", (from / rel).string());
+        bytes.resize(offset + static_cast<std::size_t>(size));
+        if (!in.read(bytes.data() + offset, static_cast<std::streamsize>(size))) return std::format("cannot read '{}'", (from / rel).string());
         if (rel.size() > 0xffffffffu) return std::format("the path '{}' is too long", rel);
         entries.push_back(Entry{archive_hash(rel), rel, offset, bytes.size() - offset});
     }

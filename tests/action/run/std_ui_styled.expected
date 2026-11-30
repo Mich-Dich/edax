@@ -1,0 +1,11 @@
+exit: 0
+--- stdout
+round trip: true
+accent = #3080FF
+partial: light colours true, glow 1.0, corners cut, backdrop grid
+theme: corners rounded, glow 0.5, chrome true, line true
+light: mode true, accent kept true, index 2
+applied: true
+drawn: true, 0 duplicate ids
+fade: between at first true, done true
+--- stderr

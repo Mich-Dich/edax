@@ -1,0 +1,43 @@
+// The Edax standard library: module std::render, ready-made renderers: a window and the code that
+// draws into it, for programs that would rather not write a renderer of their own (a launcher, a
+// tool, a small game). Each renderer is a module under std::render with the same shape:
+//
+//     mut std::render::<kind>::renderer r = std::render::<kind>::renderer::open(mut sys, options)?;
+//     while (!r.window().should_close()) {
+//         sys.poll();
+//         ... build what the renderer draws ...
+//         r.draw(...);                       // clears, draws, presents
+//     }
+//
+// The renderers:
+//
+//     std::render::minimal   std::ui's draw lists (OpenGL 3.3): UIs, launchers, tools
+//
+// They share the window options and the errors here. A program that outgrows one writes its own
+// with std::graphics and std::ui::opengl, which the renderers are made of.
+//
+// Loaded for programs that name std::render.
+import std;
+
+namespace std::render {
+    // The window a renderer opens.
+    view struct window_options {
+        std::str title = "Edax";
+        u32      width = 1280;
+        u32      height = 720;
+        bool     resizable = true;
+        // A title bar and borders; false when the program draws its own.
+        bool     decorated = true;
+        // Multisampling: 0 (off), 2, 4 or 8.
+        u8       samples = 0;
+        // Wait for the screen's refresh when presenting.
+        bool     vsync = true;
+    }
+
+    // Why a renderer couldn't start; the text is the window system's or the driver's message.
+    @std::derive::formattable
+    enum error : u8 {
+        no_window(std::string),
+        no_graphics(std::string),
+    }
+}

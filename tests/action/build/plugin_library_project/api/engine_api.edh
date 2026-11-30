@@ -1,0 +1,28 @@
+// What the engine and its plugins share: the description every plugin exports and the
+// interfaces of the subsystems.
+import std;
+
+namespace api {
+    enum phase : u8 {
+        early,
+        late,
+    }
+
+    // A view: its texts and lists are in the plugin that exports it.
+    view struct plugin_info {
+        std::str                    name = "";
+        std::version                version = default;
+        api::phase                  load_phase = api::phase::early;
+        bool                        ticks = false;
+        std::span<std::str>         dependencies;
+    }
+
+    interface renderer {
+        std::string draw(u32 sprites) mut;
+    }
+
+    // An interface no plugin here implements.
+    interface physics {
+        void step(f32 seconds) mut;
+    }
+}

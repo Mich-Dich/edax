@@ -48,6 +48,8 @@ struct LoadOptions {
     // More files loaded as modules of their own (named by their path), imported by nobody: the
     // package descriptions next to build.ed (packages/*.ed).
     std::vector<std::string> extra_modules;
+    // The program is built for hot reload: std::hot_reload (its runtime) is loaded.
+    bool hot_reload = false;
     // Where the program's own imports are looked for; null: `root` without mounts.
     std::shared_ptr<const ModuleContext> modules;
 };

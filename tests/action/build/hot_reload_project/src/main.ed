@@ -1,0 +1,6 @@
+import std;
+
+i32 main() {
+    std::println(f"runs from an image: {std::hot_reload::active()}, generation {std::hot_reload::generation()}");
+    return 0;
+}

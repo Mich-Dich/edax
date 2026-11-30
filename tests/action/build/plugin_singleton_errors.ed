@@ -1,0 +1,6 @@
+// RUN: edaxc build --root=%S/plugin_singleton_errors_project --out-dir=%t
+// Code the program may run without a borrow of the plugin's entry object can't use the plugin's
+// singletons: exported functions, other classes implementing the program's interfaces, lambdas
+// handed out as callable values. Non-mut methods of a std::shareable interface only read
+// std::shareable fields; every field the entry object uses must be std::sendable. A plugin can't
+// import a singleton of the program's modules (it would get a copy).

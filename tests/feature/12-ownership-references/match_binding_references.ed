@@ -1,0 +1,33 @@
+// feature 12: a binding of a match on a place refers into the place, so a method can return it as a
+// reference into `this`; a binding into a local still can't leave the function.
+import std;
+
+class holder {
+public:
+    static holder make() { return holder{ .text = std::none }; }
+
+    std::option<mut std::string&> text_mut() mut {
+        match (mut text) {
+            std::some(t) => return std::some(mut t),
+            std::none => return std::none,
+        }
+    }
+
+    std::option<std::string&> text_ref() {
+        match (text) {
+            std::some(t) => return std::some(t),
+            std::none => return std::none,
+        }
+    }
+
+    std::option<std::string&> dangling() {
+        std::option<std::string> local = std::some(std::string::from("gone"));
+        match (local) {                                    //~ error[E5013]: local 'local'
+            std::some(t) => return std::some(t),
+            std::none => return std::none,
+        }
+    }
+
+private:
+    std::option<std::string> text;
+}

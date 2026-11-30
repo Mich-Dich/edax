@@ -9,6 +9,9 @@
 #include <set>
 #include <sstream>
 #include <cstdlib>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <thread>
 
 using edax_test::Project;
 
@@ -164,6 +167,7 @@ TEST_CASE("driver: run returns the program's exit status") {
 
 TEST_CASE("driver: a debug build reuses the object code of units that didn't change") {
     namespace fs = std::filesystem;
+    unsetenv("EDAX_HOT_RELOAD");   // hot reload adds units of its own
     fs::path cache = fs::temp_directory_path() / "edax_unit_object_cache";
     fs::remove_all(cache);
     const char* saved = std::getenv("EDAX_CACHE_DIR");
@@ -194,6 +198,77 @@ TEST_CASE("driver: a debug build reuses the object code of units that didn't cha
     else unsetenv("EDAX_CACHE_DIR");
     fs::remove_all(cache);
     fs::remove_all(src.parent_path());
+}
+
+// --- hot reload of programs (dynamic libraries) ------------------------------------------------
+
+// Builds `first` for hot reload, starts it, builds `second` over it while it runs and returns the
+// program's exit status.
+int hot_reload_run(const std::string& name, const std::string& first, const std::string& second) {
+    namespace fs = std::filesystem;
+    setenv("EDAX_HOT_RELOAD", "on", 1);
+    fs::path src = write_program(name + ".ed", first);
+    fs::path exe = src.parent_path() / name;
+    int status = -1;
+    if (drive({"build", src.string(), "-o", exe.string()}).status == 0 && fs::exists(exe.string() + ".hot.so")) {
+        pid_t       pid  = 0;
+        std::string path = exe.string();
+        char*       argv[] = {path.data(), nullptr};
+        if (posix_spawn(&pid, path.c_str(), nullptr, nullptr, argv, environ) == 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            std::ofstream(src) << second;
+            drive({"build", src.string(), "-o", exe.string()});
+            int raw = 0;
+            waitpid(pid, &raw, 0);
+            status = WIFEXITED(raw) ? WEXITSTATUS(raw) : -1;
+        }
+    }
+    unsetenv("EDAX_HOT_RELOAD");
+    fs::remove_all(src.parent_path());
+    return status;
+}
+
+TEST_CASE("driver: a hot-reloaded program runs the new code of a function and keeps its state") {
+    // 2: the loop (old code) called the new `message`, and the counter kept counting.
+    std::string program = R"(import std;
+static std::atomic<u32> calls = default;
+std::static_str message() { return "one"; }
+i32 main() {
+    mut u32 i = 0;
+    while (i < 400) {
+        _ = calls.fetch_wrapping_add(1, std::memory_order::relaxed);
+        if (message() == "two") { return if (calls.load(std::memory_order::relaxed) > 5 && std::hot_reload::generation() == 1) { 2 } else { 4 }; }
+        std::thread::sleep(std::time::duration::milliseconds(25));
+        i += 1;
+    }
+    return 1;
+}
+)";
+    std::string changed = program;
+    changed.replace(changed.find("\"one\""), 5, "\"two\"");
+    CHECK_EQ(hot_reload_run("hot_function", program, changed), 2);
+}
+
+TEST_CASE("driver: a hot-reloaded program whose struct layout changed restarts") {
+    // 3: the new code started over (generation 0) instead of running with the old objects.
+    std::string program = R"(import std;
+struct pair { i32 a = 1; }
+std::static_str message() { return "one"; }
+i32 main() {
+    mut u32 i = 0;
+    pair p = pair{};
+    while (i < 400) {
+        if (message() == "two") { return if (std::hot_reload::generation() == 0 && p.a == 1) { 3 } else { 2 }; }
+        std::thread::sleep(std::time::duration::milliseconds(25));
+        i += 1;
+    }
+    return 1;
+}
+)";
+    std::string changed = program;
+    changed.replace(changed.find("\"one\""), 5, "\"two\"");
+    changed.replace(changed.find("i32 a = 1;"), 10, "i32 a = 1; i32 b = 2;");
+    CHECK_EQ(hot_reload_run("hot_layout", program, changed), 3);
 }
 
 TEST_CASE("driver: emit-llvm prints the module") {

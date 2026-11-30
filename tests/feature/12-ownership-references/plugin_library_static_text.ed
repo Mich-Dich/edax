@@ -1,0 +1,14 @@
+// feature 12: a std::static_str is never borrow-checked, but text a plugin exports goes away when
+// the library is unloaded, so std::plugin_library::value<T> refuses types holding one: plugins
+// export text as std::str, a view of the library.
+import std;
+
+struct old_info {
+    std::static_str name = "";
+}
+
+void static_text() {
+    std::plugin_library lib = std::plugin_library::open(std::filesystem::path::from("p.so")).expect("p");
+    std::static_str name = lib.value<old_info>("info").expect("info").name;   //~ error[E4210]: no plugin can export 'old_info'
+    std::println(name);
+}

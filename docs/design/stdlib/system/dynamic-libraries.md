@@ -5,8 +5,9 @@ A program can use code from shared libraries in three ways:
 | Kind | Loaded | Declared in `build.ed` | Used through |
 |---|---|---|---|
 | **Shared library** | When the program starts, by the OS | `g.add_shared_library(...)` of an `edax_target` or a `c_target`, then `g.link` | Ordinary imports and calls, as for a static library |
-| **Edax plugin** | At run time, chosen by the program | `g.add_plugin(...)` | `std::plugin<I>`: an object implementing an interface `I` |
+| **Edax plugin** | At run time, chosen by the program | `g.add_plugin(...)` | `std::plugin_library`: its exported constants and functions; `std::plugin<I>`: an object implementing an interface `I` |
 | **C library** | At run time, chosen by the program | Nothing (any C shared library) | `std::c_library`: named C functions, called in `unsafe` |
+| **Hot-reloaded program** | The program's own code: loaded by a small runner, loaded again on each rebuild | `g.hot_reload(t)` | Nothing: the program is written as usual (see "Hot reload of programs") |
 
 A program may load **several plugins of the same interface** (renderers, importers, scripting back ends) and any number of C libraries, side by side.
 
@@ -28,7 +29,7 @@ namespace vulkan_backend {
     }
 }
 ```
-- Exactly one class is marked `@std::plugin_entry`. It implements the plugin's interface and has a `static` method `make()` that the loader calls.
+- At most one class is marked `@std::plugin_entry`. It implements the plugin's interface and has a `static` method `make()` that `std::plugin<I>::create` calls. A plugin without one only exports constants and functions (below).
 - The build writes the plugin as `<name>.so` into its output folder, `build/<mode>/` unless `build.ed` chooses another (`g.output_dir`, see [Edax as a Build System](../../build/build-system.md)). **Where a program looks for plugins is up to the program:** next to it, in a folder from a config file or the command line, in several places. The build only puts the files where `build.ed` says.
 
 **In the program:**
@@ -39,12 +40,64 @@ std::result<std::plugin<renderer_api::renderer>, std::plugin_error> loaded =
 mut std::plugin<renderer_api::renderer> vulkan = loaded?;
 vulkan->draw(frame);                        // the plugin's object, through the interface (dynamic dispatch)
 ```
-- **`std::plugin<I>::load(path)`** is a static function of the type that describes what is loaded, so the result's type says what the library must provide.
+- **`std::plugin<I>::load(path)`** is a static function of the type that describes what is loaded, so the result's type says what the library must provide. It is `std::plugin_library::open(path)` followed by `std::plugin<I>::create` (below).
 - Loading checks that the library's entry class implements **this** `I`, built from the same declaration of `I` (a hash of the interface: its methods and their types), and with the same `edaxc` version. Any mismatch is `std::error(std::plugin_error::incompatible)` with the reason, never a crash at the first call.
 - `*p` / `p->` give the object as `I&` (`mut I&` through a `mut` plugin). These are references into the plugin, so they can't outlive it (see [Ownership, Copies, Moves and References](../../language/memory/ownership-and-references.md)).
 - **Destroying the `std::plugin` destroys its object and unloads the library.** Values the plugin returned that own memory from the plugin's code must be destroyed first; the borrow rules enforce this for everything that borrows the plugin.
 - Edax types (strings, containers, results) can cross the boundary, because both sides are built from the same modules by the same `edaxc`.
-- Errors: `std::plugin_error` is `not_found`, `not_a_plugin`, `incompatible`, `platform_error`.
+- Errors: `std::plugin_error` is `not_found`, `not_a_plugin`, `incompatible`, `platform_error`, and for the steps below `symbol_not_found`, `symbol_type_mismatch`, `no_entry`, `already_created` (a plugin with singletons makes one object per load) (and `state_changed` for `reload`).
+
+### Opening without creating: `std::plugin_library`
+A program often needs to know what a plugin is before it makes anything of it: its name, its version, what it depends on, which subsystem it implements. `std::plugin_library` opens a plugin and reads what it exports by name, typed; the plugin's object is made only by `std::plugin<I>::create`, or never.
+
+**In the plugin**, `@std::plugin_export` marks a `compile_time` constant or a free function:
+```edax
+import engine_api;                        // declares view struct engine_api::plugin_info and interface engine_api::renderer
+
+namespace vulkan_backend {
+    @std::plugin_export
+    compile_time engine_api::plugin_info info = engine_api::plugin_info{
+        .name         = "vulkan_renderer",
+        .version      = std::version{ .major = 1, .minor = 2 },
+        .dependencies = ["window", "virtual_file_system"],
+    };
+
+    @std::plugin_export
+    u32 feature_level(u32 extra) { ... }
+
+    @std::plugin_entry
+    class renderer : engine_api::renderer { ... static renderer make() { ... } }
+}
+```
+- An exported constant is stored in the library as read-only data, computed by edaxc. Its type is plain data: numbers, `bool`, `char`, simple enums, `std::str`, `std::span`s and structs of these. A struct holding a `std::str` or `std::span` is a `view struct`: it shows the plugin's memory.
+- **Text is `std::str`, not `std::static_str`.** A `std::static_str` is taken to live as long as the program and is never borrow-checked, but a plugin's text goes away when the library is unloaded. As a `std::str` (a view), every copy of it, and every field read out of the constant, borrows the library. A type holding a `std::static_str` can't be exported, and `lib.value<T>` with such a `T` is a compile error.
+- An exported function is a free function, not a template, without interface-reference parameters.
+- Exports are found by their **name alone**, without the namespace; two exports with one name are an error. The annotation's target is `std::meta::target::variable` or `function`.
+
+**In the program:**
+```edax
+// discovery: nothing of the plugin is made
+std::plugin_library lib = std::plugin_library::open(dir / "vulkan.so")?;
+engine_api::plugin_info& info = lib.value<engine_api::plugin_info>("info")?;
+bool is_renderer = lib.provides<engine_api::renderer>();
+std::plugin_library::function<u32(u32)> level = lib.function<u32(u32)>("feature_level")?;
+u32 l = level(2);                              // a safe call: the signature was checked
+
+// activation, when the program needs it
+mut std::plugin<engine_api::renderer> r = std::plugin<engine_api::renderer>::create(move lib)?;
+```
+| Function | Does |
+|---|---|
+| `std::plugin_library::open(path)` | Loads the library, checks that it is a plugin built by this edaxc. Makes nothing |
+| `lib.value<T>(name)` | The exported constant `name` as `T&`. Its name **and** type are checked: the hash of `T`'s name and shape (`std::meta::layout_hash<T>()`: fields, alternatives, element types, size). A plugin built with another `plugin_info` is `symbol_type_mismatch`, not garbage |
+| `lib.function<R(A...)>(name)` | The exported function as `std::plugin_library::function<R(A...)>`, checked by signature; called like any function, without `unsafe` |
+| `lib.provides<I>()` | Whether the entry class implements `I` (the interface hash); makes nothing |
+| `std::plugin<I>::create(move lib)` | Makes the entry object with `make()`; the plugin owns the library from then on. `no_entry` without an entry class, `incompatible` for another interface. On an error the library is unloaded |
+| `p.reload(move lib)` | `reload` with a build that is open already, so its exports can be checked first |
+
+- **Everything `lib` gives out borrows it.** `info` is a reference into the library and `level` a view of it, and so are the views read out of `info` (`std::str name = info.name;`), so none of them can outlive `lib`, and `lib` can't be moved into `create` while they are used: copy what is needed into owned values first (`std::string::from(info.name)`). In C++ the same mistake is a dangling `const char*` after `dlclose`; here it is a compile error.
+- **Opening runs no plugin code.** The plugin's globals are stored when its code first runs: in `create`, or at the first call of an exported function. The operating system still loads the shared libraries the plugin itself links.
+- The interface hash is what a plugin *is*: `provides<I>()` replaces an enum of subsystems in the plugin's description.
 
 ### Shared Edax libraries
 ```edax
@@ -89,11 +142,53 @@ game.reload(path)?;          // the new build of the same plugin, with the state
 - Values that borrow the old library must be gone first; the borrow rules enforce it, as for unloading.
 - `std::filesystem::watch(dir)` reports changed files below a directory (`changes()` without waiting, `wait(ms)`), so a program can rebuild and reload when a source changes.
 
+### Hot reload of programs
+A whole program can take new code without restarting: build.ed asks for it, and every rebuild while the program runs is loaded into it.
+```edax
+// build.ed
+std::build::target game = g.add_executable(std::build::edax_target{ .name = "game", .root = "src/main.ed" });
+g.hot_reload(game);
+```
+```
+edaxc build                    # debug: build/debug/game (the runner) and build/debug/game.hot.so (the image)
+./build/debug/game             # runs; edit a file and `edaxc build` again in another terminal:
+hot reload: [game.hot.so] loaded, generation [1], [2741] functions replaced
+```
+- **What edaxc builds.** In a mode whose `hot_reload()` is true (`debug` and `development`; `release` returns false, see [Build Modes](../../build/build-modes.md)) the program's code (with the standard library's) goes into an **image**, `<name>.hot.so`, and `<name>` is a small **runner** whose `main` calls the image's. The image is written under another name and renamed, so a running program never sees half a file; the runner is only written when it changed. In `debug` the object cache works as in any debug build: an edit recompiles the units it changed (the launcher: 3-4 s from saving a file to the new code running); `development` builds the image as one module. `EDAX_HOT_RELOAD=off` in the environment builds programs as usual (and runs a hot-reloaded one without watching); `EDAX_HOT_RELOAD=on` builds every program for hot reload, also `edaxc build`/`run` of a single file.
+- **What the program does.** The entry point starts `std::hot_reload` after the globals are initialized and before `main`. It checks the image's file four times a second; when a build replaced it, the new file is copied to `.edax/hot/<pid>-<n>-<name>.hot.so` next to it (the loader would return the loaded file for the same name) and loaded beside the old images, which stay loaded. Then:
+  - **Functions:** each function of the image starts with a jump through its own slot. A new image's function of the same name and type (its signature, the attributes of its parameters, a lambda's captures) is stored into the slots of every older image, so calls from old code, through function pointers, through vtables of objects made before the reload and through closures made before it all run the new code. A function that is running keeps its old code until it returns (the main loop of `main`), but everything it calls is new.
+  - **Variables:** global (`static`) and `thread_local` variables are reached through a cell. The new image's cells point at the first image's storage, so the program's state stays as it was: counters keep counting, the log keeps its sinks, a singleton stays the one object. A variable the new build adds starts with its compile-time value.
+  - **Constants** whose address matters (type ids, vtables, named constants) are shared the same way when their value didn't change; string literals are each image's own.
+- **When it restarts instead.** New code can't use old objects whose layout it doesn't know. When a struct, class or enum is laid out differently in the new build (a field added, removed, reordered or retyped), or a variable the program computes when it starts is new or changed, the runtime prints why and runs the program again in the same process (`std::process::command::replace()`: the same process id, terminal and arguments):
+  ```
+  hot reload: the layout of [GLT::launcher::state] changed: restarting
+  ```
+  A new image that can't be loaded (a missing symbol of a C library) is reported and ignored; the old code keeps running.
+- **In the program.** Nothing is needed. `std::hot_reload::generation()` counts the reloads, for code that caches what old code computed (layouts, registered callbacks): compare it with the value seen last. `std::hot_reload::active()` says whether the program runs from an image and watches it.
+  ```edax
+  mut u32 seen = std::hot_reload::generation();
+  while (running) {
+      if (std::hot_reload::generation() != seen) {   // new code: rebuild what the old code cached
+          seen = std::hot_reload::generation();
+          layout = build_layout();
+      }
+      ...
+  }
+  ```
+- **Limits.**
+  - A lambda keeps its name when code around it moves, not when its own text changes: a closure made before the reload runs its old code if the lambda itself was edited (a lambda made after the reload is new code).
+  - The new image's state starts where the old one's is; code that ran only at start (in `main` before the loop) doesn't run again.
+  - Linux; the runner finds the image next to itself (`rpath $ORIGIN`). Old images are never unloaded (a reload costs the image's size in memory); the last four copies stay on disk for debuggers, older ones are deleted, and copies of processes that are gone are deleted when a program starts.
+  - Each function call pays a load and a compare, each use of a global a load, each use of a thread-local a call: debug builds only.
+
 ### Requirements
 - The target must have the `dynamic_libraries` capability (see [Edax as a Build System](../../build/build-system.md)); otherwise `load` is a compile error.
-- `std::plugin` and `std::c_library` are `std::sendable` but not `std::shareable`: one thread owns a loaded library at a time.
+- `std::plugin<I>` is `std::sendable`, and `std::shareable` when `I` is (`interface asset_registry : std::shareable`): then several threads may call its non-`mut` methods at once, and every implementation in every plugin must be shareable. `std::c_library` is `std::sendable` only.
+- Events between a program and its plugins go through a `std::event::router`: posters and inboxes are values, and the router keeps no plugin code (see [Events](../events/events.md)). Call `deliver()` before unloading a plugin.
+- A plugin may declare singletons in its own files: they belong to its one entry object (a second `create` of the same loaded library is `already_created`), are destroyed when it is unloaded, and only the entry object's methods may use them; a singleton of the program's modules can't be imported into a plugin (see [Singletons](../../language/memory/singletons.md), "Plugins"). The program may keep its loaded plugins in a singleton too.
 
 ## Rationale
+- **Hot reload without a program structure:** reloading plugins needs the program to be split along an interface and its state to be declared. Hot reload of programs keeps the program as it is: the price is paid in debug builds (a slot per function, a cell per variable), and what can't be patched safely, changed layouts, restarts the program instead of running new code on old objects.
 - **Loading lives on the type that is loaded:** `std::plugin<I>::load` and `std::c_library::load` say *what* you get, not just "a library". A Edax plugin is checked against its interface when it's loaded, so a wrong plugin is an error value, not undefined behaviour.
 - **Two run-time kinds:** C libraries need nothing from their authors and stay unchecked, so they're `unsafe` at every call. Edax plugins carry their interface's identity, so calls into them are safe and fully typed.
 - **Unloading by destruction, protected by borrows:** an unloaded library is a classic source of crashes (a function pointer into freed code). Making everything taken from a library a view of it turns that into a compile error.

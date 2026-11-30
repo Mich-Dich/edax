@@ -1,0 +1,9 @@
+exit: 0
+--- stdout
+delivered 3, subscribers 2
+a got 7, b got 3 with 1 dropped
+unclaimed 1
+quit with 7, a second claim failed: true
+subscribers after one is gone 1
+b got 11
+--- stderr

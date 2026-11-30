@@ -1,0 +1,13 @@
+exit: 0
+--- stdout
+stdout [hello
+]stderr [oops] exited true code 3 success false
+pwd /tmp
+running true
+waited success true again true
+terminated true
+signal 15 exited false
+not found
+no working dir
+replaced, now with 3 arguments
+--- stderr

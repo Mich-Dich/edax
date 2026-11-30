@@ -1,0 +1,106 @@
+// The Edax standard library: module std::process, starting other programs.
+//
+//     mut std::process::child engine = std::process::command::make("./engine")
+//         .arg("--log-level").arg("debug")
+//         .working_dir("/home/me/game")
+//         .spawn()?;
+//     ...
+//     match (engine.try_wait()) { std::some(status) => ..., std::none => {} }   // still running
+//
+//     std::process::completed out = std::process::command::make("git").arg("rev-parse").arg("HEAD").run()?;
+//     std::println(out.stdout.as_str());
+//
+// A program is looked up in PATH unless its name contains a '/'. The child gets the parent's
+// environment. Linux (posix_spawn).
+//
+// Loaded when a program names `std::process`.
+import std;
+
+namespace std::process {
+    // Why a program couldn't be started.
+    enum error : u8 {
+        // No such program (in PATH, or at the path given).
+        not_found,
+        // The program or the working directory may not be used.
+        permission_denied,
+        // The working directory doesn't exist.
+        no_working_dir,
+        // Any other failure; the value is errno.
+        other(i32),
+    }
+
+    // Where one of the child's output streams goes.
+    enum stream : u8 {
+        // The parent's stream (the terminal the launcher runs in).
+        inherit,
+        // Nowhere (/dev/null).
+        discard,
+        // A pipe the parent reads: run() returns what was written.
+        capture,
+    }
+
+    // How a child ended.
+    @std::derive::formattable
+    struct exit_status {
+        // Whether it returned or called exit; otherwise a signal ended it.
+        bool exited = false;
+        // The exit code when `exited`.
+        i32  code = 0;
+        // The signal when not `exited`.
+        i32  signal = 0;
+
+        // Exited with code 0.
+        bool success();
+    }
+
+    // What a finished program wrote: its status and the captured streams (empty when not captured).
+    struct completed {
+        exit_status status = default;
+        std::string stdout = default;
+        std::string stderr = default;
+    }
+
+    // A started program. Destroying a child neither stops nor waits for the program: it keeps
+    // running (a launcher's game outlives the launcher), and is reaped when the parent ends.
+    class child {
+    public:
+        // The process id.
+        i32 id();
+        // The status if the program has ended (once; later calls return the same status), none while
+        // it runs. Doesn't wait.
+        std::option<exit_status> try_wait() mut;
+        // Waits until the program ends.
+        exit_status wait() mut;
+        // Asks the program to end (SIGTERM). False when it had already ended.
+        bool terminate() mut;
+        // Ends the program at once (SIGKILL). False when it had already ended.
+        bool kill() mut;
+    }
+
+    // A program to start: its name, arguments, working directory and streams. A consuming
+    // builder: `command::make("git").arg("pull").working_dir(dir).spawn()`.
+    class command {
+    public:
+        static command make(std::str program);
+
+        // Adds an argument.
+        command arg(std::str value) move;
+        // Adds every element of `values` as an argument.
+        command args(std::span<std::str> values) move;
+        // The directory the program starts in (default: the parent's).
+        command working_dir(std::str dir) move;
+        // Where the program's output and error output go (default: inherit for spawn, capture for run).
+        command stdout(stream target) move;
+        command stderr(stream target) move;
+
+        // Starts the program and returns at once. A `capture` stream is discarded here (only run()
+        // reads pipes).
+        std::result<child, error> spawn() move;
+        // Starts the program, waits for it to end and returns what it wrote.
+        std::result<completed, error> run() move;
+        // Replaces the running program with this one (exec): the same process id, terminal and
+        // parent, so a shell waiting for the program goes on waiting. Returns only when it failed.
+        // Programs that restart themselves after a rebuild use it: `make(exe).args(...).replace()`.
+        error replace() move;
+    }
+}

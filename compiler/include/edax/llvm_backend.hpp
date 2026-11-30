@@ -46,6 +46,9 @@ struct LlvmOptions {
     bool debug_variables = false;
     // When set, the backend lists what it does implicitly here (`edaxc insights`).
     std::vector<Insight>* insights = nullptr;
+    // The program is built for hot reload: its entry starts std::hot_reload, and lambdas are named
+    // so that the same lambda has the same name in the next build.
+    bool hot_reload = false;
 };
 
 // How the object code is made (the mode's settings, spec 24).
@@ -59,6 +62,9 @@ struct CodegenOptions {
     // profile_guided() names a merged profile (.profdata) to optimize with.
     std::string profile_generate;
     std::string profile_use;
+    // Hot reload of programs (dynamic libraries): the program's code goes into this image (a shared
+    // library, `<name>.hot.so`) and the output is a runner that loads it.
+    std::string hot_image;
 };
 
 // The checked program as an LLVM module with the runtime linked in, ready for build_executable

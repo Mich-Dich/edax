@@ -43,6 +43,7 @@ employees.retain([](employee& e) { return e.age >= 30; });
 ### Changing captured values
 - `[mut count = 0u32]` (or `[mut move state]`, `[mut x]`) declares a captured value that the lambda may change. Such a lambda's call is `mut`: it is called through a `mut` variable or a `mut` parameter (`template<type F> void each(mut F f)`), and moving it keeps its state.
 - A lambda with `mut` captures doesn't convert to `std::function` (whose call isn't `mut`).
+- **A captured value can't be moved out** of its lambda (`take(move v)` inside it is error E3032): the lambda may run again, and it drops its captures itself. Borrow it, or capture it `[mut move v]` and take it with `std::take(mut v)`, which leaves an empty value behind (a thread's lambda that hands its data on).
 - Library functions that call a callable on one thread, in order, take it as `mut F` (`retain`, `std::thread::spawn`). Comparators (`sort_by`) and parallel callbacks (`for_index_chunks`) stay `F`: a callable that changes itself can't be called from several threads at once.
 ```edax
 mut auto counter = [mut count = 0u32]() { count += 1; return count; };

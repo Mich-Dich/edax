@@ -1,0 +1,129 @@
+// feature 12: a value of a @std::must_consume type is never destroyed implicitly. On every path it
+// must be moved into a function that takes it or ended by a consuming method; a local going out
+// of scope, an overwritten value or a thrown-away result is an error. Containers, options and
+// types with such fields must be consumed too; a type with a destructor ends what it holds there.
+import std;
+
+@std::must_consume
+class gpu_buffer {
+public:
+    u32 id = 0;
+    // Ends the buffer.
+    void destroy() move { }
+}
+
+class device {
+public:
+    std::retire_queue<gpu_buffer> retired = std::retire_queue<gpu_buffer>::make();
+    void release(gpu_buffer buffer, u64 after) mut { retired.retire(move buffer, after); }
+}
+
+// A type holding one must be consumed too, like sendable-ness this follows from the fields.
+struct mesh {
+    gpu_buffer vertices;
+}
+
+@std::must_consume
+struct model {
+    gpu_buffer vertices;
+}
+
+gpu_buffer make_buffer(u32 id) { return gpu_buffer{ .id = id }; }
+
+void leaks() {
+    gpu_buffer a = make_buffer(1);
+}   //~ error[E5031]: 'a' goes out of scope without being consumed
+
+void one_path(bool ok) {
+    gpu_buffer b = make_buffer(2);
+    if (ok) { b.destroy(); }
+}   //~ error[E5031]: 'b' goes out of scope without being consumed
+
+void early(bool ok) {
+    gpu_buffer c = make_buffer(3);
+    if (ok) { return; }   //~ error[E5031]: 'c' isn't consumed before this return
+    c.destroy();
+}
+
+void overwrite() {
+    mut gpu_buffer d = make_buffer(4);
+    d = make_buffer(5);   //~ error[E5031]: 'd' is overwritten while it still holds a value
+    d.destroy();
+}
+
+void thrown() {
+    make_buffer(6);   //~ error[E5031]: this 'gpu_buffer' is thrown away
+}
+
+void loop(u32 n) {
+    for (u32 i : 0..n) {
+        gpu_buffer e = make_buffer(i);
+        if (i == 3) { break; }   //~ error[E5031]: 'e' isn't consumed before leaving the loop
+        e.destroy();
+    }
+}
+
+void parameter(gpu_buffer f) { }   //~ error[E5031]: 'f' goes out of scope without being consumed
+
+gpu_buffer passed_on() {
+    gpu_buffer g = make_buffer(7);
+    return g;
+}
+
+void fine(mut device& gpu) {
+    gpu_buffer h = make_buffer(8);
+    gpu.release(move h, 10);
+    gpu_buffer k = passed_on();
+    k.destroy();
+}
+
+void mesh_leaks() {
+    mesh m = mesh{ .vertices = make_buffer(9) };
+}   //~ error[E5031]: 'm' goes out of scope without being consumed
+
+void container_leaks() {
+    mut std::darray<gpu_buffer> list = default;
+    list.push(make_buffer(10));
+}   //~ error[E5031]: 'list' goes out of scope without being consumed
+
+void option_leaks() {
+    std::option<gpu_buffer> o = std::some(make_buffer(11));
+}   //~ error[E5031]: 'o' goes out of scope without being consumed
+
+void drained(mut device& gpu) {
+    mut std::darray<gpu_buffer> list = default;
+    list.push(make_buffer(12));
+    list.push(make_buffer(13));
+    for (gpu_buffer b : list.drain()) { gpu.release(move b, 20); }
+}
+
+void place_overwritten(mut std::darray<gpu_buffer>& list) {
+    list[0] = make_buffer(14);   //~ error[E5031]: assigning here destroys the 'gpu_buffer' this place holds
+}
+
+void place_replaced(mut std::darray<gpu_buffer>& list) {
+    gpu_buffer old = std::replace(mut list[0], make_buffer(15));
+    old.destroy();
+}
+
+// The destructor is where what it holds ends, so the owner itself may be destroyed implicitly.
+class gpu_pool {
+public:
+    std::retire_queue<gpu_buffer> retired = std::retire_queue<gpu_buffer>::make();
+    ~gpu_pool() { _ = retired.release_all(); }
+}
+
+void owner_with_destructor() {
+    gpu_pool p = gpu_pool{};
+    std::handle<gpu_buffer> h = std::handle<gpu_buffer>::null();   // handles don't own: copy freely
+}
+
+singleton gpu_buffer leaked_forever;   //~ error[E5031]: 'leaked_forever' has type 'gpu_buffer', which is @std::must_consume, but a module-level variable is destroyed implicitly after main
+
+void drained_and_lost(mut device& gpu) {
+    mut std::darray<gpu_buffer> list = default;
+    list.push(make_buffer(16));
+    for (gpu_buffer b : list.drain()) {
+        if (b.id == 0) { gpu.release(move b, 20); }
+    }   //~ error[E5031]: 'b' goes out of scope without being consumed
+}

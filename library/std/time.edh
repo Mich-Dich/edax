@@ -116,4 +116,49 @@ namespace std::time {
         instant operator+(duration d);
         instant operator-(duration d);
     }
+
+    // Keeps a loop at a fixed rate: call `limit()` once per pass and it returns when the next pass
+    // is due. It sleeps through most of the wait and busy-waits the last part, because the
+    // operating system wakes a sleeping thread late by a varying amount (often 50 µs to over 1 ms);
+    // how long it spins adapts to how late the sleeps of this loop wake.
+    //
+    //     mut std::time::loop_repeat_limiter limiter = std::time::loop_repeat_limiter::per_second(60.0);
+    //     while (running) {
+    //         std::time::duration delta = limiter.limit();     // the time since the last pass
+    //         update(delta.as_seconds_f64());
+    //         draw();
+    //     }
+    //
+    // The passes keep their schedule: a pass that comes a little late is followed by a shorter
+    // wait, so the rate holds on average. A pass later than a whole interval drops the schedule and
+    // starts a new one from now (no burst of quick passes to catch up).
+    class loop_repeat_limiter {
+    public:
+        // `rate` passes per second (more than 0).
+        static loop_repeat_limiter per_second(f64 rate);
+        // A pass every `interval`.
+        static loop_repeat_limiter every(duration interval);
+
+        // Waits until the next pass is due, then starts it. Returns the time since the previous
+        // pass started (the first: since the limiter was made).
+        duration limit() mut;
+
+        // The time between passes; a change applies from the next `limit()`.
+        duration interval();
+        void set_interval(duration length) mut;
+        void set_rate(f64 rate) mut;
+
+        // The time between the last two passes, the time since the first, and how many passes ran.
+        duration delta();
+        duration total();
+        u64 passes();
+
+        // How long before a pass is due the sleep ends and the busy wait begins: the measured
+        // lateness of this loop's sleeps plus a margin, at least `min_spin`.
+        duration spin();
+        // The busy wait's least length (default 200 µs): 0 trusts the sleep more and spends less
+        // CPU; more holds the rate better on a busy system.
+        void set_min_spin(duration d) mut;
+
+    }
 }

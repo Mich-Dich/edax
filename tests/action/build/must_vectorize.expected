@@ -4,8 +4,8 @@ exit: 1
 error[E6003]: this loop does not become vector code, but its function is '@std::simd::must_vectorize'
   --> tests/action/build/must_vectorize.ed:16:5
    |
-16 |     for (usize i : 0..values.len()) {
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not vectorized
+16 |     for (usize i : 0..values.length()) {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not vectorized
    = note: the vectorizer: value that could not be identified as reduction is used outside the loop
    = note: write it with vector types and std::simd::blocks, or remove what keeps it scalar
 

@@ -1,0 +1,49 @@
+// RUN: edaxc run %s
+// std::event::bus: priorities, stop, follow-ups (breadth first), once, cancel, queued events.
+import std;
+
+struct world { u32 health = 100; u32 armor = 5; bool god = false; std::darray<std::string> log = default; }
+struct damage { u32 amount; }
+struct died { u32 who; }
+
+i32 main() {
+    mut world w = world{};
+    mut std::event::bus<world> events = std::event::bus<world>::make(std::event::bus_options{});
+
+    std::event::subscription god = events.subscribe<damage>(std::event::subscribe_options{ .priority = 200 },
+        [](mut damage& e, mut std::event::dispatch<world>& d) -> std::event::flow {
+            if (d.context().god) { return std::event::flow::stop; }
+            return std::event::flow::pass;
+        });
+    std::event::subscription armor = events.subscribe<damage>(std::event::subscribe_options{ .priority = 100 },
+        [](mut damage& e, mut std::event::dispatch<world>& d) -> std::event::flow {
+            u32 a = d.context().armor;
+            e.amount = if (e.amount > a) { e.amount - a } else { 0 };
+            return std::event::flow::pass;
+        });
+    std::event::subscription health = events.subscribe<damage>([](mut damage& e, mut std::event::dispatch<world>& d) -> std::event::flow {
+        mut world& ctx = d.context();
+        ctx.health = if (ctx.health > e.amount) { ctx.health - e.amount } else { 0 };
+        bool dead = ctx.health == 0;
+        if (dead) { d.post(died{ .who = 1 }); }
+        return std::event::flow::pass;
+    });
+    std::event::subscription once = events.subscribe<died>(std::event::subscribe_options{ .once = true },
+        [](mut died& e, mut std::event::dispatch<world>& d) -> std::event::flow {
+            d.context().log.push(std::string::from("died"));
+            return std::event::flow::pass;
+        });
+
+    _ = events.send(mut w, damage{ .amount = 30 });
+    std::println(f"health {w.health}");
+    w.god = true;
+    std::event::flow f = events.send(mut w, damage{ .amount = 30 });
+    std::println(f"god: stopped {f == std::event::flow::stop}, health {w.health}");
+    w.god = false;
+    events.enqueue(damage{ .amount = 200 });
+    events.enqueue(damage{ .amount = 200 });
+    std::println(f"queued sent {events.dispatch_queued(mut w)}, health {w.health}, log {w.log.length()}, died handlers left {events.subscriber_count<died>()}");
+    armor.cancel();
+    std::println(f"damage handlers {events.subscriber_count<damage>()}");
+    return 0;
+}

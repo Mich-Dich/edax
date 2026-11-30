@@ -1,0 +1,42 @@
+import std;
+import api::store;
+
+namespace bad {
+    struct counts {
+        u32                   sum = 0;
+        u32                   reads = 0;
+        std::raw_ptr<mut u32> scratch = nullptr;
+    }
+
+    singleton counts state;
+
+    u32 sum() { return state.sum; }
+
+    @std::plugin_export
+    u32 peek() { return bad::sum(); }
+
+    class handed : api::item {
+    public:
+        u32 value() override { return state.sum; }
+    }
+
+    @std::plugin_entry
+    class plugin : api::store {
+    public:
+        u32 total() override {
+            state.reads += 1;
+            return state.sum;
+        }
+
+        void add(u32 n) mut override { state.sum += n; }
+
+        std::function<u32()> reader() override { return []() -> u32 { return bad::sum(); }; }
+
+        std::unique_ptr<api::item> first() mut override {
+            _ = state.scratch;
+            return std::unique_ptr<bad::handed>::make(handed{});
+        }
+
+        static plugin make() { return plugin{}; }
+    }
+}

@@ -570,4 +570,81 @@ namespace std::time {
             return instant{ .nanos = this.nanos - d.nanos };
         }
     }
+
+    private duration interval_of(f64 rate) {
+        run_time check (rate > 0.0) else "loop_repeat_limiter: the rate must be more than 0 passes per second";
+        return duration{ .nanos = cast::saturate<u64>((1000000000.0 / rate).round()) };
+    }
+
+    class loop_repeat_limiter {
+    public:
+        static loop_repeat_limiter per_second(f64 rate) {
+            return loop_repeat_limiter::every(interval_of(rate));
+        }
+
+        static loop_repeat_limiter every(duration interval) {
+            instant now = instant::now();
+            return loop_repeat_limiter{ .interval_length = interval, .started = now, .last_pass = now, .next_due = now + interval };
+        }
+
+        duration limit() mut {
+            mut instant now = instant::now();
+            if (now.nanos < next_due.nanos) {
+                duration wait = next_due.since(now);
+                duration ahead = spin();
+                if (wait.nanos > ahead.nanos) {
+                    duration asked = wait - ahead;
+                    std::thread::sleep(asked);
+                    instant woke = instant::now();
+                    // how much later than asked the sleep ended: learned fast when it grows, forgotten slowly
+                    f64 late = cast::round<f64>(woke.since(now).nanos) - cast::round<f64>(asked.nanos);
+                    oversleep = if (late > oversleep) { oversleep * 0.5 + late * 0.5 } else { oversleep * 0.95 + late.max(0.0) * 0.05 };
+                }
+                while (instant::now().nanos < next_due.nanos) { std::thread::spin_hint(); }
+                now = instant::now();
+                next_due = next_due + interval_length;
+            } else if (now.since(next_due).nanos > interval_length.nanos) {
+                next_due = now + interval_length;                   // far behind: a new schedule from now
+            } else {
+                next_due = next_due + interval_length;              // a little late: the next wait is shorter
+            }
+            last_delta = now.since(last_pass);
+            last_pass = now;
+            count += 1;
+            return last_delta;
+        }
+
+        duration interval() { return interval_length; }
+
+        void set_interval(duration length) mut {
+            next_due = last_pass + length;
+            interval_length = length;
+        }
+
+        void set_rate(f64 rate) mut { set_interval(interval_of(rate)); }
+
+        duration delta() { return last_delta; }
+
+        duration total() { return last_pass.since(started); }
+
+        u64 passes() { return count; }
+
+        duration spin() {
+            duration measured = duration{ .nanos = cast::saturate<u64>((oversleep * 1.5).round()) + 50000 };
+            return if (measured.nanos > min_spin.nanos) { measured } else { min_spin };
+        }
+
+        void set_min_spin(duration d) mut { min_spin = d; }
+
+    private:
+        duration interval_length;
+        instant  started;
+        instant  last_pass;
+        instant  next_due;
+        duration last_delta = default;
+        u64      count = 0;
+        // How late this loop's sleeps woke, smoothed (nanoseconds)
+        f64      oversleep = 0.0;
+        duration min_spin = duration{ .nanos = 200000 };
+    }
 }

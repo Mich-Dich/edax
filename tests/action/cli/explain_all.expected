@@ -104,7 +104,7 @@ E3049  error    destructor name does not match the class
 E3050  error    lambda uses a local it does not capture
 E3051  error    an override is compile_time exactly when the method it implements is
 E3060  error    name found in more than one enclosing namespace
-E3061  error    namespace belongs to another project
+E3061  error    name or namespace belongs to another project
 E3062  error    a name is either a namespace or a declaration, not both
 E3063  error    a library declares its names in a namespace
 E3064  error    invalid namespace alias
@@ -183,6 +183,7 @@ E4220  error    a consuming ('move') method needs a value the caller owns
 E4230  error    a value that can't be moved to another thread
 E4231  error    a value that can't be shared between threads
 E4232  error    a thread-safety promise ('unsafe std::sendable') is not allowed here
+E4233  error    a plugin's singleton is used by code the program may run at any time
 E4240  error    an annotation's field has a type that compile-time code can't hold
 E4250  error    the type of an implicit parameter must implement std::implicit<T>
 E4251  error    an f-string hole can't change anything (it may never be evaluated)
@@ -202,6 +203,7 @@ E5021  error    container changed while a loop borrows it
 E5022  error    value changed while a reference to it is in use
 E5023  error    value used while something borrows it mutably
 E5030  error    type cannot be cloned
+E5031  error    a value that must be consumed is destroyed implicitly
 E6001  error    not supported by code generation yet
 E6002  error    the program has no 'main' function
 E6003  error    a loop of a '@std::simd::must_vectorize' function is not vectorized

@@ -1,0 +1,40 @@
+// The Edax standard library: module std::hot_reload, the runtime of programs built for hot reload
+// (dynamic libraries, "Hot reload of programs").
+//
+// build.ed asks for it with `g.hot_reload(app)`; in a mode whose `hot_reload()` is true (debug,
+// development) the program's code goes into `<name>.hot.so` and `<name>` is a small runner that
+// loads it. The entry point edaxc generates calls `start` before anything else. `start` watches the
+// image's file; when a build replaces it, the new image is loaded next to the old ones and takes
+// over:
+// - functions of the same name and type run the new code from then on, also when old code calls
+//   them, through function pointers, vtables and closures made before the reload. A function
+//   that is running (the main loop) keeps its old code until it returns: what it calls is new;
+// - global and thread-local variables keep their values: every image uses the first one's;
+// - when a struct's layout changed (a field added, removed or retyped), or a variable that the
+//   program computes at start is new or changed, the objects in memory don't fit the new code:
+//   the program is restarted with the same arguments instead (exec, the same process).
+// EDAX_HOT_RELOAD=off in the environment runs the program without watching.
+//
+//     mut u32 seen = std::hot_reload::generation();
+//     while (running) {
+//         if (std::hot_reload::generation() != seen) {   // new code: redo what old code cached
+//             seen = std::hot_reload::generation();
+//             layout = build_layout();
+//         }
+//         ...
+//     }
+//
+// Loaded for programs built for hot reload, and when a program names `std::hot_reload`.
+import std;
+
+namespace std::hot_reload {
+    // Starts watching the program's image; the entry point of a hot-reloaded program calls it before
+    // `main`. Does nothing in a program not built for hot reload, and nothing a second time.
+    void start();
+
+    // Whether the program runs from an image and watches it.
+    bool active();
+
+    // How many times new code was loaded since the program started (0 before the first reload).
+    u32 generation();
+}

@@ -1,0 +1,3 @@
+// RUN: edaxc run --root=%S/hot_reload_project --out-dir=%t game
+// g.hot_reload(t) (dynamic libraries): in a debug build the program is a runner and game.hot.so,
+// and std::hot_reload watches the image.

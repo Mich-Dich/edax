@@ -1,0 +1,4 @@
+// RUN: edaxc run --root=%S/plugin_events_project --out-dir=%t app
+// std::event::router across a plugin: the plugin's inbox gets the program's events, its request reaches the
+// program's claim, and nothing of the plugin stays in the router after it is unloaded. A std::hash_map filled
+// by the plugin's code is found by the program's: every binary of a process hashes with the same seed.

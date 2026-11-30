@@ -78,7 +78,10 @@ struct Type {
     [[nodiscard]] bool is_compile_time_only() const { return kind == Kind::type_value || kind == Kind::meta; }
     // A C function of a loaded library (`std::c_library::function<R(A...)>`): a function pointer
     // that is a view of its library and is called in `unsafe`.
-    [[nodiscard]] bool is_c_function() const { return kind == Kind::fn_ptr && is_size; }
+    [[nodiscard]] bool is_c_function() const { return kind == Kind::fn_ptr && is_size && bits == 0; }
+    // An Edax function exported by a plugin (`std::plugin_library::function<R(A...)>`): a function
+    // pointer that is a view of its library; checked by signature when it was found, so calls are safe.
+    [[nodiscard]] bool is_plugin_function() const { return kind == Kind::fn_ptr && is_size && bits == 1; }
     // Types the checker cannot reason about: anything goes, nothing is reported.
     [[nodiscard]] bool is_unknown() const { return kind == Kind::error || kind == Kind::type_param; }
     [[nodiscard]] bool is_user(sema::SymbolKind k) const;
@@ -146,6 +149,8 @@ public:
     Layout closure_layout(const Type* closure);
     // `std::c_library::function<R(A...)>`, also a bare `R(A...)` written as a type.
     const Type* c_function(std::vector<const Type*> params, const Type* result);
+    // `std::plugin_library::function<R(A...)>`.
+    const Type* plugin_function(std::vector<const Type*> params, const Type* result);
     // `std::raw::array<T, N>` (the storage of std::array, spec 13 and 20), interned.
     const Type* array(const Type* element, const Type* count);
     // The tuple type `(A, B, ...)`, interned.
@@ -187,6 +192,10 @@ public:
 
     // Size and alignment of a sized type (64-bit host). Null-safe; unknown types give {0, 1}.
     Layout layout(const Type* t);
+    // A hash of a type's name and shape (fields, alternatives, element and parameter types, size
+    // and alignment), the same in every build of the same edaxc: `std::meta::layout_hash<T>()` and
+    // the export tables of plugins (dynamic libraries, "Opening without creating").
+    std::uint64_t layout_hash(const Type* t);
     // Byte offset of each non-static field of a struct/class type, in declaration order.
     std::vector<std::uint64_t> field_offsets(const Type* t);
     // A part of `t` with a value it never holds, if any (references, `@std::never_zero` fields,

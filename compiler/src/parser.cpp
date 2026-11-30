@@ -30,6 +30,7 @@ struct Modifiers {
     bool                       is_private      = false;
     bool                       is_static       = false;
     bool                       is_thread_local = false;
+    bool                       is_singleton    = false;
     bool                       is_compile_time = false;
     bool                       is_run_time     = false;
     bool                       is_unsafe       = false;
@@ -541,6 +542,15 @@ private:
 
     // --- declarations ---------------------------------------------------------------------
 
+    // `singleton` then a type then a name: `singleton T name`, `singleton a::b<c> name`. A variable
+    // of a type called `singleton` (`singleton x = ...;`) has its name right after the word.
+    bool starts_singleton_declaration() {
+        const Token& next = peek(1);
+        if (next.kind != TokenKind::identifier && next.kind != TokenKind::colon_colon) return false;
+        const Token& after = peek(2);
+        return after.kind == TokenKind::identifier || after.kind == TokenKind::colon_colon || after.kind == TokenKind::less;
+    }
+
     Modifiers parse_modifiers(MemberContext ctx) {
         Modifiers m;
         m.start = cur().span;
@@ -568,6 +578,12 @@ private:
                 if (cur().text == "open" && (peek(1).kind == TokenKind::kw_class || peek(1).kind == TokenKind::kw_struct ||
                                              is_word(peek(1), "view"))) {
                     m.is_open = true;
+                    break;
+                }
+                // `singleton` is a keyword only at file scope before a declaration's type and name
+                // (`singleton plugins::registry plugins;`), so a type or variable may be called `singleton`.
+                if (cur().text == "singleton" && ctx == MemberContext::top_level && starts_singleton_declaration()) {
+                    m.is_singleton = true;
                     break;
                 }
                 // `view` is a keyword only before `class` or `struct`, so a variable may be called
@@ -1522,7 +1538,8 @@ private:
         var->access    = access;
         var->name      = std::move(name);
         var->name_span = name_span;
-        var->storage   = m.is_compile_time ? Storage::compile_time
+        var->storage   = m.is_singleton    ? Storage::singleton_
+                       : m.is_compile_time ? Storage::compile_time
                        : m.is_thread_local ? Storage::thread_local_
                        : m.is_static       ? Storage::static_
                                            : Storage::local;
@@ -1533,6 +1550,13 @@ private:
         var->type      = std::move(type);
         var->is_mut    = apply_mut(*var->type, m.is_mut);   // `mut T& field` in a view: a mutable reference
         if (!var->is_mut) m.is_mut = false;
+        if (m.is_singleton) {
+            if (m.is_static || m.is_thread_local || m.is_compile_time || m.is_mut) {
+                report(DiagCode::E2001, m.start, "'singleton' is a storage of its own: one object per program, always changeable",
+                       "remove 'static', 'thread_local', 'compile_time' and 'mut'");
+            }
+            var->is_mut = true;
+        }
 
         if (ctx == MemberContext::interface) {
             fail(DiagCode::E2001, name_span, "interfaces cannot have fields", "only method signatures are allowed");
@@ -1550,7 +1574,7 @@ private:
                                        "lives as long as the program",
                                        std::nullopt});
         }
-        parse_initializer(var->init, var->name, var->name_span, /*optional=*/is_field);
+        parse_initializer(var->init, var->name, var->name_span, /*optional=*/is_field || m.is_singleton);
         var->span = from(m.start);
         return var;
     }

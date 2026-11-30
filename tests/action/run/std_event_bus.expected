@@ -1,0 +1,7 @@
+exit: 0
+--- stdout
+health 75
+god: stopped true, health 75
+queued sent 2, health 0, log 1, died handlers left 0
+damage handlers 2
+--- stderr

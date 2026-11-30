@@ -1,0 +1,17 @@
+import std;
+import api::store;
+import tally::parts::counts;
+
+namespace tally {
+    @std::plugin_entry
+    class plugin : api::store {
+    public:
+        u32 total() override { return tally::sum(); }
+
+        void add(u32 n) mut override { tally::record(n); }
+
+        static plugin make() { return plugin{}; }
+
+        ~plugin() { std::println(f"tally: the object is destroyed ({tally::entries()} entries)"); }
+    }
+}

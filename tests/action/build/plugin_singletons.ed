@@ -1,0 +1,5 @@
+// RUN: edaxc run --root=%S/plugin_singletons_project --out-dir=%t app
+// A plugin's singletons: declared in the plugin's own files and used by its free functions. They
+// belong to its one entry object: a second object of the same loaded library is
+// std::plugin_error::already_created. Unloading the plugin destroys them, after the object.
+// Its interface is std::shareable, so two threads read it at once.

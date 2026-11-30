@@ -1,0 +1,642 @@
+// The Edax standard library: module std::ui::styled (see styled.edh).
+
+namespace std::ui::styled {
+    // ---- the settings -------------------------------------------------------------------------------
+
+    struct color_set {
+        static color_set defaults(shade mode) {
+            return match (mode) {
+                shade::dark => color_set{
+                    .base = std::ui::color::hex(0x0E1112), .chrome = std::ui::color::hex(0x121517), .panel = std::ui::color::hex(0x161A1C),
+                    .sunken = std::ui::color::hex(0x0B0E0F), .line = std::ui::color::hex(0x252C29), .line_strong = std::ui::color::hex(0x35403A),
+                    .text = std::ui::color::hex(0xEEF1EF), .muted = std::ui::color::hex(0x9CA69F), .faint = std::ui::color::hex(0x77827B),
+                    .warn = std::ui::color::hex(0xFFB020), .danger = std::ui::color::hex(0xFF5252),
+                },
+                shade::oled => color_set{
+                    .base = std::ui::color::hex(0x000000), .chrome = std::ui::color::hex(0x030303), .panel = std::ui::color::hex(0x060606),
+                    .sunken = std::ui::color::hex(0x000000), .line = std::ui::color::hex(0x161A18), .line_strong = std::ui::color::hex(0x26302A),
+                    .text = std::ui::color::hex(0xE6EAE7), .muted = std::ui::color::hex(0x8A948D), .faint = std::ui::color::hex(0x66726A),
+                    .warn = std::ui::color::hex(0xFFB020), .danger = std::ui::color::hex(0xFF4D4D),
+                },
+                shade::light => color_set{
+                    .base = std::ui::color::hex(0xF4F6F4), .chrome = std::ui::color::hex(0xECEFEC), .panel = std::ui::color::hex(0xFFFFFF),
+                    .sunken = std::ui::color::hex(0xF0F2F0), .line = std::ui::color::hex(0xD4D9D5), .line_strong = std::ui::color::hex(0xBCC3BE),
+                    .text = std::ui::color::hex(0x111511), .muted = std::ui::color::hex(0x4E5852), .faint = std::ui::color::hex(0x7A847D),
+                    .warn = std::ui::color::hex(0xB87400), .danger = std::ui::color::hex(0xD03030),
+                },
+            };
+        }
+    }
+
+    std::string hex_text(std::ui::color c) {
+        u32 packed = c.packed();
+        u32 rgb = ((packed & 0xFF) << 16) | (packed & 0xFF00) | ((packed >> 16) & 0xFF);
+        std::str digits = "0123456789ABCDEF";
+        mut std::string out = std::string::from("#");
+        for (u32 i : 0..6) {
+            u32 nibble = (rgb >> (20 - 4 * i)) & 0xF;
+            out.push(cast::checked<char>(cast<u32>(digits.byte(cast<usize>(nibble)))).value_or('0'));
+        }
+        return out;
+    }
+
+    std::option<std::ui::color> parse_hex(std::str text) {
+        std::str digits = if (text.starts_with("#")) { text.slice(1, text.length()) } else { text };
+        if (digits.length() != 6) { return std::none; }
+        mut u32 value = 0;
+        for (usize i : 0..6) {
+            u8 c = digits.byte(i);
+            u32 d = if (c >= 48 && c <= 57) { cast<u32>(c - 48) }
+                    else if (c >= 65 && c <= 70) { cast<u32>(c - 55) }
+                    else if (c >= 97 && c <= 102) { cast<u32>(c - 87) }
+                    else { return std::none; };
+            value = value * 16 + d;
+        }
+        return std::some(std::ui::color::hex(value));
+    }
+
+    private struct entry {
+        std::string key = default;
+        std::string value = default;
+    }
+
+    private std::darray<entry> entries_of(std::str text) {
+        mut std::darray<entry> out = default;
+        for (std::str raw : text.split('\n')) {
+            std::str line = raw.trim();
+            if (line.is_empty() || line.starts_with("#")) { continue; }
+            usize at = match (line.find("=")) {
+                std::some(i) => i,
+                std::none => continue,
+            };
+            out.push(entry{ .key = std::string::from(line.slice(0, at).trim()), .value = std::string::from(line.slice(at + 1, line.length()).trim()) });
+        }
+        return out;
+    }
+
+    private std::str value_of(std::darray<entry>& entries, std::static_str key) {
+        for (entry& e : entries) {
+            if (e.key.as_str() == key) { return e.value.as_str(); }
+        }
+        return "";
+    }
+
+    private std::ui::color color_of(std::darray<entry>& entries, std::static_str key, std::ui::color fallback) {
+        return parse_hex(value_of(entries, key)).value_or(fallback);
+    }
+
+    private f32 number_of(std::darray<entry>& entries, std::static_str key, f32 fallback, f32 low, f32 high) {
+        return value_of(entries, key).parse<f32>().value_or(fallback).max(low).min(high);
+    }
+
+    private void add_line(mut std::string& out, std::str key, std::str value) {
+        out.push_str(key);
+        out.push_str(" = ");
+        out.push_str(value);
+        out.push('\n');
+    }
+
+    struct settings {
+        std::ui::theme theme() {
+            tokens t = tokens{
+                .base = this.colors.base, .chrome = this.colors.chrome, .panel = this.colors.panel, .sunken = this.colors.sunken,
+                .line = this.colors.line, .line_strong = this.colors.line_strong, .text = this.colors.text, .muted = this.colors.muted,
+                .faint = this.colors.faint, .warn = this.colors.warn, .danger = this.colors.danger,
+                .light = this.mode == shade::light,
+            };
+            std::ui::color lit = if (t.light) { this.accent.lighter(-0.12) } else { this.accent };
+            std::ui::color hover = if (t.light) { this.accent.lighter(-0.06) } else { this.accent.lighter(0.08) };
+            mut std::ui::theme out = std::ui::theme::studio(lit, if (t.light) { std::ui::brightness::light } else { std::ui::brightness::dark });
+            out.colors.background = t.base;
+            out.colors.chrome = t.chrome;
+            out.colors.surface = t.panel;
+            out.colors.surface_raised = t.chrome.lighter(0.03);
+            out.colors.surface_sunken = t.sunken;
+            out.colors.primary = lit;
+            out.colors.primary_hover = hover;
+            out.colors.primary_pressed = lit.lighter(-0.06);
+            out.colors.on_primary = if (lit.luminance() > 0.3) { std::ui::color::hex(0x021403) } else { std::ui::color::hex(0xF2F5F2) };
+            out.colors.text = t.text;
+            out.colors.text_muted = t.muted;
+            out.colors.text_faint = t.faint;
+            out.colors.border = t.line_strong;
+            out.colors.line = t.line;
+            out.colors.focus = lit;
+            out.colors.success = lit;
+            out.colors.warning = t.warn;
+            out.colors.danger = t.danger;
+            out.typography.body = std::ui::type_style{ .face = std::ui::font_face::regular, .size = 13.0, .line_height = 1.4 };
+            out.typography.caption = std::ui::type_style{ .face = std::ui::font_face::regular, .size = 12.0, .line_height = 1.35 };
+            out.typography.label = std::ui::type_style{ .face = std::ui::font_face::mono, .size = 11.5, .line_height = 1.3, .tracking = 0.08 };
+            out.typography.title = std::ui::type_style{ .face = std::ui::font_face::semibold, .size = 15.0, .line_height = 1.3 };
+            out.typography.heading = std::ui::type_style{ .face = std::ui::font_face::semibold, .size = 20.0, .line_height = 1.2 };
+            out.typography.display = std::ui::type_style{ .face = std::ui::font_face::semibold, .size = 28.0, .line_height = 1.1 };
+            out.typography.code = std::ui::type_style{ .face = std::ui::font_face::mono, .size = 12.0, .line_height = 1.45 };
+            out.typography.overline = std::ui::type_style{ .face = std::ui::font_face::mono, .size = 10.5, .line_height = 1.3, .tracking = 0.14 };
+            out.radius = if (this.corners == std::ui::corner_style::rounded) { std::ui::radius_scale::rounded() } else { std::ui::radius_scale::sharp() };
+            out.shape = std::ui::shape_style{ .corners = this.corners, .glow = this.glow, .backdrop = this.backdrop };
+            out.density = this.density;
+            out.controls.row_height = 34.0;
+            return out;
+        }
+
+        settings with_shade(shade m) {
+            mut settings out = this;
+            out.mode = m;
+            out.colors = color_set::defaults(m);
+            return out;
+        }
+
+        std::string to_text() {
+            mut std::string out = default;
+            add_line(mut out, "accent", hex_text(this.accent).as_str());
+            add_line(mut out, "brightness", name_of(this.mode));
+            add_line(mut out, "corners", name_of(this.corners));
+            add_line(mut out, "density", std::format(f"{this.density:.2}").as_str());
+            add_line(mut out, "glow", std::format(f"{this.glow:.2}").as_str());
+            add_line(mut out, "backdrop", name_of(this.backdrop));
+            add_line(mut out, "color.base", hex_text(this.colors.base).as_str());
+            add_line(mut out, "color.chrome", hex_text(this.colors.chrome).as_str());
+            add_line(mut out, "color.panel", hex_text(this.colors.panel).as_str());
+            add_line(mut out, "color.sunken", hex_text(this.colors.sunken).as_str());
+            add_line(mut out, "color.line", hex_text(this.colors.line).as_str());
+            add_line(mut out, "color.line_strong", hex_text(this.colors.line_strong).as_str());
+            add_line(mut out, "color.text", hex_text(this.colors.text).as_str());
+            add_line(mut out, "color.muted", hex_text(this.colors.muted).as_str());
+            add_line(mut out, "color.faint", hex_text(this.colors.faint).as_str());
+            add_line(mut out, "color.warn", hex_text(this.colors.warn).as_str());
+            add_line(mut out, "color.danger", hex_text(this.colors.danger).as_str());
+            return out;
+        }
+
+        static settings parse(std::str text) {
+            std::darray<entry> entries = entries_of(text);
+            settings fallback = default;
+            std::str mode_text = value_of(entries, "brightness");
+            shade mode = if (mode_text == "oled") { shade::oled } else if (mode_text == "light") { shade::light } else { shade::dark };
+            std::str corners_text = value_of(entries, "corners");
+            std::ui::corner_style corners = if (corners_text == "square") { std::ui::corner_style::square }
+                                            else if (corners_text == "rounded") { std::ui::corner_style::rounded }
+                                            else { std::ui::corner_style::cut };
+            std::str backdrop_text = value_of(entries, "backdrop");
+            std::ui::backdrop_style backdrop = if (backdrop_text == "none") { std::ui::backdrop_style::none }
+                                               else if (backdrop_text == "grid") { std::ui::backdrop_style::grid }
+                                               else { std::ui::backdrop_style::dots };
+            color_set base = color_set::defaults(mode);
+            return settings{
+                .accent = color_of(entries, "accent", fallback.accent),
+                .mode = mode,
+                .corners = corners,
+                .density = number_of(entries, "density", 1.0, 0.7, 1.4),
+                .glow = number_of(entries, "glow", 0.35, 0.0, 1.0),
+                .backdrop = backdrop,
+                .colors = color_set{
+                    .base = color_of(entries, "color.base", base.base),
+                    .chrome = color_of(entries, "color.chrome", base.chrome),
+                    .panel = color_of(entries, "color.panel", base.panel),
+                    .sunken = color_of(entries, "color.sunken", base.sunken),
+                    .line = color_of(entries, "color.line", base.line),
+                    .line_strong = color_of(entries, "color.line_strong", base.line_strong),
+                    .text = color_of(entries, "color.text", base.text),
+                    .muted = color_of(entries, "color.muted", base.muted),
+                    .faint = color_of(entries, "color.faint", base.faint),
+                    .warn = color_of(entries, "color.warn", base.warn),
+                    .danger = color_of(entries, "color.danger", base.danger),
+                },
+            };
+        }
+    }
+
+    std::static_str name_of(shade mode) {
+        return match (mode) {
+            shade::dark => "dark",
+            shade::oled => "oled",
+            shade::light => "light",
+        };
+    }
+
+    std::static_str name_of(std::ui::corner_style corners) {
+        return match (corners) {
+            std::ui::corner_style::cut => "cut",
+            std::ui::corner_style::square => "square",
+            std::ui::corner_style::rounded => "rounded",
+        };
+    }
+
+    std::static_str name_of(std::ui::backdrop_style backdrop) {
+        return match (backdrop) {
+            std::ui::backdrop_style::none => "none",
+            std::ui::backdrop_style::dots => "dots",
+            std::ui::backdrop_style::grid => "grid",
+        };
+    }
+
+    shade shade_at(usize index) {
+        return match (index) {
+            1 => shade::oled,
+            2 => shade::light,
+            _ => shade::dark,
+        };
+    }
+
+    usize index_of(shade mode) {
+        return match (mode) {
+            shade::dark => 0,
+            shade::oled => 1,
+            shade::light => 2,
+        };
+    }
+
+    struct tokens {
+        static tokens of(std::ui::theme& t) {
+            return tokens{
+                .base = t.colors.background, .chrome = t.colors.chrome, .panel = t.colors.surface, .sunken = t.colors.surface_sunken,
+                .line = t.colors.line, .line_strong = t.colors.border, .text = t.colors.text, .muted = t.colors.text_muted,
+                .faint = t.colors.text_faint, .accent = t.colors.primary, .accent_hover = t.colors.primary_hover,
+                .on_accent = t.colors.on_primary, .warn = t.colors.warning, .danger = t.colors.danger,
+                .corners = t.shape.corners, .backdrop = t.shape.backdrop, .glow = t.shape.glow, .density = t.density,
+                .light = t.mode == std::ui::brightness::light,
+            };
+        }
+    }
+
+    // ---- the skin -----------------------------------------------------------------------------------
+
+    private void paint_field(mut std::ui::painter& p, std::ui::field_part& f) {
+        tokens t = tokens::of(p.tokens);
+        box(mut p, f.bounds, t.sunken, 0.0);
+        std::ui::color edge = if (f.editing) { t.accent } else { t.line_strong.mix(t.faint, f.state.hover) };
+        outline(mut p, f.bounds, edge, 0.0, 1.0);
+        if (f.editing) { glow(mut p, f.bounds, t.accent, 0.5); }
+        if (f.state.focused && !f.editing) { outline(mut p, f.bounds.expanded(2.0), t.accent, 0.0, 1.0); }
+    }
+
+    private void paint_popup(mut std::ui::painter& p, std::ui::popup_part& u) {
+        tokens t = tokens::of(p.tokens);
+        p.list.shadow(u.bounds, 0.0, std::ui::shadow_style{ .offset_y = 6.0, .blur = 18.0, .opacity = 0.5 }, std::ui::color::black());
+        box(mut p, u.bounds, t.chrome, 0.0);
+        outline(mut p, u.bounds, t.line_strong, 0.0, 1.0);
+    }
+
+    private void paint_list_item(mut std::ui::painter& p, std::ui::item_part& i) {
+        tokens t = tokens::of(p.tokens);
+        if (i.selected) { p.list.fill(i.bounds, t.accent.with_alpha(0.12), 0.0); }
+        if (i.state.hover > 0.0) { p.list.fill(i.bounds, t.text.with_alpha(0.05 * i.state.hover), 0.0); }
+        if (i.selected) { p.list.fill(std::ui::rect{ .x = i.bounds.x, .y = i.bounds.y, .width = 2.0, .height = i.bounds.height }, t.accent, 0.0); }
+        std::ui::text_style style = body(13.0, if (i.selected) { t.text } else { t.muted });
+        _ = p.text(std::ui::vec2{ .x = i.bounds.x + 10.0, .y = (i.bounds.y + (i.bounds.height - p.faces.line_height(style)) * 0.5).round() }, i.label, style);
+    }
+
+    private void paint_toggle(mut std::ui::painter& p, std::ui::toggle_part& g) {
+        tokens t = tokens::of(p.tokens);
+        std::ui::rect r = g.bounds;
+        outline(mut p, r, t.line_strong.mix(t.accent, g.amount), 0.0, 1.0);
+        f32 knob = r.height - 6.0;
+        f32 x = r.x + 3.0 + (r.width - 6.0 - knob) * g.amount;
+        std::ui::rect k = std::ui::rect{ .x = x, .y = r.y + 3.0, .width = knob, .height = knob };
+        if (g.amount > 0.5) { glow(mut p, k, t.accent, 0.6); }
+        p.list.fill(k, t.faint.mix(t.accent, g.amount), if (t.corners == std::ui::corner_style::rounded) { knob * 0.5 } else { 0.0 });
+    }
+
+    private void paint_scrollbar(mut std::ui::painter& p, std::ui::scrollbar_part& b) {
+        tokens t = tokens::of(p.tokens);
+        std::ui::rect thumb = std::ui::rect{ .x = b.thumb.right() - 3.0, .y = b.thumb.y, .width = 3.0, .height = b.thumb.height };
+        p.list.fill(thumb, t.line_strong.mix(t.accent, b.state.hover), 0.0);
+    }
+
+    private void paint_card(mut std::ui::painter& p, std::ui::card_part& c) {
+        tokens t = tokens::of(p.tokens);
+        p.list.fill(c.bounds, t.panel, 0.0);
+        p.list.stroke(c.bounds, t.line, 0.0, 1.0);
+    }
+
+    private void paint_tooltip(mut std::ui::painter& p, std::ui::tooltip_part& tip) {
+        tokens t = tokens::of(p.tokens);
+        box(mut p, tip.bounds, t.chrome, 0.0);
+        outline(mut p, tip.bounds, t.line_strong, 0.0, 1.0);
+        std::ui::text_style style = body(12.0, t.text);
+        _ = p.text(std::ui::vec2{ .x = tip.bounds.x + 8.0, .y = (tip.bounds.y + (tip.bounds.height - p.faces.line_height(style)) * 0.5).round() }, tip.text, style);
+    }
+
+    std::ui::skin make_skin() {
+        mut std::ui::skin s = std::ui::skin::studio();
+        s.field = [](mut std::ui::painter& p, std::ui::field_part& f) { paint_field(mut p, f); };
+        s.popup = [](mut std::ui::painter& p, std::ui::popup_part& u) { paint_popup(mut p, u); };
+        s.list_item = [](mut std::ui::painter& p, std::ui::item_part& i) { paint_list_item(mut p, i); };
+        s.toggle = [](mut std::ui::painter& p, std::ui::toggle_part& g) { paint_toggle(mut p, g); };
+        s.scrollbar = [](mut std::ui::painter& p, std::ui::scrollbar_part& b) { paint_scrollbar(mut p, b); };
+        s.card = [](mut std::ui::painter& p, std::ui::card_part& c) { paint_card(mut p, c); };
+        s.tooltip = [](mut std::ui::painter& p, std::ui::tooltip_part& tip) { paint_tooltip(mut p, tip); };
+        return s;
+    }
+
+    void apply(mut std::ui::immediate::context& ctx, settings& s) {
+        ctx.set_theme(s.theme());
+        ctx.skin() = make_skin();
+    }
+
+    void apply_now(mut std::ui::immediate::context& ctx, settings& s) {
+        ctx.set_theme_now(s.theme());
+        ctx.skin() = make_skin();
+    }
+
+    // ---- text ---------------------------------------------------------------------------------------
+
+    private std::ui::text_style styled_text(std::ui::font_face face, f32 size, std::ui::color c, f32 tracking) {
+        return std::ui::text_style{ .face = face, .size = size, .line_height = 1.3, .color = c, .tracking = tracking };
+    }
+
+    std::ui::text_style caps(std::ui::color c) { return styled_text(std::ui::font_face::mono, 10.5, c, 0.14); }
+
+    std::ui::text_style mono(f32 size, std::ui::color c) { return styled_text(std::ui::font_face::mono, size, c, 0.04); }
+
+    std::ui::text_style display(f32 size, std::ui::color c) { return styled_text(std::ui::font_face::semibold, size, c, 0.01); }
+
+    std::ui::text_style body(f32 size, std::ui::color c) { return styled_text(std::ui::font_face::regular, size, c, 0.0); }
+
+    // ---- shapes -------------------------------------------------------------------------------------
+
+    void box(mut std::ui::painter& p, std::ui::rect r, std::ui::color fill, f32 cut) {
+        match (p.tokens.shape.corners) {
+            std::ui::corner_style::cut => {
+                if (cut > 0.0) { p.list.fill_chamfer(r, fill, cut); } else { p.list.fill(r, fill, 0.0); }
+            },
+            std::ui::corner_style::square => p.list.fill(r, fill, 0.0),
+            std::ui::corner_style::rounded => p.list.fill(r, fill, (cut * 0.75).max(4.0)),
+        }
+    }
+
+    void outline(mut std::ui::painter& p, std::ui::rect r, std::ui::color c, f32 cut, f32 width) {
+        match (p.tokens.shape.corners) {
+            std::ui::corner_style::cut => {
+                if (cut > 0.0) { p.list.stroke_chamfer(r, c, cut, width); } else { p.list.stroke(r, c, 0.0, width); }
+            },
+            std::ui::corner_style::square => p.list.stroke(r, c, 0.0, width),
+            std::ui::corner_style::rounded => p.list.stroke(r, c, (cut * 0.75).max(4.0), width),
+        }
+    }
+
+    void glow(mut std::ui::painter& p, std::ui::rect r, std::ui::color c, f32 strength) {
+        f32 amount = p.tokens.shape.glow * strength;
+        if (amount <= 0.0) { return; }
+        f32 radius = if (p.tokens.shape.corners == std::ui::corner_style::rounded) { 8.0 } else { 0.0 };
+        p.list.glow(r, radius, c.with_alpha((amount * 0.9).min(0.8)), 6.0 + 22.0 * amount);
+    }
+
+    void backdrop(mut std::ui::painter& p, std::ui::rect r) {
+        bool light = p.tokens.mode == std::ui::brightness::light;
+        std::ui::color mark = p.tokens.colors.text.with_alpha(if (light) { 0.08 } else { 0.05 });
+        match (p.tokens.shape.backdrop) {
+            std::ui::backdrop_style::none => {},
+            std::ui::backdrop_style::dots => {
+                mut f32 y = r.y + 8.0;
+                while (y < r.bottom()) {
+                    mut f32 x = r.x + 8.0;
+                    while (x < r.right()) {
+                        p.list.fill(std::ui::rect{ .x = x, .y = y, .width = 1.0, .height = 1.0 }, mark, 0.0);
+                        x += 16.0;
+                    }
+                    y += 16.0;
+                }
+            },
+            std::ui::backdrop_style::grid => {
+                mut f32 x = r.x;
+                while (x < r.right()) {
+                    p.list.fill(std::ui::rect{ .x = x, .y = r.y, .width = 1.0, .height = r.height }, mark, 0.0);
+                    x += 24.0;
+                }
+                mut f32 y = r.y;
+                while (y < r.bottom()) {
+                    p.list.fill(std::ui::rect{ .x = r.x, .y = y, .width = r.width, .height = 1.0 }, mark, 0.0);
+                    y += 24.0;
+                }
+            },
+        }
+    }
+
+    std::ui::color tone_color(tokens& t, tone kind) {
+        return match (kind) {
+            tone::neutral => t.muted,
+            tone::ok => t.accent,
+            tone::warn => t.warn,
+            tone::danger => t.danger,
+        };
+    }
+
+    f32 tag_width(mut std::ui::painter& p, std::str text) {
+        std::string shown = std::ui::upper(text);
+        return (p.measure(shown.as_str(), styled_text(std::ui::font_face::mono, 10.0, std::ui::color::white(), 0.08)).x + 14.0).round();
+    }
+
+    f32 tag(mut std::ui::painter& p, std::ui::vec2 at, std::str text, tone kind) {
+        tokens t = tokens::of(p.tokens);
+        std::string shown = std::ui::upper(text);
+        std::ui::color c = tone_color(t, kind);
+        std::ui::text_style style = styled_text(std::ui::font_face::mono, 10.0, c, 0.08);
+        std::ui::vec2 size = p.measure(shown.as_str(), style);
+        std::ui::rect r = std::ui::rect{ .x = at.x.round(), .y = at.y.round(), .width = (size.x + 14.0).round(), .height = 20.0 };
+        if (kind != tone::neutral) { p.list.fill(r, c.with_alpha(0.07), 0.0); }
+        p.list.stroke(r, if (kind == tone::neutral) { t.line_strong } else { c.with_alpha(0.4) }, 0.0, 1.0);
+        p.centered_text(r, shown.as_str(), style);
+        return r.width;
+    }
+
+    void dot(mut std::ui::painter& p, std::ui::vec2 center, std::ui::color c) {
+        f32 amount = p.tokens.shape.glow;
+        if (amount > 0.0) { p.list.circle(center, 3.0 + 6.0 * amount, c.with_alpha(0.18)); }
+        p.list.circle(center, 3.0, c);
+    }
+
+    void segments(mut std::ui::painter& p, std::ui::vec2 at, u32 count, u32 lit, f32 width, f32 height) {
+        tokens t = tokens::of(p.tokens);
+        for (u32 i : 0..count) {
+            std::ui::rect r = std::ui::rect{ .x = at.x + cast::round<f32>(i) * (width + 2.0), .y = at.y, .width = width, .height = height };
+            if (i < lit) {
+                if (t.glow > 0.0) { p.list.glow(r, 0.0, t.accent.with_alpha(0.35 * t.glow), 4.0); }
+                p.list.fill(r, t.accent, 0.0);
+            } else {
+                p.list.fill(r, t.line, 0.0);
+            }
+        }
+    }
+
+    // ---- widgets ------------------------------------------------------------------------------------
+
+    private f32 button_width(mut std::ui::immediate::scope& s, std::ui::icon symbol, std::str label) {
+        std::string shown = std::ui::upper(label);
+        mut std::ui::painter p = s.painter();
+        f32 text = p.measure(shown.as_str(), mono(11.5, std::ui::color::white())).x;
+        f32 icon = if (symbol == std::ui::icon::none) { 0.0 } else { 20.0 };
+        return (text + icon + 32.0).round();
+    }
+
+    private void paint_button(mut std::ui::painter& p, std::ui::rect r, std::ui::icon symbol, std::str label, std::ui::variant look,
+                              std::ui::interaction state) {
+        tokens t = tokens::of(p.tokens);
+        mut std::ui::color text = t.on_accent;
+        if (look == std::ui::variant::primary || look == std::ui::variant::success) {
+            if (state.hover > 0.0) { glow(mut p, r, t.accent, 0.6 * state.hover); }
+            box(mut p, r, t.accent.mix(t.accent_hover, state.hover).lighter(-0.05 * state.press), 8.0);
+        } else if (look == std::ui::variant::danger) {
+            box(mut p, r, t.danger.with_alpha(0.04 + 0.08 * state.hover), 8.0);
+            outline(mut p, r, t.danger.with_alpha(0.45 + 0.4 * state.hover), 8.0, 1.0);
+            text = t.danger;
+        } else {
+            box(mut p, r, t.chrome.lighter(0.02), 8.0);
+            outline(mut p, r, t.line_strong.mix(t.accent, state.hover), 8.0, 1.0);
+            text = t.text.mix(std::ui::color::white(), state.hover * 0.3);
+        }
+        if (state.focused) { outline(mut p, r.expanded(3.0), t.accent, 8.0, 1.0); }
+        std::string shown = std::ui::upper(label);
+        std::ui::text_style style = mono(11.5, text);
+        std::ui::vec2 size = p.measure(shown.as_str(), style);
+        f32 icon = if (symbol == std::ui::icon::none) { 0.0 } else { 20.0 };
+        f32 x = (r.x + (r.width - size.x - icon) * 0.5).round();
+        if (symbol != std::ui::icon::none) {
+            p.list.draw_icon(symbol, std::ui::rect{ .x = x, .y = (r.y + (r.height - 13.0) * 0.5).round(), .width = 13.0, .height = 13.0 }, text);
+        }
+        _ = p.text(std::ui::vec2{ .x = x + icon, .y = (r.y + (r.height - p.faces.line_height(style)) * 0.5).round() }, shown.as_str(), style);
+    }
+
+    bool button(mut std::ui::immediate::scope& s, std::ui::icon symbol, std::str label, std::ui::variant look, f32 width,
+                implicit compile_time std::call_site where) {
+        if (!s.open()) { return false; }
+        f32 w = if (width > 0.0) { width } else { button_width(mut s, symbol, label) };
+        f32 density = s.theme().density;
+        std::ui::rect r = s.allocate(std::ui::vec2{ .x = w, .y = (32.0 * density).round() });
+        return button_at(mut s, r, symbol, label, look, s.make_id(label, where));
+    }
+
+    bool button_at(mut std::ui::immediate::scope& s, std::ui::rect r, std::ui::icon symbol, std::str label, std::ui::variant look, u64 id) {
+        std::ui::immediate::response resp = s.interact(id, r);
+        mut std::ui::painter p = s.painter();
+        paint_button(mut p, r, symbol, label, look, resp.state);
+        return resp.clicked;
+    }
+
+    void page_header(mut std::ui::immediate::scope& s, std::str marker, std::str title, std::str note) {
+        tokens t = tokens::of(s.theme());
+        std::string shown = std::ui::upper(marker);
+        f32 width = {
+            mut std::ui::painter p = s.painter();
+            f32 title_width = p.measure(title, display(28.0, t.text)).x;
+            f32 note_width = if (note.is_empty()) { 0.0 } else { p.measure(note, mono(11.0, t.faint)).x + 14.0 };
+            f32 marker_width = p.measure(shown.as_str(), caps(t.faint)).x;
+            (title_width + note_width).max(marker_width).ceil() + 8.0
+        };
+        std::ui::rect r = s.allocate(std::ui::vec2{ .x = width, .y = 52.0 });
+        mut std::ui::painter p = s.painter();
+        _ = p.text(std::ui::vec2{ .x = r.x, .y = r.y }, shown.as_str(), caps(t.faint));
+        f32 title_width = p.text(std::ui::vec2{ .x = r.x, .y = r.y + 16.0 }, title, display(28.0, t.text));
+        if (!note.is_empty()) {
+            _ = p.text(std::ui::vec2{ .x = r.x + title_width + 14.0, .y = r.y + 31.0 }, note, mono(11.0, t.faint));
+        }
+    }
+
+    void section(mut std::ui::immediate::scope& s, std::str number, std::str title) {
+        tokens t = tokens::of(s.theme());
+        std::ui::rect r = s.allocate(std::ui::vec2{ .x = s.available_width(), .y = 18.0 });
+        mut std::ui::painter p = s.painter();
+        f32 a = p.text(std::ui::vec2{ .x = r.x, .y = r.y }, number, caps(t.accent));
+        std::string shown = std::ui::upper(title);
+        f32 b = p.text(std::ui::vec2{ .x = r.x + a + 10.0, .y = r.y }, shown.as_str(), caps(t.text.mix(t.muted, 0.4)));
+        f32 x = r.x + a + b + 20.0;
+        if (x < r.right()) {
+            p.list.fill_gradient_x(std::ui::rect{ .x = x, .y = r.y + 7.0, .width = r.right() - x, .height = 1.0 }, t.line_strong, t.line_strong.with_alpha(0.0), 0.0);
+        }
+    }
+
+    bool text_field(mut std::ui::immediate::scope& s, std::str label_text, mut std::string& content, std::str hint,
+                    implicit compile_time std::call_site where) {
+        if (!s.open()) { return false; }
+        tokens t = tokens::of(s.theme());
+        std::ui::rect r = s.allocate(std::ui::vec2{ .x = s.available_width(), .y = 14.0 });
+        {
+            mut std::ui::painter p = s.painter();
+            std::string shown = std::ui::upper(label_text);
+            _ = p.text(std::ui::vec2{ .x = r.x, .y = r.y }, shown.as_str(), caps(t.faint));
+        }
+        if (!hint.is_empty()) { s.placeholder(hint); }
+        mut std::ui::immediate::scope field = s.id(s.make_id(label_text, where));
+        return field.input_text("", mut content);
+    }
+
+    bool options(mut std::ui::immediate::scope& s, std::span<std::str> labels, mut usize& chosen, implicit compile_time std::call_site where) {
+        if (!s.open()) { return false; }
+        tokens t = tokens::of(s.theme());
+        u64 base = s.make_id("options", where);
+        mut f32 total = 0.0;
+        mut std::darray<f32> widths = default;
+        {
+            mut std::ui::painter p = s.painter();
+            for (std::str l : labels) {
+                std::string shown = std::ui::upper(l);
+                f32 w = (p.measure(shown.as_str(), mono(10.5, t.text)).x + 24.0).round();
+                widths.push(w);
+                total += w;
+            }
+        }
+        f32 height = (28.0 * t.density).round();
+        std::ui::rect r = s.allocate(std::ui::vec2{ .x = total + 2.0, .y = height });
+        mut bool changed = false;
+        mut f32 x = r.x + 1.0;
+        for (usize i : 0..labels.length()) {
+            std::ui::rect cell = std::ui::rect{ .x = x, .y = r.y + 1.0, .width = widths[i], .height = height - 2.0 };
+            std::ui::immediate::response resp = s.interact(std::hash_combine(base, cast<u64>(i)), cell);
+            if (resp.clicked && chosen != i) {
+                chosen = i;
+                changed = true;
+            }
+            mut std::ui::painter p = s.painter();
+            bool on = chosen == i;
+            if (on) {
+                glow(mut p, cell, t.accent, 0.5);
+                p.list.fill(cell, t.accent, 0.0);
+            } else if (resp.state.hover > 0.0) {
+                p.list.fill(cell, t.text.with_alpha(0.05 * resp.state.hover), 0.0);
+            }
+            std::string shown = std::ui::upper(labels[i]);
+            p.centered_text(cell, shown.as_str(), mono(10.5, if (on) { t.on_accent } else { t.muted }));
+            x += widths[i];
+        }
+        mut std::ui::painter p = s.painter();
+        p.list.stroke(r, t.line_strong, 0.0, 1.0);
+        return changed;
+    }
+
+    bool toggle(mut std::ui::immediate::scope& s, std::str label_text, mut bool& on, implicit compile_time std::call_site where) {
+        if (!s.open()) { return false; }
+        tokens t = tokens::of(s.theme());
+        std::ui::rect r = s.allocate(std::ui::vec2{ .x = s.available_width(), .y = 24.0 });
+        std::ui::immediate::response resp = s.interact(s.make_id(label_text, where), r);
+        if (resp.clicked) { on = !on; }
+        f32 amount = s.animate(s.make_id(label_text, where), 3, if (on) { 1.0 } else { 0.0 });
+        mut std::ui::painter p = s.painter();
+        std::ui::rect track = std::ui::rect{ .x = r.x, .y = r.y + 5.0, .width = 30.0, .height = 14.0 };
+        p.list.stroke(track, t.line_strong.mix(t.accent, amount), 0.0, 1.0);
+        std::ui::rect knob = std::ui::rect{ .x = track.x + 3.0 + 16.0 * amount, .y = track.y + 3.0, .width = 8.0, .height = 8.0 };
+        if (amount > 0.5) { glow(mut p, knob, t.accent, 0.6); }
+        p.list.fill(knob, t.faint.mix(t.accent, amount), 0.0);
+        _ = p.text(std::ui::vec2{ .x = track.right() + 10.0, .y = r.y + 4.0 }, label_text, mono(12.0, t.text.mix(t.muted, 0.2 * (1.0 - resp.state.hover))));
+        return resp.clicked;
+    }
+
+    void line(mut std::ui::immediate::scope& s, std::str text, std::ui::text_style style) {
+        f32 height = (style.size * style.line_height).round();
+        std::ui::rect r = s.allocate(std::ui::vec2{ .x = s.available_width(), .y = height });
+        mut std::ui::painter p = s.painter();
+        _ = p.text(r.origin(), text, style);
+    }
+
+    void text(mut std::ui::immediate::scope& s, std::str content, std::ui::text_style style) {
+        f32 width = {
+            mut std::ui::painter p = s.painter();
+            p.measure(content, style).x.ceil()
+        };
+        std::ui::rect r = s.allocate(std::ui::vec2{ .x = width, .y = 32.0 });
+        mut std::ui::painter p = s.painter();
+        _ = p.text(std::ui::vec2{ .x = r.x, .y = (r.y + (r.height - (style.size * style.line_height)) * 0.5).round() }, content, style);
+    }
+
+    void gap(mut std::ui::immediate::scope& s, f32 height) { _ = s.allocate(std::ui::vec2{ .x = 1.0, .y = height }); }
+}

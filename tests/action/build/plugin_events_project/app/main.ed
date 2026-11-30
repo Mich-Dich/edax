@@ -1,0 +1,29 @@
+import std;
+import api::events;
+
+i32 main() {
+    std::filesystem::path dir = std::filesystem::executable_dir() / "plugins";
+    mut std::event::router events = std::event::router::make();
+    mut std::event::inbox<api::stop> stops = events.claim<api::stop>(std::event::inbox_options{}).expect("claim");
+    {
+        mut std::plugin<api::listener> listener = std::plugin<api::listener>::load(dir / "listener.so").expect("listener");
+        listener->attach(mut events);
+        std::println(f"subscribers of tick: {events.subscriber_count<api::tick>()}");
+        for (u32 n : 1..4) { events.post(api::tick{ .n = n }); }
+        _ = events.deliver();
+        std::println(f"the plugin drained {listener->drain(mut events)}");
+        _ = events.deliver();                       // the plugin's request: delivered while its code is loaded
+        for (api::stop s : stops) { std::println(f"stop requested: {s.reason.as_str()}"); }
+
+        mut std::hash_map<u64, u32> table = default;
+        listener->remember(mut table);
+        mut u64 found = 0;
+        for (u64 k : 0u64..100u64) {
+            if (table.get(k) is std::some(v) && v == cast::truncate<u32>(k * 2)) { found += 1; }
+        }
+        std::println(f"the program finds {found} of the plugin's 100 keys");
+    }   // the plugin is unloaded; its inbox went with it
+    events.post(api::tick{ .n = 9 });
+    std::println(f"delivered after the unload: {events.deliver()}, subscribers of tick: {events.subscriber_count<api::tick>()}");
+    return 0;
+}

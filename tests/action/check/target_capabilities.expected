@@ -19,8 +19,13 @@ error[E4210]: std::file needs a target with files
      |                                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this call fails the check
     ::: <std>/std.ed:<n>
      |
- <n> |             compile_time check (std::build::target_has(std::build::capability::files)) else "std::file needs a target with files";
-     |                                 -----------------------------------------------------
-     = note: the check of 'open' is here
+ <n> |         compile_time check (std::build::target_has(std::build::capability::files)) else "std::file needs a target with files";
+     |                             -----------------------------------------------------
+     = note: the check of 'open_through' is here
+    ::: <std>/std.ed:<n>
+     |
+ <n> |             return open_through(path, std::filesystem::open_mode::read, where);
+     |                    -----------------------------------------------------------
+     = note: inside the library, in 'open'
 
 2 errors, 0 warnings

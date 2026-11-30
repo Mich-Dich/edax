@@ -1,0 +1,192 @@
+// The Edax standard library: module std::event (events.md). Events are values that say something
+// happened; the code that sends one doesn't know who reacts. Two dispatchers:
+//
+//   std::event::bus<C>   push, inside one program: handlers run on the sending thread, in priority
+//                        order, and may stop an event or post follow-ups. They change the context C
+//                        that the sender passes in.
+//   std::event::router   pull, across threads and plugins: posts are queued and delivered at one
+//                        point (`deliver`); every subscriber owns an inbox and drains it when it
+//                        chooses, with its own state at hand. The router stores no subscriber code.
+import std;
+
+namespace std::event {
+    // What a bus handler says after it ran: `stop` ends the delivery of this event (handlers with a
+    // lower priority don't see it); follow-ups already posted are still delivered.
+    enum flow : u8 {
+        pass,
+        stop,
+    }
+
+    // How a bus handler is subscribed.
+    struct subscribe_options {
+        // Higher runs first; equal priorities run in the order they subscribed.
+        i32  priority = 0;
+        // Removed after its first call, whatever it returns.
+        bool once = false;
+    }
+
+    // How a bus is made.
+    struct bus_options {
+        // Follow-ups per `send` (and per queued event) before the bus panics: an event loop.
+        usize max_cascade = 10000;
+    }
+
+    // A handler on a bus. Destroying it unsubscribes; `keep()` gives that up, so the handler stays
+    // as long as the bus. Either side may be destroyed first.
+    class subscription : unsafe std::sendable, unsafe std::shareable {
+    public:
+        bool is_active();
+
+        // Unsubscribes now.
+        void cancel() move;
+
+        // Never unsubscribes on destruction.
+        void keep() move;
+
+        ~subscription();
+    }
+
+    // What a bus handler gets besides the event, valid during the call: the context the sender
+    // passed, and the bus's follow-ups.
+    template<type C>
+    view class dispatch {
+    public:
+        // The state the handlers of this bus change (`bus.send(mut context, e)`).
+        mut C& context() mut;
+
+        // A follow-up: delivered after the current event is finished (every handler of it ran),
+        // before `send` returns. Breadth first: a handler never sees a half-delivered event.
+        template<type T>
+        void post(T event) mut;
+
+        // The running handler is removed after it returns.
+        void unsubscribe_self() mut;
+    }
+
+    // Any event type, subscribed at run time, delivered on the calling thread. Handlers are stored,
+    // so they own their captures; what they change is the context `C` passed to `send`. A bus
+    // stays on the thread that made it; other threads and plugins use a router.
+    template<type C>
+    class bus {
+    public:
+        static std::event::bus<C> make(std::event::bus_options options);
+
+        // `handler(mut event, mut dispatch)` for every `E` sent from now on.
+        template<type E>
+        std::event::subscription subscribe(std::function<std::event::flow(mut E&, mut std::event::dispatch<C>&)> handler) mut;
+        template<type E>
+        std::event::subscription subscribe(std::event::subscribe_options options,
+                                           std::function<std::event::flow(mut E&, mut std::event::dispatch<C>&)> handler) mut;
+
+        // Delivers `event` now, then its follow-ups. `stop` when a handler stopped it.
+        template<type E>
+        std::event::flow send(mut C& context, E event) mut;
+
+        // Keeps `event` for `dispatch_queued`; runs no handler now.
+        template<type E>
+        void enqueue(E event) mut;
+
+        // Sends everything enqueued, in order, each with its follow-ups. Returns how many.
+        usize dispatch_queued(mut C& context) mut;
+
+        // Handlers of `E` that are still subscribed.
+        template<type E>
+        usize subscriber_count();
+
+        ~bus();
+    }
+
+    // ---- across threads and plugins ------------------------------------------------------------
+
+    // On an event type: a request ("do this"), not a notification. Exactly one inbox takes it:
+    // it is claimed with `router.claim<E>()`, a second claim fails, and one delivered while nobody
+    // claimed it is counted (`unclaimed()`) and logged as an error.
+    annotation(std::meta::target::type)
+    struct request { }
+
+    // How an inbox is made.
+    struct inbox_options {
+        // Events kept until they are drained. When it is full, newer events are dropped and counted
+        // (`inbox.dropped()`): a subscriber that doesn't drain never blocks the router.
+        usize capacity = 1024;
+    }
+
+    // Why `router.claim<E>()` failed.
+    enum claim_error : u8 {
+        // Another inbox has the request already.
+        claimed,
+        // This program was built with another layout of the event type than the router knows.
+        incompatible,
+    }
+
+    // The events of one type a router delivered to this subscriber: a stream that ends when it is
+    // empty for now, so `for (E e : inbox) { ... }` drains what arrived. It is the subscriber's
+    // own value (a field of its state); destroying it unsubscribes and drops what it still holds.
+    template<type E>
+    class inbox : unsafe std::sendable(std::implements<E, std::sendable>()) {
+    public:
+        // The next event, or `none` when there is none right now.
+        std::option<E> next() mut;
+
+        // Events dropped because the inbox was full.
+        u64 dropped();
+
+        // False when the router refused it: the program was built with another layout of `E`.
+        bool is_connected();
+
+        ~inbox();
+    }
+
+    // An end to post into a router from any thread: a value that can be stored, cloned and moved.
+    class poster : unsafe std::sendable, unsafe std::shareable {
+    public:
+        // Queues `event` for the router's next `deliver`. Never waits; `error(event)` when the router
+        // is gone. Every inbox of `E` gets it, so `E` is a copy type or cloneable, and sendable.
+        template<type E>
+        std::result<void, E> post(E event);
+
+        std::event::poster clone();
+    }
+
+    // Routes events by type from posters to inboxes. Posting from anywhere is queued; `deliver`
+    // (on the router's thread, at a point the program chooses) hands each event to every inbox of
+    // its type. The router keeps no subscriber code, only the senders of their inboxes, so a
+    // subscriber in a plugin can be unloaded without the router noticing. An event type is known by
+    // its name and layout: a part built against another layout is refused, never misread.
+    class router {
+    public:
+        static std::event::router make();
+
+        // An inbox for every `E` delivered from now on.
+        template<type E>
+        std::event::inbox<E> subscribe(std::event::inbox_options options) mut;
+
+        // The one inbox of a @std::event::request type.
+        template<type E>
+        std::result<std::event::inbox<E>, std::event::claim_error> claim(std::event::inbox_options options) mut;
+
+        // Queues `event` like a poster.
+        template<type E>
+        void post(E event) mut;
+
+        // An end for other threads and plugins.
+        std::event::poster poster();
+
+        // Hands everything posted so far to the inboxes. Returns how many events. Call it before
+        // the code of a poster goes away (a plugin is unloaded): queued events are copied and
+        // dropped with their poster's code.
+        usize deliver() mut;
+
+        // Inboxes of `E` that still exist.
+        template<type E>
+        usize subscriber_count();
+
+        // Request events delivered while nobody claimed them.
+        u64 unclaimed();
+
+        // Events and inboxes refused because of another layout of their type.
+        u64 rejected();
+
+        ~router();
+    }
+}

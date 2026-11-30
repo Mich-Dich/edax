@@ -1,0 +1,57 @@
+exit: 1
+--- stdout
+edaxc build: debug, 1 target
+ ✓ build.ed       1 target <t>
+ ✗ bad            7 errors <t>
+build failed: 7 errors, 0 warnings   details: %t/debug/.edax/logs/build.log
+--- stderr
+error[E4210]: a plugin exports compile_time constants and functions
+ --> tests/action/build/plugin_export_errors_project/bad/bad.ed:8:5
+  |
+8 |     @std::plugin_export
+  |     ^^^^^^^^^^^^^^^^^^^ not a compile_time constant
+  = note: write 'compile_time' before the type: the value is computed by edaxc and stored in the library
+
+error[E4210]: 'std::option<u32>' can't be exported from a plugin
+  --> tests/action/build/plugin_export_errors_project/bad/bad.ed:11:5
+   |
+11 |     @std::plugin_export
+   |     ^^^^^^^^^^^^^^^^^^^ not plain data
+   = note: 'std::option<u32>' has alternatives with values; exported constants are numbers, bool, char, simple enums, std::str, std::span, and structs of these
+
+error[E4210]: 'std::static_str' can't be exported from a plugin
+  --> tests/action/build/plugin_export_errors_project/bad/bad.ed:17:5
+   |
+17 |     @std::plugin_export
+   |     ^^^^^^^^^^^^^^^^^^^ would outlive the library
+   = note: a std::static_str is taken to live as long as the program, but this text is in the plugin and goes away when the library is unloaded; write std::str, a view, so that copies of it borrow the library too; exported constants are numbers, bool, char, simple enums, std::str, std::span, and structs of these
+
+error[E4210]: an exported function can't take an interface reference
+  --> tests/action/build/plugin_export_errors_project/bad/bad.ed:21:17
+   |
+21 |     f64 measure(shape& s) { return s.area(); }
+   |                 ^^^^^^^^ an interface reference
+
+error[E4210]: a function template can't be exported from a plugin
+  --> tests/action/build/plugin_export_errors_project/bad/bad.ed:23:5
+   |
+23 |     @std::plugin_export
+   |     ^^^^^^^^^^^^^^^^^^^ a template
+
+error[E4210]: a plugin has at most one '@std::plugin_entry' class
+  --> tests/action/build/plugin_export_errors_project/bad/bad.ed:35:11
+   |
+35 |     class second : shape {
+   |           ^^^^^^ a second entry class
+   = note: std::plugin<I>::create makes the plugin's object with its 'static T make()'
+
+error[E4210]: the plugin exports 'level' twice
+  --> tests/action/build/plugin_export_errors_project/bad/bad.ed:44:9
+   |
+44 |     u32 level() { return 4; }
+   |         ^^^^^ a second export of this name
+   |
+15 |     compile_time u32 level = 3;
+   |                      -----
+   = note: the first one
+   = note: exports are found by their name alone, without the namespace

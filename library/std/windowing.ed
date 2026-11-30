@@ -54,6 +54,9 @@ namespace std::windowing {
         u64 net_wm_window_type_utility = 0;
         u64 motif_wm_hints = 0;
         u64 net_wm_fullscreen_monitors = 0;
+        u64 net_wm_state_maximized_vert = 0;
+        u64 net_wm_state_maximized_horz = 0;
+        u64 net_wm_moveresize = 0;
         u64 wm_normal_hints = 40;      // predefined atoms (Xatom.h)
         u64 wm_size_hints = 41;
     }
@@ -86,6 +89,8 @@ namespace std::windowing {
         bool                 focused = false;
         bool                 fullscreen = false;
         u32                  fullscreen_monitor = 0;
+        // Maximized by maximize() (and not restored since).
+        bool                 maximized = false;
         redraw               redraw = redraw::continuous;
         size                 extent = default;
         point                origin = default;
@@ -612,7 +617,7 @@ namespace std::windowing {
             unsafe {
                 if (!(*this.state).needs_draw) {
                     (*this.state).needs_draw = true;
-                    push_event(this.state, event::redraw_requested);
+                    push_event(this.state, std::windowing::event::redraw_requested);
                 }
             }
         }
@@ -762,6 +767,53 @@ namespace std::windowing {
             }
         }
 
+        void maximize() mut {
+            unsafe {
+                (*this.state).maximized = true;
+                send_wm_state_pair(this.state, true, (*(*this.state).platform).atom.net_wm_state_maximized_vert,
+                                   (*(*this.state).platform).atom.net_wm_state_maximized_horz);
+            }
+        }
+
+        void restore() mut {
+            unsafe {
+                (*this.state).maximized = false;
+                send_wm_state_pair(this.state, false, (*(*this.state).platform).atom.net_wm_state_maximized_vert,
+                                   (*(*this.state).platform).atom.net_wm_state_maximized_horz);
+            }
+        }
+
+        bool is_maximized() { unsafe { return (*this.state).maximized; } }
+
+        void begin_move() mut {
+            unsafe {
+                std::raw_ptr<mut window_state> s = this.state;
+                std::raw_ptr<mut platform_state> p = (*s).platform;
+                // Where the cursor is on the screen: the window manager moves from there.
+                position at = (*s).input.cursor();
+                mut i32 x = 0;
+                mut i32 y = 0;
+                mut u64 child = 0;
+                _ = (*p).x.XTranslateCoordinates((*p).display, (*s).handle, (*p).root, cast::saturate<i32>(at.x), cast::saturate<i32>(at.y),
+                                                 mut &x, mut &y, mut &child);
+                // The press that started the drag grabbed the pointer for this window: give it to the window manager.
+                _ = (*p).x.XUngrabPointer((*p).display, 0);
+                mut x11::x_event e = default;
+                x11::set_event_i32(mut e, 0, x11::client_message);
+                x11::set_event_i32(mut e, 16, 1);                        // send_event
+                x11::set_event_u64(mut e, 32, (*s).handle);              // window
+                x11::set_event_u64(mut e, 40, (*p).atom.net_wm_moveresize);
+                x11::set_event_i32(mut e, 48, 32);                       // format
+                x11::set_event_i64(mut e, 56, cast<i64>(x));
+                x11::set_event_i64(mut e, 64, cast<i64>(y));
+                x11::set_event_i64(mut e, 72, 8);                        // _NET_WM_MOVERESIZE_MOVE
+                x11::set_event_i64(mut e, 80, 1);                        // the left button
+                x11::set_event_i64(mut e, 88, 1);                        // source: an application
+                _ = (*p).x.XSendEvent((*p).display, (*p).root, 0, x11::substructure_notify_mask | x11::substructure_redirect_mask, mut &e);
+                _ = (*p).x.XFlush((*p).display);
+            }
+        }
+
         void focus() mut {
             unsafe {
                 std::raw_ptr<mut platform_state> p = (*this.state).platform;
@@ -897,6 +949,23 @@ namespace std::windowing {
         x11::set_event_i64(mut e, 56, if (add) { 1 } else { 0 });    // _NET_WM_STATE_ADD / REMOVE
         x11::set_event_u64(mut e, 64, property);
         x11::set_event_i64(mut e, 80, 1);                        // source: an application
+        _ = (*p).x.XSendEvent((*p).display, (*p).root, 0, x11::substructure_notify_mask | x11::substructure_redirect_mask, mut &e);
+        _ = (*p).x.XFlush((*p).display);
+    }
+
+    // Adds or removes two _NET_WM_STATE properties at once (maximized: vertical and horizontal).
+    private unsafe void send_wm_state_pair(std::raw_ptr<mut window_state> s, bool add, u64 first, u64 second) {
+        std::raw_ptr<mut platform_state> p = (*s).platform;
+        mut x11::x_event e = default;
+        x11::set_event_i32(mut e, 0, x11::client_message);
+        x11::set_event_i32(mut e, 16, 1);
+        x11::set_event_u64(mut e, 32, (*s).handle);
+        x11::set_event_u64(mut e, 40, (*p).atom.net_wm_state);
+        x11::set_event_i32(mut e, 48, 32);
+        x11::set_event_i64(mut e, 56, if (add) { 1 } else { 0 });
+        x11::set_event_u64(mut e, 64, first);
+        x11::set_event_u64(mut e, 72, second);
+        x11::set_event_i64(mut e, 80, 1);
         _ = (*p).x.XSendEvent((*p).display, (*p).root, 0, x11::substructure_notify_mask | x11::substructure_redirect_mask, mut &e);
         _ = (*p).x.XFlush((*p).display);
     }
@@ -1207,7 +1276,7 @@ namespace std::windowing {
             if (kind == x11::key_press) {
                 key_action action = if (k != key::unknown && (*s).input.key_down(k)) { key_action::repeated } else { key_action::pressed };
                 (*s).input.record_key(k, action);
-                push_event(s, event::key(key_event{ .key = k, .scancode = keycode, .action = action, .modifiers = mods }));
+                push_event(s, std::windowing::event::key(key_event{ .key = k, .scancode = keycode, .action = action, .modifiers = mods }));
                 // The text the key types, after the layout (shift, dead keys are not composed yet).
                 mut std::raw::array<u8, 16> buffer = default;
                 mut u64 typed_keysym = 0;
@@ -1217,14 +1286,14 @@ namespace std::windowing {
                     match (x11::char_of_keysym(typed_keysym)) {
                         std::some(c) => {
                             (*s).input.record_text(c);
-                            push_event(s, event::text(c));
+                            push_event(s, std::windowing::event::text(c));
                         },
                         std::none => {},
                     }
                 }
             } else {
                 (*s).input.record_key(k, key_action::released);
-                push_event(s, event::key(key_event{ .key = k, .scancode = keycode, .action = key_action::released, .modifiers = mods }));
+                push_event(s, std::windowing::event::key(key_event{ .key = k, .scancode = keycode, .action = key_action::released, .modifiers = mods }));
             }
             return;
         }
@@ -1243,14 +1312,14 @@ namespace std::windowing {
                     _ => position{ .x = -1.0 },
                 };
                 (*s).input.record_scroll(delta);
-                push_event(s, event::scrolled(delta));
+                push_event(s, std::windowing::event::scrolled(delta));
                 return;
             }
             match (button_of(button)) {
                 std::some(b) => {
                     button_action action = if (kind == x11::button_press) { button_action::pressed } else { button_action::released };
                     (*s).input.record_button(b, action);
-                    push_event(s, event::mouse_button(mouse_button_event{
+                    push_event(s, std::windowing::event::mouse_button(mouse_button_event{
                         .button = b, .action = action, .modifiers = mods,
                         .position = if ((*s).cursor_mode == cursor_mode::captured) { (*s).virtual_cursor } else { at },
                     }));
@@ -1270,12 +1339,12 @@ namespace std::windowing {
                 }
                 (*s).virtual_cursor = position{ .x = (*s).virtual_cursor.x + at.x - cx, .y = (*s).virtual_cursor.y + at.y - cy };
                 (*s).input.record_cursor((*s).virtual_cursor);
-                push_event(s, event::cursor_moved((*s).virtual_cursor));
+                push_event(s, std::windowing::event::cursor_moved((*s).virtual_cursor));
                 center_cursor(s);
                 return;
             }
             (*s).input.record_cursor(at);
-            push_event(s, event::cursor_moved(at));
+            push_event(s, std::windowing::event::cursor_moved(at));
             return;
         }
 
@@ -1285,7 +1354,7 @@ namespace std::windowing {
                 (*s).input.record_cursor(position_of(x11::event_i32(e, 64), x11::event_i32(e, 68)));
             }
             (*s).input.record_hover(inside);
-            push_event(s, event::cursor_entered(inside));
+            push_event(s, std::windowing::event::cursor_entered(inside));
             return;
         }
 
@@ -1299,14 +1368,14 @@ namespace std::windowing {
             if (!focused) {
                 (*s).input.release_all();
             }
-            push_event(s, event::focus_changed(focused));
+            push_event(s, std::windowing::event::focus_changed(focused));
             return;
         }
 
         if (kind == x11::expose) {
             if (x11::event_i32(e, 56) == 0) {                // the last of a series
                 (*s).needs_draw = true;
-                push_event(s, event::redraw_requested);
+                push_event(s, std::windowing::event::redraw_requested);
             }
             return;
         }
@@ -1319,8 +1388,8 @@ namespace std::windowing {
             if (extent != (*s).extent) {
                 (*s).extent = extent;
                 (*s).needs_draw = true;
-                push_event(s, event::resized(extent));
-                push_event(s, event::framebuffer_resized(extent));
+                push_event(s, std::windowing::event::resized(extent));
+                push_event(s, std::windowing::event::framebuffer_resized(extent));
             }
             // The position relative to the root (the event's is relative to the frame's parent).
             mut i32 x = 0;
@@ -1330,7 +1399,7 @@ namespace std::windowing {
             point origin = point{ .x = x, .y = y };
             if (origin != (*s).origin) {
                 (*s).origin = origin;
-                push_event(s, event::moved(origin));
+                push_event(s, std::windowing::event::moved(origin));
             }
             return;
         }
@@ -1339,7 +1408,7 @@ namespace std::windowing {
             if ((*s).minimized) {
                 (*s).minimized = false;
                 (*s).needs_draw = true;
-                push_event(s, event::minimized(false));
+                push_event(s, std::windowing::event::minimized(false));
             }
             return;
         }
@@ -1347,7 +1416,7 @@ namespace std::windowing {
         if (kind == x11::unmap_notify) {
             if ((*s).visible && !(*s).minimized) {
                 (*s).minimized = true;                       // unmapped by the window manager: iconified
-                push_event(s, event::minimized(true));
+                push_event(s, std::windowing::event::minimized(true));
             }
             return;
         }
@@ -1356,7 +1425,7 @@ namespace std::windowing {
             u64 protocol = x11::event_u64(e, 56);
             if (x11::event_u64(e, 40) == (*p).atom.wm_protocols && protocol == (*p).atom.wm_delete_window) {
                 (*s).close_requested = true;
-                push_event(s, event::close_requested);
+                push_event(s, std::windowing::event::close_requested);
             }
             return;
         }
@@ -1434,6 +1503,9 @@ namespace std::windowing {
                     .net_wm_window_type_utility = intern(p, c"_NET_WM_WINDOW_TYPE_UTILITY"),
                     .motif_wm_hints             = intern(p, c"_MOTIF_WM_HINTS"),
                     .net_wm_fullscreen_monitors = intern(p, c"_NET_WM_FULLSCREEN_MONITORS"),
+                    .net_wm_state_maximized_vert = intern(p, c"_NET_WM_STATE_MAXIMIZED_VERT"),
+                    .net_wm_state_maximized_horz = intern(p, c"_NET_WM_STATE_MAXIMIZED_HORZ"),
+                    .net_wm_moveresize          = intern(p, c"_NET_WM_MOVERESIZE"),
                 };
                 // XRandR for the monitors: optional, without it the X screen is one monitor.
                 match (x11::open_library(c"libXrandr.so.2")) {
@@ -1628,4 +1700,103 @@ namespace std::windowing {
         std::raw_ptr<mut platform_state> connection;
         std::thread_bound thread = default;
     }
+    // ---- file dialogs --------------------------------------------------------------------------------
+
+    // The dialog programs to try, the desktop's own first: their command lines for `options`.
+    private std::darray<std::process::command> dialog_commands(dialog_kind kind, std::str title, std::str start, std::str filter) {
+        bool kde = match (std::env::variable("XDG_CURRENT_DESKTOP")) {
+            std::some(desktop) => desktop.as_str().contains("KDE"),
+            std::none => false,
+        };
+        mut std::process::command kdialog = std::process::command::make("kdialog");
+        kdialog = match (kind) {
+            dialog_kind::open_file => kdialog.arg("--getopenfilename"),
+            dialog_kind::save_file => kdialog.arg("--getsavefilename"),
+            dialog_kind::folder => kdialog.arg("--getexistingdirectory"),
+        };
+        kdialog = kdialog.arg(if (start.is_empty()) { "." } else { start });
+        if (!filter.is_empty() && kind != dialog_kind::folder) {
+            kdialog = kdialog.arg(filter);
+        }
+        if (!title.is_empty()) {
+            kdialog = kdialog.arg("--title").arg(title);
+        }
+        mut std::process::command zenity = std::process::command::make("zenity").arg("--file-selection");
+        zenity = match (kind) {
+            dialog_kind::open_file => move zenity,
+            dialog_kind::save_file => zenity.arg("--save").arg("--confirm-overwrite"),
+            dialog_kind::folder => zenity.arg("--directory"),
+        };
+        if (!start.is_empty()) {
+            zenity = zenity.arg(std::format(f"--filename={start}{if (kind == dialog_kind::folder && !start.ends_with("/")) { "/" } else { "" }}").as_str());
+        }
+        if (!filter.is_empty() && kind != dialog_kind::folder) {
+            zenity = zenity.arg(std::format(f"--file-filter={filter}").as_str());
+        }
+        if (!title.is_empty()) {
+            zenity = zenity.arg(std::format(f"--title={title}").as_str());
+        }
+        mut std::darray<std::process::command> out = default;
+        if (kde) {
+            out.push(move kdialog);
+            out.push(move zenity);
+        } else {
+            out.push(move zenity);
+            out.push(move kdialog);
+        }
+        return out;
+    }
+
+    // Runs the first dialog program that exists and reports what the user did.
+    private dialog_state run_dialog(std::darray<std::process::command> commands) {
+        for (std::process::command c : commands.drain()) {
+            match (c.stderr(std::process::stream::discard).run()) {
+                std::ok(done) => {
+                    if (!done.status.success()) {
+                        return dialog_state::cancelled;
+                    }
+                    std::str path = done.stdout.as_str().trim();
+                    if (path.is_empty()) {
+                        return dialog_state::cancelled;
+                    }
+                    return dialog_state::chosen(std::string::from(path));
+                },
+                std::error(_) => {},   // not installed: the next one
+            }
+        }
+        return dialog_state::unavailable;
+    }
+
+    class file_dialog {
+    public:
+        static file_dialog show(dialog_options options) {
+            std::darray<std::process::command> commands = dialog_commands(options.kind, options.title, options.start, options.filter);
+            std::channel<dialog_state> result = std::channel<dialog_state>::bounded(1);
+            std::channel_sender<dialog_state> sender = result.sender();
+            std::thread::handle<void> worker = std::thread::spawn(std::thread::options{ .name = "file dialog" }, [mut move commands, move sender]() {
+                _ = sender.send(run_dialog(std::take(mut commands)));
+            });
+            worker.detach();
+            return file_dialog{ .incoming = result.receiver() };
+        }
+
+        dialog_state poll() mut {
+            match (this.done) {
+                std::some(state) => return state.clone(),
+                std::none => {},
+            }
+            match (this.incoming.try_receive()) {
+                std::ok(state) => {
+                    this.done = std::some(state.clone());
+                    return state;
+                },
+                std::error(_) => return dialog_state::open,
+            }
+        }
+
+    private:
+        std::channel_receiver<dialog_state> incoming;
+        std::option<dialog_state>           done = std::none;
+    }
 }
+

@@ -1,0 +1,49 @@
+// RUN: edaxc run %s
+// std::versioned<T> (a value replaced as a whole while others read older versions),
+// std::handle_pool<T> (values reached by index + generation; stale handles find nothing) and
+// std::retire_queue<T> (destruction that waits for a counter).
+import std;
+
+struct table {
+    std::darray<u32> ids = default;
+}
+
+class gpu_buffer {
+public:
+    u32 id = 0;
+    ~gpu_buffer() { std::println(f"buffer {id} destroyed"); }
+}
+
+i32 main() {
+    std::versioned<table> assets = std::versioned<table>::make(table{});
+    std::shared_ptr<table> before = assets.current();
+    mut table next = table{};
+    next.ids.push(7);
+    assets.publish(move next);
+    std::shared_ptr<table> after = assets.current();
+    std::println(f"old version {(*before).ids.length()}, new version {(*after).ids.length()}, published {assets.published()}");
+
+    std::thread_pool pool = std::thread_pool::make(std::thread_pool::options{ .threads = 2 });
+    {
+        auto reader = pool.spawn([&assets]() -> usize { return (*assets.current()).ids.length(); });
+        std::println(f"a reader on another thread sees {reader.join()}");
+    }
+
+    mut std::handle_pool<std::string> names = std::handle_pool<std::string>::make();
+    std::handle<std::string> a = names.insert(std::string::from("vk"));
+    std::handle<std::string> b = names.insert(std::string::from("gl"));
+    std::println(f"removed {names.remove(a).expect("a").as_str()}");
+    std::handle<std::string> c = names.insert(std::string::from("dx"));
+    std::println(f"stale a finds nothing: {names.get(a).is_none()}, c reuses its slot: {c.index == a.index}");
+    std::println(f"b is still {names.get(b).expect("b").as_str()}, {names.length()} values, null handle: {std::handle<std::string>::null().is_null()}");
+    names.get_mut(c).expect("c").push_str("12");
+    std::println(names.get(c).expect("c").as_str());
+
+    mut std::retire_queue<gpu_buffer> retired = std::retire_queue<gpu_buffer>::make();
+    retired.retire(gpu_buffer{ .id = 1 }, 10);
+    retired.retire(gpu_buffer{ .id = 2 }, 12);
+    std::println(f"waiting {retired.length()}");
+    std::println(f"released {retired.release(11)}");
+    std::println(f"released {retired.release_all()}");
+    return 0;
+}

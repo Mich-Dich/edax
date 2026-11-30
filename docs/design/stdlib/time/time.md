@@ -63,7 +63,25 @@ struct civil_time {                // std::time::civil_time
 ### Waiting
 `std::thread::sleep(d)` pauses the current thread for at least `d` (see [Threads](../concurrency/threads.md)). Timed waits on locks and channels take a `duration` too.
 
+### Fixed-rate loops: `std::time::loop_repeat_limiter`
+A loop that should run at a fixed rate (a game's frames, a simulation's ticks) calls `limit()` once per pass, and the call returns when the next pass is due:
+
+```edax
+mut std::time::loop_repeat_limiter limiter = std::time::loop_repeat_limiter::per_second(60.0);
+while (running) {
+    f64 dt = limiter.limit().as_seconds_f64();      // the time since the previous pass
+    update(dt);
+    draw();
+}
+```
+
+- Made with `per_second(rate)` or `every(interval)`; `set_rate`/`set_interval` change it from the next pass.
+- `limit()` sleeps through most of the wait and busy-waits the rest (with `std::thread::spin_hint()`), because the OS wakes a sleeping thread late by a varying amount. The busy wait's length follows how late this loop's sleeps woke (`spin()`), at least `set_min_spin(d)` (200 µs by default).
+- The schedule holds: a pass a little late makes the next wait shorter. A pass more than one interval late starts a new schedule from now, so there is no burst of passes to catch up.
+- `delta()` (the last pass's length), `total()` (since the first pass) and `passes()` read the loop's clock without another `instant::now()`.
+
 ## Rationale
 - **Two clocks, two types:** measuring with a calendar clock breaks when the clock is changed, and dates from a monotonic clock mean nothing. Separate types make mixing them a compile error.
 - **Units are always written:** `sleep(5)` can't exist; `sleep(std::time::duration::milliseconds(5))` can't be misread.
+- **Sleep plus busy wait in the limiter:** sleeping alone misses the due time by the OS's wake-up lateness (often 50 µs to over 1 ms), and spinning alone burns a core. Sleeping until just before and spinning the last part hits the time at a small CPU cost, and learning the lateness keeps that part short.
 - **Unsigned durations:** a duration is a length. "Earlier minus later" is a bug, so it panics like any underflow.

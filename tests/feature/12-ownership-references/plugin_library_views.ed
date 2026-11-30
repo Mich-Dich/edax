@@ -1,0 +1,62 @@
+// feature 12: what std::plugin_library gives out (exported constants as references, exported
+// functions as views) borrows the library: it can't outlive it, and the library can't be moved
+// into std::plugin<I>::create while they are used.
+import std;
+
+view struct info {
+    std::str            name = "";
+    std::span<std::str> dependencies;
+}
+
+interface renderer {
+    void draw() mut;
+}
+
+std::plugin_library::function<u32(u32)> escapes() {   //~ error[E5012]
+    std::plugin_library lib = std::plugin_library::open(std::filesystem::path::from("p.so")).expect("p");
+    return lib.function<u32(u32)>("level").expect("level");
+}
+
+void moved_while_borrowed() {
+    std::plugin_library lib = std::plugin_library::open(std::filesystem::path::from("p.so")).expect("p");
+    info& about = lib.value<info>("info").expect("info");
+    std::plugin_library::function<u32(u32)> level = lib.function<u32(u32)>("level").expect("level");
+    std::result<std::plugin<renderer>, std::plugin_error> made = std::plugin<renderer>::create(move lib);   //~ error[E5022]: cannot move 'lib' while 'about' refers to it
+    //~^ error[E5022]: cannot move 'lib' while 'level' borrows it
+    std::println(about.name);
+    std::println(f"{level(1)}");
+}
+
+void copied_first() {
+    std::plugin_library lib = std::plugin_library::open(std::filesystem::path::from("p.so")).expect("p");
+    std::string name = std::string::from(lib.value<info>("info").expect("info").name);
+    std::result<std::plugin<renderer>, std::plugin_error> made = std::plugin<renderer>::create(move lib);
+    std::println(name);
+}
+
+void fields_copied_out() {   // a view field read out of the plugin's constant borrows the library too
+    std::plugin_library lib = std::plugin_library::open(std::filesystem::path::from("p.so")).expect("p");
+    std::str name = lib.value<info>("info").expect("info").name;
+    std::span<std::str> dependencies = lib.value<info>("info").expect("info").dependencies;
+    std::plugin_library other = move lib;   //~ error[E5022]: cannot move 'lib' while 'name' borrows it
+    std::println(name);
+    std::println(f"{dependencies.length()}");
+}
+
+void field_of_reference() {
+    std::plugin_library lib = std::plugin_library::open(std::filesystem::path::from("p.so")).expect("p");
+    info& about = lib.value<info>("info").expect("info");
+    std::str name = about.name;
+    std::string kept = std::string::from(about.name);
+    std::plugin_library other = move lib;   //~ error[E5022]: cannot move 'lib' while 'name' borrows it
+    std::println(name);
+    std::println(kept);
+}
+
+void option_expect() {   // a reference taken through `expect` borrows like the option it came from
+    mut std::darray<u32> list = default;
+    list.push(1);
+    u32& first = list.get(0).expect("first");
+    std::darray<u32> other = move list;   //~ error[E5022]: cannot move 'list' while 'first' refers to it
+    std::println(f"{first}");
+}

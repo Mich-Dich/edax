@@ -44,6 +44,8 @@ namespace std::ui {
         color surface_raised = default;
         // Below a surface: input fields, wells, tracks.
         color surface_sunken = default;
+        // The window's own bars: title, side and status bar.
+        color chrome = default;
         color primary = default;
         color primary_hover = default;
         color primary_pressed = default;
@@ -54,7 +56,10 @@ namespace std::ui {
         color text_muted = default;
         // Disabled text, placeholders.
         color text_faint = default;
+        // The outline of controls.
         color border = default;
+        // Hairlines between areas: under a header, between a side bar and the content.
+        color line = default;
         // The ring around the focused widget.
         color focus = default;
         color success = default;
@@ -309,6 +314,35 @@ namespace std::ui {
         bool_widget    boolean = bool_widget::toggle;
     }
 
+    // The corners of panels and controls.
+    enum corner_style : u8 {
+        // Rounded by the theme's radius scale.
+        rounded,
+        // Square.
+        square,
+        // Cut off at 45 degrees (chamfered), the technical look: where a radius would round a
+        // corner, it is cut as deep.
+        cut,
+    }
+
+    // What empty space behind content shows.
+    enum backdrop_style : u8 {
+        none,
+        // A dot every 16 px.
+        dots,
+        // Lines every 24 px.
+        grid,
+    }
+
+    // The outlines and light of a theme, which a skin draws with (std::ui::styled reads them).
+    @std::derive::formattable
+    struct shape_style {
+        corner_style   corners = corner_style::rounded;
+        // 0 none, 0.35 subtle, 0.7 full: the light around active, selected and focused things.
+        f32            glow = 0.0;
+        backdrop_style backdrop = backdrop_style::none;
+    }
+
     // How long animations take, in seconds; all 0 turns animation off (reduced motion).
     @std::derive::formattable
     struct motion_scale {
@@ -329,6 +363,7 @@ namespace std::ui {
         elevation_scale shadow = default;
         motion_scale    motion = default;
         controls_style  controls = default;
+        shape_style     shape = default;
         // 1 comfortable, 0.8 compact (tools), 1.2 touch.
         f32             density = 1.0;
 
@@ -532,6 +567,15 @@ namespace std::ui {
         void line(vec2 from, vec2 to, f32 width, color c) mut;
         // `image` stretched over `r`; `uv` picks the part of the image (0..1), `tint` multiplies.
         void image(texture picture, rect r, rect uv, color tint, f32 radius) mut;
+
+        // A box with its top-left and bottom-right corners cut off `cut` pixels deep: the
+        // technical look of HUDs and tools (buttons, tags, panels).
+        void fill_chamfer(rect r, color c, f32 cut) mut;
+        // Its outline, `width` pixels wide, inside `r`.
+        void stroke_chamfer(rect r, color c, f32 cut, f32 width) mut;
+        // Corner brackets: an L of `length` pixels at each corner of `r`, `width` pixels thick, inside
+        // `r` (a frame that marks the selected or focused thing without boxing it in).
+        void brackets(rect r, f32 length, f32 width, color c) mut;
 
         // A polygon around its centroid, anti-aliased: any convex polygon, and star-shaped ones
         // (every point visible from the centroid), like stars.

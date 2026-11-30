@@ -1,0 +1,5 @@
+// RUN: edaxc run --root=%S/plugin_library_project --out-dir=%t app
+// std::plugin_library (dynamic libraries, "Opening without creating"): a plugin is opened, its
+// @std::plugin_export constants and functions are read by name and checked by type, and its
+// object is made only by std::plugin<I>::create. The plugin's globals are initialized when its
+// code first runs, not when it is opened.

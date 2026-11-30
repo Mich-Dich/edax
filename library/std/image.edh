@@ -4,7 +4,8 @@
 //     std::darray<u8> file = std::image::encode_png(logo);
 //
 // Decodes PNG (8- and 16-bit, grey, grey + alpha, RGB, RGBA, palettes with transparency; not
-// interlaced) and QOI; encodes both. Every image becomes 8-bit RGBA with straight alpha.
+// interlaced), QOI and baseline JPEG (grey or YCbCr, any chroma subsampling, restart markers; not
+// progressive); encodes PNG and QOI. Every image becomes 8-bit RGBA with straight alpha.
 // Loaded when a program names `std::image` (or `std::ui`).
 
 namespace std::image {
@@ -22,6 +23,11 @@ namespace std::image {
         // The pixel at (x, y) as (r, g, b, a) bytes packed with r lowest.
         u32 pixel(u32 x, u32 y);
         void set_pixel(u32 x, u32 y, u32 packed) mut;
+
+        // The image at `width` x `height` (at least 1 x 1). Shrinking averages the pixels each new
+        // one covers (weighted by alpha, so transparent pixels don't darken edges); growing picks
+        // the nearest. For logos and thumbnails drawn smaller than their files.
+        rgba8 resized(u32 width, u32 height);
     }
 
     // Why a file couldn't be decoded.
@@ -38,6 +44,10 @@ namespace std::image {
 
     std::result<rgba8, decode_error> decode_png(std::span<u8> file);
     std::result<rgba8, decode_error> decode_qoi(std::span<u8> file);
+    // Baseline JPEG (photos, screenshots); progressive JPEG is `unsupported`.
+    std::result<rgba8, decode_error> decode_jpeg(std::span<u8> file);
+    // PNG, QOI or JPEG, told apart by the file's first bytes.
+    std::result<rgba8, decode_error> decode(std::span<u8> file);
 
     // A PNG of `image` (RGBA, 8 bits; the data in stored deflate blocks, so it is not compressed:
     // for screenshots and tests, not for shipping assets).

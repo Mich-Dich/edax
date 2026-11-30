@@ -69,6 +69,7 @@ while (queue.pop() is std::some(job)) {
 for (employee& e : employees) { ... }         // immutable reference
 for (mut employee& e : employees) { ... }     // mutable reference (employees must be mut)
 for (u32 x : numbers) { ... }                 // by value: copy types only
+for (employee e : move employees) { ... }     // values taken out: the loop owns the container
 for (usize i : 0..employees.length()) { ... } // half-open range
 for (u8 b : 0..=255) { ... }                  // inclusive range
 for (auto e : employees) { ... }              // what the loop hands out: here an immutable reference
@@ -77,6 +78,7 @@ for (auto (name, age) : people) { ... }       // a tuple's parts by name
 - What a `for` loop can go over:
   - a range `a..b` / `a..=b`;
   - a **container**: a type with `usize length()` and `operator[](usize)`. The loop visits the indices in order. `mut T&` elements need the `mut operator[]` and a `mut` container;
+  - **by value** over a container: copy types only (E5001 otherwise), except when the loop owns the container (`move list`, or a temporary such as `make_list()`) and it has a `drain()` stream: then each element is moved into the loop variable, which owns it (`std::darray` has one);
   - a **stream**: a type with a `next()` method that returns a `std::option<T>`. The loop runs until `none`; each element is a value that the loop variable owns. A temporary stream (`file.lines()`) lives until the loop ends.
 - **`auto`** takes what the loop hands out: a range's and a stream's values, and references to a container's elements (`mut auto`: mutable ones). A range with only untyped literals has no type for it: `0u32..n`.
 - **Names for a tuple's parts:** `for (auto (a, b) : list)` or `for ((T1 a, T2& b) : list)`; `_` skips a part and `mut` goes before a name (`mut auto (a, b)` makes every name `mut`).
@@ -93,6 +95,7 @@ for (auto (name, age) : people) { ... }       // a tuple's parts by name
 - **Bindings:**
   - If the matched expression is a variable, bindings are immutable references.
   - `match (mut v)` makes them mutable references (`v` must be `mut`).
+  - The references point into the matched place, so a method can return one as a reference into `this` (`match (mut slot.window) { std::some(w) => return std::some(mut w), ... }`); one into a local can't leave the function.
   - If it is a temporary or `move v`, bindings own the values.
 
 ```edax

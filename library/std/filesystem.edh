@@ -221,7 +221,7 @@ namespace std::filesystem {
     // a source are relative to where it is mounted, use `/`, and are normalized. A source is shared
     // by every thread that uses its table, so its methods don't change it (it locks inside what
     // it must change). Sources that can't write keep the default bodies: `read_only`.
-    interface source {
+    interface source : std::sendable, std::shareable {
         std::result<std::unique_ptr<stream>, std::io_error> open(std::str at, open_mode mode);
         std::result<file_info, std::io_error> info(std::str at);
         std::result<std::darray<entry>, std::io_error> list(std::str at);

@@ -1,0 +1,10 @@
+// build.ed: a plugin whose state is a singleton used by free functions, loaded by a program.
+import std;
+
+namespace build {
+    compile_time void build(mut std::build::graph& g) {
+        std::build::target tally = g.add_plugin(std::build::edax_target{ .name = "tally", .root = "tally/tally.ed" });
+        g.output_dir(tally, "{build}/{mode}/plugins");
+        _ = g.add_executable(std::build::edax_target{ .name = "app", .root = "app/main.ed" });
+    }
+}

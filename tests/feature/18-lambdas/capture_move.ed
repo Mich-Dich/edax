@@ -1,0 +1,17 @@
+// feature 18: a lambda can't move a captured value out: it may run again, and it drops its captures
+// itself (moving one out freed it twice). `[mut move v]` and `std::take(mut v)` hand it over.
+import std;
+
+void consume(std::darray<std::string> v) { }
+
+void f() {
+    std::darray<std::string> names = default;
+    auto bad = [move names]() {
+        consume(move names);             //~ error[E3032]
+    };
+    std::darray<std::string> others = default;
+    mut auto good = [mut move others]() {
+        consume(std::take(mut others));
+    };
+    good();
+}

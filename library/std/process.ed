@@ -1,0 +1,354 @@
+// The Edax standard library: module std::process (see process.edh).
+import std;
+
+namespace std::process {
+    private extern(std::build::language::c) {
+        i32 posix_spawnp(std::raw_ptr<mut i32> pid, std::raw_ptr<u8> file, std::raw_ptr<u8> actions, std::raw_ptr<u8> attributes,
+                         std::raw_ptr<std::raw_ptr<u8>> argv, std::raw_ptr<std::raw_ptr<u8>> envp);
+        i32 posix_spawn_file_actions_init(std::raw_ptr<mut u8> actions);
+        i32 posix_spawn_file_actions_destroy(std::raw_ptr<mut u8> actions);
+        i32 posix_spawn_file_actions_adddup2(std::raw_ptr<mut u8> actions, i32 fd, i32 new_fd);
+        i32 posix_spawn_file_actions_addclose(std::raw_ptr<mut u8> actions, i32 fd);
+        i32 posix_spawn_file_actions_addopen(std::raw_ptr<mut u8> actions, i32 fd, std::raw_ptr<u8> name, i32 flags, u32 mode);
+        i32 posix_spawn_file_actions_addchdir_np(std::raw_ptr<mut u8> actions, std::raw_ptr<u8> dir);
+        i32 execvp(std::raw_ptr<u8> file, std::raw_ptr<std::raw_ptr<u8>> argv);
+        i32 chdir(std::raw_ptr<u8> dir);
+        i32 waitpid(i32 pid, std::raw_ptr<mut i32> status, i32 options);
+        i32 kill(i32 pid, i32 signal);
+        i32 pipe2(std::raw_ptr<mut i32> fds, i32 flags);
+        i32 close(i32 fd);
+        isize read(i32 fd, std::raw_ptr<mut u8> buffer, usize size);
+        i32 poll(std::raw_ptr<mut u8> fds, u64 count, i32 timeout);
+        i32 access(std::raw_ptr<u8> name, i32 mode);
+        std::raw_ptr<mut i32> __errno_location();
+        std::raw_ptr<std::raw_ptr<u8>> edax_environ();
+    }
+
+    private compile_time i32 o_rdwr = 2;
+    private compile_time i32 o_cloexec = 0x80000;
+    private compile_time i32 wnohang = 1;
+    private compile_time i32 sigterm = 15;
+    private compile_time i32 sigkill = 9;
+    private compile_time i32 enoent = 2;
+    private compile_time i32 eacces = 13;
+    private compile_time i32 eintr = 4;
+    private compile_time i32 echild = 10;
+
+    // `text` with a NUL after it, for C.
+    private std::string c_text(std::str text) {
+        mut std::string out = std::string::with_capacity(text.length() + 1);
+        out.push_str(text);
+        out.push('\0');
+        return out;
+    }
+
+    private i32 last_errno() {
+        unsafe { return *__errno_location(); }
+    }
+
+    private error error_of(i32 code) {
+        if (code == enoent) { return error::not_found; }
+        if (code == eacces) { return error::permission_denied; }
+        return error::other(code);
+    }
+
+    // A wait status as waitpid() reports it.
+    private exit_status status_of(i32 raw) {
+        i32 low = raw & 0x7f;
+        if (low == 0) {
+            return exit_status{ .exited = true, .code = (raw >> 8) & 0xff };
+        }
+        return exit_status{ .exited = false, .signal = low };
+    }
+
+    struct exit_status {
+        bool success() { return this.exited && this.code == 0; }
+    }
+
+    // The pipes a spawn made for captured streams: the parent's read ends (-1: not captured).
+    private struct pipes {
+        i32 out = -1;
+        i32 err = -1;
+    }
+
+    class child {
+    public:
+        i32 id() { return this.pid; }
+
+        std::option<exit_status> try_wait() mut {
+            match (this.finished) {
+                std::some(s) => return std::some(s),
+                std::none => {},
+            }
+            mut i32 raw = 0;
+            i32 got = unsafe { waitpid(this.pid, mut &raw, wnohang) };
+            if (got == this.pid) {
+                this.finished = std::some(status_of(raw));
+            } else if (got < 0 && last_errno() == echild) {
+                this.finished = std::some(exit_status{ .exited = true });   // reaped elsewhere: unknown, taken as success
+            }
+            return this.finished;
+        }
+
+        exit_status wait() mut {
+            match (this.finished) {
+                std::some(s) => return s,
+                std::none => {},
+            }
+            while (true) {
+                mut i32 raw = 0;
+                i32 got = unsafe { waitpid(this.pid, mut &raw, 0) };
+                if (got == this.pid) {
+                    exit_status s = status_of(raw);
+                    this.finished = std::some(s);
+                    return s;
+                }
+                if (got < 0 && last_errno() != eintr) {
+                    exit_status s = exit_status{ .exited = true };
+                    this.finished = std::some(s);
+                    return s;
+                }
+            }
+            return exit_status{};
+        }
+
+        bool terminate() mut { return this.signal(sigterm); }
+
+        bool kill() mut { return this.signal(sigkill); }
+
+    private:
+        i32 pid = 0;
+        // Set once the program was reaped.
+        std::option<exit_status> finished = std::none;
+
+        bool signal(i32 which) mut {
+            if (this.try_wait().is_some()) { return false; }
+            return unsafe { std::process::kill(this.pid, which) } == 0;
+        }
+    }
+
+    class command {
+    public:
+        static command make(std::str program) {
+            return command{ .program = std::string::from(program) };
+        }
+
+        command arg(std::str value) move {
+            this.arguments.push(std::string::from(value));
+            return this;
+        }
+
+        command args(std::span<std::str> values) move {
+            for (std::str v : values) {
+                this.arguments.push(std::string::from(v));
+            }
+            return this;
+        }
+
+        command working_dir(std::str dir) move {
+            this.directory = std::some(std::string::from(dir));
+            return this;
+        }
+
+        command stdout(stream target) move {
+            this.out_target = std::some(target);
+            return this;
+        }
+
+        command stderr(stream target) move {
+            this.err_target = std::some(target);
+            return this;
+        }
+
+        std::result<child, error> spawn() move {
+            stream out = this.out_target.value_or(stream::inherit);
+            stream err = this.err_target.value_or(stream::inherit);
+            mut pipes ends = default;
+            i32 pid = match (this.start(if (out == stream::capture) { stream::discard } else { out },
+                                        if (err == stream::capture) { stream::discard } else { err }, mut ends)) {
+                std::ok(p) => p,
+                std::error(e) => return std::error(e),
+            };
+            return std::ok(child{ .pid = pid });
+        }
+
+        std::result<completed, error> run() move {
+            stream out = this.out_target.value_or(stream::capture);
+            stream err = this.err_target.value_or(stream::capture);
+            mut pipes ends = default;
+            i32 pid = match (this.start(out, err, mut ends)) {
+                std::ok(p) => p,
+                std::error(e) => return std::error(e),
+            };
+            mut completed result = default;
+            read_pipes(mut ends, mut result);
+            mut child c = child{ .pid = pid };
+            result.status = c.wait();
+            return std::ok(move result);
+        }
+
+        error replace() move {
+            mut std::darray<std::string> texts = default;
+            texts.push(c_text(this.program.as_str()));
+            for (std::string& a : this.arguments) {
+                texts.push(c_text(a.as_str()));
+            }
+            mut std::darray<std::raw_ptr<u8>> argv = default;
+            for (std::string& t : texts) {
+                std::str view = t;
+                argv.push(view.as_ptr());
+            }
+            argv.push(unsafe { cast::reinterpret<std::raw_ptr<u8>>(0usize) });
+            match (this.directory) {
+                std::some(dir) => {
+                    std::string c_dir = c_text(dir.as_str());
+                    std::str d = c_dir;
+                    if (unsafe { chdir(d.as_ptr()) } != 0) {
+                        return error::no_working_dir;
+                    }
+                },
+                std::none => {},
+            }
+            std::str file = texts[0];
+            mut std::output out = std::stdout();      // what was printed so far goes out before the program is replaced
+            _ = out.flush();
+            mut std::output err = std::stderr();
+            _ = err.flush();
+            _ = unsafe { execvp(file.as_ptr(), argv.as_span().as_ptr()) };
+            return error_of(last_errno());
+        }
+
+    private:
+        std::string program = default;
+        std::darray<std::string> arguments = default;
+        std::option<std::string> directory = std::none;
+        std::option<stream> out_target = std::none;
+        std::option<stream> err_target = std::none;
+
+        // Starts the program with its streams sent to `out` and `err`; captured streams get a pipe
+        // whose read end is put into `ends`. Returns the process id.
+        std::result<i32, error> start(stream out, stream err, mut pipes& ends) mut {
+            // posix_spawnp reports a missing working directory only as a failed child: check first.
+            match (this.directory) {
+                std::some(dir) => {
+                    std::string c_dir = c_text(dir.as_str());
+                    std::str d = c_dir;
+                    if (unsafe { access(d.as_ptr(), 1) } != 0) {   // X_OK: may be entered
+                        i32 code = last_errno();
+                        return std::error(if (code == enoent) { error::no_working_dir } else { error_of(code) });
+                    }
+                },
+                std::none => {},
+            }
+
+            // argv: the program, then the arguments, NUL-terminated strings and a null at the end.
+            mut std::darray<std::string> texts = default;
+            texts.push(c_text(this.program.as_str()));
+            for (std::string& a : this.arguments) {
+                texts.push(c_text(a.as_str()));
+            }
+            mut std::darray<std::raw_ptr<u8>> argv = default;
+            for (std::string& t : texts) {
+                std::str view = t;
+                argv.push(view.as_ptr());
+            }
+            argv.push(unsafe { cast::reinterpret<std::raw_ptr<u8>>(0usize) });
+
+            mut std::raw::array<u64, 16> actions = default;     // posix_spawn_file_actions_t: 80 bytes
+            std::raw_ptr<mut u8> acts = unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(mut &actions) };
+            std::string dev_null = c_text("/dev/null");
+            std::str null_name = dev_null;
+            mut std::array<i32, 2> out_pipe = [-1, -1];
+            mut std::array<i32, 2> err_pipe = [-1, -1];
+            unsafe {
+                _ = posix_spawn_file_actions_init(acts);
+                if (out == stream::discard) { _ = posix_spawn_file_actions_addopen(acts, 1, null_name.as_ptr(), o_rdwr, 0); }
+                if (err == stream::discard) { _ = posix_spawn_file_actions_addopen(acts, 2, null_name.as_ptr(), o_rdwr, 0); }
+                if (out == stream::capture) {
+                    _ = pipe2(cast::reinterpret<std::raw_ptr<mut i32>>(mut &out_pipe), o_cloexec);
+                    _ = posix_spawn_file_actions_adddup2(acts, out_pipe[1], 1);   // dup2 clears close-on-exec
+                }
+                if (err == stream::capture) {
+                    _ = pipe2(cast::reinterpret<std::raw_ptr<mut i32>>(mut &err_pipe), o_cloexec);
+                    _ = posix_spawn_file_actions_adddup2(acts, err_pipe[1], 2);
+                }
+            }
+            std::string c_dir = c_text(match (this.directory) { std::some(d) => d.as_str(), std::none => "", });
+            std::str dir_text = c_dir;
+            if (this.directory.is_some()) {
+                unsafe { _ = posix_spawn_file_actions_addchdir_np(acts, dir_text.as_ptr()); }
+            }
+
+            mut i32 pid = 0;
+            std::str file = texts[0];
+            i32 code = unsafe {
+                posix_spawnp(mut &pid, file.as_ptr(), cast::reinterpret<std::raw_ptr<u8>>(acts), cast::reinterpret<std::raw_ptr<u8>>(0usize),
+                             argv.as_span().as_ptr(), edax_environ())
+            };
+            unsafe {
+                _ = posix_spawn_file_actions_destroy(acts);
+                // The parent keeps only the read ends.
+                if (out_pipe[1] >= 0) { _ = close(out_pipe[1]); }
+                if (err_pipe[1] >= 0) { _ = close(err_pipe[1]); }
+            }
+            if (code != 0) {
+                unsafe {
+                    if (out_pipe[0] >= 0) { _ = close(out_pipe[0]); }
+                    if (err_pipe[0] >= 0) { _ = close(err_pipe[0]); }
+                }
+                return std::error(error_of(code));
+            }
+            ends.out = out_pipe[0];
+            ends.err = err_pipe[0];
+            return std::ok(pid);
+        }
+    }
+
+    // Reads both captured streams until the program closes them (both at once with poll, so a
+    // program that fills one pipe while the parent waits on the other doesn't hang).
+    private void read_pipes(mut pipes& ends, mut completed& into) {
+        mut std::raw::array<u8, 4096> buffer = default;
+        while (ends.out >= 0 || ends.err >= 0) {
+            mut std::raw::array<u8, 16> fds = default;   // two struct pollfd { int fd; short events; short revents; }
+            unsafe {
+                std::raw_ptr<mut i32> words = cast::reinterpret<std::raw_ptr<mut i32>>(mut &fds);
+                std::raw::write(words, ends.out);                       // a negative fd is ignored by poll
+                std::raw::write(cast::reinterpret<std::raw_ptr<mut u16>>(words).offset(2), 1u16);   // POLLIN
+                std::raw::write(words.offset(2), ends.err);
+                std::raw::write(cast::reinterpret<std::raw_ptr<mut u16>>(words).offset(6), 1u16);
+                if (poll(cast::reinterpret<std::raw_ptr<mut u8>>(mut &fds), 2, -1) < 0) {
+                    if (last_errno() == eintr) { continue; }
+                    break;
+                }
+            }
+            if (ends.out >= 0) { ends.out = drain_once(ends.out, mut buffer, mut into.stdout); }
+            if (ends.err >= 0) { ends.err = drain_once(ends.err, mut buffer, mut into.stderr); }
+        }
+        unsafe {
+            if (ends.out >= 0) { _ = close(ends.out); }
+            if (ends.err >= 0) { _ = close(ends.err); }
+        }
+    }
+
+    // One read from `fd` if it has data (or reached its end); returns -1 once the stream ended.
+    private i32 drain_once(i32 fd, mut std::raw::array<u8, 4096>& buffer, mut std::string& into) {
+        mut std::raw::array<u8, 8> probe = default;
+        mut i32 ready = 0;
+        unsafe {
+            std::raw::write(cast::reinterpret<std::raw_ptr<mut i32>>(mut &probe), fd);
+            std::raw::write(cast::reinterpret<std::raw_ptr<mut u16>>(mut &probe).offset(2), 1u16);
+            ready = poll(cast::reinterpret<std::raw_ptr<mut u8>>(mut &probe), 1, 0);
+        }
+        if (ready <= 0) { return fd; }
+        isize n = unsafe { read(fd, cast::reinterpret<std::raw_ptr<mut u8>>(mut &buffer), 4096) };
+        if (n <= 0) {
+            if (n < 0 && last_errno() == eintr) { return fd; }
+            unsafe { _ = close(fd); }
+            return -1;
+        }
+        usize count = cast::saturate<usize>(n);
+        std::str chunk = unsafe { std::raw::str_from(cast::reinterpret<std::raw_ptr<u8>>(mut &buffer), count) };
+        into.push_str(chunk);
+        return fd;
+    }
+}

@@ -1,0 +1,10 @@
+// The interface the program and the plugin share. std::shareable: several threads may call its
+// non-mut methods at once.
+import std;
+
+namespace api {
+    interface store : std::shareable {
+        u32 total();
+        void add(u32 n) mut;
+    }
+}

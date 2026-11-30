@@ -1,0 +1,4 @@
+// RUN: edaxc build --root=%S/plugin_export_errors_project --out-dir=%t
+// @std::plugin_export: only compile_time constants of plain data and free functions, each name
+// once (without the namespace); text is std::str, not std::static_str (it is in the plugin); a
+// plugin has at most one @std::plugin_entry class.

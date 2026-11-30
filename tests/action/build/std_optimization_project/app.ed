@@ -9,7 +9,7 @@ void main() {
     }
     v.sort();
     mut bool sorted = true;
-    for (usize i : 1..v.len()) {
+    for (usize i : 1..v.length()) {
         if (v[i - 1] > v[i]) { sorted = false; }
     }
     std::println(f"sorted {sorted}, first {v[0]}, last {v[999]}");

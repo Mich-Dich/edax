@@ -1,0 +1,81 @@
+// RUN: edaxc run %s
+// std::ui::styled: the look is one settings value (kept as text), its theme carries the shape
+// tokens, apply() fades the context to it, and the styled widgets read the theme in use.
+import std;
+namespace ui = std::ui;
+namespace im = std::ui::immediate;
+namespace styled = std::ui::styled;
+
+struct clicks {
+    bool button = false;
+    bool option = false;
+    usize vertices = 0;
+}
+
+clicks frame_of(mut im::context& ctx, mut usize& chosen, mut bool& on, ui::input in) {
+    mut clicks out = default;
+    {
+        mut im::frame f = ctx.begin_frame(move in, ui::vec2{ .x = 800.0, .y = 600.0 });
+        {
+            mut im::scope w = f.window("Page", ui::rect{ .x = 0.0, .y = 0.0, .width = 600.0 });
+            styled::page_header(mut w, "// 01 · workspace", "Projects", "3 registered");
+            styled::section(mut w, "01", "Look");
+            out.button = styled::button(mut w, ui::icon::plus, "New project", ui::variant::primary, 0.0);
+            out.option = styled::options(mut w, ["Dark", "OLED", "Light"], mut chosen);
+            _ = styled::toggle(mut w, "Glow", mut on);
+            mut ui::painter p = w.painter();
+            _ = styled::tag(mut p, ui::vec2{ .x = 10.0, .y = 400.0 }, "demo", styled::tone::ok);
+            styled::backdrop(mut p, ui::rect{ .x = 0.0, .y = 450.0, .width = 100.0, .height = 100.0 });
+        }
+        f.finish();
+    }
+    out.vertices = ctx.draw_data().vertices.length();
+    return out;
+}
+
+ui::input at(f32 x, f32 y, bool down) {
+    return ui::input{ .cursor = ui::vec2{ .x = x, .y = y }, .mouse_down = down, .dt = 0.016 };
+}
+
+void main() {
+    // The settings as text and back.
+    mut styled::settings look = default;
+    look.accent = ui::color::hex(0x3080FF);
+    look.corners = ui::corner_style::rounded;
+    look.glow = 0.5;
+    std::string text = look.to_text();
+    styled::settings back = styled::settings::parse(text.as_str());
+    std::println(f"round trip: {back == look}");
+    std::println(text.as_str().split('\n')[0]);
+    styled::settings partial = styled::settings::parse("# only some\nbrightness = light\nglow = 9\nbackdrop = grid\n");
+    std::println(f"partial: light colours {partial.colors == styled::color_set::defaults(styled::shade::light)}, glow {partial.glow}, corners {styled::name_of(partial.corners)}, backdrop {styled::name_of(partial.backdrop)}");
+
+    // The theme carries the look.
+    ui::theme t = look.theme();
+    styled::tokens tk = styled::tokens::of(t);
+    std::println(f"theme: corners {styled::name_of(t.shape.corners)}, glow {t.shape.glow}, chrome {tk.chrome == look.colors.chrome}, line {tk.line == look.colors.line}");
+    styled::settings lit = look.with_shade(styled::shade::light);
+    std::println(f"light: mode {lit.theme().mode == ui::brightness::light}, accent kept {lit.accent == look.accent}, index {styled::index_of(lit.mode)}");
+
+    // A context in the look; the widgets draw and click.
+    mut im::context ctx = im::context::create(ui::theme::dark());
+    styled::apply_now(mut ctx, look);
+    std::println(f"applied: {ctx.theme().shape.corners == ui::corner_style::rounded}");
+    mut usize chosen = 0;
+    mut bool on = false;
+    clicks first = frame_of(mut ctx, mut chosen, mut on, at(790.0, 590.0, false));
+    _ = frame_of(mut ctx, mut chosen, mut on, at(790.0, 590.0, false));
+    std::println(f"drawn: {first.vertices > 0}, {ctx.duplicate_ids()} duplicate ids");
+
+    // Changing the look fades: halfway the theme is between the two.
+    styled::apply(mut ctx, lit);
+    _ = frame_of(mut ctx, mut chosen, mut on, at(790.0, 590.0, false));
+    bool between = ctx.theme().colors.background != lit.theme().colors.background;
+    mut u32 frames = 0;
+    while (frames < 60) {
+        _ = frame_of(mut ctx, mut chosen, mut on, at(790.0, 590.0, false));
+        frames += 1;
+    }
+    f32 off = (ctx.theme().colors.background.luminance() - lit.theme().colors.background.luminance()).abs();
+    std::println(f"fade: between at first {between}, done {off < 0.001 && ctx.theme().mode == ui::brightness::light}");
+}

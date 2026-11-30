@@ -1088,25 +1088,22 @@ private:
         for (auto& [name, m] : program_.modules) {
             for (const std::string& n : m->namespaces) declared.emplace(n, m.get());
         }
-        // Each top-level namespace belongs to one project (spec 30, rule 6).
-        std::map<std::string, std::pair<const Module*, Span>> owner;
+        // Projects share namespaces freely; a name may only be declared by one of them (spec 30, rule 6):
+        // another project's declaration never joins an overload set or replaces a name.
+        std::map<std::string, std::pair<const Module*, const Symbol*>> owner;
         for (auto& [name, m] : program_.modules) {
             if (m->project == "std") continue;
-            for (const std::optional<sema::ModuleFile>* f : {&m->header, &m->source}) {
-                if (!*f) continue;
-                for (const ast::NamespaceBlock& b : (*f)->ast.namespaces) {
-                    std::string top = b.path.substr(0, b.path.find("::"));
-                    if (top == "std") continue;
-                    auto [it, fresh] = owner.emplace(top, std::make_pair(m.get(), b.span));
-                    if (fresh || it->second.first->project == m->project) continue;
-                    auto project_name = [](const Module* x) { return x->project.empty() ? std::string("this program") : "'" + x->project + "'"; };
-                    Diagnostic& e = error(DiagCode::E3061, b.span,
-                                          std::format("namespace '{}' is declared by two projects: {} and {}", top,
-                                                      project_name(it->second.first), project_name(m.get())),
-                                          "another project's namespace");
-                    note(e, "declared here first", it->second.second);
-                    note(e, "a top-level namespace belongs to one project; rename one of them");
-                }
+            for (Symbol* s : m->item_order) {
+                if (s->is_private || s->ns.empty()) continue;
+                auto [it, fresh] = owner.emplace(s->key(), std::make_pair(m.get(), s));
+                if (fresh || it->second.first->project == m->project) continue;
+                auto project_name = [](const Module* x) { return x->project.empty() ? std::string("this program") : "'" + x->project + "'"; };
+                Diagnostic& e = error(DiagCode::E3061, s->span,
+                                      std::format("'{}' is declared by two projects: {} and {}", s->key(),
+                                                  project_name(it->second.first), project_name(m.get())),
+                                      "another project's name");
+                note(e, "declared here first", it->second.second->span);
+                note(e, "projects may share a namespace, but each name in it belongs to one of them; rename one");
             }
         }
         for (auto& [name, m] : program_.modules) {
@@ -1174,7 +1171,7 @@ private:
         case AnnotationTarget::function: return "function";
         case AnnotationTarget::parameter: return "parameter";
         case AnnotationTarget::alternative: return "alternative";
-        case AnnotationTarget::other: return "other";
+        case AnnotationTarget::other: return "variable";
         case AnnotationTarget::file: return "file";
         }
         return "";
@@ -2972,6 +2969,14 @@ private:
                     nt.symbol = nullptr;
                     return;
                 }
+                // `std::plugin_library::function<R(A...)>`: an Edax function a plugin exports; in std
+                // also `function<F>` with F a signature parameter.
+                if (segs.size() == 3 && segs[0].name == "std" && segs[1].name == "plugin_library" && segs[2].name == "function" &&
+                    segs[2].template_args.size() == 1 && segs[2].template_args[0].type) {
+                    resolve_type(*segs[2].template_args[0].type);
+                    nt.symbol = nullptr;
+                    return;
+                }
             }
             // `compile_time type names = ring<std::string, 3>;` used as a type: the alias stands for
             // the path it was given, so a template instance behind it is instantiated like one
@@ -3307,6 +3312,16 @@ private:
             const auto& pe = operand.as<PathExpr>();
             if (!pe.symbol) return;   // already reported, or unchecked (std::)
             if (pe.symbol->kind == SymbolKind::local) {
+                if (pe.symbol->local_kind == sema::LocalKind::capture && !pe.symbol->is_reference) {
+                    // The lambda may be called again (and its captures are dropped with it): moving one out
+                    // would leave it moved-from for the next call and drop it twice.
+                    Diagnostic& d = error(DiagCode::E3032, operand.span,
+                                          std::format("cannot move the captured value '{}' out of its lambda", pe.symbol->name),
+                                          "captured");
+                    note(d, "the lambda may run again and drops its captures itself; borrow it instead");
+                    note(d, std::format("or capture it as '[mut move {}]' and take it with 'std::take(mut {})'", pe.symbol->name, pe.symbol->name));
+                    return;
+                }
                 if (pe.symbol->is_reference) {
                     note(error(DiagCode::E3032, operand.span,
                                std::format("'{}' is a reference and cannot be moved", pe.symbol->name), "reference"),
@@ -3749,7 +3764,7 @@ void print_symbols(std::ostream& out, const Module& m, const SourceManager& sour
         case SymbolKind::function: out << "  " << priv << fn_line(*s) << origin(*s) << '\n'; break;
         case SymbolKind::global: {
             const auto& v = s->decl->as<VariableDecl>();
-            out << "  " << priv << (v.storage == Storage::compile_time ? "compile_time " : "static ")
+            out << "  " << priv << (v.storage == Storage::compile_time ? "compile_time " : v.storage == Storage::singleton_ ? "singleton " : "static ")
                 << (v.is_mut ? "mut " : "") << s->key() << " : " << to_string(*v.type) << '\n';
             break;
         }

@@ -1,0 +1,16 @@
+// feature 12: std methods that would destroy held values refuse @std::must_consume ones at compile
+// time (darray::clear, truncate, resize, retain; hash_map / tree_map clear, get_or_insert).
+import std;
+
+@std::must_consume
+class gpu_buffer {
+public:
+    u32 id = 0;
+    void destroy() move { }
+}
+
+void cleared(mut std::darray<gpu_buffer>& list) {
+    list.clear();   //~ error[E4210]: gpu_buffer is @std::must_consume, and clear() destroys the elements; take them out and consume each
+}
+
+i32 main() { return 0; }

@@ -118,6 +118,7 @@ w.add_system("update", "ai", ecs::filter::make().with<enemy>(), [](mut brain& b,
 
 w.run("update", pool);   // or w.run("update") on this thread
 ```
+- A system's parameter is `@std::kept` and `run` is `@std::runs_kept`: what a system touches of the singletons counts where the systems run (`w.run(...)`), not where it is added (see [Singletons](../../language/memory/singletons.md)).
 - A system is a query's lambda kept by the world under a schedule's name. It may also take `mut ecs::commands&`: its own buffer, applied after its stage.
 - **What a system reads and writes is its signature.** `run` makes **stages** of the schedule's systems in the order they were added: a system joins the current stage unless it writes something another system there reads or writes, or reads what another writes. The systems of a stage run at the same time, their rows split across the pool; then the stage's commands are applied in the order of the systems.
 - A system that changes a resource or records commands runs on one thread (its rows aren't split), but still at the same time as the other systems of its stage.

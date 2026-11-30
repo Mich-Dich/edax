@@ -1,0 +1,19 @@
+// What the program and the plugin share: two event types and the plugin's interface.
+import std;
+
+namespace api {
+    struct tick {
+        u32 n = 0;
+    }
+
+    @std::event::request
+    struct stop {
+        std::string reason = default;
+    }
+
+    interface listener {
+        void attach(mut std::event::router& events) mut;
+        u32 drain(mut std::event::router& events) mut;
+        void remember(mut std::hash_map<u64, u32>& table) mut;
+    }
+}

@@ -1,0 +1,481 @@
+// The Edax standard library: module std::event (see event.edh).
+import std;
+
+namespace std::event {
+    // ---- type-erased events --------------------------------------------------------------------
+
+    // An event whose type is erased: its value on the heap, its type's identity, and how to drop
+    // and copy it (code of the program that made the parcel). Sendable: `pack` takes only sendable
+    // events where a parcel may cross threads.
+    private struct parcel : unsafe std::sendable, unsafe std::shareable {
+        u64                                                 key = 0;
+        u64                                                 layout = 0;
+        bool                                                request = false;
+        std::static_str                                     name = "";       // the type's, for messages
+        std::raw_ptr<mut u8>                                data = nullptr;
+        std::fn_ptr<void(std::raw_ptr<mut u8>)>             drop;
+        std::fn_ptr<std::raw_ptr<mut u8>(std::raw_ptr<u8>)> copy;       // only called for cloneable events (routers)
+    }
+
+    private template<type E>
+    std::event::parcel pack(E event) {
+        compile_time check (!std::meta::is_view<E>()) else f"an event may be kept for later, so it can't borrow; '{std::type_name<E>()}' is a view";
+        unsafe {
+            std::raw_ptr<mut E> p = std::raw::allocate<E>(1);
+            std::raw::write(p, move event);
+            return std::event::parcel{
+                .key     = std::meta::type_id<E>(),
+                .layout  = std::meta::layout_hash<E>(),
+                .request = std::meta::has_annotation<std::event::request, E>(),
+                .name    = std::type_name<E>(),
+                .data    = cast::reinterpret<std::raw_ptr<mut u8>>(p),
+                .drop    = [](std::raw_ptr<mut u8> d) -> void {
+                    unsafe {
+                        std::raw::drop(cast::reinterpret<std::raw_ptr<mut E>>(d));
+                        std::raw::free(d);
+                    }
+                },
+                .copy    = [](std::raw_ptr<u8> d) -> std::raw_ptr<mut u8> {
+                    if compile_time (std::implements<E, std::cloneable>()) {
+                        unsafe {
+                            std::raw_ptr<mut E> c = std::raw::allocate<E>(1);
+                            std::raw::write(c, (*cast::reinterpret<std::raw_ptr<E>>(d)).clone());
+                            return cast::reinterpret<std::raw_ptr<mut u8>>(c);
+                        }
+                    } else {
+                        std::panic(f"std::event: '{std::type_name<E>()}' can't be copied");
+                    }
+                },
+            };
+        }
+    }
+
+    // The value of a parcel of `E` (the caller checked the type), freeing its memory.
+    private template<type E>
+    E unpack(std::event::parcel p) {
+        unsafe {
+            E value = std::raw::read(cast::reinterpret<std::raw_ptr<mut E>>(p.data));
+            std::raw::free(p.data);
+            return value;
+        }
+    }
+
+    // Destroys a parcel with the code of the program that made it.
+    private void discard(std::event::parcel p) {
+        p.drop(p.data);
+    }
+
+    // ---- subscriptions -------------------------------------------------------------------------
+
+    class subscription {
+    public:
+        bool is_active() {
+            match (this.flag) {
+                std::some(f) => { return f->load(std::memory_order::acquire); },
+                std::none => { return true; },      // kept: as long as the bus
+            }
+        }
+
+        void cancel() move {
+            match (this.flag) {
+                std::some(f) => { f->store(false, std::memory_order::release); },
+                std::none => { },
+            }
+            this.flag = std::none;
+        }
+
+        void keep() move { this.flag = std::none; }
+
+        ~subscription() {
+            match (this.flag) {
+                std::some(f) => { f->store(false, std::memory_order::release); },
+                std::none => { },
+            }
+        }
+
+    private:
+        // Shared with the bus's entry; none once kept or cancelled.
+        std::option<std::shared_ptr<std::atomic<bool>>> flag = std::none;
+    }
+
+    // ---- the bus -------------------------------------------------------------------------------
+
+    template<type C>
+    view class dispatch {
+    public:
+        mut C& context() mut { return this.target; }
+
+        template<type T>
+        void post(T event) mut { this.followups.push(std::event::pack<T>(move event)); }
+
+        void unsubscribe_self() mut { this.remove_me = true; }
+
+    private:
+        mut C&                              target;
+        mut std::darray<std::event::parcel>& followups;
+        mut bool&                           remove_me;
+    }
+
+    // One subscribed handler; the event comes as its erased bytes.
+    private template<type C>
+    struct handler_entry {
+        std::shared_ptr<std::atomic<bool>>                                                   active;
+        i32                                                                                  priority = 0;
+        bool                                                                                 once = false;
+        std::function<std::event::flow(std::raw_ptr<mut u8>, mut std::event::dispatch<C>&)> call;
+    }
+
+    template<type C>
+    class bus {
+    public:
+        static std::event::bus<C> make(std::event::bus_options options) { return std::event::bus<C>{ .settings = options }; }
+
+        template<type E>
+        std::event::subscription subscribe(std::function<std::event::flow(mut E&, mut std::event::dispatch<C>&)> handler) mut {
+            return this.subscribe<E>(std::event::subscribe_options{}, move handler);
+        }
+
+        template<type E>
+        std::event::subscription subscribe(std::event::subscribe_options options,
+                                           std::function<std::event::flow(mut E&, mut std::event::dispatch<C>&)> handler) mut {
+            compile_time check (!std::meta::is_view<E>()) else f"an event may be kept for later, so it can't borrow; '{std::type_name<E>()}' is a view";
+            std::shared_ptr<std::atomic<bool>> flag = std::shared_ptr<std::atomic<bool>>::make(std::atomic<bool>::make(true));
+            mut std::darray<std::event::handler_entry<C>>& list = this.tables.get_or_insert(std::meta::type_id<E>(), std::darray<std::event::handler_entry<C>>{});
+            mut usize at = list.length();
+            for (usize i : 0..list.length()) {
+                if (list[i].priority < options.priority) {
+                    at = i;
+                    break;
+                }
+            }
+            list.insert(at, std::event::handler_entry<C>{
+                .active   = flag.clone(),
+                .priority = options.priority,
+                .once     = options.once,
+                .call     = [move handler](std::raw_ptr<mut u8> data, mut std::event::dispatch<C>& d) -> std::event::flow {
+                    unsafe { return handler(mut *cast::reinterpret<std::raw_ptr<mut E>>(data), mut d); }
+                },
+            });
+            return std::event::subscription{ .flag = std::some(move flag) };
+        }
+
+        template<type E>
+        std::event::flow send(mut C& context, E event) mut {
+            compile_time check (!std::meta::is_view<E>()) else f"an event may be kept for later, so it can't borrow; '{std::type_name<E>()}' is a view";
+            mut E value = move event;
+            mut std::darray<std::event::parcel> followups = default;
+            std::raw_ptr<mut u8> data = unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(mut &value) };
+            std::event::flow result = this.deliver(mut context, std::meta::type_id<E>(), data, mut followups);
+            this.run_followups(mut context, mut followups);
+            return result;
+        }
+
+        template<type E>
+        void enqueue(E event) mut {
+            compile_time check (!std::meta::is_view<E>()) else f"an event may be kept for later, so it can't borrow; '{std::type_name<E>()}' is a view";
+            this.queued.push(std::event::pack<E>(move event));
+        }
+
+        usize dispatch_queued(mut C& context) mut {
+            std::darray<std::event::parcel> batch = std::take(mut this.queued);
+            mut usize count = 0;
+            for (std::event::parcel p : batch) {
+                mut std::darray<std::event::parcel> followups = default;
+                _ = this.deliver(mut context, p.key, p.data, mut followups);
+                std::event::discard(p);
+                this.run_followups(mut context, mut followups);
+                count += 1;
+            }
+            return count;
+        }
+
+        template<type E>
+        usize subscriber_count() {
+            match (this.tables.get(std::meta::type_id<E>())) {
+                std::some(list) => {
+                    mut usize n = 0;
+                    for (std::event::handler_entry<C>& h : list) {
+                        if (h.active->load(std::memory_order::acquire)) { n += 1; }
+                    }
+                    return n;
+                },
+                std::none => { return 0; },
+            }
+        }
+
+        ~bus() {
+            for (std::event::parcel p : this.queued) { std::event::discard(p); }
+        }
+
+    private:
+        std::event::bus_options                                         settings = default;
+        std::hash_map<u64, std::darray<std::event::handler_entry<C>>>   tables = default;     // by event type, in priority order
+        std::darray<std::event::parcel>                                 queued = default;
+
+        // Calls the handlers of the type `key` with the event at `data` until one stops it.
+        std::event::flow deliver(mut C& context, u64 key, std::raw_ptr<mut u8> data, mut std::darray<std::event::parcel>& followups) mut {
+            mut std::event::flow result = std::event::flow::pass;
+            match (this.tables.get_mut(key)) {
+                std::some(list) => {
+                    mut bool gone = false;
+                    for (mut std::event::handler_entry<C>& h : list) {
+                        if (!h.active->load(std::memory_order::acquire)) {
+                            gone = true;
+                            continue;
+                        }
+                        mut bool remove_me = false;
+                        mut std::event::dispatch<C> d = std::event::dispatch<C>{ .target = context, .followups = followups, .remove_me = remove_me };
+                        std::event::flow f = h.call(data, mut d);
+                        if (h.once || remove_me) {
+                            h.active->store(false, std::memory_order::release);
+                            gone = true;
+                        }
+                        if (f == std::event::flow::stop) {
+                            result = std::event::flow::stop;
+                            break;
+                        }
+                    }
+                    if (gone) { list.retain([](std::event::handler_entry<C>& h) -> bool { return h.active->load(std::memory_order::acquire); }); }
+                },
+                std::none => { },
+            }
+            return result;
+        }
+
+        // Delivers follow-ups breadth first: each round completely, then the ones it posted.
+        void run_followups(mut C& context, mut std::darray<std::event::parcel>& followups) mut {
+            mut usize cascade = 0;
+            while (!followups.is_empty()) {
+                std::darray<std::event::parcel> round = std::take(mut followups);
+                for (std::event::parcel p : round) {
+                    cascade += 1;
+                    run_time check (cascade <= this.settings.max_cascade)
+                        else f"std::event::bus: more than {this.settings.max_cascade} follow-ups in one send (an event loop?)";
+                    _ = this.deliver(mut context, p.key, p.data, mut followups);
+                    std::event::discard(p);
+                }
+            }
+        }
+    }
+
+    // ---- inboxes, posters and the router -------------------------------------------------------
+
+    template<type E>
+    class inbox {
+    public:
+        std::option<E> next() mut {
+            match (this.input.try_receive()) {
+                std::ok(p) => { return std::some(std::event::unpack<E>(p)); },
+                std::error(_) => { return std::none; },
+            }
+        }
+
+        u64 dropped() { return this.drops->load(std::memory_order::relaxed); }
+
+        bool is_connected() { return this.connected; }
+
+        ~inbox() {
+            this.alive->store(false, std::memory_order::release);
+            while (this.input.try_receive() is std::ok(p)) {
+                E value = std::event::unpack<E>(p);     // dropped here, with this program's code for E
+            }
+        }
+
+    private:
+        std::channel_receiver<std::event::parcel>   input;
+        std::shared_ptr<std::atomic<bool>>          alive;      // cleared on destruction: the router removes its end
+        std::shared_ptr<std::atomic<u64>>           drops;
+        bool                                        connected = true;
+    }
+
+    class poster {
+    public:
+        template<type E>
+        std::result<void, E> post(E event) {
+            compile_time check (!std::meta::is_view<E>()) else f"an event may be kept for later, so it can't borrow; '{std::type_name<E>()}' is a view";
+            compile_time check (std::implements<E, std::sendable>())
+                else f"'{std::type_name<E>()}' goes through a router, maybe to another thread, so it must be std::sendable";
+            compile_time check (std::implements<E, std::cloneable>())
+                else f"every inbox of '{std::type_name<E>()}' gets the event, so it must be a copy type or std::cloneable";
+            match (this.to.send(std::event::pack<E>(move event))) {
+                std::ok(_) => { return std::ok(); },
+                std::error(p) => { return std::error(std::event::unpack<E>(p)); },
+            }
+        }
+
+        std::event::poster clone() { return std::event::poster{ .to = this.to.clone() }; }
+
+    private:
+        std::channel_sender<std::event::parcel> to;
+    }
+
+    // One inbox's end in the router.
+    private struct sink {
+        std::channel_sender<std::event::parcel> to;
+        std::shared_ptr<std::atomic<bool>>      alive;
+        std::shared_ptr<std::atomic<u64>>       drops;
+    }
+
+    // Everything the router knows about one event type.
+    private struct route {
+        u64                         layout = 0;
+        std::string                 name = default;     // a copy: the type's name may be in a plugin that goes away
+        std::darray<std::event::sink> sinks = default;
+    }
+
+    class router {
+    public:
+        static std::event::router make() { return std::event::router{}; }
+
+        template<type E>
+        std::event::inbox<E> subscribe(std::event::inbox_options options) mut {
+            compile_time check (!std::meta::has_annotation<std::event::request, E>())
+                else f"'{std::type_name<E>()}' is a @std::event::request: exactly one inbox takes it, with claim<{std::type_name<E>()}>()";
+            compile_time check (!std::meta::is_view<E>()) else f"an event may be kept for later, so it can't borrow; '{std::type_name<E>()}' is a view";
+            compile_time check (std::implements<E, std::sendable>())
+                else f"'{std::type_name<E>()}' goes through a router, maybe to another thread, so it must be std::sendable";
+            compile_time check (std::implements<E, std::cloneable>())
+                else f"every inbox of '{std::type_name<E>()}' gets the event, so it must be a copy type or std::cloneable";
+            mut std::event::route& r = this.route_of<E>();
+            return this.open<E>(mut r, options);
+        }
+
+        template<type E>
+        std::result<std::event::inbox<E>, std::event::claim_error> claim(std::event::inbox_options options) mut {
+            compile_time check (std::meta::has_annotation<std::event::request, E>())
+                else f"'{std::type_name<E>()}' isn't a @std::event::request: every interested inbox takes it, with subscribe<{std::type_name<E>()}>()";
+            compile_time check (!std::meta::is_view<E>()) else f"an event may be kept for later, so it can't borrow; '{std::type_name<E>()}' is a view";
+            compile_time check (std::implements<E, std::sendable>())
+                else f"'{std::type_name<E>()}' goes through a router, maybe to another thread, so it must be std::sendable";
+            compile_time check (std::implements<E, std::cloneable>())
+                else f"every inbox of '{std::type_name<E>()}' gets the event, so it must be a copy type or std::cloneable";
+            mut std::event::route& r = this.route_of<E>();
+            if (r.layout != std::meta::layout_hash<E>()) {
+                this.rejected_count += 1;
+                return std::error(std::event::claim_error::incompatible);
+            }
+            for (std::event::sink& s : r.sinks) {
+                if (s.alive->load(std::memory_order::acquire)) { return std::error(std::event::claim_error::claimed); }
+            }
+            return std::ok(this.open<E>(mut r, options));
+        }
+
+        template<type E>
+        void post(E event) mut {
+            compile_time check (!std::meta::is_view<E>()) else f"an event may be kept for later, so it can't borrow; '{std::type_name<E>()}' is a view";
+            compile_time check (std::implements<E, std::sendable>())
+                else f"'{std::type_name<E>()}' goes through a router, maybe to another thread, so it must be std::sendable";
+            compile_time check (std::implements<E, std::cloneable>())
+                else f"every inbox of '{std::type_name<E>()}' gets the event, so it must be a copy type or std::cloneable";
+            std::channel_sender<std::event::parcel> to = this.inbound.sender();
+            _ = to.send(std::event::pack<E>(move event));
+        }
+
+        std::event::poster poster() { return std::event::poster{ .to = this.inbound.sender() }; }
+
+        usize deliver() mut {
+            std::channel_receiver<std::event::parcel> input = this.inbound.receiver();
+            mut usize count = 0;
+            while (input.try_receive() is std::ok(p)) {
+                this.route_one(p);
+                count += 1;
+            }
+            return count;
+        }
+
+        template<type E>
+        usize subscriber_count() {
+            match (this.routes.get(std::meta::type_id<E>())) {
+                std::some(r) => {
+                    mut usize n = 0;
+                    for (std::event::sink& s : r.sinks) {
+                        if (s.alive->load(std::memory_order::acquire)) { n += 1; }
+                    }
+                    return n;
+                },
+                std::none => { return 0; },
+            }
+        }
+
+        u64 unclaimed() { return this.unclaimed_count; }
+
+        u64 rejected() { return this.rejected_count; }
+
+        ~router() {
+            this.inbound.close();
+            _ = this.deliver();         // what was still queued: copied to the inboxes or dropped with its poster's code
+        }
+
+    private:
+        std::channel<std::event::parcel>            inbound = std::channel<std::event::parcel>::unbounded();
+        std::hash_map<u64, std::event::route>       routes = default;      // by type id
+        u64                                         unclaimed_count = 0;
+        u64                                         rejected_count = 0;
+
+        // The route of `E`, made with this program's layout of `E` when it is new.
+        template<type E>
+        mut std::event::route& route_of() mut {
+            return this.routes.get_or_insert(std::meta::type_id<E>(), std::event::route{ .layout = std::meta::layout_hash<E>(), .name = std::string::from(std::type_name<E>()) });
+        }
+
+        // A new inbox on `r` (refused when the layouts differ).
+        template<type E>
+        std::event::inbox<E> open(mut std::event::route& r, std::event::inbox_options options) mut {
+            std::channel<std::event::parcel> queue = std::channel<std::event::parcel>::bounded(if (options.capacity == 0) { 1 } else { options.capacity });
+            std::shared_ptr<std::atomic<bool>> alive = std::shared_ptr<std::atomic<bool>>::make(std::atomic<bool>::make(true));
+            std::shared_ptr<std::atomic<u64>> drops = std::shared_ptr<std::atomic<u64>>::make(std::atomic<u64>::make(0));
+            bool same = r.layout == std::meta::layout_hash<E>();
+            if (same) {
+                r.sinks.push(std::event::sink{ .to = queue.sender(), .alive = alive.clone(), .drops = drops.clone() });
+            } else {
+                this.rejected_count += 1;
+            }
+            return std::event::inbox<E>{ .input = queue.receiver(), .alive = move alive, .drops = move drops, .connected = same };
+        }
+
+        // Hands one posted event to every inbox of its type: copies for all but the last.
+        void route_one(std::event::parcel p) mut {
+            mut bool nobody = false;
+            mut std::string name = default;
+            match (this.routes.get_mut(p.key)) {
+                std::some(r) => {
+                    if (r.layout != p.layout) {
+                        this.rejected_count += 1;
+                        std::event::discard(p);
+                        return;
+                    }
+                    r.sinks.retain([](std::event::sink& s) -> bool { return s.alive->load(std::memory_order::acquire); });
+                    usize count = r.sinks.length();
+                    if (count == 0) {
+                        nobody = true;
+                        name = r.name.clone();
+                    }
+                    for (usize i : 0..count) {
+                        mut std::event::parcel one = p;
+                        if (i + 1 < count) { one.data = p.copy(p.data); }   // the last inbox gets the original
+                        match (r.sinks[i].to.try_send(one)) {
+                            std::ok(_) => { },
+                            std::error(e) => {
+                                _ = r.sinks[i].drops->fetch_wrapping_add(1, std::memory_order::relaxed);
+                                match (e) {
+                                    std::send_error::full(back) => std::event::discard(back),
+                                    std::send_error::closed(back) => std::event::discard(back),
+                                }
+                            },
+                        }
+                    }
+                },
+                std::none => {
+                    nobody = true;
+                    name = std::string::from(p.name);
+                },
+            }
+            if (!nobody) { return; }
+            if (p.request) {
+                this.unclaimed_count += 1;
+                std::log::error(f"std::event::router: the request [{name.as_str()}] was delivered, but no inbox claimed it");
+            }
+            std::event::discard(p);
+        }
+    }
+}

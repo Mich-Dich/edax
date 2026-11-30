@@ -67,7 +67,7 @@ In C++ the inner `log` would silently win. If it was added later, existing calls
 | **Argument-dependent lookup** | `swap(a, b)` or `begin(x)` calls a function from `a`'s namespace that the caller never named. A library can take over calls by adding an overload next to its types | **No ADL.** A call finds only what the lookup above finds |
 | `using namespace x;` | Brings in names that later collide with or outrank local ones | Not available |
 | `using x::f;` declarations | Imports names into a scope | Not available |
-| Adding to `namespace std` | Specializing `std::hash`, overloading `std::swap` changes how the standard library behaves for everyone | Each top-level namespace belongs to one project (section 6); `std` belongs to the standard library |
+| Adding to `namespace std` | Specializing `std::hash`, overloading `std::swap` changes how the standard library behaves for everyone | Each name belongs to one project, and nothing can be added to `std` (section 6) |
 | Template specialization | A specialization in another file changes what a template does | No specialization (see [Templates](../compile-time/templates.md)); behaviour comes from the type's own interfaces |
 | Dependent lookup at instantiation | A template body calls whatever `f` is visible *where it's used* | Template bodies resolve names where the **template** is written (section 5) |
 | Operators found by ADL | Any header can add `operator==` for someone else's type | Operators are defined with the type (section 5) |
@@ -92,12 +92,15 @@ Customization in C++ is done with free functions found by ADL, specializations a
 So the answer to "what does `a == b` do?" is always in the declaration of `a`'s or `b`'s type, and the answer to "which `hash` does `std::hash_map` call?" is always the key type's `hash()` method.
 
 ### 6. Who may declare into a namespace
-- Each **top-level namespace** belongs to the project that declares it. A project is a target set of one `build.ed`, or the standard library (see [Edax as a Build System](../../build/build-system.md)).
-- Modules of the same project may reopen and extend their namespaces freely. A module of **another** project that declares into it is a compile error:
+- Namespaces organize names; any project may declare into any namespace except `std`. An engine and its launcher can both use `GLT` (`GLT::platform` from one, `GLT::launcher` from the other). A project is a target set of one `build.ed`, or the standard library (see [Edax as a Build System](../../build/build-system.md)).
+- **Each name belongs to one project.** A name that two projects declare in the same namespace is a compile error, also for functions: another project's function never joins an overload set.
+  ```
+  error: 'json::parse' is declared by two projects: 'jsonlib' and 'fastjson'
+  ```
+- `std` belongs to the standard library; nothing can be added to it:
   ```
   error: namespace 'std' belongs to the standard library; declarations can't be added to it
   ```
-- If two dependencies both declare the same top-level namespace (two libraries called `json`), the build reports it as soon as both are linked into one target. It never becomes a silent merge.
 - Libraries may not declare into the global namespace. A program's own files may, which keeps small programs short.
 
 ## Examples
@@ -170,4 +173,4 @@ namespace app {
 - **No ADL:** the convenience of ADL (`swap`, `begin`, operators) is exactly what makes calls depend on code the caller never named. Edax gets the convenience back elsewhere: methods are found on the value, operators are defined with their types, and generic code uses interfaces.
 - **Ambiguity instead of hiding:** with hiding, adding a declaration can change behaviour silently. With an error it can't. The price is sometimes writing `app::log` where `log` would have been enough.
 - **Namespaces separate from files:** that's C++'s model, and it lets one namespace span many files. Keeping them separate from modules also means a name never changes because a file moved.
-- **Ownership of top-level namespaces:** nobody can add to `std` or to another library's namespace, so a library's behaviour is defined by that library alone.
+- **Names, not namespaces, are owned:** namespaces only organize, so projects of one product (an engine and its tools) can share one. Each name still has one owner, and nobody can add to `std`, so a library's functions and overloads are defined by that library alone.

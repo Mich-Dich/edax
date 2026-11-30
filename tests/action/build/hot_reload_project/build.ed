@@ -1,0 +1,9 @@
+import std;
+
+namespace build {
+    compile_time void build(mut std::build::graph& g) {
+        std::build::target game = g.add_executable(std::build::edax_target{ .name = "game", .root = "src/main.ed" });
+        g.hot_reload(game);
+        std::build::target tool = g.add_executable(std::build::edax_target{ .name = "tool", .root = "src/main.ed" });
+    }
+}

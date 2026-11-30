@@ -32,7 +32,7 @@ i32 main() {
         std::string text = std::string::from("a string that is too long for the inline buffer");
         mut std::darray<u64> values = default;
         values.push(1);
-        std::println(f"{text.len()} {values.len()}: {app::blocks.load(std::memory_order::relaxed)} blocks in use");
+        std::println(f"{text.length()} {values.length()}: {app::blocks.load(std::memory_order::relaxed)} blocks in use");
     }
     std::println(f"after: {app::blocks.load(std::memory_order::relaxed)} blocks in use, {app::bytes.load(std::memory_order::relaxed) > 0}");
     return 0;

@@ -69,7 +69,9 @@ namespace std::ui {
                 p.surface = lch(0.205, tint, h);
                 p.surface_raised = lch(0.245, tint, h);
                 p.surface_sunken = lch(0.145, tint, h);
+                p.chrome = lch(0.185, tint, h);
                 p.border = lch(0.315, tint * 1.2, h);
+                p.line = lch(0.26, tint, h);
                 p.primary = lch(0.66, a.c.max(0.08), h);
                 p.primary_hover = lch(0.71, a.c.max(0.08), h);
                 p.primary_pressed = lch(0.6, a.c.max(0.08), h);
@@ -85,7 +87,9 @@ namespace std::ui {
                 p.surface = color::white();
                 p.surface_raised = color::white();
                 p.surface_sunken = lch(0.955, tint * 0.6, h);
+                p.chrome = lch(0.96, tint * 0.6, h);
                 p.border = lch(0.9, tint, h);
+                p.line = lch(0.93, tint, h);
                 p.primary = lch(0.56, a.c.max(0.08), h);
                 p.primary_hover = lch(0.52, a.c.max(0.08), h);
                 p.primary_pressed = lch(0.47, a.c.max(0.08), h);
@@ -118,7 +122,9 @@ namespace std::ui {
                 t.colors.surface = color::hex(0x141417);
                 t.colors.surface_raised = color::hex(0x1d1d21);
                 t.colors.surface_sunken = color::hex(0x0e0e11);
+                t.colors.chrome = color::hex(0x101013);
                 t.colors.border = color::hex(0x26262c);
+                t.colors.line = color::hex(0x1e1e23);
                 t.colors.text = color::hex(0xededf0);
                 t.colors.text_muted = color::hex(0xa0a0ab);
                 t.colors.text_faint = color::hex(0x62626c);
@@ -133,7 +139,9 @@ namespace std::ui {
                 t.colors.surface = color::hex(0xf7f7f8);
                 t.colors.surface_raised = color::hex(0xffffff);
                 t.colors.surface_sunken = color::hex(0xededf0);
+                t.colors.chrome = color::hex(0xececef);
                 t.colors.border = color::hex(0xd4d4da);
+                t.colors.line = color::hex(0xdedee3);
                 t.colors.text = color::hex(0x1c1c20);
                 t.colors.text_muted = color::hex(0x5c5c66);
                 t.colors.text_faint = color::hex(0x9a9aa3);
@@ -180,6 +188,7 @@ namespace std::ui {
                 .surface = x.surface.mix(y.surface, t),
                 .surface_raised = x.surface_raised.mix(y.surface_raised, t),
                 .surface_sunken = x.surface_sunken.mix(y.surface_sunken, t),
+                .chrome = x.chrome.mix(y.chrome, t),
                 .primary = x.primary.mix(y.primary, t),
                 .primary_hover = x.primary_hover.mix(y.primary_hover, t),
                 .primary_pressed = x.primary_pressed.mix(y.primary_pressed, t),
@@ -188,6 +197,7 @@ namespace std::ui {
                 .text_muted = x.text_muted.mix(y.text_muted, t),
                 .text_faint = x.text_faint.mix(y.text_faint, t),
                 .border = x.border.mix(y.border, t),
+                .line = x.line.mix(y.line, t),
                 .focus = x.focus.mix(y.focus, t),
                 .success = x.success.mix(y.success, t),
                 .warning = x.warning.mix(y.warning, t),
@@ -213,6 +223,11 @@ namespace std::ui {
                 },
                 .motion = motion_scale{ .fast = mix_f32(a.motion.fast, b.motion.fast, t), .normal = mix_f32(a.motion.normal, b.motion.normal, t), .slow = mix_f32(a.motion.slow, b.motion.slow, t) },
                 .controls = if (t < 0.5) { a.controls } else { b.controls },
+                .shape = shape_style{
+                    .corners = if (t < 0.5) { a.shape.corners } else { b.shape.corners },
+                    .glow = mix_f32(a.shape.glow, b.shape.glow, t),
+                    .backdrop = if (t < 0.5) { a.shape.backdrop } else { b.shape.backdrop },
+                },
                 .density = mix_f32(a.density, b.density, t),
             };
         }
@@ -606,6 +621,30 @@ namespace std::ui {
             this.vertices.push(box_corner(r.right(), r.bottom(), center, half, packed, rr, 0.0, 0.0, kind, uv.right(), uv.bottom()));
             this.vertices.push(box_corner(r.left(), r.bottom(), center, half, packed, rr, 0.0, 0.0, kind, uv.left(), uv.bottom()));
             add_indices(mut this, base);
+        }
+
+        void fill_chamfer(rect r, color c, f32 cut) mut {
+            std::array<vec2, 6> points = chamfer_points(r, cut, 0.0);
+            this.fill_polygon(points.as_span(), c);
+        }
+
+        void stroke_chamfer(rect r, color c, f32 cut, f32 width) mut {
+            std::array<vec2, 6> points = chamfer_points(r, cut, width * 0.5);
+            this.stroke_polygon(points.as_span(), true, width, c);
+        }
+
+        void brackets(rect r, f32 length, f32 width, color c) mut {
+            f32 l = length.min(r.width * 0.5).min(r.height * 0.5);
+            f32 right = r.x + r.width;
+            f32 bottom = r.y + r.height;
+            this.fill(rect{ .x = r.x, .y = r.y, .width = l, .height = width }, c, 0.0);
+            this.fill(rect{ .x = r.x, .y = r.y, .width = width, .height = l }, c, 0.0);
+            this.fill(rect{ .x = right - l, .y = r.y, .width = l, .height = width }, c, 0.0);
+            this.fill(rect{ .x = right - width, .y = r.y, .width = width, .height = l }, c, 0.0);
+            this.fill(rect{ .x = r.x, .y = bottom - width, .width = l, .height = width }, c, 0.0);
+            this.fill(rect{ .x = r.x, .y = bottom - l, .width = width, .height = l }, c, 0.0);
+            this.fill(rect{ .x = right - l, .y = bottom - width, .width = l, .height = width }, c, 0.0);
+            this.fill(rect{ .x = right - width, .y = bottom - l, .width = width, .height = l }, c, 0.0);
         }
 
         void fill_polygon(std::span<vec2> points, color c) mut {
@@ -1219,6 +1258,20 @@ namespace std::ui {
     }
 
     // A vertex of a polygon: its colour only.
+    // The corners of `r` with the top-left and bottom-right corners cut `cut` pixels deep, moved
+    // `inset` pixels inwards (an outline's centre line), clockwise from the top-left cut.
+    private std::array<vec2, 6> chamfer_points(rect r, f32 cut, f32 inset) {
+        f32 x0 = r.x + inset;
+        f32 y0 = r.y + inset;
+        f32 x1 = r.x + r.width - inset;
+        f32 y1 = r.y + r.height - inset;
+        f32 k = cut.min((x1 - x0) * 0.5).min((y1 - y0) * 0.5).max(0.0);
+        // Moving the cut line inwards by `inset` along both sides shortens it by inset * (sqrt 2 - 1).
+        f32 c = (k - inset * 0.41421356).max(0.0);
+        return [vec2{ .x = x0 + c, .y = y0 }, vec2{ .x = x1, .y = y0 }, vec2{ .x = x1, .y = y1 - c },
+                vec2{ .x = x1 - c, .y = y1 }, vec2{ .x = x0, .y = y1 }, vec2{ .x = x0, .y = y0 + c }];
+    }
+
     private vertex solid_vertex(vec2 p, u32 packed) {
         return vertex{ .x = p.x, .y = p.y, .color = packed, .kind = cast<f32>(cast<u8>(shape_kind::solid)) };
     }

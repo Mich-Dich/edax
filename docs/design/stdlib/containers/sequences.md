@@ -4,7 +4,7 @@
 
 ### Access
 - `a[i]` panics when out of bounds. `a.get(i)` returns `std::option<T&>`.
-- `std::darray<T>` methods include `push(T value) mut`, `pop() mut → std::option<T>`, `insert(i, value) mut`, `remove(i) mut → T`, `length() → usize`, `retain(pred) mut`, `with_capacity(n)` (static), `reserve(n) mut`, `capacity()`, `truncate(n) mut`, `shrink_to_fit() mut`, `resize(n, value) mut`, `swap_remove(i) mut → T` (O(1), the order changes), `contains(value&)`, `as_mut_span() mut`, and the sorts:
+- `std::darray<T>` methods include `push(T value) mut`, `pop() mut → std::option<T>`, `drain() move` (a stream that hands out the elements as values: `for (T x : list.drain())`), `insert(i, value) mut`, `remove(i) mut → T`, `length() → usize`, `retain(pred) mut`, `with_capacity(n)` (static), `reserve(n) mut`, `capacity()`, `truncate(n) mut`, `shrink_to_fit() mut`, `resize(n, value) mut`, `swap_remove(i) mut → T` (O(1), the order changes), `contains(value&)`, `as_mut_span() mut`, and the sorts:
   - `sort() mut`: ascending with `<`; introsort (median-of-3 quicksort, insertion sort below 24
     elements, heapsort past a depth budget), so never worse than O(n log n). Not stable.
   - `sort_by(less) mut`: the same with a `bool(T&, T&)` callable.

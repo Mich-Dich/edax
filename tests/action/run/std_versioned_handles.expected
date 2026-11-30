@@ -1,0 +1,14 @@
+exit: 0
+--- stdout
+old version 0, new version 1, published 1
+a reader on another thread sees 1
+removed vk
+stale a finds nothing: true, c reuses its slot: true
+b is still gl, 2 values, null handle: true
+dx12
+waiting 2
+buffer 1 destroyed
+released 1
+buffer 2 destroyed
+released 1
+--- stderr

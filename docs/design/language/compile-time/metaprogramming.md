@@ -128,6 +128,8 @@ for compile_time (std::meta::field f : std::meta::fields<T>()) {
 ### Type ids
 `std::meta::type_id<T>()` is a `u64` that identifies `T`: a hash of its fully qualified name with template arguments, the same in every module and every plugin built from the same interfaces. It is a compile-time value usable at run time. Two types with the same id are a link error naming both.
 
+`std::meta::layout_hash<T>()` is a `u64` of `T`'s name **and shape**: its fields and enum alternatives with their types, element and parameter types, size and alignment, recursively. Two builds give the same hash for `T` exactly when `T` has the same name and layout in both, so it tells whether data made by another build can be read as `T` (`std::plugin_library::value<T>`, see [Dynamic Libraries and Plugins](../../stdlib/system/dynamic-libraries.md)).
+
 ### Run-time type information, when asked for
 > **Planned:** `@std::reflect`, `std::meta::runtime_info` and compile-time values as static data are not implemented yet.
 

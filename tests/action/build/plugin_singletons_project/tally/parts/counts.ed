@@ -1,0 +1,20 @@
+import std;
+
+namespace tally {
+    private class farewell {
+    public:
+        ~farewell() { std::println("tally: the singleton is destroyed when the plugin is unloaded"); }
+    }
+
+    private singleton counts   state;
+    private singleton farewell bye;
+
+    void record(u32 n) {
+        state.sum += n;
+        state.history.push(n);
+    }
+
+    u32 sum() { return state.sum; }
+
+    usize entries() { return state.history.length(); }
+}

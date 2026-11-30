@@ -1,0 +1,33 @@
+import std;
+import api::events;
+
+namespace listener {
+    @std::plugin_entry
+    class plugin : api::listener {
+    public:
+        void attach(mut std::event::router& events) mut override {
+            this.ticks = std::some(events.subscribe<api::tick>(std::event::inbox_options{}));
+        }
+
+        u32 drain(mut std::event::router& events) mut override {
+            mut u32 sum = 0;
+            match (mut this.ticks) {
+                std::some(inbox) => {
+                    for (api::tick t : inbox) { sum += t.n; }
+                },
+                std::none => { },
+            }
+            events.post(api::stop{ .reason = std::string::from("the listener saw enough") });
+            return sum;
+        }
+
+        void remember(mut std::hash_map<u64, u32>& table) mut override {
+            for (u64 k : 0u64..100u64) { _ = table.insert(k, cast::truncate<u32>(k * 2)); }
+        }
+
+        static plugin make() { return plugin{}; }
+
+    private:
+        std::option<std::event::inbox<api::tick>> ticks = std::none;
+    }
+}

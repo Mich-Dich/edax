@@ -1,0 +1,478 @@
+// The Edax standard library: module std::hot_reload.
+import std;
+
+namespace std::hot_reload {
+    private extern(std::build::language::c) {
+        std::raw_ptr<mut u8> dlopen(std::raw_ptr<u8> name, i32 flags);
+        std::raw_ptr<u8> dlsym(std::raw_ptr<mut u8> handle, std::raw_ptr<u8> symbol);
+        std::raw_ptr<u8> dlerror();
+        i32 dladdr(std::raw_ptr<u8> address, std::raw_ptr<mut u8> info);
+        i32 statx(i32 dir, std::raw_ptr<u8> name, i32 flags, u32 mask, std::raw_ptr<mut u8> out);
+        i32 open(std::raw_ptr<u8> name, i32 flags, u32 mode);
+        i32 close(i32 fd);
+        isize read(i32 fd, std::raw_ptr<mut u8> buffer, usize size);
+        isize write(i32 fd, std::raw_ptr<u8> data, usize size);
+        i32 mkdir(std::raw_ptr<u8> name, u32 mode);
+        i32 unlink(std::raw_ptr<u8> name);
+        std::raw_ptr<mut u8> opendir(std::raw_ptr<u8> name);
+        std::raw_ptr<u8> readdir(std::raw_ptr<mut u8> dir);
+        i32 closedir(std::raw_ptr<mut u8> dir);
+        i32 getpid();
+        usize strlen(std::raw_ptr<u8> text);
+    }
+
+    private compile_time u64 image_magic = 0x31544F4858414445;   // "EDAXHOT1"
+    // variable_row.flags
+    private compile_time u64 set_at_start = 1;   // edax_init_globals gives it its value
+    private compile_time u64 thread_local_variable = 2;   // storage and cell hold its accessor
+
+    // The table edaxc puts into each image as `edax_hot_image` (compiler/src/hot_image.cpp).
+    private struct function_row {
+        std::raw_ptr<u8>  name;   // NUL-terminated
+        u64               hash;   // of the type and the parameters' attributes
+        u64               code;
+        std::raw_ptr<u64> slot;   // where calls of this function in this image go
+    }
+
+    private struct variable_row {
+        std::raw_ptr<u8>  name;
+        u64               hash;   // of the type (and a constant's value)
+        u64               storage;
+        std::raw_ptr<u64> cell;   // where this image's code finds the variable
+        u64               flags;
+    }
+
+    private struct type_row {
+        std::raw_ptr<u8> name;
+        u64              hash;   // of the layout
+    }
+
+    private struct image_table {
+        u64                        magic;
+        u64                        function_count;
+        std::raw_ptr<function_row> functions;
+        u64                        variable_count;
+        std::raw_ptr<variable_row> variables;
+        u64                        type_count;
+        std::raw_ptr<type_row>     types;
+    }
+
+    private static std::atomic<bool> watching = default;
+    private static std::atomic<u32> reloads = default;
+
+    // The variable whose storage every image uses: the first image's that had it.
+    private struct owner {
+        u64 hash = 0;
+        u64 storage = 0;
+    }
+
+    // What a file looks like on disk: a build writes a new file and renames it over the old one.
+    private struct file_stamp {
+        bool exists = false;
+        u64  inode = 0;
+        u64  size = 0;
+        u64  seconds = 0;
+        u32  nanos = 0;
+
+        bool same(file_stamp& other) {
+            return this.exists == other.exists && this.inode == other.inode && this.size == other.size &&
+                   this.seconds == other.seconds && this.nanos == other.nanos;
+        }
+    }
+
+    private std::string c_text(std::str text) {
+        mut std::string out = std::string::from(text);
+        out.push('\0');
+        return out;
+    }
+
+    private unsafe std::string from_c(std::raw_ptr<u8> text) {
+        return std::string::from(std::raw::str_from(text, strlen(text)));
+    }
+
+    private u64 read_u64(std::raw_ptr<u8> at) {
+        mut u64 v = 0;
+        mut usize i = 8;
+        while (i > 0) {
+            i -= 1;
+            unsafe { v = (v << 8) | cast<u64>(*at.offset(i)); }
+        }
+        return v;
+    }
+
+    private file_stamp stamp_of(std::str path) {
+        std::string name = c_text(path);
+        std::str c = name;
+        mut std::raw::array<u8, 256> buffer = default;
+        mut i32 r = 0;
+        unsafe { r = statx(-100, c.as_ptr(), 0, 0x7ff, cast::reinterpret<std::raw_ptr<mut u8>>(mut &buffer)); }   // AT_FDCWD, STATX_BASIC_STATS
+        if (r != 0) { return file_stamp{}; }
+        std::raw_ptr<u8> b = unsafe { cast::reinterpret<std::raw_ptr<u8>>(&buffer) };
+        mut u32 nanos = 0;
+        unsafe { nanos = cast<u32>(*b.offset(120)) | (cast<u32>(*b.offset(121)) << 8) | (cast<u32>(*b.offset(122)) << 16) | (cast<u32>(*b.offset(123)) << 24); }
+        return file_stamp{
+            .exists = true,
+            .inode = read_u64(unsafe { b.offset(32) }),
+            .size = read_u64(unsafe { b.offset(40) }),
+            .seconds = read_u64(unsafe { b.offset(112) }),
+            .nanos = nanos,
+        };
+    }
+
+    // Copies the file `from` to `to`; false when it can't.
+    private bool copy_file(std::str from, std::str to) {
+        std::string from_c_name = c_text(from);
+        std::string to_c_name = c_text(to);
+        std::str f = from_c_name;
+        std::str t = to_c_name;
+        mut i32 input = -1;
+        mut i32 output = -1;
+        unsafe {
+            input = open(f.as_ptr(), 0x80000, 0);   // O_RDONLY | O_CLOEXEC
+            output = open(t.as_ptr(), 0x80241, 0x1ed);   // O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0755
+        }
+        mut bool ok = input >= 0 && output >= 0;
+        mut std::raw::array<u8, 16384> buffer = default;
+        std::raw_ptr<mut u8> at = unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(mut &buffer) };
+        while (ok) {
+            mut isize n = 0;
+            unsafe { n = read(input, at, 16384); }
+            if (n <= 0) {
+                ok = n == 0;
+                break;
+            }
+            mut usize done = 0;
+            usize total = cast::saturate<usize>(n);
+            while (done < total) {
+                mut isize w = 0;
+                unsafe { w = write(output, cast::reinterpret<std::raw_ptr<u8>>(at).offset(done), total - done); }
+                if (w <= 0) {
+                    ok = false;
+                    break;
+                }
+                done += cast::saturate<usize>(w);
+            }
+        }
+        unsafe {
+            if (input >= 0) { _ = close(input); }
+            if (output >= 0) { _ = close(output); }
+        }
+        return ok;
+    }
+
+    // The loaded images, oldest first, and what they share.
+    private struct image {
+        std::raw_ptr<image_table>         table;
+        std::hash_map<std::string, usize> functions = default;   // name -> row
+    }
+
+    private class watcher : unsafe std::sendable {
+    public:
+        static watcher make(std::str path, std::raw_ptr<image_table> first) {
+            mut watcher w = watcher{
+                .path = std::string::from(path),
+                .copies = std::string::from(directory_of(path)),
+            };
+            w.copies.push_str("/.edax/hot");
+            w.stamp = stamp_of(path);
+            w.remove_old_copies();
+            w.add(first, false);
+            return w;
+        }
+
+        // Checks the file four times a second, forever (the thread is detached).
+        void run() mut {
+            while (true) {
+                std::thread::sleep(std::time::duration::milliseconds(250));
+                file_stamp now = stamp_of(this.path.as_str());
+                if (!now.exists || now.same(this.stamp)) { continue; }
+                // Written in place by something else than edaxc: wait until it stops changing.
+                std::thread::sleep(std::time::duration::milliseconds(100));
+                file_stamp settled = stamp_of(this.path.as_str());
+                if (!settled.same(now)) { continue; }
+                this.stamp = settled;
+                this.reload();
+            }
+        }
+
+    private:
+        std::string               path;     // the image's file
+        std::string               copies;   // where the loaded copies go: `.edax/hot` next to it
+        file_stamp                stamp = default;
+        std::darray<image>        images = default;
+        std::hash_map<std::string, owner> variables = default;
+        std::hash_map<std::string, u64> types = default;
+        u32                       loaded = 0;
+        // The copies on disk, oldest first: the last few stay for debuggers (an image stays loaded
+        // when its file is gone), older ones are removed so a long session doesn't fill the disk.
+        std::darray<std::string>  written = default;
+
+        // Copies of earlier runs whose process is gone.
+        void remove_old_copies() mut {
+            std::string dir_c = c_text(this.copies.as_str());
+            std::str dir = dir_c;
+            mut std::raw_ptr<mut u8> d = nullptr;
+            unsafe { d = opendir(dir.as_ptr()); }
+            if (d == nullptr) { return; }
+            mut std::darray<std::string> gone = default;
+            mut i32 pid = 0;
+            unsafe { pid = getpid(); }
+            std::string own = std::format(f"{pid}");
+            while (true) {
+                mut std::raw_ptr<u8> entry = nullptr;
+                unsafe { entry = readdir(d); }
+                if (entry == nullptr) { break; }
+                // struct dirent (glibc, x86-64/AArch64): d_ino 8, d_off 8, d_reclen 2, d_type 1, d_name
+                std::string name_text = unsafe { from_c(entry.offset(19)) };
+                std::str name = name_text;
+                mut usize dash = 0;
+                while (dash < name.length() && name.slice(dash, dash + 1) != "-") { dash += 1; }   // '-'
+                if (dash == 0 || dash >= name.length()) { continue; }
+                mut std::string proc = std::string::from("/proc/");
+                proc.push_str(name.slice(0, dash));
+                // A process that is gone, or this one before it was restarted (exec keeps the id).
+                if (!stamp_of(proc.as_str()).exists || name.slice(0, dash) == own.as_str()) {
+                    mut std::string file = std::string::from(this.copies.as_str());
+                    file.push('/');
+                    file.push_str(name);
+                    gone.push(move file);
+                }
+            }
+            unsafe { _ = closedir(d); }
+            for (std::string& file : gone) {
+                std::string c = c_text(file.as_str());
+                std::str cs = c;
+                unsafe { _ = unlink(cs.as_ptr()); }
+            }
+        }
+
+        // Loads the image again (under another name: the loader would return the loaded one) and
+        // connects it; restarts the program when it can't take over.
+        void reload() mut {
+            this.loaded += 1;
+            std::string dir_c = c_text(this.copies.as_str());
+            std::string edax_c = c_text(directory_of(this.copies.as_str()));
+            std::str dir = dir_c;
+            std::str edax = edax_c;
+            unsafe {
+                _ = mkdir(edax.as_ptr(), 0x1ed);
+                _ = mkdir(dir.as_ptr(), 0x1ed);
+            }
+            mut std::string copy = std::string::from(this.copies.as_str());
+            mut i32 pid = 0;
+            unsafe { pid = getpid(); }
+            copy.push_str(std::format(f"/{pid}-{this.loaded}-{file_name_of(this.path.as_str())}").as_str());
+            if (!copy_file(this.path.as_str(), copy.as_str())) {
+                std::eprintln(f"hot reload: can't copy [{this.path}] to [{copy}]");
+                return;
+            }
+            std::string copy_c = c_text(copy.as_str());
+            std::str c = copy_c;
+            mut std::raw_ptr<mut u8> handle = nullptr;
+            unsafe { handle = dlopen(c.as_ptr(), 2); }   // RTLD_NOW | RTLD_LOCAL
+            if (handle == nullptr) {
+                mut std::string why = default;
+                unsafe {
+                    std::raw_ptr<u8> e = dlerror();
+                    if (e != nullptr) { why = from_c(e); }
+                }
+                std::eprintln(f"hot reload: can't load [{copy}]: {why}");
+                return;
+            }
+            mut std::raw_ptr<image_table> table = nullptr;
+            unsafe { table = cast::reinterpret<std::raw_ptr<image_table>>(dlsym(handle, c"edax_hot_image")); }
+            if (table == nullptr || unsafe { (*table).magic } != image_magic) {
+                std::eprintln(f"hot reload: [{copy}] is not an image of a hot-reloaded program");
+                return;
+            }
+            match (this.cannot_take_over(table)) {
+                std::some(why) => {
+                    std::eprintln(f"hot reload: {why}: restarting");
+                    restart();
+                    return;
+                },
+                std::none => {},
+            }
+            usize replaced = this.add(table, true);
+            this.written.push(move copy);
+            if (this.written.length() > 4) {
+                std::string oldest = c_text(this.written[0].as_str());
+                std::str o = oldest;
+                unsafe { _ = unlink(o.as_ptr()); }
+                _ = this.written.remove(0);
+            }
+            u32 now = reloads.fetch_wrapping_add(1, std::memory_order::release) + 1;
+            std::eprintln(f"hot reload: [{file_name_of(this.path.as_str())}] loaded, generation [{now}], [{replaced}] functions replaced");
+        }
+
+        // Why the image `table` can't share the running program's objects, or none.
+        std::option<std::string> cannot_take_over(std::raw_ptr<image_table> table) {
+            unsafe {
+                mut u64 i = 0;
+                while (i < (*table).type_count) {
+                    std::raw_ptr<type_row> row = (*table).types.offset(cast::saturate<usize>(i));
+                    std::string name = (from_c((*row).name));
+                    match (this.types.get(name)) {
+                        std::some(hash) => {
+                            if (hash != (*row).hash) { return std::some(std::format(f"the layout of [{readable(name.as_str())}] changed")); }
+                        },
+                        std::none => {},
+                    }
+                    i += 1;
+                }
+                i = 0;
+                while (i < (*table).variable_count) {
+                    std::raw_ptr<variable_row> row = (*table).variables.offset(cast::saturate<usize>(i));
+                    if (((*row).flags & set_at_start) != 0) {
+                        std::string name = (from_c((*row).name));
+                        bool known = match (this.variables.get(name)) {
+                            std::some(o) => o.hash == (*row).hash,
+                            std::none => false,
+                        };
+                        if (!known) { return std::some(std::format(f"the variable [{name}] is new or changed")); }
+                    }
+                    i += 1;
+                }
+            }
+            return std::none;
+        }
+
+        // Connects the image `table`: its cells to the shared variables, then the slots of every
+        // older image to its functions. Returns how many functions older images now forward.
+        usize add(std::raw_ptr<image_table> table, bool newer) mut {
+            mut image added = image{ .table = table };
+            mut usize replaced = 0;
+            unsafe {
+                mut u64 i = 0;
+                while (i < (*table).type_count) {
+                    std::raw_ptr<type_row> row = (*table).types.offset(cast::saturate<usize>(i));
+                    std::string name = (from_c((*row).name));
+                    if (!this.types.contains(name)) { _ = this.types.insert(move name, (*row).hash); }
+                    i += 1;
+                }
+                i = 0;
+                while (i < (*table).variable_count) {
+                    std::raw_ptr<variable_row> row = (*table).variables.offset(cast::saturate<usize>(i));
+                    std::string name = (from_c((*row).name));
+                    mut u64 shared = 0;
+                    match (this.variables.get(name)) {
+                        std::some(o) => { if (o.hash == (*row).hash) { shared = o.storage; } },
+                        std::none => {},
+                    }
+                    if (shared != 0) {
+                        std::raw::atomic_store((*row).cell, shared, std::memory_order::release);
+                    } else {
+                        _ = this.variables.insert(move name, owner{ .hash = (*row).hash, .storage = (*row).storage });
+                    }
+                    i += 1;
+                }
+                i = 0;
+                while (i < (*table).function_count) {
+                    std::raw_ptr<function_row> row = (*table).functions.offset(cast::saturate<usize>(i));
+                    std::string name = (from_c((*row).name));
+                    if (newer) {
+                        mut bool forwarded = false;
+                        for (mut image& older : this.images) {
+                            match (older.functions.get(name)) {
+                                std::some(k) => {
+                                    std::raw_ptr<function_row> old = (*older.table).functions.offset(k);
+                                    if ((*old).hash == (*row).hash) {
+                                        std::raw::atomic_store((*old).slot, (*row).code, std::memory_order::release);
+                                        forwarded = true;
+                                    }
+                                },
+                                std::none => {},
+                            }
+                        }
+                        if (forwarded) { replaced += 1; }
+                    }
+                    _ = added.functions.insert(move name, cast::saturate<usize>(i));
+                    i += 1;
+                }
+            }
+            this.images.push(move added);
+            return replaced;
+        }
+    }
+
+    // A type's name without the hash edaxc adds to it.
+    private std::str readable(std::str name) {
+        mut usize end = name.length();
+        while (end > 0 && name.slice(end - 1, end) != ".") { end -= 1; }   // '.'
+        return if (end > 1) { name.slice(0, end - 1) } else { name };
+    }
+
+    private std::str directory_of(std::str path) {
+        mut usize end = path.length();
+        while (end > 0 && path.slice(end - 1, end) != "/") { end -= 1; }   // '/'
+        return if (end > 1) { path.slice(0, end - 1) } else if (end == 1) { "/" } else { "." };
+    }
+
+    private std::str file_name_of(std::str path) {
+        mut usize start = path.length();
+        while (start > 0 && path.slice(start - 1, start) != "/") { start -= 1; }
+        return path.slice(start, path.length());
+    }
+
+    // Runs the program again in this process, with the same arguments.
+    private void restart() {
+        std::darray<std::darray<u8>> raw = std::env::raw_args();
+        // The runner by its own path (not /proc/self/exe, which would be the new program's name).
+        std::filesystem::path exe = match (std::filesystem::read_link(std::filesystem::path::from("/proc/self/exe"))) {
+            std::ok(p) => move p,
+            std::error(_) => std::filesystem::path::from("/proc/self/exe"),
+        };
+        mut std::process::command again = std::process::command::make(exe.as_str());
+        mut usize i = 1;
+        while (i < raw.length()) {
+            std::str text = unsafe { std::raw::str_from(raw[i].as_span().as_ptr(), raw[i].length()) };
+            again = again.arg(text);
+            i += 1;
+        }
+        _ = again.replace();
+        std::eprintln("hot reload: restarting failed");
+    }
+
+    void start() {
+        if (watching.exchange(true, std::memory_order::acquire_release)) { return; }
+        match (std::env::variable("EDAX_HOT_RELOAD")) {
+            std::some(v) => {
+                if (v.as_str() == "off" || v.as_str() == "0") {
+                    watching.store(false, std::memory_order::release);
+                    return;
+                }
+            },
+            std::none => {},
+        }
+        mut std::raw_ptr<image_table> table = nullptr;
+        mut std::string path = default;
+        unsafe {
+            table = cast::reinterpret<std::raw_ptr<image_table>>(dlsym(nullptr, c"edax_hot_image"));
+            if (table == nullptr || (*table).magic != image_magic) {
+                watching.store(false, std::memory_order::release);
+                return;
+            }
+            // Dl_info: dli_fname, dli_fbase, dli_sname, dli_saddr
+            mut std::raw::array<u64, 4> info = default;
+            if (dladdr(cast::reinterpret<std::raw_ptr<u8>>(table), cast::reinterpret<std::raw_ptr<mut u8>>(mut &info)) == 0) {
+                watching.store(false, std::memory_order::release);
+                return;
+            }
+            std::raw_ptr<u8> file = std::raw::read(cast::reinterpret<std::raw_ptr<std::raw_ptr<u8>>>(&info));
+            path = (from_c(file));
+        }
+        mut watcher w = watcher::make(path.as_str(), table);
+        std::thread::handle<void> thread = std::thread::spawn(std::thread::options{ .name = "hot reload" }, [mut move w]() {
+            w.run();
+        });
+        thread.detach();
+    }
+
+    bool active() {
+        return watching.load(std::memory_order::acquire);
+    }
+
+    u32 generation() {
+        return reloads.load(std::memory_order::acquire);
+    }
+}

@@ -61,7 +61,7 @@ f32 sum = w.to_f32() + g.to_f32();             // accumulate in f32
 ### Hashing
 - `std::hashable` is a structural interface: a type implements it by having a `u64 hash()` method (written by hand, or generated with `@std::derive::hashable`, see [Annotations](../../language/compile-time/annotations.md)). Integers, `char`, `bool` and the string types implement it.
 - `std::hash(value&) → u64` hashes any `std::hashable`. `std::hash_seed()` and `std::hash_combine(a, b)` help write `hash()`; `std::hash_bytes(p, n)` (unsafe) hashes raw bytes.
-- The hash is wyhash-style (64×64→128 multiply-fold, 8 bytes at a time), **seeded per process** from an address randomized by the OS.
+- The hash is wyhash-style (64×64→128 multiply-fold, 8 bytes at a time), **seeded per process**: from the kernel's random bytes for the process (`AT_RANDOM`) where shared libraries and plugins exist, so every binary of the process (the program and each plugin, each with its own copy of std) hashes alike and can share a `hash_map`; elsewhere from an address randomized by the OS.
 
 ### Ordering and sorting
 - `std::ordering` is the enum `less`, `equal`, `greater` returned by `operator<=>` (see [Operators](../../language/basics/operators.md)).

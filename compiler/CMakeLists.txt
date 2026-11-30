@@ -16,6 +16,7 @@ add_library(edax STATIC
     src/llvm_backend.cpp
     src/llvm_runtime.cpp
     src/lower_aggregates.cpp
+    src/hot_image.cpp
     src/thin_lto.cpp
     src/driver.cpp
     src/c_import.cpp
@@ -34,7 +35,8 @@ target_include_directories(edax PUBLIC include)
 # filesystem.*. The first one is the core module.
 set(EDAX_STD_MODULES std filesystem env build build/mode thread time meta derive log parallel
     graphics windowing/core windowing/bindings windowing/x11 windowing
-    math math/ease math/noise math/pack image text/font ui ui/opengl ui/immediate ui/platform ui/routing ui/plot ui/debug ui/dock ui/nodes args ecs
+    math math/ease math/noise math/pack image text/font ui ui/opengl ui/immediate ui/platform ui/routing ui/plot ui/debug ui/dock ui/nodes ui/styled
+    render render/minimal args ecs event process hot_reload
     graphics/vulkan/memory graphics/vulkan/device graphics/vulkan/resources graphics/vulkan/frames
     graphics/vulkan/descriptors graphics/vulkan/pipelines graphics/graph graphics/graph/vulkan)
 set(EDAX_STD_ENTRIES "")
@@ -153,7 +155,7 @@ set_source_files_properties(src/thin_lto.cpp PROPERTIES COMPILE_OPTIONS "-std=c+
 # GCC's -Wnull-dereference fires inside LLVM's inlined ilist/CallBase code (false positives that
 # -isystem can't silence once inlined). Keep it for every other source file.
 if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-    set_property(SOURCE src/llvm_backend.cpp src/lower_aggregates.cpp APPEND PROPERTY COMPILE_OPTIONS -Wno-null-dereference)
+    set_property(SOURCE src/llvm_backend.cpp src/lower_aggregates.cpp src/hot_image.cpp APPEND PROPERTY COMPILE_OPTIONS -Wno-null-dereference)
 endif()
 target_link_libraries(edax PRIVATE ${EDAX_LLVM_LTO} ${EDAX_LLVM_EXTENSIONS} ${EDAX_LLVM_LIBS})
 

@@ -1,0 +1,2 @@
+// RUN: edaxc run --root=%S/hot_reload_project --out-dir=%t --mode=release game
+// The release mode's hot_reload() is false: the program is built as usual.

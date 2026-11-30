@@ -1,0 +1,11 @@
+// build.ed: a plugin that subscribes to a program's events, posts a request back, and fills a hash map the
+// program owns (every binary of the process must hash alike).
+import std;
+
+namespace build {
+    compile_time void build(mut std::build::graph& g) {
+        std::build::target listener = g.add_plugin(std::build::edax_target{ .name = "listener", .root = "listener/listener.ed" });
+        g.output_dir(listener, "{build}/{mode}/plugins");
+        _ = g.add_executable(std::build::edax_target{ .name = "app", .root = "app/main.ed" });
+    }
+}

@@ -1,0 +1,26 @@
+// RUN: edaxc run %s
+// std::ui draw_list: chamfered boxes (filled and outlined) and corner brackets.
+import std;
+namespace ui = std::ui;
+
+i32 main(std::span<std::str> args) {
+    mut ui::draw_list list = default;
+    list.begin(ui::vec2{ .x = 200.0, .y = 100.0 });
+    ui::rect r = ui::rect{ .x = 10.0, .y = 10.0, .width = 120.0, .height = 32.0 };
+    list.fill_chamfer(r, ui::color::white(), 8.0);
+    std::println(f"fill: {list.vertices.length()} vertices, {list.indices.length() / 3} triangles");
+    std::println(f"first corner {list.vertices[1].x} {list.vertices[1].y}");
+    list.clear();
+    list.begin(ui::vec2{ .x = 200.0, .y = 100.0 });
+    list.stroke_chamfer(r, ui::color::white(), 8.0, 1.0);
+    std::println(f"stroke: {list.indices.length() > 0}");
+    list.clear();
+    list.begin(ui::vec2{ .x = 200.0, .y = 100.0 });
+    list.brackets(r, 10.0, 1.0, ui::color::white());
+    std::println(f"brackets: {list.vertices.length() / 4} boxes");
+    list.clear();
+    list.begin(ui::vec2{ .x = 200.0, .y = 100.0 });
+    list.fill_chamfer(ui::rect{ .x = 0.0, .y = 0.0, .width = 6.0, .height = 4.0 }, ui::color::white(), 50.0);
+    std::println(f"small: {list.vertices.length()} vertices");
+    return 0;
+}

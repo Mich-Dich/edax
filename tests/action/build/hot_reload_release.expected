@@ -1,0 +1,8 @@
+exit: 0
+--- stdout
+runs from an image: false, generation 0
+--- stderr
+edaxc run: release, 1 target
+ ✓ build.ed       2 targets <t>
+ ✓ game           5 units, 156 B <t>  %t/release/game
+built 1 target in <t> (0 up to date): 0 errors, 0 warnings   details: %t/release/.edax/logs/build.log

@@ -1,0 +1,26 @@
+// RUN: edaxc run %s
+// std::image: baseline JPEG (4:2:0 colour and grey), the format told apart by std::image::decode,
+// and progressive JPEG reported as unsupported. Colours are printed to the nearest 16 (JPEG is lossy).
+import std;
+
+void show(std::str name, std::span<u8> file) {
+    match (std::image::decode(file)) {
+        std::ok(img) => {
+            std::print(f"{name}: {img.width}x{img.height}");
+            std::array<u32, 3> xs = [2, 20, 37];
+            for (u32 x : xs) {
+                u32 p = img.pixel(x, 12);
+                std::print(f" ({((p & 0xff) + 8) / 16},{(((p >> 8) & 0xff) + 8) / 16},{(((p >> 16) & 0xff) + 8) / 16})");
+            }
+            std::println("");
+        },
+        std::error(std::image::decode_error::unsupported) => std::println(f"{name}: unsupported"),
+        std::error(_) => std::println(f"{name}: error"),
+    }
+}
+
+void main() {
+    show("4:2:0", std::embed("std_image_jpeg_420.jpg"));
+    show("grey", std::embed("std_image_jpeg_grey.jpg"));
+    show("progressive", std::embed("std_image_jpeg_progressive.jpg"));
+}

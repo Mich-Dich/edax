@@ -14,6 +14,8 @@ namespace std::meta {
         alternative,
         // A .ed file: `@a{ ... };` after the imports (spec 31).
         file,
+        // A variable or constant outside a function: `@std::plugin_export compile_time info x = ...;`.
+        variable,
     }
 
     // How a reflected parameter is passed (spec 26).

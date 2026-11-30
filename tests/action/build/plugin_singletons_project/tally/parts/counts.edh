@@ -1,0 +1,16 @@
+// The plugin's state: a singleton in the plugin's own folder, used by free functions.
+import std;
+
+namespace tally {
+    struct counts {
+        u32              sum = 0;
+        std::darray<u32> history = default;
+    }
+
+    // Adds `n` to the sum and remembers it.
+    void record(u32 n);
+    // The sum so far.
+    u32 sum();
+    // How many numbers were added.
+    usize entries();
+}

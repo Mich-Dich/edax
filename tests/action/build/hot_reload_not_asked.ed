@@ -1,0 +1,2 @@
+// RUN: edaxc run --root=%S/hot_reload_project --out-dir=%t tool
+// A program that build.ed didn't ask hot reload for is built as usual.

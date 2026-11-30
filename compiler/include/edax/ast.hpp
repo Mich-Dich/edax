@@ -466,7 +466,9 @@ struct SimplePattern : Pattern {   // wildcard, error
 
 // --- statements ---------------------------------------------------------------------------
 
-enum class Storage { local, compile_time, static_, thread_local_ };
+// `singleton T name;` (singletons): one object per program, made before `main` and destroyed after
+// it; its fields are borrowed like a local's, checked across calls and threads.
+enum class Storage { local, compile_time, static_, thread_local_, singleton_ };
 
 // `[mut] T name = init;`, `compile_time T name = init;`
 struct VariableStmt : Stmt {
@@ -581,6 +583,9 @@ struct ForExpr : Expr {
     SymbolRef   len_symbol   = nullptr;
     SymbolRef   index_symbol = nullptr;
     SymbolRef   next_symbol  = nullptr;
+    // A by-value loop variable over a temporary or `move`d container whose elements aren't copy
+    // types: the container's `drain()`, whose stream (`next_symbol`) hands the elements out as values.
+    SymbolRef   drain_symbol = nullptr;
     ForExpr(Span s) : Expr(ExprKind::for_, s) {}
 };
 

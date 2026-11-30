@@ -40,6 +40,7 @@ interface settings {
     compile_time std::build::sanitizer       sanitize();
     compile_time std::build::optimization    std_optimization();
     compile_time std::option<std::static_str> profile_guided();
+    compile_time bool                        hot_reload();
 }
 
 open class debug : settings { ... }            // every method returns the debug value
@@ -74,6 +75,7 @@ public:
 | `sanitize()` | `none`, `address`, `thread` | `none` | `none` |
 | `std_optimization()` | as `optimization()` | `speed` | `speed` |
 | `profile_guided()` | `std::option<std::static_str>` | `std::none` | `std::none` |
+| `hot_reload()` | `bool` | `true` | `false` |
 
 ### Modes can change safety rules, explicitly
 A user mode may relax the language's safety rules. There are two levels:
@@ -123,6 +125,7 @@ Code that must keep a guarantee in **every** mode uses the explicit operators, w
   edaxc build --mode=pgo app                          # a mode whose profile_guided() returns std::some("app.profdata")
   ```
   `--profile-generate` needs LLVM's profile runtime (compiler-rt, e.g. `libclang-rt-18-dev`); edaxc says so when it is missing. A profile only helps optimized code, so programs built with one are compiled as one module (without the object cache).
+- `hot_reload()`: whether the programs build.ed asks hot reload for (`g.hot_reload(t)`) are built as an image and a runner that loads each rebuild into the running program (see [Dynamic Libraries](../stdlib/system/dynamic-libraries.md), "Hot reload of programs"). `true` in `debug` and `development`; a mode returns `false` to build them as usual.
 - `debug_info()`: `line_tables` gives DWARF 5 line tables (statement by statement) for every Edax function, including the standard library's, enough for a debugger's breakpoints, stepping and backtraces. `full` also describes locals, parameters, `this`, loop variables and `match` bindings with their types, so that a debugger shows variables:
   - Built-in types are typedefs with their Edax names (`u32`, `f64`) of the matching C type; structs and classes are described from the backend's layout (base class first, then the vtable pointer or fields); simple enums are DWARF enumerations; an enum with payloads is `struct { tag; union { <alternative> ... } payload; }`.
   - Namespaces are DWARF namespaces (`std::darray<u32>`, `geometry::point`). A function is named by its full path, `namespace::type::name` (`std::darray<u32>::push`), and that is also its DWARF linkage name, so debuggers show it as written.
@@ -144,7 +147,8 @@ Builds whose program code is unoptimized (`debug` and the modes derived from it,
 - Small optimized functions a library unit calls from another unit are copied into it so they still inline there; the program's own unoptimized code calls the library, as it does without the cache.
 - **`basic` optimization (the `development` mode) goes through the cache too, with LLVM's ThinLTO.** Each unit is stored as bitcode with a summary of what it defines and calls; ThinLTO then imports the functions worth inlining into each unit (up to 300 instructions), makes internal what no other unit uses, optimizes each unit and compiles it. Its objects are cached under the unit, everything it imported and the edaxc build, so an edit recompiles the edited unit and the units that imported from it. Windowing example, `development`: 4.4 s as one module; with the cache 7 s the first time, 2.1-2.4 s after an edit in `main.ed`. The price is run time: across units, a called function stays external, so `bench/` runs up to 1.5x slower than as one module (`text_parse` 1.5x, `vec_push_sum` 1.25x, `hash_int` 1.15x; the rest within 5%).
 - **`speed` and `size` (`release`, `release_with_debug_info`) stay one module**, so everything can be inlined into everything: they are the builds that ship. `EDAX_THINLTO=on` puts `speed` through ThinLTO as well (an edit to the windowing example: 3.2 s → 1.5 s, at the run-time price above); `EDAX_THINLTO=off` keeps `basic` in one module.
-- Builds with a profile (`profile_guided()`, `--profile-generate`), a sanitizer, plugins and shared libraries are compiled as one module.
+- Builds with a profile (`profile_guided()`, `--profile-generate`), a sanitizer, plugins and shared libraries are compiled as one module. So is a hot-reloaded program (`g.hot_reload`) in `development`; in `debug` its image goes through the cache like any program.
+- Each unit's module gets only the declarations its code uses: copying the whole program's declarations into each of them made splitting the launcher (229 units, all cached) take 4.4 s; it takes 0.8 s.
 - The cache is `$EDAX_CACHE_DIR`, else `$XDG_CACHE_HOME/edax/objects`, else `~/.cache/edax/objects`. `EDAX_CACHE_DIR=off` turns it off. It is shared by all projects, kept under 2 GB, and objects unused for 30 days are removed. `EDAX_CACHE_STATS=1` prints how many units were reused; `EDAX_CACHE_STATS=2` also names the units that were compiled, and `EDAX_CACHE_DUMP=<dir>` writes each unit's IR there.
 
 ### Reading the mode in code

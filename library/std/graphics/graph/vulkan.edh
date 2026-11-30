@@ -1,0 +1,124 @@
+// The Edax standard library: module std::graphics::graph::vulkan, the render graph on Vulkan.
+//
+//     namespace rg = std::graphics::graph;
+//     namespace vk = std::graphics::vulkan;
+//
+//     mut rg::vulkan_graph<vk_13, renderer> g = rg::vulkan_graph<vk_13, renderer>::make(gpu, rg::vulkan_graph_options{})?;
+//     ...
+//     match (chain.begin_frame(w, h)) {
+//         std::some(f) => {
+//             g.begin_frame();
+//             rg::texture back = g.import_frame(f);          // presented at the end of the frame
+//             rg::texture hdr = g.create_texture(rg::texture_desc{ .name = "hdr", .format = rg::pixel_format::rgba16_float, .width = f.width, .height = f.height });
+//             mut auto p = g.pass("opaque");
+//             p.color(hdr, rg::load_op::clear, rg::clear_value::rgba(0.0, 0.0, 0.0, 1.0));
+//             p.run([](mut renderer& r, mut rg::vulkan_pass<vk_13>& ctx) {
+//                 ctx.begin_rendering();
+//                 r.draw_opaque(ctx.commands());
+//                 ctx.end_rendering();
+//             });
+//             ...
+//             g.execute(f.commands, mut my_renderer)?;
+//             chain.end_frame(f)?;
+//         },
+//         std::none => {},
+//     }
+//
+// The pass functions are std::inline_function<void(mut C&, mut vulkan_pass<A>&), 64>: they
+// capture handles by value (no allocation per pass), and the program's own state comes in as
+// the `C&` given to execute().
+//
+// What the backend does with a plan:
+//   - Transient textures live in one block of device memory per frame shape, at the offsets
+//     the plan gave them; textures that never live at the same time share bytes. The images
+//     and views are made once per shape and kept while the frame looks the same (the plans
+//     of the last two shapes are kept, for history textures that alternate).
+//   - Persistent and history textures are made once per name, with every usage their format
+//     supports, so new passes never remake them.
+//   - One vkCmdPipelineBarrier2 per pass with every transition the plan asks for, in the
+//     narrowest stages the pass kind allows (a compute pass waits at the compute stage).
+//   - Debug labels per pass (with debug labels on the device) and GPU timestamps per pass.
+
+namespace std::graphics::graph {
+    struct vulkan_graph_options {
+        // Frames the CPU may record ahead of the GPU: as many query pools for timings.
+        u32 frames_in_flight = 2;
+        // GPU time per pass (timestamps), read back once the frame has finished.
+        bool timing = true;
+        u32 max_timed_passes = 64;
+    }
+
+    // The GPU time of a pass in a finished frame.
+    struct pass_timing {
+        std::static_str name = "";
+        f64 milliseconds = 0.0;
+    }
+
+    // What a pass function gets: the command buffer, the device and the pass's resources.
+    template<std::graphics::api A>
+    view class vulkan_pass {
+    public:
+        u64 commands();
+        std::graphics::vulkan::functions<A>& vk();
+        std::graphics::vulkan::device<A>& gpu();
+
+        // The VkImage and VkFormat of a texture, and a view of all of it.
+        u64 image(texture t);
+        i32 vk_format(texture t);
+        u64 view(texture t);
+        // A view of a range the pass declared (use_texture, sample, storage, attachments).
+        // Panics for a range the pass didn't declare: the graph didn't put it in the right
+        // state.
+        u64 view_of(texture_range r);
+        // The size of mip 0 of a texture.
+        u32 width(texture t);
+        u32 height(texture t);
+        u64 buffer_handle(buffer b);
+        // The buffer's device address (0 without buffer device addresses).
+        u64 buffer_address(buffer b);
+
+        // vkCmdBeginRendering with the pass's attachments (their load and store operations
+        // and clear values), and a viewport and scissor of the whole render area.
+        void begin_rendering();
+        void end_rendering();
+        // The size of the pass's attachments.
+        u32 render_width();
+        u32 render_height();
+    }
+
+    template<std::graphics::api A, type C>
+    class vulkan_graph : unsafe std::sendable {
+    public:
+        static std::result<vulkan_graph<A, C>, std::string> make(std::graphics::vulkan::device<A>& gpu, vulkan_graph_options options);
+
+        void begin_frame() mut;
+        texture create_texture(texture_desc desc) mut;
+        texture persistent_texture(texture_desc desc) mut;
+        history history_of(texture_desc desc) mut;
+        texture import_texture(imported_texture t) mut;
+        // A texture of the program (std::graphics::vulkan::gpu_image), in `now` and left in
+        // `after` (often both shader_read_only).
+        texture import_image(std::graphics::vulkan::gpu_image<A>& img, image_state now, image_state after) mut;
+        // The swapchain image of a frame: starts undefined and is presented at the end.
+        texture import_frame(std::graphics::vulkan::frame f) mut;
+        buffer create_buffer(buffer_desc desc) mut;
+        buffer persistent_buffer(buffer_desc desc) mut;
+        buffer import_buffer(std::graphics::vulkan::buffer<A>& b) mut;
+        void present(texture t) mut;
+
+        pass_builder<std::inline_function<void(mut C&, mut vulkan_pass<A>&), 64>> pass(std::static_str name, implicit std::call_site where) mut;
+        pass_builder<std::inline_function<void(mut C&, mut vulkan_pass<A>&), 64>> compute_pass(std::static_str name, implicit std::call_site where) mut;
+        pass_builder<std::inline_function<void(mut C&, mut vulkan_pass<A>&), 64>> transfer_pass(std::static_str name, implicit std::call_site where) mut;
+
+        // Compiles the frame and records it into `command_buffer` (begun, outside rendering).
+        // The error lists the frame's mistakes; nothing is recorded then.
+        std::result<void, std::string> execute(u64 command_buffer, mut C& context) mut;
+
+        // The GPU times of the newest finished frame.
+        std::darray<pass_timing>& timings();
+        std::string dump();
+        // Bytes of device memory the transient textures of the newest frame share.
+        u64 transient_bytes();
+        ~vulkan_graph();
+    }
+}

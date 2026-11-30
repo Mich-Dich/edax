@@ -1,0 +1,264 @@
+// The Edax standard library: module std::graphics::vulkan::descriptors (see graphics/vulkan/descriptors.edh).
+
+namespace std::graphics::vulkan {
+    // The indices of one array of a bindless table: the next never-used one, freed ones ready
+    // for reuse, and freed ones the GPU may still read (with the timeline value to wait for).
+    private struct index_pool {
+        u32 capacity = 0;
+        u32 next = 0;
+        std::darray<u32> ready = default;
+        std::darray<u32> waiting = default;
+        std::darray<u64> waiting_until = default;
+    }
+
+    private template<std::graphics::api A>
+    u32 take_index(mut index_pool& p, device<A>& gpu, std::static_str what) {
+        if (p.waiting.length() > 0) {
+            u64 done = gpu.completed();
+            mut usize i = 0;
+            while (i < p.waiting.length()) {
+                if (p.waiting_until[i] <= done) {
+                    p.ready.push(p.waiting.swap_remove(i));
+                    _ = p.waiting_until.swap_remove(i);
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        if (p.ready.pop() is std::some(index)) {
+            return index;
+        }
+        run_time check (p.next < p.capacity) else f"std::graphics::vulkan::bindless: the table of {what} is full ({p.capacity})";
+        u32 index = p.next;
+        p.next += 1;
+        return index;
+    }
+
+    template<std::graphics::api A>
+    class bindless {
+    public:
+        static std::result<bindless<A>, std::string> make(device<A>& gpu, bindless_options options) {
+            if (!gpu.info().descriptor_indexing) {
+                return std::error(std::string::from("the device has no descriptor indexing, which bindless tables need"));
+            }
+            std::array<VkDescriptorSetLayoutBinding, 3> bindings = [
+                VkDescriptorSetLayoutBinding{ .binding = bindless_sampled_images, .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+                                              .descriptorCount = options.sampled_images, .stageFlags = VK_SHADER_STAGE_ALL },
+                VkDescriptorSetLayoutBinding{ .binding = bindless_storage_images, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                                              .descriptorCount = options.storage_images, .stageFlags = VK_SHADER_STAGE_ALL },
+                VkDescriptorSetLayoutBinding{ .binding = bindless_samplers, .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER,
+                                              .descriptorCount = options.samplers, .stageFlags = VK_SHADER_STAGE_ALL },
+            ];
+            u32 flags = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT;
+            std::array<u32, 3> binding_flags = [flags, flags, flags];
+            VkDescriptorSetLayoutBindingFlagsCreateInfo flags_info = VkDescriptorSetLayoutBindingFlagsCreateInfo{
+                .bindingCount = 3, .pBindingFlags = &binding_flags[0] };
+            mut VkDescriptorSetLayoutCreateInfo layout_info = VkDescriptorSetLayoutCreateInfo{
+                .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT, .bindingCount = 3, .pBindings = &bindings[0] };
+            unsafe { layout_info.pNext = cast::reinterpret<std::raw_ptr<u8>>(&flags_info); }
+            mut u64 made_layout = 0;
+            i32 r = unsafe { gpu.vk().vkCreateDescriptorSetLayout(gpu.handle(), &layout_info, nullptr, mut &made_layout) };
+            if (r != VK_SUCCESS) {
+                return std::error(std::format(f"vkCreateDescriptorSetLayout failed ({r})"));
+            }
+            std::array<VkDescriptorPoolSize, 3> sizes = [
+                VkDescriptorPoolSize{ .type = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, .descriptorCount = options.sampled_images },
+                VkDescriptorPoolSize{ .type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .descriptorCount = options.storage_images },
+                VkDescriptorPoolSize{ .type = VK_DESCRIPTOR_TYPE_SAMPLER, .descriptorCount = options.samplers },
+            ];
+            VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{
+                .flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT, .maxSets = 1, .poolSizeCount = 3, .pPoolSizes = &sizes[0] };
+            mut u64 made_pool = 0;
+            i32 rp = unsafe { gpu.vk().vkCreateDescriptorPool(gpu.handle(), &pool_info, nullptr, mut &made_pool) };
+            if (rp != VK_SUCCESS) {
+                gpu.retire(retired_kind::descriptor_set_layout, made_layout, allocation{});
+                return std::error(std::format(f"vkCreateDescriptorPool failed ({rp})"));
+            }
+            VkDescriptorSetAllocateInfo alloc = VkDescriptorSetAllocateInfo{ .descriptorPool = made_pool, .descriptorSetCount = 1, .pSetLayouts = &made_layout };
+            mut u64 made_set = 0;
+            i32 ra = unsafe { gpu.vk().vkAllocateDescriptorSets(gpu.handle(), &alloc, mut &made_set) };
+            if (ra != VK_SUCCESS) {
+                gpu.retire(retired_kind::descriptor_pool, made_pool, allocation{});
+                gpu.retire(retired_kind::descriptor_set_layout, made_layout, allocation{});
+                return std::error(std::format(f"vkAllocateDescriptorSets failed ({ra})"));
+            }
+            return std::ok(bindless<A>{
+                .gpu = gpu.clone(), .vk_layout = made_layout, .pool = made_pool, .vk_set = made_set,
+                .sampled = index_pool{ .capacity = options.sampled_images },
+                .storage = index_pool{ .capacity = options.storage_images },
+                .samplers = index_pool{ .capacity = options.samplers } });
+        }
+
+        u64 layout() { return vk_layout; }
+        u64 set() { return vk_set; }
+
+        u32 add_sampled_image(u64 view) mut {
+            u32 index = take_index(mut sampled, gpu, "sampled images");
+            write(bindless_sampled_images, index, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+                  VkDescriptorImageInfo{ .imageView = view, .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL });
+            return index;
+        }
+
+        u32 add_storage_image(u64 view) mut {
+            u32 index = take_index(mut storage, gpu, "storage images");
+            write(bindless_storage_images, index, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                  VkDescriptorImageInfo{ .imageView = view, .imageLayout = VK_IMAGE_LAYOUT_GENERAL });
+            return index;
+        }
+
+        u32 add_sampler(u64 sampler_handle) mut {
+            u32 index = take_index(mut samplers, gpu, "samplers");
+            write(bindless_samplers, index, VK_DESCRIPTOR_TYPE_SAMPLER, VkDescriptorImageInfo{ .sampler = sampler_handle });
+            return index;
+        }
+
+        void remove_sampled_image(u32 index) mut { release(mut sampled, index); }
+        void remove_storage_image(u32 index) mut { release(mut storage, index); }
+        void remove_sampler(u32 index) mut { release(mut samplers, index); }
+
+        void bind(u64 command_buffer, i32 bind_point, u64 pipeline_layout, u32 set_index) {
+            unsafe { gpu.vk().vkCmdBindDescriptorSets(command_buffer, bind_point, pipeline_layout, set_index, 1, &vk_set, 0, nullptr); }
+        }
+
+        ~bindless() {
+            gpu.retire(retired_kind::descriptor_pool, pool, allocation{});
+            gpu.retire(retired_kind::descriptor_set_layout, vk_layout, allocation{});
+        }
+
+    private:
+        device<A> gpu;
+        u64 vk_layout;
+        u64 pool;
+        u64 vk_set;
+        index_pool sampled;
+        index_pool storage;
+        index_pool samplers;
+
+        void write(u32 binding, u32 index, i32 kind, VkDescriptorImageInfo image_info) {
+            VkWriteDescriptorSet w = VkWriteDescriptorSet{
+                .dstSet = vk_set, .dstBinding = binding, .dstArrayElement = index, .descriptorCount = 1,
+                .descriptorType = kind, .pImageInfo = &image_info };
+            unsafe { gpu.vk().vkUpdateDescriptorSets(gpu.handle(), 1, &w, 0, nullptr); }
+        }
+
+        void release(mut index_pool& p, u32 index) {
+            p.waiting.push(index);
+            p.waiting_until.push(gpu.submitted() + 1);
+        }
+    }
+
+    template<std::graphics::api A>
+    class set_layout {
+    public:
+        static std::result<set_layout<A>, std::string> make(device<A>& gpu, std::span<set_binding> bindings) {
+            mut std::darray<VkDescriptorSetLayoutBinding> all = default;
+            for (set_binding b : bindings) {
+                all.push(VkDescriptorSetLayoutBinding{ .binding = b.binding, .descriptorType = b.kind, .descriptorCount = b.count, .stageFlags = b.stages });
+            }
+            mut VkDescriptorSetLayoutCreateInfo layout_info = VkDescriptorSetLayoutCreateInfo{ .bindingCount = cast::truncate<u32>(all.length()) };
+            if (!all.is_empty()) {
+                unsafe { layout_info.pBindings = &all[0]; }
+            }
+            mut u64 made = 0;
+            i32 r = unsafe { gpu.vk().vkCreateDescriptorSetLayout(gpu.handle(), &layout_info, nullptr, mut &made) };
+            if (r != VK_SUCCESS) {
+                return std::error(std::format(f"vkCreateDescriptorSetLayout failed ({r})"));
+            }
+            return std::ok(set_layout<A>{ .gpu = gpu.clone(), .vk_layout = made });
+        }
+
+        u64 handle() { return vk_layout; }
+
+        ~set_layout() {
+            gpu.retire(retired_kind::descriptor_set_layout, vk_layout, allocation{});
+        }
+
+    private:
+        device<A> gpu;
+        u64 vk_layout;
+    }
+
+    // Descriptors of every common type per pool; a pool holds this many sets.
+    private compile_time u32 arena_sets = 256;
+    private compile_time u32 arena_descriptors = 1024;
+
+    template<std::graphics::api A>
+    class descriptor_arena {
+    public:
+        static std::result<descriptor_arena<A>, std::string> make(device<A>& gpu) {
+            mut descriptor_arena<A> made = descriptor_arena<A>{ .gpu = gpu.clone() };
+            made.pools.push(made.new_pool()?);
+            return std::ok(move made);
+        }
+
+        u64 allocate(u64 layout_handle) mut {
+            mut u64 made = 0;
+            VkDescriptorSetAllocateInfo info_in = VkDescriptorSetAllocateInfo{
+                .descriptorPool = pools[current], .descriptorSetCount = 1, .pSetLayouts = &layout_handle };
+            i32 r = unsafe { gpu.vk().vkAllocateDescriptorSets(gpu.handle(), &info_in, mut &made) };
+            if (r == VK_SUCCESS) {
+                return made;
+            }
+            // The pool is full: the next one, made when needed.
+            current += 1;
+            if (current == pools.length()) {
+                pools.push(new_pool().expect("std::graphics::vulkan::descriptor_arena: no descriptor pool"));
+            }
+            VkDescriptorSetAllocateInfo again = VkDescriptorSetAllocateInfo{
+                .descriptorPool = pools[current], .descriptorSetCount = 1, .pSetLayouts = &layout_handle };
+            i32 r2 = unsafe { gpu.vk().vkAllocateDescriptorSets(gpu.handle(), &again, mut &made) };
+            run_time check (r2 == VK_SUCCESS) else f"std::graphics::vulkan::descriptor_arena: vkAllocateDescriptorSets failed ({r2})";
+            return made;
+        }
+
+        void reset() mut {
+            for (u64 p : pools) {
+                unsafe { _ = gpu.vk().vkResetDescriptorPool(gpu.handle(), p, 0); }
+            }
+            current = 0;
+        }
+
+        void write_buffer(u64 descriptor_set, u32 binding, i32 kind, u64 buffer_handle, u64 offset, u64 range) {
+            VkDescriptorBufferInfo buffer_info = VkDescriptorBufferInfo{ .buffer = buffer_handle, .offset = offset, .range = range };
+            VkWriteDescriptorSet w = VkWriteDescriptorSet{
+                .dstSet = descriptor_set, .dstBinding = binding, .descriptorCount = 1, .descriptorType = kind, .pBufferInfo = &buffer_info };
+            unsafe { gpu.vk().vkUpdateDescriptorSets(gpu.handle(), 1, &w, 0, nullptr); }
+        }
+
+        void write_image(u64 descriptor_set, u32 binding, i32 kind, u64 view, u64 sampler_handle, i32 image_layout) {
+            VkDescriptorImageInfo image_info = VkDescriptorImageInfo{ .sampler = sampler_handle, .imageView = view, .imageLayout = image_layout };
+            VkWriteDescriptorSet w = VkWriteDescriptorSet{
+                .dstSet = descriptor_set, .dstBinding = binding, .descriptorCount = 1, .descriptorType = kind, .pImageInfo = &image_info };
+            unsafe { gpu.vk().vkUpdateDescriptorSets(gpu.handle(), 1, &w, 0, nullptr); }
+        }
+
+        ~descriptor_arena() {
+            for (u64 p : pools) {
+                gpu.retire(retired_kind::descriptor_pool, p, allocation{});
+            }
+        }
+
+    private:
+        device<A> gpu;
+        std::darray<u64> pools = default;
+        usize current = 0;
+
+        std::result<u64, std::string> new_pool() {
+            std::array<VkDescriptorPoolSize, 6> sizes = [
+                VkDescriptorPoolSize{ .type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .descriptorCount = arena_descriptors },
+                VkDescriptorPoolSize{ .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = arena_descriptors },
+                VkDescriptorPoolSize{ .type = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, .descriptorCount = arena_descriptors },
+                VkDescriptorPoolSize{ .type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .descriptorCount = arena_descriptors },
+                VkDescriptorPoolSize{ .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = arena_descriptors },
+                VkDescriptorPoolSize{ .type = VK_DESCRIPTOR_TYPE_SAMPLER, .descriptorCount = arena_descriptors },
+            ];
+            VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{ .maxSets = arena_sets, .poolSizeCount = 6, .pPoolSizes = &sizes[0] };
+            mut u64 made = 0;
+            i32 r = unsafe { gpu.vk().vkCreateDescriptorPool(gpu.handle(), &pool_info, nullptr, mut &made) };
+            if (r != VK_SUCCESS) {
+                return std::error(std::format(f"vkCreateDescriptorPool failed ({r})"));
+            }
+            return std::ok(made);
+        }
+    }
+}

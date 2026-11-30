@@ -1,0 +1,52 @@
+// RUN: edaxc run %s
+// std::graphics::vulkan::tlsf: offsets with alignment, splitting, merging of neighbours, validation.
+import std;
+namespace vk = std::graphics::vulkan;
+
+std::exit_code main() {
+    mut vk::tlsf t = vk::tlsf::make(1024);
+    vk::tlsf_allocation a = t.allocate(100, 1).expect("a");
+    vk::tlsf_allocation b = t.allocate(200, 256).expect("b");
+    vk::tlsf_allocation c = t.allocate(64, 64).expect("c");
+    std::println(f"a {a.offset}+{a.size}, b {b.offset}+{b.size}, c {c.offset}+{c.size}");
+    std::println(f"used {t.used()} of {t.capacity()}, {t.allocation_count()} pieces, largest free {t.largest_free()}");
+    t.validate().expect("valid after allocating");
+    std::println(f"too big: {t.allocate(600, 1).is_none()}");
+    t.free(b.node);
+    t.validate().expect("valid after freeing b");
+    std::println(f"b freed: largest free {t.largest_free()}");
+    vk::tlsf_allocation d = t.allocate(700, 16).expect("d");
+    std::println(f"d {d.offset}+{d.size}");
+    t.free(a.node);
+    t.free(c.node);
+    t.free(d.node);
+    t.validate().expect("valid when empty");
+    std::println(f"empty {t.is_empty()}, largest free {t.largest_free()}");
+
+    // Many small pieces in random order: the range comes back whole.
+    mut vk::tlsf big = vk::tlsf::make(1048576);
+    mut std::darray<u32> nodes = default;
+    mut u64 seed = 12345;
+    for (u32 i : 0..500) {
+        seed = cast::truncate<u64>(cast<u128>(seed) * 6364136223846793005u128 + 1442695040888963407u128);
+        u64 size = 16 + (seed >> 33) % 2000;
+        u64 alignment = 1u64 << ((seed >> 20) % 9);
+        match (big.allocate(size, alignment)) {
+            std::some(p) => {
+                if (p.offset % alignment != 0) { std::println("misaligned!"); }
+                nodes.push(p.node);
+            },
+            std::none => {},
+        }
+        if (i % 3 == 2 && nodes.length() > 0) {
+            usize k = cast::truncate<usize>((seed >> 40) % cast<u64>(nodes.length()));
+            big.free(nodes.swap_remove(k));
+        }
+    }
+    big.validate().expect("valid under churn");
+    std::println(f"churn: {big.allocation_count()} pieces live");
+    for (u32 n : nodes) { big.free(n); }
+    big.validate().expect("valid after churn");
+    std::println(f"churn done: empty {big.is_empty()}, largest free {big.largest_free()}");
+    return std::exit_code::success;
+}

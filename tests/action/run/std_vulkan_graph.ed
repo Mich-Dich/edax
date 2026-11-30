@@ -1,0 +1,108 @@
+// RUN: edaxc run %s
+// std::graphics::vulkan and the render graph on a real device (lavapipe in CI): bindless compute and
+// draw passes, a dropped pass, a read-back, timings, and transient textures sharing memory.
+// The shaders' GLSL is in vulkan_shaders/ (glslangValidator -V --target-env vulkan1.3).
+import std;
+namespace vk = std::graphics::vulkan;
+namespace rg = std::graphics::graph;
+compile_time std::graphics::api vk13 = std::graphics::api{ .name = std::graphics::api_name::vulkan, .version = std::version{ .major = 1, .minor = 3 } };
+
+struct fill_push { u32 target = 0; u32 pad0 = 0; u32 pad1 = 0; u32 pad2 = 0; f32 r = 0.0; f32 g = 0.0; f32 b = 0.0; f32 a = 0.0; }
+struct draw_push { u32 source = 0; u32 smp = 0; u32 pad0 = 0; u32 pad1 = 0; f32 r = 1.0; f32 g = 1.0; f32 b = 1.0; f32 a = 1.0; }
+
+class scene {
+public:
+    vk::bindless<vk13> table;
+    vk::pipeline_layout<vk13> layout;
+    vk::pipeline<vk13> fill;
+    vk::pipeline<vk13> draw;
+    vk::sampler<vk13> linear;
+    u32 sampler_index = 0;
+}
+
+std::exit_code main() {
+    vk::device<vk13> gpu = vk::device<vk13>::make(vk::device_options{ .validation = true, .prefer = vk::gpu_preference::software }).expect("device");
+    mut vk::bindless<vk13> table = vk::bindless<vk13>::make(gpu, vk::bindless_options{}).expect("bindless");
+    std::array<u64, 1> sets = [table.layout()];
+    vk::pipeline_layout<vk13> layout = vk::pipeline_layout<vk13>::make(gpu, sets.as_span(), 32).expect("layout");
+    vk::shader<vk13> cs = vk::shader<vk13>::make(gpu, std::embed("vulkan_shaders/fill.comp.spv")).expect("cs");
+    vk::shader<vk13> vs = vk::shader<vk13>::make(gpu, std::embed("vulkan_shaders/tri.vert.spv")).expect("vs");
+    vk::shader<vk13> fs = vk::shader<vk13>::make(gpu, std::embed("vulkan_shaders/tri.frag.spv")).expect("fs");
+    vk::pipeline<vk13> fill = vk::pipeline<vk13>::make_compute(gpu, layout.handle(), cs.handle(), "main", 0).expect("compute");
+    mut vk::graphics_pipeline_desc d = vk::graphics_pipeline_desc{ .layout = layout.handle(), .vertex = vs.handle(), .fragment = fs.handle() };
+    d.add_color(vk::VK_FORMAT_R8G8B8A8_UNORM);
+    vk::pipeline<vk13> draw = vk::pipeline<vk13>::make_graphics(gpu, d, 0).expect("graphics");
+    vk::sampler<vk13> linear = vk::sampler<vk13>::make(gpu, vk::sampler_desc{ .linear = false }).expect("sampler");
+    u32 si = table.add_sampler(linear.handle());
+    mut scene sc = scene{ .table = move table, .layout = move layout, .fill = move fill, .draw = move draw, .linear = move linear, .sampler_index = si };
+
+    vk::buffer<vk13> readback = vk::buffer<vk13>::make(gpu, vk::buffer_desc{ .size = 64 * 64 * 4, .usage = vk::VK_BUFFER_USAGE_TRANSFER_DST_BIT, .memory = vk::memory_usage::readback, .name = "readback" }).expect("readback");
+    mut vk::frames<vk13> frames = vk::frames<vk13>::make(gpu, 2).expect("frames");
+    mut rg::vulkan_graph<vk13, scene> g = rg::vulkan_graph<vk13, scene>::make(gpu, rg::vulkan_graph_options{}).expect("graph");
+
+    for (u32 n : 0..4) {
+        vk::frame f = frames.begin();
+        g.begin_frame();
+        rg::texture painted = g.create_texture(rg::texture_desc{ .name = "painted", .width = 64, .height = 64 });
+        rg::texture shown = g.create_texture(rg::texture_desc{ .name = "shown", .width = 64, .height = 64 });
+        rg::texture wasted = g.create_texture(rg::texture_desc{ .name = "wasted", .width = 64, .height = 64 });
+        rg::buffer out = g.import_buffer(readback);
+        {
+            mut auto p = g.compute_pass("fill");
+            p.storage(painted, rg::access_kind::storage_write);
+            p.run([painted](mut scene& s, mut rg::vulkan_pass<vk13>& ctx) {
+                u32 index = s.table.add_storage_image(ctx.view(painted));
+                s.fill.bind(ctx.commands());
+                s.table.bind(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_COMPUTE, s.layout.handle(), 0);
+                fill_push push = fill_push{ .target = index, .r = 0.25, .g = 0.5, .b = 0.75, .a = 1.0 };
+                s.layout.push(ctx.commands(), push);
+                unsafe { ctx.vk().vkCmdDispatch(ctx.commands(), 8, 8, 1); }
+                s.table.remove_storage_image(index);
+            });
+        }
+        {
+            mut auto p = g.pass("unused");
+            p.color(wasted, rg::load_op::clear, rg::clear_value{});
+            p.run([](mut scene& s, mut rg::vulkan_pass<vk13>& ctx) { std::println("unused ran!"); });
+        }
+        {
+            mut auto p = g.pass("draw");
+            p.sample(painted);
+            p.color(shown, rg::load_op::clear, rg::clear_value::rgba(1.0, 0.0, 0.0, 1.0));
+            p.run([painted](mut scene& s, mut rg::vulkan_pass<vk13>& ctx) {
+                u32 index = s.table.add_sampled_image(ctx.view(painted));
+                ctx.begin_rendering();
+                s.draw.bind(ctx.commands());
+                s.table.bind(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_GRAPHICS, s.layout.handle(), 0);
+                draw_push push = draw_push{ .source = index, .smp = s.sampler_index, .g = 0.5 };
+                s.layout.push(ctx.commands(), push);
+                unsafe { ctx.vk().vkCmdDraw(ctx.commands(), 3, 1, 0, 0); }
+                ctx.end_rendering();
+                s.table.remove_sampled_image(index);
+            });
+        }
+        {
+            mut auto p = g.transfer_pass("read back");
+            p.use_texture(shown.all(), rg::access_kind::transfer_src);
+            p.use_buffer(out, rg::access_kind::transfer_dst);
+            p.run([shown, out](mut scene& s, mut rg::vulkan_pass<vk13>& ctx) {
+                vk::VkBufferImageCopy region = vk::VkBufferImageCopy{
+                    .imageSubresource = vk::VkImageSubresourceLayers{ .aspectMask = vk::VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1 },
+                    .imageExtent = vk::VkExtent3D{ .width = 64, .height = 64, .depth = 1 } };
+                unsafe { ctx.vk().vkCmdCopyImageToBuffer(ctx.commands(), ctx.image(shown), vk::VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, ctx.buffer_handle(out), 1, &region); }
+            });
+        }
+        match (g.execute(f.commands, mut sc)) {
+            std::ok(_) => {},
+            std::error(e) => { std::print(f"graph errors:\n{e}"); return std::exit_code::failure; },
+        }
+        u64 value = frames.end(f).expect("submit");
+        _ = gpu.wait(value, std::time::duration::seconds(10));
+        std::darray<u8> px = readback.read<u8>(4 * (32 * 64 + 32), 4);
+        std::println(f"frame {n}: pixel {px[0]} {px[1]} {px[2]} {px[3]}, shares memory {g.transient_bytes() > 0}");
+    }
+    for (rg::pass_timing t : g.timings()) { std::println(f"timed {t.name}"); }
+    gpu.wait_idle();
+    std::println(f"validation {gpu.validation_messages()}");
+    return std::exit_code::success;
+}

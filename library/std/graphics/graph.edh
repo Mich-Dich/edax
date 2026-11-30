@@ -1,0 +1,402 @@
+// The Edax standard library: module std::graphics::graph, a render graph.
+//
+// A frame is described as passes that say which textures and buffers they read and write, and
+// a function that records the pass's commands. The graph then works out, every frame:
+//   - which passes are needed (a pass whose results nobody uses is dropped),
+//   - the order of state changes: one batch of barriers before each pass, covering exactly the
+//     mips and layers the pass touches, no barrier between two reads that are already visible,
+//   - how long each transient texture lives, so textures that never live at the same time
+//     share memory,
+//   - where each pass was written, for its error messages.
+//
+//     namespace rg = std::graphics::graph;
+//     rg::texture depth = g.create_texture(rg::texture_desc{ .name = "depth", .format = rg::pixel_format::d32_float, .width = w, .height = h });
+//     rg::texture hdr   = g.create_texture(rg::texture_desc{ .name = "hdr", .format = rg::pixel_format::rgba16_float, .width = w, .height = h });
+//
+//     mut auto p = g.pass("opaque");
+//     p.color(hdr, rg::load_op::clear, rg::clear_value::rgba(0.0, 0.0, 0.0, 1.0));
+//     p.depth(depth, rg::load_op::clear, rg::clear_value::depth_of(1.0));
+//     p.run([](mut renderer& r, mut rg::vulkan_pass<vk_13>& ctx) { ... });
+//
+// This module is the part that knows no graphics API: frame_graph<F> holds the frame and
+// compiles it into a plan; F is the type of the pass functions. std::graphics::graph::vulkan
+// (vulkan_graph<A, C>) carries plans out with Vulkan; an OpenGL backend can use the same core.
+// The core runs without a GPU, so its decisions are tested on their own.
+//
+// The order of the passes is the order they were added in; the graph doesn't reorder them.
+
+namespace std::graphics::graph {
+    // ---- resources ----------------------------------------------------------------------------
+
+    // A texture of the frame. A copy type, valid for the frame it was made in. Persistent and
+    // history textures are asked for again every frame (by name): their contents stay.
+    struct texture {
+        u32 id = 0xffffffff;
+
+        bool is_valid();
+        // A part of the texture: mips [base, base + count), every layer.
+        texture_range mips(u32 base, u32 count);
+        texture_range mip(u32 level);
+        texture_range layers(u32 base, u32 count);
+        texture_range layer(u32 index);
+        texture_range all();
+    }
+
+    // Mips and layers of a texture. Counts of 0xffffffff mean "to the last one".
+    struct texture_range {
+        texture target = texture{};
+        u32 base_mip = 0;
+        u32 mip_count = 0xffffffff;
+        u32 base_layer = 0;
+        u32 layer_count = 0xffffffff;
+
+        texture_range mips(u32 base, u32 count);
+        texture_range layers(u32 base, u32 count);
+    }
+
+    struct buffer {
+        u32 id = 0xffffffff;
+        bool is_valid();
+    }
+
+    enum pixel_format : u8 {
+        undefined,
+        r8_unorm,
+        rg8_unorm,
+        rgba8_unorm,
+        rgba8_srgb,
+        bgra8_unorm,
+        bgra8_srgb,
+        r16_float,
+        rg16_float,
+        rgba16_float,
+        r32_float,
+        rg32_float,
+        rgba32_float,
+        r32_uint,
+        rgb10a2_unorm,
+        rg11b10_float,
+        d16_unorm,
+        d32_float,
+        d24_unorm_s8_uint,
+        d32_float_s8_uint,
+    }
+
+    bool is_depth(pixel_format f);
+    std::static_str format_name(pixel_format f);
+
+    enum texture_shape : u8 {
+        flat,
+        volume,
+        cube,
+    }
+
+    struct texture_desc {
+        std::static_str name = "";
+        pixel_format format = pixel_format::rgba8_unorm;
+        u32 width = 1;
+        u32 height = 1;
+        u32 depth = 1;
+        u32 mips = 1;
+        u32 layers = 1;
+        u32 samples = 1;
+        texture_shape shape = texture_shape::flat;
+    }
+
+    struct buffer_desc {
+        std::static_str name = "";
+        u64 size = 0;
+    }
+
+    // The state of an image as the graph sees it: what the backend turns into a layout.
+    enum image_state : u8 {
+        undefined,
+        general,
+        color_attachment,
+        depth_attachment,
+        depth_read_only,
+        shader_read_only,
+        transfer_src,
+        transfer_dst,
+        present,
+    }
+
+    // What a pass does with a resource.
+    enum access_kind : u8 {
+        // Read in a shader through a sampler.
+        sampled,
+        // imageLoad / a storage buffer read.
+        storage_read,
+        // imageStore / a storage buffer write; the old contents are not read.
+        storage_write,
+        storage_read_write,
+        // Written as a colour attachment (read too with load_op::load).
+        color_attachment,
+        // Depth test and write.
+        depth_attachment,
+        // Depth test without writing.
+        depth_read,
+        transfer_src,
+        // Copied or cleared to.
+        transfer_dst,
+        // Buffers only.
+        uniform,
+        vertex,
+        index,
+        indirect,
+        // Handed to the presentation engine (graph.present()).
+        present,
+    }
+
+    // Whether `a` changes the resource.
+    bool is_write(access_kind a);
+
+    enum pass_kind : u8 {
+        graphics,
+        compute,
+        transfer,
+    }
+
+    enum load_op : u8 {
+        clear,
+        load,
+        dont_care,
+    }
+
+    struct clear_value {
+        std::array<f32, 4> color = default;
+        f32 depth = 1.0;
+        u32 stencil = 0;
+
+        static clear_value rgba(f32 r, f32 g, f32 b, f32 a);
+        static clear_value depth_of(f32 value);
+    }
+
+    // A texture made outside the graph: a swapchain image, a texture loaded from disk. `native`
+    // and `native_view` are the backend's handles (VkImage, VkImageView). The graph moves it from
+    // `start_state` to `end_state` over the frame.
+    struct imported_texture {
+        texture_desc desc = texture_desc{};
+        u64 native = 0;
+        u64 native_view = 0;
+        // The backend's own format (VkFormat) when `desc.format` can't say it; 0 otherwise.
+        i32 native_format = 0;
+        image_state start_state = image_state::undefined;
+        image_state end_state = image_state::undefined;
+    }
+
+    struct imported_buffer {
+        buffer_desc desc = buffer_desc{};
+        u64 native = 0;
+    }
+
+    // The textures of a history pair: this frame's and the last frame's.
+    struct history {
+        texture current = texture{};
+        texture previous = texture{};
+    }
+
+    // ---- the plan -----------------------------------------------------------------------------
+
+    // One state change before a pass: the mips and layers of a texture (or a buffer) go from
+    // what earlier passes did with them to what this pass does.
+    struct transition {
+        bool is_texture = true;
+        u32 resource = 0;
+        u32 base_mip = 0;
+        u32 mip_count = 1;
+        u32 base_layer = 0;
+        u32 layer_count = 1;
+        image_state old_state = image_state::undefined;
+        image_state new_state = image_state::undefined;
+        // The last write before (if any) and the reads since then: the work to wait for.
+        bool after_write = false;
+        u32 write_accesses = 0;
+        pass_kind write_kind = pass_kind::graphics;
+        // Bit (access * 4 + kind) for every read since the last write.
+        u64 reads = 0;
+        // The first change of an imported resource this frame: whatever used it before the
+        // frame (outside the graph) has to finish first.
+        bool after_external = false;
+        // What this pass does: a bit per access_kind.
+        u32 accesses = 0;
+        pass_kind kind = pass_kind::graphics;
+    }
+
+    // Memory that a transient texture takes over from textures that lived in it before:
+    // the backend waits for their last use (`accesses`, `kind`) before the new texture's first.
+    struct memory_handover {
+        u32 resource = 0;
+        u32 accesses = 0;
+        pass_kind kind = pass_kind::graphics;
+    }
+
+    // A pass that runs, with the state changes before it.
+    struct planned_pass {
+        u32 pass = 0;
+        u32 first_transition = 0;
+        u32 transition_count = 0;
+        u32 first_handover = 0;
+        u32 handover_count = 0;
+    }
+
+    // Where a transient texture lives in the shared memory of the frame (offset 0xffffffffffffffff:
+    // not shared, it has its own memory).
+    struct placement {
+        u64 offset = 0xffffffffffffffff;
+        u64 size = 0;
+    }
+
+    // What the backend says about a texture's memory: its size and alignment, and whether it
+    // can share memory with others.
+    struct memory_need {
+        u64 size = 0;
+        u64 alignment = 1;
+        bool shareable = true;
+    }
+
+    struct plan {
+        std::darray<planned_pass> passes = default;
+        std::darray<transition> transitions = default;
+        std::darray<memory_handover> handovers = default;
+        // Before the first pass: the transient memory of this frame may be what the last frame
+        // used (the same images, or others in the same bytes), so the frame waits for the last
+        // frame's uses of it: a bit (access * 4 + kind) per access, and the access_kind bits of
+        // its writes.
+        u64 frame_start_waits = 0;
+        u32 frame_start_writes = 0;
+        // After the last pass: imported textures to their final state.
+        std::darray<transition> final_transitions = default;
+        // Per texture and buffer: the first and last running pass that uses it (an index into
+        // `passes`), 0xffffffff when none does.
+        std::darray<u32> texture_first = default;
+        std::darray<u32> texture_last = default;
+        std::darray<u32> buffer_first = default;
+        std::darray<u32> buffer_last = default;
+        // Per texture: the access_kind bits of every use this frame (for usage flags).
+        std::darray<u32> texture_uses = default;
+        std::darray<u32> buffer_uses = default;
+        // Per texture: where it lives in the shared transient memory, and that memory's size.
+        std::darray<placement> placements = default;
+        u64 transient_bytes = 0;
+        // Whether one of the last two frames had this plan (the frame's shape didn't change; two
+        // because history textures alternate): the backend keeps its objects for each shape.
+        bool reused = false;
+        u64 shape = 0;
+    }
+
+    // ---- attachments --------------------------------------------------------------------------
+
+    struct attachment {
+        texture_range target = texture_range{};
+        load_op load = load_op::clear;
+        clear_value clear = clear_value{};
+        // Whether the contents are kept after the pass (false for a transient texture no later
+        // pass uses).
+        bool store = true;
+        // A depth attachment that is only tested against (depth_test()).
+        bool read_only = false;
+    }
+
+    // ---- the graph ----------------------------------------------------------------------------
+
+    // Decides how big a transient texture is in memory; the backend's, or a test's.
+    interface memory_sizer {
+        memory_need need(texture_desc& desc, u32 uses) mut;
+    }
+
+    template<type F>
+    class frame_graph {
+    public:
+        static frame_graph<F> make();
+
+        // Starts a frame: the passes, transient resources and imports of the last frame are
+        // gone; persistent and history textures stay.
+        void begin_frame() mut;
+        u64 frame_number();
+
+        texture create_texture(texture_desc desc) mut;
+        // A texture that keeps its contents from frame to frame, found by name: ask for it every
+        // frame. Changing its description makes it new (contents undefined).
+        texture persistent_texture(texture_desc desc) mut;
+        // Two persistent textures that swap every frame: write `current`, read `previous`
+        // (temporal anti-aliasing, reprojection).
+        history history_of(texture_desc desc) mut;
+        texture import_texture(imported_texture t) mut;
+        buffer create_buffer(buffer_desc desc) mut;
+        buffer persistent_buffer(buffer_desc desc) mut;
+        buffer import_buffer(imported_buffer b) mut;
+
+        // `t` (an imported texture) ends the frame ready to be presented; the passes that make
+        // it are needed.
+        void present(texture t) mut;
+
+        // A pass; `name` and where it is written appear in errors and in dump().
+        pass_builder<F> pass(std::static_str name, implicit std::call_site where) mut;
+        pass_builder<F> compute_pass(std::static_str name, implicit std::call_site where) mut;
+        pass_builder<F> transfer_pass(std::static_str name, implicit std::call_site where) mut;
+
+        // Works out the frame's plan. The error lists every mistake (a pass reads a texture no
+        // pass wrote, a range outside the texture, a pass without run()), each with where the
+        // pass was written.
+        std::result<void, std::string> compile(mut memory_sizer& sizer) mut;
+        plan& compiled();
+
+        // What the frame holds: for backends and tools.
+        usize texture_count();
+        usize buffer_count();
+        usize pass_count();
+        texture_desc& texture_info(u32 id);
+        buffer_desc& buffer_info(u32 id);
+        // Whether a texture is transient (made this frame), and an import's handles.
+        bool is_transient(u32 id);
+        bool is_imported_texture(u32 id);
+        bool is_persistent_texture(u32 id);
+        // A number for a persistent texture that stays the same from frame to frame (the
+        // backend keeps its image under it).
+        u32 persistent_index(u32 id);
+        imported_texture& import_info(u32 id);
+        bool is_imported_buffer(u32 id);
+        imported_buffer& buffer_import_info(u32 id);
+        bool is_transient_buffer(u32 id);
+        bool is_persistent_buffer(u32 id);
+        u32 persistent_buffer_index(u32 id);
+        // A pass's name, kind, function, attachments and place in the source.
+        std::static_str pass_name(u32 index);
+        pass_kind kind_of(u32 index);
+        F& function_of(u32 index);
+        std::darray<attachment>& colors_of(u32 index);
+        std::option<attachment> depth_of(u32 index);
+        std::call_site written_at(u32 index);
+        // The textures a pass touches, with their ranges resolved (counts are real).
+        std::darray<texture_range> texture_uses_of(u32 index);
+
+        // A table of the plan: the passes (running or dropped), what they read and write, and
+        // the transient textures with their lifetimes and memory.
+        std::string dump();
+    }
+
+    // Declares what one pass does. Ends with run(), which hands over the pass's function; a
+    // builder dropped without run() is a compile error (the pass would do nothing).
+    @std::must_use
+    template<type F>
+    view class pass_builder {
+    public:
+        // Uses of a texture range or a buffer.
+        void use_texture(texture_range r, access_kind how) mut;
+        void use_buffer(buffer b, access_kind how) mut;
+        // Shorthands: read through a sampler; read/write as a storage image.
+        void sample(texture t) mut;
+        void storage(texture t, access_kind how) mut;
+        // A colour attachment (mip 0, layer 0 unless a range is given).
+        void color(texture t, load_op load, clear_value clear) mut;
+        void color_range(texture_range r, load_op load, clear_value clear) mut;
+        void depth(texture t, load_op load, clear_value clear) mut;
+        // Depth test against `t` without writing it.
+        void depth_test(texture t) mut;
+        // The pass is kept even when nothing uses what it writes (it writes to the CPU, a file,
+        // a query).
+        void side_effects() mut;
+        void run(F function) move;
+    }
+}

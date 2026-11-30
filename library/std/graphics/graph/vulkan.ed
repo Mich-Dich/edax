@@ -1,0 +1,944 @@
+// The Edax standard library: module std::graphics::graph::vulkan (see graphics/graph/vulkan.edh).
+
+namespace std::graphics::graph {
+    namespace vk = std::graphics::vulkan;
+
+    // ---- translations -------------------------------------------------------------------------
+
+    private i32 vk_format_of(pixel_format f) {
+        return match (f) {
+            pixel_format::undefined => vk::VK_FORMAT_UNDEFINED,
+            pixel_format::r8_unorm => vk::VK_FORMAT_R8_UNORM,
+            pixel_format::rg8_unorm => vk::VK_FORMAT_R8G8_UNORM,
+            pixel_format::rgba8_unorm => vk::VK_FORMAT_R8G8B8A8_UNORM,
+            pixel_format::rgba8_srgb => vk::VK_FORMAT_R8G8B8A8_SRGB,
+            pixel_format::bgra8_unorm => vk::VK_FORMAT_B8G8R8A8_UNORM,
+            pixel_format::bgra8_srgb => vk::VK_FORMAT_B8G8R8A8_SRGB,
+            pixel_format::r16_float => vk::VK_FORMAT_R16_SFLOAT,
+            pixel_format::rg16_float => vk::VK_FORMAT_R16G16_SFLOAT,
+            pixel_format::rgba16_float => vk::VK_FORMAT_R16G16B16A16_SFLOAT,
+            pixel_format::r32_float => vk::VK_FORMAT_R32_SFLOAT,
+            pixel_format::rg32_float => vk::VK_FORMAT_R32G32_SFLOAT,
+            pixel_format::rgba32_float => vk::VK_FORMAT_R32G32B32A32_SFLOAT,
+            pixel_format::r32_uint => vk::VK_FORMAT_R32_UINT,
+            pixel_format::rgb10a2_unorm => vk::VK_FORMAT_A2B10G10R10_UNORM_PACK32,
+            pixel_format::rg11b10_float => vk::VK_FORMAT_B10G11R11_UFLOAT_PACK32,
+            pixel_format::d16_unorm => vk::VK_FORMAT_D16_UNORM,
+            pixel_format::d32_float => vk::VK_FORMAT_D32_SFLOAT,
+            pixel_format::d24_unorm_s8_uint => vk::VK_FORMAT_D24_UNORM_S8_UINT,
+            pixel_format::d32_float_s8_uint => vk::VK_FORMAT_D32_SFLOAT_S8_UINT,
+        };
+    }
+
+    private i32 vk_layout_of(image_state s) {
+        return match (s) {
+            image_state::undefined => vk::VK_IMAGE_LAYOUT_UNDEFINED,
+            image_state::general => vk::VK_IMAGE_LAYOUT_GENERAL,
+            image_state::color_attachment => vk::VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            image_state::depth_attachment => vk::VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL,
+            image_state::depth_read_only => vk::VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL,
+            image_state::shader_read_only => vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            image_state::transfer_src => vk::VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            image_state::transfer_dst => vk::VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            image_state::present => vk::VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+        };
+    }
+
+    private u64 shader_stages(pass_kind kind) {
+        return match (kind) {
+            pass_kind::graphics => vk::VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | vk::VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+            pass_kind::compute => vk::VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+            pass_kind::transfer => vk::VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+        };
+    }
+
+    // The stages where accesses `bits` (a bit per access_kind) of a `kind` pass happen.
+    private u64 stages_of(u32 bits, pass_kind kind) {
+        mut u64 out = 0;
+        u32 shader = (1u32 << 0) | (1u32 << 1) | (1u32 << 2) | (1u32 << 3) | (1u32 << 9);
+        if ((bits & shader) != 0) { out |= shader_stages(kind); }
+        if ((bits & (1u32 << 4)) != 0) { out |= vk::VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT; }
+        if ((bits & ((1u32 << 5) | (1u32 << 6))) != 0) {
+            out |= vk::VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | vk::VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+        }
+        if ((bits & ((1u32 << 7) | (1u32 << 8))) != 0) { out |= vk::VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT; }
+        if ((bits & (1u32 << 10)) != 0) { out |= vk::VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT; }
+        if ((bits & (1u32 << 11)) != 0) { out |= vk::VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT; }
+        if ((bits & (1u32 << 12)) != 0) { out |= vk::VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT; }
+        // The layout change for presenting must be inside the scope of the semaphore the present
+        // waits for (signalled at ALL_COMMANDS).
+        if ((bits & (1u32 << 13)) != 0) { out |= vk::VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT; }
+        return out;
+    }
+
+    // The memory accesses of `bits`; only the writes with `writes_only`.
+    private u64 accesses_of(u32 bits, bool writes_only) {
+        mut u64 out = 0;
+        if ((bits & (1u32 << 0)) != 0 && !writes_only) { out |= vk::VK_ACCESS_2_SHADER_SAMPLED_READ_BIT; }
+        if ((bits & ((1u32 << 1) | (1u32 << 3))) != 0 && !writes_only) { out |= vk::VK_ACCESS_2_SHADER_STORAGE_READ_BIT; }
+        if ((bits & ((1u32 << 2) | (1u32 << 3))) != 0) { out |= vk::VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT; }
+        if ((bits & (1u32 << 4)) != 0) {
+            out |= vk::VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+            if (!writes_only) { out |= vk::VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT; }
+        }
+        if ((bits & (1u32 << 5)) != 0) {
+            out |= vk::VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+            if (!writes_only) { out |= vk::VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT; }
+        }
+        if ((bits & (1u32 << 6)) != 0 && !writes_only) { out |= vk::VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT; }
+        if ((bits & (1u32 << 7)) != 0 && !writes_only) { out |= vk::VK_ACCESS_2_TRANSFER_READ_BIT; }
+        if ((bits & (1u32 << 8)) != 0) { out |= vk::VK_ACCESS_2_TRANSFER_WRITE_BIT; }
+        if ((bits & (1u32 << 9)) != 0 && !writes_only) { out |= vk::VK_ACCESS_2_UNIFORM_READ_BIT; }
+        if ((bits & (1u32 << 10)) != 0 && !writes_only) { out |= vk::VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT; }
+        if ((bits & (1u32 << 11)) != 0 && !writes_only) { out |= vk::VK_ACCESS_2_INDEX_READ_BIT; }
+        if ((bits & (1u32 << 12)) != 0 && !writes_only) { out |= vk::VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT; }
+        return out;
+    }
+
+    // The stages of the reads recorded in a transition's `reads` (bit access * 4 + kind).
+    private u64 read_stages(u64 reads) {
+        mut u64 out = 0;
+        for (u32 a : 0..14) {
+            for (u32 k : 0..3) {
+                if ((reads & (1u64 << cast<u64>(a * 4 + k))) != 0) {
+                    pass_kind kind = if (k == 0) { pass_kind::graphics } else if (k == 1) { pass_kind::compute } else { pass_kind::transfer };
+                    out |= stages_of(1u32 << a, kind);
+                }
+            }
+        }
+        return out;
+    }
+
+    private u32 image_usage_of(u32 uses, bool depth_format) {
+        mut u32 out = 0;
+        if ((uses & (1u32 << 0)) != 0) { out |= vk::VK_IMAGE_USAGE_SAMPLED_BIT; }
+        if ((uses & ((1u32 << 1) | (1u32 << 2) | (1u32 << 3))) != 0) { out |= vk::VK_IMAGE_USAGE_STORAGE_BIT; }
+        if ((uses & (1u32 << 4)) != 0) { out |= vk::VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT; }
+        if ((uses & ((1u32 << 5) | (1u32 << 6))) != 0) { out |= vk::VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT; }
+        if ((uses & (1u32 << 7)) != 0) { out |= vk::VK_IMAGE_USAGE_TRANSFER_SRC_BIT; }
+        if ((uses & (1u32 << 8)) != 0) { out |= vk::VK_IMAGE_USAGE_TRANSFER_DST_BIT; }
+        if (out == 0) {
+            out = if (depth_format) { vk::VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT } else { vk::VK_IMAGE_USAGE_SAMPLED_BIT };
+        }
+        return out;
+    }
+
+    // The usages an image view can be made for (a copy-only image has no views).
+    private compile_time u32 viewable_usage = 0x4 | 0x8 | 0x10 | 0x20 | 0x80;
+
+    private u32 buffer_usage_of(u32 uses) {
+        mut u32 out = vk::VK_BUFFER_USAGE_TRANSFER_SRC_BIT | vk::VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        if ((uses & ((1u32 << 1) | (1u32 << 2) | (1u32 << 3))) != 0) { out |= vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT; }
+        if ((uses & (1u32 << 9)) != 0) { out |= vk::VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT; }
+        if ((uses & (1u32 << 10)) != 0) { out |= vk::VK_BUFFER_USAGE_VERTEX_BUFFER_BIT; }
+        if ((uses & (1u32 << 11)) != 0) { out |= vk::VK_BUFFER_USAGE_INDEX_BUFFER_BIT; }
+        if ((uses & (1u32 << 12)) != 0) { out |= vk::VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT; }
+        return out;
+    }
+
+    private vk::VkImageCreateInfo image_info_of(texture_desc d, i32 format, u32 usage) {
+        i32 image_type = if (d.shape == texture_shape::volume) { vk::VK_IMAGE_TYPE_3D } else { vk::VK_IMAGE_TYPE_2D };
+        u32 flags = if (d.shape == texture_shape::cube) { vk::VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT } else { 0u32 };
+        return vk::VkImageCreateInfo{
+            .flags = flags, .imageType = image_type, .format = format,
+            .extent = vk::VkExtent3D{ .width = d.width.max(1), .height = d.height.max(1), .depth = d.depth.max(1) },
+            .mipLevels = d.mips.max(1), .arrayLayers = d.layers.max(1), .samples = d.samples.max(1),
+            .tiling = vk::VK_IMAGE_TILING_OPTIMAL, .usage = usage, .sharingMode = vk::VK_SHARING_MODE_EXCLUSIVE,
+            .initialLayout = vk::VK_IMAGE_LAYOUT_UNDEFINED };
+    }
+
+    private vk::VkClearValue clear_of(std::array<u32, 4> words) {
+        mut vk::VkClearValue v = default;
+        unsafe { std::raw::copy(cast::reinterpret<std::raw_ptr<mut u32>>(mut &v.data), &words[0], 4); }
+        return v;
+    }
+
+    private u32 float_bits(f32 x) {
+        return unsafe { cast::reinterpret<u32>(x) };
+    }
+
+    // ---- objects ------------------------------------------------------------------------------
+
+    // A view of a range of a texture.
+    private struct view_entry {
+        u32 texture_id = 0;
+        u32 base_mip = 0;
+        u32 mip_count = 1;
+        u32 base_layer = 0;
+        u32 layer_count = 1;
+        u64 view = 0;
+    }
+
+    private struct native_image {
+        u64 image = 0;
+        u64 view = 0;
+        // Own memory (not in a shared block).
+        vk::allocation memory = vk::allocation{};
+        std::darray<view_entry> views = default;
+        i32 format = 0;
+        u32 usage = 0;
+        texture_desc desc = texture_desc{};
+    }
+
+    private struct native_buffer {
+        u64 handle = 0;
+        u64 address = 0;
+        vk::allocation memory = vk::allocation{};
+        u64 size = 0;
+    }
+
+    // The transient objects of one frame shape.
+    private struct shape_objects {
+        u64 shape = 0;
+        vk::allocation heap = vk::allocation{};
+        std::darray<native_image> textures = default;
+        std::darray<native_buffer> buffers = default;
+    }
+
+    // Decides the memory of transient textures from Vulkan's requirements.
+    private template<std::graphics::api A>
+    class vulkan_sizer : memory_sizer {
+    public:
+        vk::device<A> gpu;
+        // The memory type transient textures share; 0xffffffff until known.
+        u32 shared_type = 0xffffffff;
+
+        memory_need need(texture_desc& desc, u32 uses) mut override {
+            vk::VkImageCreateInfo info_in = image_info_of(desc, vk_format_of(desc.format), image_usage_of(uses, is_depth(desc.format)));
+            vk::VkDeviceImageMemoryRequirements request = vk::VkDeviceImageMemoryRequirements{ .pCreateInfo = &info_in };
+            mut vk::VkMemoryRequirements2 out = vk::VkMemoryRequirements2{};
+            unsafe { gpu.vk().vkGetDeviceImageMemoryRequirements(gpu.handle(), &request, mut &out); }
+            vk::VkMemoryRequirements r = out.memoryRequirements;
+            u32 wanted = gpu.memory().memory_type_for(0xffffffff, vk::memory_usage::gpu_only).value_or(0);
+            if (shared_type == 0xffffffff) {
+                shared_type = wanted;
+            }
+            bool fits = (r.memoryTypeBits & (1u32 << shared_type)) != 0;
+            return memory_need{ .size = r.size, .alignment = r.alignment, .shareable = fits };
+        }
+    }
+
+    // What the pass functions see of the backend.
+    private template<std::graphics::api A>
+    class vulkan_state : unsafe std::sendable {
+    public:
+        vk::device<A> gpu;
+        u64 commands = 0;
+        // Per texture of the frame: its image, default view, format and description.
+        std::darray<u64> images = default;
+        std::darray<u64> default_views = default;
+        std::darray<i32> formats = default;
+        std::darray<texture_desc> descs = default;
+        std::darray<view_entry> views = default;
+        std::darray<native_buffer> buffers = default;
+        // The running pass: its attachments.
+        std::darray<attachment> colors = default;
+        std::option<attachment> depth = std::none;
+        u32 area_width = 0;
+        u32 area_height = 0;
+        std::static_str pass_name = "";
+
+        u64 find_view(texture_range r) {
+            for (view_entry& v : views) {
+                if (v.texture_id == r.target.id && v.base_mip == r.base_mip && v.mip_count == r.mip_count
+                    && v.base_layer == r.base_layer && v.layer_count == r.layer_count) {
+                    return v.view;
+                }
+            }
+            return 0;
+        }
+    }
+
+    template<std::graphics::api A>
+    view class vulkan_pass {
+    public:
+        u64 commands() { return state.commands; }
+        std::graphics::vulkan::functions<A>& vk() { return state.gpu.vk(); }
+        std::graphics::vulkan::device<A>& gpu() { return state.gpu; }
+
+        u64 image(texture t) { return state.images[cast<usize>(t.id)]; }
+        i32 vk_format(texture t) { return state.formats[cast<usize>(t.id)]; }
+        u64 view(texture t) { return state.default_views[cast<usize>(t.id)]; }
+
+        u64 view_of(texture_range r) {
+            texture_desc d = state.descs[cast<usize>(r.target.id)];
+            u32 mips = if (r.mip_count == 0xffffffff) { d.mips - r.base_mip.min(d.mips) } else { r.mip_count };
+            u32 layers = if (r.layer_count == 0xffffffff) { d.layers - r.base_layer.min(d.layers) } else { r.layer_count };
+            texture_range exact = texture_range{ .target = r.target, .base_mip = r.base_mip, .mip_count = mips, .base_layer = r.base_layer, .layer_count = layers };
+            u64 found = state.find_view(exact);
+            run_time check (found != 0) else f"std::graphics::graph: pass '{state.pass_name}' asks for a view of '{d.name}' (mips {r.base_mip}+{mips}, layers {r.base_layer}+{layers}) it didn't declare";
+            return found;
+        }
+
+        u32 width(texture t) { return state.descs[cast<usize>(t.id)].width; }
+        u32 height(texture t) { return state.descs[cast<usize>(t.id)].height; }
+        u64 buffer_handle(buffer b) { return state.buffers[cast<usize>(b.id)].handle; }
+        u64 buffer_address(buffer b) { return state.buffers[cast<usize>(b.id)].address; }
+        u32 render_width() { return state.area_width; }
+        u32 render_height() { return state.area_height; }
+
+        void begin_rendering() {
+            mut std::darray<vk::VkRenderingAttachmentInfo> colors = default;
+            for (attachment a : state.colors) {
+                colors.push(vk::VkRenderingAttachmentInfo{
+                    .imageView = state.find_view(a.target), .imageLayout = vk::VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    .loadOp = load_of(a.load), .storeOp = if (a.store) { vk::VK_ATTACHMENT_STORE_OP_STORE } else { vk::VK_ATTACHMENT_STORE_OP_DONT_CARE },
+                    .clearValue = clear_of([float_bits(a.clear.color[0]), float_bits(a.clear.color[1]), float_bits(a.clear.color[2]), float_bits(a.clear.color[3])]) });
+            }
+            mut vk::VkRenderingAttachmentInfo depth_info = vk::VkRenderingAttachmentInfo{};
+            mut vk::VkRenderingInfo info_in = vk::VkRenderingInfo{
+                .renderArea = vk::VkRect2D{ .extent = vk::VkExtent2D{ .width = state.area_width, .height = state.area_height } },
+                .layerCount = 1, .colorAttachmentCount = cast::truncate<u32>(colors.length()) };
+            if (state.depth is std::some(d)) {
+                depth_info = vk::VkRenderingAttachmentInfo{
+                    .imageView = state.find_view(d.target),
+                    .imageLayout = if (d.read_only) { vk::VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL } else { vk::VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL },
+                    .loadOp = load_of(d.load),
+                    .storeOp = if (d.read_only) { vk::VK_ATTACHMENT_STORE_OP_NONE } else if (d.store) { vk::VK_ATTACHMENT_STORE_OP_STORE } else { vk::VK_ATTACHMENT_STORE_OP_DONT_CARE },
+                    .clearValue = clear_of([float_bits(d.clear.depth), d.clear.stencil, 0, 0]) };
+            }
+            unsafe {
+                if (!colors.is_empty()) { info_in.pColorAttachments = &colors[0]; }
+                if (state.depth.is_some()) { info_in.pDepthAttachment = &depth_info; }
+                vk::functions<A>& f = state.gpu.vk();
+                f.vkCmdBeginRendering(state.commands, &info_in);
+                vk::VkViewport viewport = vk::VkViewport{
+                    .width = cast::round<f32>(cast<f64>(state.area_width)), .height = cast::round<f32>(cast<f64>(state.area_height)), .maxDepth = 1.0 };
+                f.vkCmdSetViewport(state.commands, 0, 1, &viewport);
+                vk::VkRect2D scissor = vk::VkRect2D{ .extent = vk::VkExtent2D{ .width = state.area_width, .height = state.area_height } };
+                f.vkCmdSetScissor(state.commands, 0, 1, &scissor);
+            }
+        }
+
+        void end_rendering() {
+            unsafe { state.gpu.vk().vkCmdEndRendering(state.commands); }
+        }
+
+    private:
+        vulkan_state<A>& state;
+
+        i32 load_of(load_op l) {
+            return match (l) {
+                load_op::clear => vk::VK_ATTACHMENT_LOAD_OP_CLEAR,
+                load_op::load => vk::VK_ATTACHMENT_LOAD_OP_LOAD,
+                load_op::dont_care => vk::VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+            };
+        }
+    }
+
+    // ---- the graph ----------------------------------------------------------------------------
+
+    // The query pool of a frame slot and the passes it timed.
+    private struct timing_slot {
+        u64 pool = 0;
+        std::darray<std::static_str> names = default;
+        bool pending = false;
+    }
+
+    template<std::graphics::api A, type C>
+    class vulkan_graph {
+    public:
+        static std::result<vulkan_graph<A, C>, std::string> make(std::graphics::vulkan::device<A>& gpu, vulkan_graph_options options) {
+            mut vulkan_graph<A, C> made = vulkan_graph<A, C>{
+                .gpu = gpu.clone(),
+                .settings = options,
+                .core = frame_graph<std::inline_function<void(mut C&, mut vulkan_pass<A>&), 64>>::make(),
+                .state = vulkan_state<A>{ .gpu = gpu.clone() },
+                .sizer = vulkan_sizer<A>{ .gpu = gpu.clone() },
+            };
+            if (options.timing && gpu.info().timestamps) {
+                for (u32 i : 0..options.frames_in_flight.max(1)) {
+                    vk::VkQueryPoolCreateInfo pool_info = vk::VkQueryPoolCreateInfo{
+                        .queryType = vk::VK_QUERY_TYPE_TIMESTAMP, .queryCount = options.max_timed_passes + 1 };
+                    mut u64 pool = 0;
+                    i32 r = unsafe { gpu.vk().vkCreateQueryPool(gpu.handle(), &pool_info, nullptr, mut &pool) };
+                    if (r != vk::VK_SUCCESS) {
+                        return std::error(std::format(f"vkCreateQueryPool failed ({r})"));
+                    }
+                    made.timing_slots.push(timing_slot{ .pool = pool });
+                }
+            }
+            return std::ok(move made);
+        }
+
+        void begin_frame() mut {
+            core.begin_frame();
+            for (u64 v : frame_views) {
+                gpu.retire(vk::retired_kind::image_view, v, vk::allocation{});
+            }
+            frame_views.clear();
+        }
+
+        texture create_texture(texture_desc desc) mut { return core.create_texture(desc); }
+        texture persistent_texture(texture_desc desc) mut { return core.persistent_texture(desc); }
+        history history_of(texture_desc desc) mut { return core.history_of(desc); }
+        texture import_texture(imported_texture t) mut { return core.import_texture(t); }
+
+        texture import_image(std::graphics::vulkan::gpu_image<A>& img, image_state now, image_state after) mut {
+            vk::image_desc d = img.desc();
+            return core.import_texture(imported_texture{
+                .desc = texture_desc{ .name = d.name, .format = pixel_format::undefined, .width = d.width, .height = d.height,
+                                      .depth = d.depth, .mips = d.mips, .layers = d.layers, .samples = d.samples,
+                                      .shape = match (d.kind) { vk::image_kind::flat => texture_shape::flat, vk::image_kind::volume => texture_shape::volume, vk::image_kind::cube => texture_shape::cube, } },
+                .native = img.handle(), .native_view = img.view(), .native_format = d.format, .start_state = now, .end_state = after });
+        }
+
+        texture import_frame(std::graphics::vulkan::frame f) mut {
+            texture t = core.import_texture(imported_texture{
+                .desc = texture_desc{ .name = "swapchain", .format = pixel_format::undefined, .width = f.width, .height = f.height },
+                .native = f.image, .native_view = f.view, .native_format = f.format, .start_state = image_state::undefined, .end_state = image_state::present });
+            core.present(t);
+            return t;
+        }
+
+        buffer create_buffer(buffer_desc desc) mut { return core.create_buffer(desc); }
+        buffer persistent_buffer(buffer_desc desc) mut { return core.persistent_buffer(desc); }
+
+        buffer import_buffer(std::graphics::vulkan::buffer<A>& b) mut {
+            buffer made = core.import_buffer(imported_buffer{ .desc = buffer_desc{ .name = "imported", .size = b.size() }, .native = b.handle() });
+            imported_addresses.push(b.address());
+            return made;
+        }
+
+        void present(texture t) mut { core.present(t); }
+
+        pass_builder<std::inline_function<void(mut C&, mut vulkan_pass<A>&), 64>> pass(std::static_str name, implicit std::call_site where) mut {
+            return core.pass(name, where);
+        }
+        pass_builder<std::inline_function<void(mut C&, mut vulkan_pass<A>&), 64>> compute_pass(std::static_str name, implicit std::call_site where) mut {
+            return core.compute_pass(name, where);
+        }
+        pass_builder<std::inline_function<void(mut C&, mut vulkan_pass<A>&), 64>> transfer_pass(std::static_str name, implicit std::call_site where) mut {
+            return core.transfer_pass(name, where);
+        }
+
+        std::result<void, std::string> execute(u64 command_buffer, mut C& context) mut {
+            mut std::result<void, std::string> compiled = core.compile(mut sizer);
+            imported_buffer_addresses_frame = std::take(mut imported_addresses);
+            (move compiled)?;
+            prepare()?;
+            vk::functions<A>& f = gpu.vk();
+            state.commands = command_buffer;
+            plan& p = core.compiled();
+
+            // Timestamps: read the slot's last frame (when it has finished), then reuse it.
+            mut bool timed = false;
+            mut u64 pool = 0;
+            if (!timing_slots.is_empty()) {
+                usize slot = cast::truncate<usize>(core.frame_number() % cast<u64>(timing_slots.length()));
+                read_timings(slot);
+                pool = timing_slots[slot].pool;
+                timing_slots[slot].names.clear();
+                unsafe {
+                    f.vkCmdResetQueryPool(command_buffer, pool, 0, settings.max_timed_passes + 1);
+                    f.vkCmdWriteTimestamp2(command_buffer, vk::VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, pool, 0);
+                }
+                timing_slots[slot].pending = true;
+                timed = true;
+            }
+
+            if (p.frame_start_waits != 0) {
+                mut std::darray<vk::VkMemoryBarrier2> start = default;
+                start.push(vk::VkMemoryBarrier2{
+                    .srcStageMask = read_stages(p.frame_start_waits), .srcAccessMask = accesses_of(p.frame_start_writes, true),
+                    .dstStageMask = vk::VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                    .dstAccessMask = vk::VK_ACCESS_2_MEMORY_READ_BIT | vk::VK_ACCESS_2_MEMORY_WRITE_BIT });
+                std::darray<transition> none = default;
+                record(command_buffer, none, start);
+            }
+            for (usize i : 0..p.passes.length()) {
+                planned_pass pp = p.passes[i];
+                record_barriers(command_buffer, p, pp);
+                state.colors = core.colors_of(pp.pass).clone();
+                state.depth = core.depth_of(pp.pass);
+                state.pass_name = core.pass_name(pp.pass);
+                state.area_width = 0;
+                state.area_height = 0;
+                mut std::option<texture_range> first_target = std::none;
+                if (!state.colors.is_empty()) {
+                    first_target = std::some(state.colors[0].target);
+                } else if (state.depth is std::some(d)) {
+                    first_target = std::some(d.target);
+                }
+                if (first_target is std::some(t)) {
+                    texture_desc d = state.descs[cast<usize>(t.target.id)];
+                    state.area_width = (d.width >> t.base_mip).max(1);
+                    state.area_height = (d.height >> t.base_mip).max(1);
+                }
+                gpu.begin_label(command_buffer, state.pass_name);
+                {
+                    mut vulkan_pass<A> ctx = vulkan_pass<A>{ .state = state };
+                    core.function_of(pp.pass)(mut context, mut ctx);
+                }
+                gpu.end_label(command_buffer);
+                if (timed) {
+                    usize slot = cast::truncate<usize>(core.frame_number() % cast<u64>(timing_slots.length()));
+                    usize n = timing_slots[slot].names.length();
+                    if (cast::truncate<u32>(n) < settings.max_timed_passes) {
+                        timing_slots[slot].names.push(state.pass_name);
+                        unsafe { f.vkCmdWriteTimestamp2(command_buffer, vk::VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, pool, cast::truncate<u32>(n + 1)); }
+                    }
+                }
+            }
+            record_list(command_buffer, p.final_transitions);
+            return std::ok();
+        }
+
+        std::darray<pass_timing>& timings() { return latest_timings; }
+        std::string dump() { return core.dump(); }
+        u64 transient_bytes() { return core.compiled().transient_bytes; }
+
+        ~vulkan_graph() {
+            for (mut shape_objects& s : shapes) {
+                retire_shape(mut s);
+            }
+            for (mut std::option<native_image>& slot : persistent_images) {
+                if (slot is std::some(n)) {
+                    retire_image(n);
+                }
+            }
+            for (std::option<native_buffer>& slot : persistent_buffers) {
+                if (slot is std::some(b)) {
+                    gpu.retire(vk::retired_kind::buffer_object, b.handle, b.memory);
+                }
+            }
+            for (u64 v : frame_views) {
+                gpu.retire(vk::retired_kind::image_view, v, vk::allocation{});
+            }
+            for (timing_slot t : timing_slots) {
+                gpu.retire(vk::retired_kind::query_pool, t.pool, vk::allocation{});
+            }
+        }
+
+    private:
+        vk::device<A> gpu;
+        vulkan_graph_options settings;
+        frame_graph<std::inline_function<void(mut C&, mut vulkan_pass<A>&), 64>> core;
+        vulkan_state<A> state;
+        vulkan_sizer<A> sizer;
+        // The transient objects of the last two frame shapes, the newest last.
+        std::darray<shape_objects> shapes = default;
+        // Persistent textures and buffers, by their registry index in the core.
+        std::darray<std::option<native_image>> persistent_images = default;
+        std::darray<std::option<native_buffer>> persistent_buffers = default;
+        // Views of imported textures, made for one frame.
+        std::darray<u64> frame_views = default;
+        std::darray<u64> imported_addresses = default;
+        std::darray<u64> imported_buffer_addresses_frame = default;
+        std::darray<timing_slot> timing_slots = default;
+        std::darray<pass_timing> latest_timings = default;
+
+        void retire_image(native_image& n) {
+            for (view_entry v : n.views) {
+                gpu.retire(vk::retired_kind::image_view, v.view, vk::allocation{});
+            }
+            gpu.retire(vk::retired_kind::image_view, n.view, vk::allocation{});
+            gpu.retire(vk::retired_kind::image_object, n.image, n.memory);
+        }
+
+        void retire_shape(mut shape_objects& s) {
+            for (native_image& n : s.textures) {
+                if (n.image != 0) {
+                    retire_image(n);
+                }
+            }
+            for (native_buffer& b : s.buffers) {
+                if (b.handle != 0) {
+                    gpu.retire(vk::retired_kind::buffer_object, b.handle, b.memory);
+                }
+            }
+            gpu.retire(vk::retired_kind::memory_only, 0, s.heap);
+            s.textures.clear();
+            s.buffers.clear();
+            s.heap = vk::allocation{};
+        }
+
+        // An image (and its default view) for `d`, bound to `memory_at` (heap offset) or to its
+        // own memory.
+        std::result<native_image, std::string> new_image(texture_desc d, u32 usage, std::option<vk::allocation> heap, u64 offset) {
+            i32 format = vk_format_of(d.format);
+            vk::VkImageCreateInfo info_in = image_info_of(d, format, usage);
+            mut u64 made = 0;
+            i32 r = unsafe { gpu.vk().vkCreateImage(gpu.handle(), &info_in, nullptr, mut &made) };
+            if (r != vk::VK_SUCCESS) {
+                return std::error(std::format(f"vkCreateImage failed ({r}) for '{d.name}'"));
+            }
+            mut vk::allocation own = vk::allocation{};
+            match (heap) {
+                std::some(h) => {
+                    i32 bound = unsafe { gpu.vk().vkBindImageMemory(gpu.handle(), made, h.memory, h.offset + offset) };
+                    if (bound != vk::VK_SUCCESS) {
+                        return std::error(std::format(f"vkBindImageMemory failed ({bound}) for '{d.name}'"));
+                    }
+                },
+                std::none => {
+                    own = gpu.memory().allocate_for_image(made, vk::memory_usage::gpu_only)
+                        .map_error([](i32 e) { return std::format(f"no memory for a graph texture ({e})"); })?;
+                },
+            }
+            if (d.name.length() > 0) {
+                gpu.set_name(vk::VK_OBJECT_TYPE_IMAGE, made, d.name);
+            }
+            u64 v = if ((usage & viewable_usage) != 0) { make_view(made, d, format, 0, d.mips, 0, d.layers, true) } else { 0u64 };
+            return std::ok(native_image{ .image = made, .view = v, .memory = own, .format = format, .usage = usage, .desc = d });
+        }
+
+        u64 make_view(u64 image_handle, texture_desc d, i32 format, u32 base_mip, u32 mips, u32 base_layer, u32 layers, bool whole) {
+            i32 view_type = if (d.shape == texture_shape::volume) {
+                vk::VK_IMAGE_VIEW_TYPE_3D
+            } else if (d.shape == texture_shape::cube && whole && layers % 6 == 0) {
+                if (layers > 6) { vk::VK_IMAGE_VIEW_TYPE_CUBE_ARRAY } else { vk::VK_IMAGE_VIEW_TYPE_CUBE }
+            } else if (layers > 1 || d.layers > 1 && whole) {
+                vk::VK_IMAGE_VIEW_TYPE_2D_ARRAY
+            } else {
+                vk::VK_IMAGE_VIEW_TYPE_2D
+            };
+            vk::VkImageViewCreateInfo view_info = vk::VkImageViewCreateInfo{
+                .image = image_handle, .viewType = view_type, .format = format,
+                .subresourceRange = vk::VkImageSubresourceRange{ .aspectMask = vk::aspect_of(format), .baseMipLevel = base_mip,
+                                                                 .levelCount = mips, .baseArrayLayer = base_layer, .layerCount = layers } };
+            mut u64 v = 0;
+            unsafe { _ = gpu.vk().vkCreateImageView(gpu.handle(), &view_info, nullptr, mut &v); }
+            return v;
+        }
+
+        // Every usage a persistent texture of format `format` can have, so that new passes
+        // never remake it.
+        u32 persistent_usage(i32 format) {
+            mut vk::VkFormatProperties props = default;
+            unsafe { gpu.vk().vkGetPhysicalDeviceFormatProperties(gpu.physical_device(), format, mut &props); }
+            u32 features = props.optimalTilingFeatures;
+            mut u32 usage = vk::VK_IMAGE_USAGE_TRANSFER_SRC_BIT | vk::VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+            if ((features & vk::VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0) { usage |= vk::VK_IMAGE_USAGE_SAMPLED_BIT; }
+            if ((features & vk::VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0) { usage |= vk::VK_IMAGE_USAGE_STORAGE_BIT; }
+            if ((features & vk::VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) != 0) { usage |= vk::VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT; }
+            if ((features & vk::VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0) { usage |= vk::VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT; }
+            return usage;
+        }
+
+        std::result<native_buffer, std::string> new_buffer(buffer_desc d, u32 usage) {
+            mut u32 all = usage;
+            if (gpu.info().buffer_device_address) {
+                all |= vk::VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+            }
+            vk::VkBufferCreateInfo info_in = vk::VkBufferCreateInfo{ .size = d.size.max(1), .usage = all, .sharingMode = vk::VK_SHARING_MODE_EXCLUSIVE };
+            mut u64 made = 0;
+            i32 r = unsafe { gpu.vk().vkCreateBuffer(gpu.handle(), &info_in, nullptr, mut &made) };
+            if (r != vk::VK_SUCCESS) {
+                return std::error(std::format(f"vkCreateBuffer failed ({r}) for '{d.name}'"));
+            }
+            vk::allocation memory = gpu.memory().allocate_for_buffer(made, vk::memory_usage::gpu_only)
+                .map_error([](i32 e) { return std::format(f"no memory for a graph buffer ({e})"); })?;
+            mut u64 address = 0;
+            if (gpu.info().buffer_device_address) {
+                vk::VkBufferDeviceAddressInfo address_info = vk::VkBufferDeviceAddressInfo{ .buffer = made };
+                address = unsafe { gpu.vk().vkGetBufferDeviceAddress(gpu.handle(), &address_info) };
+            }
+            if (d.name.length() > 0) {
+                gpu.set_name(vk::VK_OBJECT_TYPE_BUFFER, made, d.name);
+            }
+            return std::ok(native_buffer{ .handle = made, .address = address, .memory = memory, .size = d.size });
+        }
+
+        // Makes the frame's native objects: the transient ones of its shape (kept from an earlier
+        // frame when the shape is the same), persistent ones, and every view the passes declared.
+        std::result<void, std::string> prepare() mut {
+            plan& p = core.compiled();
+            usize texture_total = core.texture_count();
+            usize buffer_total = core.buffer_count();
+
+            mut usize found = shapes.length();
+            for (usize i : 0..shapes.length()) {
+                if (shapes[i].shape == p.shape && shapes[i].textures.length() == texture_total) {
+                    found = i;
+                }
+            }
+            if (found == shapes.length()) {
+                mut shape_objects made = shape_objects{ .shape = p.shape };
+                if (p.transient_bytes > 0) {
+                    u32 type_bits = 1u32 << sizer.shared_type;
+                    made.heap = gpu.memory().allocate(vk::memory_request{
+                        .size = p.transient_bytes, .alignment = 65536, .type_bits = type_bits,
+                        .usage = vk::memory_usage::gpu_only, .kind = vk::resource_kind::optimal, .dedicated = true })
+                        .map_error([](i32 e) { return std::format(f"no memory for the transient textures ({e})"); })?;
+                }
+                for (usize t : 0..texture_total) {
+                    if (!core.is_transient(cast::truncate<u32>(t)) || p.texture_first[t] == 0xffffffff) {
+                        made.textures.push(native_image{});
+                        continue;
+                    }
+                    texture_desc d = core.texture_info(cast::truncate<u32>(t));
+                    u32 usage = image_usage_of(p.texture_uses[t], is_depth(d.format));
+                    placement where = p.placements[t];
+                    std::option<vk::allocation> heap = if (where.offset == 0xffffffffffffffff) { std::none } else { std::some(made.heap) };
+                    made.textures.push(new_image(d, usage, heap, if (where.offset == 0xffffffffffffffff) { 0u64 } else { where.offset })?);
+                }
+                for (usize b : 0..buffer_total) {
+                    if (!core.is_transient_buffer(cast::truncate<u32>(b)) || p.buffer_first[b] == 0xffffffff) {
+                        made.buffers.push(native_buffer{});
+                        continue;
+                    }
+                    made.buffers.push(new_buffer(core.buffer_info(cast::truncate<u32>(b)), buffer_usage_of(p.buffer_uses[b]))?);
+                }
+                if (shapes.length() == 2) {
+                    mut shape_objects oldest = shapes.remove(0);
+                    retire_shape(mut oldest);
+                }
+                shapes.push(move made);
+                found = shapes.length() - 1;
+            }
+
+            // The frame's table.
+            state.images.clear();
+            state.default_views.clear();
+            state.formats.clear();
+            state.descs.clear();
+            state.views.clear();
+            state.buffers.clear();
+            for (usize t : 0..texture_total) {
+                u32 id = cast::truncate<u32>(t);
+                texture_desc d = core.texture_info(id);
+                if (core.is_transient(id)) {
+                    native_image& n = shapes[found].textures[t];
+                    state.images.push(n.image);
+                    state.default_views.push(n.view);
+                    state.formats.push(n.format);
+                } else if (core.is_imported_texture(id)) {
+                    imported_texture& imp = core.import_info(id);
+                    state.images.push(imp.native);
+                    state.default_views.push(imp.native_view);
+                    state.formats.push(if (imp.native_format != 0) { imp.native_format } else { vk_format_of(d.format) });
+                } else {
+                    u32 index = core.persistent_index(id);
+                    while (persistent_images.length() <= cast<usize>(index)) {
+                        persistent_images.push(std::none);
+                    }
+                    mut bool remake = true;
+                    if (persistent_images[cast<usize>(index)] is std::some(n)) {
+                        remake = !(n.desc.format == d.format && n.desc.width == d.width && n.desc.height == d.height && n.desc.depth == d.depth
+                                   && n.desc.mips == d.mips && n.desc.layers == d.layers && n.desc.samples == d.samples && n.desc.shape == d.shape);
+                        if (remake) {
+                            retire_image(n);
+                        }
+                    }
+                    if (remake) {
+                        native_image made = new_image(d, persistent_usage(vk_format_of(d.format)), std::none, 0)?;
+                        persistent_images[cast<usize>(index)] = std::some(move made);
+                    }
+                    if (persistent_images[cast<usize>(index)] is std::some(n)) {
+                        state.images.push(n.image);
+                        state.default_views.push(n.view);
+                        state.formats.push(n.format);
+                    }
+                }
+                state.descs.push(d);
+            }
+            for (usize b : 0..buffer_total) {
+                u32 id = cast::truncate<u32>(b);
+                if (core.is_transient_buffer(id)) {
+                    state.buffers.push(shapes[found].buffers[b]);
+                } else if (core.is_imported_buffer(id)) {
+                    mut u64 address = 0;
+                    // Imported buffers are numbered in the order they were imported.
+                    mut usize nth = 0;
+                    for (usize k : 0..b) {
+                        if (core.is_imported_buffer(cast::truncate<u32>(k))) {
+                            nth += 1;
+                        }
+                    }
+                    if (nth < imported_buffer_addresses_frame.length()) {
+                        address = imported_buffer_addresses_frame[nth];
+                    }
+                    state.buffers.push(native_buffer{ .handle = core.buffer_import_info(id).native, .address = address, .size = core.buffer_info(id).size });
+                } else {
+                    u32 index = core.persistent_buffer_index(id);
+                    while (persistent_buffers.length() <= cast<usize>(index)) {
+                        persistent_buffers.push(std::none);
+                    }
+                    buffer_desc d = core.buffer_info(id);
+                    mut bool remake = true;
+                    if (persistent_buffers[cast<usize>(index)] is std::some(n)) {
+                        remake = n.size != d.size;
+                        if (remake) {
+                            gpu.retire(vk::retired_kind::buffer_object, n.handle, n.memory);
+                        }
+                    }
+                    if (remake) {
+                        u32 all = buffer_usage_of(0xffffffff);
+                        persistent_buffers[cast<usize>(index)] = std::some(new_buffer(d, all)?);
+                    }
+                    if (persistent_buffers[cast<usize>(index)] is std::some(n)) {
+                        state.buffers.push(n);
+                    }
+                }
+            }
+
+            // The views the passes declared.
+            for (planned_pass pp : p.passes) {
+                for (texture_range r : core.texture_uses_of(pp.pass)) {
+                    ensure_view(r, found);
+                }
+            }
+            return std::ok();
+        }
+
+        void ensure_view(texture_range r, usize shape_index) mut {
+            if (state.find_view(r) != 0) {
+                return;
+            }
+            u32 id = r.target.id;
+            texture_desc d = state.descs[cast<usize>(id)];
+            bool whole = r.base_mip == 0 && r.mip_count == d.mips && r.base_layer == 0 && r.layer_count == d.layers;
+            if (whole && state.default_views[cast<usize>(id)] != 0) {
+                state.views.push(view_entry{ .texture_id = id, .base_mip = 0, .mip_count = d.mips, .base_layer = 0, .layer_count = d.layers,
+                                             .view = state.default_views[cast<usize>(id)] });
+                return;
+            }
+            // Kept with its texture (transient, persistent), or for this frame only (imported).
+            if (core.is_transient(id)) {
+                mut native_image& n = shapes[shape_index].textures[cast<usize>(id)];
+                if ((n.usage & viewable_usage) == 0) {
+                    return;
+                }
+                for (view_entry v : n.views) {
+                    if (v.base_mip == r.base_mip && v.mip_count == r.mip_count && v.base_layer == r.base_layer && v.layer_count == r.layer_count) {
+                        state.views.push(view_entry{ .texture_id = id, .base_mip = v.base_mip, .mip_count = v.mip_count, .base_layer = v.base_layer,
+                                                     .layer_count = v.layer_count, .view = v.view });
+                        return;
+                    }
+                }
+                u64 made = make_view(n.image, d, n.format, r.base_mip, r.mip_count, r.base_layer, r.layer_count, whole);
+                n.views.push(view_entry{ .texture_id = id, .base_mip = r.base_mip, .mip_count = r.mip_count, .base_layer = r.base_layer, .layer_count = r.layer_count, .view = made });
+                state.views.push(view_entry{ .texture_id = id, .base_mip = r.base_mip, .mip_count = r.mip_count, .base_layer = r.base_layer, .layer_count = r.layer_count, .view = made });
+                return;
+            }
+            if (core.is_persistent_texture(id)) {
+                u32 index = core.persistent_index(id);
+                match (mut persistent_images[cast<usize>(index)]) {
+                    std::some(n) => {
+                        for (view_entry v : n.views) {
+                            if (v.base_mip == r.base_mip && v.mip_count == r.mip_count && v.base_layer == r.base_layer && v.layer_count == r.layer_count) {
+                                state.views.push(view_entry{ .texture_id = id, .base_mip = v.base_mip, .mip_count = v.mip_count, .base_layer = v.base_layer,
+                                                             .layer_count = v.layer_count, .view = v.view });
+                                return;
+                            }
+                        }
+                        u64 made = make_view(n.image, d, n.format, r.base_mip, r.mip_count, r.base_layer, r.layer_count, whole);
+                        n.views.push(view_entry{ .texture_id = id, .base_mip = r.base_mip, .mip_count = r.mip_count, .base_layer = r.base_layer, .layer_count = r.layer_count, .view = made });
+                        state.views.push(view_entry{ .texture_id = id, .base_mip = r.base_mip, .mip_count = r.mip_count, .base_layer = r.base_layer, .layer_count = r.layer_count, .view = made });
+                    },
+                    std::none => {},
+                }
+                return;
+            }
+            u64 made = make_view(state.images[cast<usize>(id)], d, state.formats[cast<usize>(id)], r.base_mip, r.mip_count, r.base_layer, r.layer_count, whole);
+            frame_views.push(made);
+            state.views.push(view_entry{ .texture_id = id, .base_mip = r.base_mip, .mip_count = r.mip_count, .base_layer = r.base_layer, .layer_count = r.layer_count, .view = made });
+        }
+
+        void record_barriers(u64 command_buffer, plan& p, planned_pass pp) {
+            mut std::darray<transition> list = default;
+            for (u32 i : pp.first_transition..(pp.first_transition + pp.transition_count)) {
+                list.push(p.transitions[cast<usize>(i)]);
+            }
+            mut std::darray<vk::VkMemoryBarrier2> memory = default;
+            for (u32 i : pp.first_handover..(pp.first_handover + pp.handover_count)) {
+                memory_handover h = p.handovers[cast<usize>(i)];
+                memory.push(vk::VkMemoryBarrier2{
+                    .srcStageMask = stages_of(h.accesses, h.kind), .srcAccessMask = accesses_of(h.accesses, true),
+                    .dstStageMask = vk::VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                    .dstAccessMask = vk::VK_ACCESS_2_MEMORY_READ_BIT | vk::VK_ACCESS_2_MEMORY_WRITE_BIT });
+            }
+            record(command_buffer, list, memory);
+        }
+
+        void record_list(u64 command_buffer, std::darray<transition>& list) {
+            std::darray<vk::VkMemoryBarrier2> none = default;
+            record(command_buffer, list, none);
+        }
+
+        void record(u64 command_buffer, std::darray<transition>& list, std::darray<vk::VkMemoryBarrier2>& memory) {
+            u64 start_waits = core.compiled().frame_start_waits;
+            u32 start_writes = core.compiled().frame_start_writes;
+            mut std::darray<vk::VkImageMemoryBarrier2> images = default;
+            mut std::darray<vk::VkBufferMemoryBarrier2> buffer_barriers = default;
+            for (transition t : list) {
+                mut u64 src_stages = read_stages(t.reads);
+                mut u64 src_access = 0;
+                if (t.after_write) {
+                    src_stages |= stages_of(t.write_accesses, t.write_kind);
+                    src_access = accesses_of(t.write_accesses, true);
+                }
+                if (t.after_external) {
+                    src_stages |= vk::VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+                    src_access |= vk::VK_ACCESS_2_MEMORY_WRITE_BIT;
+                }
+                // The first use of a transient texture this frame: its memory was the last
+                // frame's (see plan.frame_start_waits), which the layout change has to wait for.
+                if (t.is_texture && t.old_state == image_state::undefined && !t.after_write && t.reads == 0 && core.is_transient(t.resource)) {
+                    src_stages |= read_stages(start_waits);
+                    src_access |= accesses_of(start_writes, true);
+                }
+                u64 dst_stages = stages_of(t.accesses, t.kind);
+                u64 dst_access = accesses_of(t.accesses, false);
+                if (t.is_texture) {
+                    images.push(vk::VkImageMemoryBarrier2{
+                        .srcStageMask = src_stages, .srcAccessMask = src_access, .dstStageMask = dst_stages, .dstAccessMask = dst_access,
+                        .oldLayout = vk_layout_of(t.old_state), .newLayout = vk_layout_of(t.new_state),
+                        .srcQueueFamilyIndex = vk::VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = vk::VK_QUEUE_FAMILY_IGNORED,
+                        .image = state.images[cast<usize>(t.resource)],
+                        .subresourceRange = vk::VkImageSubresourceRange{
+                            .aspectMask = vk::aspect_of(state.formats[cast<usize>(t.resource)]), .baseMipLevel = t.base_mip,
+                            .levelCount = t.mip_count, .baseArrayLayer = t.base_layer, .layerCount = t.layer_count } });
+                } else {
+                    buffer_barriers.push(vk::VkBufferMemoryBarrier2{
+                        .srcStageMask = src_stages, .srcAccessMask = src_access, .dstStageMask = dst_stages, .dstAccessMask = dst_access,
+                        .srcQueueFamilyIndex = vk::VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = vk::VK_QUEUE_FAMILY_IGNORED,
+                        .buffer = state.buffers[cast<usize>(t.resource)].handle, .offset = 0, .size = vk::VK_WHOLE_SIZE });
+                }
+            }
+            if (images.is_empty() && buffer_barriers.is_empty() && memory.is_empty()) {
+                return;
+            }
+            mut vk::VkDependencyInfo dependency = vk::VkDependencyInfo{
+                .memoryBarrierCount = cast::truncate<u32>(memory.length()),
+                .bufferMemoryBarrierCount = cast::truncate<u32>(buffer_barriers.length()),
+                .imageMemoryBarrierCount = cast::truncate<u32>(images.length()) };
+            unsafe {
+                if (!memory.is_empty()) { dependency.pMemoryBarriers = &memory[0]; }
+                if (!buffer_barriers.is_empty()) { dependency.pBufferMemoryBarriers = &buffer_barriers[0]; }
+                if (!images.is_empty()) { dependency.pImageMemoryBarriers = &images[0]; }
+                gpu.vk().vkCmdPipelineBarrier2(command_buffer, &dependency);
+            }
+        }
+
+        // The timings of the frame that last used `slot`, if the GPU has finished it.
+        void read_timings(usize slot) mut {
+            if (!timing_slots[slot].pending) {
+                return;
+            }
+            usize n = timing_slots[slot].names.length();
+            if (n == 0) {
+                return;
+            }
+            mut std::darray<u64> stamps = default;
+            stamps.resize(n + 1, 0);
+            i32 r = unsafe {
+                gpu.vk().vkGetQueryPoolResults(gpu.handle(), timing_slots[slot].pool, 0, cast::truncate<u32>(n + 1), (n + 1) * 8,
+                                               cast::reinterpret<std::raw_ptr<mut u8>>(mut &stamps[0]), 8, vk::VK_QUERY_RESULT_64_BIT)
+            };
+            timing_slots[slot].pending = false;
+            if (r != vk::VK_SUCCESS) {
+                return;
+            }
+            f64 period = cast<f64>(gpu.info().timestamp_period);
+            latest_timings.clear();
+            for (usize i : 0..n) {
+                u64 ticks = if (stamps[i + 1] >= stamps[i]) { stamps[i + 1] - stamps[i] } else { 0u64 };
+                latest_timings.push(pass_timing{
+                    .name = timing_slots[slot].names[i],
+                    .milliseconds = cast::round<f64>(ticks) * period / 1000000.0 });
+            }
+        }
+    }
+}

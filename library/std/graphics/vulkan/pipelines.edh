@@ -1,0 +1,123 @@
+// The Edax standard library: module std::graphics::vulkan::pipelines, shaders, pipeline layouts,
+// pipelines and the pipeline cache.
+//
+//     vk::shader<vk_13> vs = vk::shader<vk_13>::make(gpu, std::embed("shaders/mesh.vert.spv"))?;
+//     vk::shader<vk_13> fs = vk::shader<vk_13>::make(gpu, std::embed("shaders/mesh.frag.spv"))?;
+//     std::array<u64, 1> sets = [table.layout()];
+//     vk::pipeline_layout<vk_13> layout = vk::pipeline_layout<vk_13>::make(gpu, sets.as_span(), 64)?;
+//     mut vk::graphics_pipeline_desc d = vk::graphics_pipeline_desc{
+//         .layout = layout.handle(), .vertex = vs.handle(), .fragment = fs.handle(),
+//         .depth_test = true, .depth_write = true, .depth_format = vk::VK_FORMAT_D32_SFLOAT };
+//     d.add_color(vk::VK_FORMAT_R16G16B16A16_SFLOAT);
+//     vk::pipeline<vk_13> opaque = vk::pipeline<vk_13>::make_graphics(gpu, d, cache.handle())?;
+//
+// Pipelines use dynamic rendering (no render pass objects) and a dynamic viewport and scissor.
+// Shaders are SPIR-V: compile GLSL or Slang with glslangValidator, glslc or slangc (a build.ed
+// step) and embed the result.
+//
+// Compiling a pipeline can take milliseconds; the pipeline cache keeps the driver's compiled
+// code between runs (load() at start, save() at the end), so the second start has no hitches.
+
+namespace std::graphics::vulkan {
+    template<std::graphics::api A>
+    class shader : unsafe std::sendable, unsafe std::shareable {
+    public:
+        // A shader module from SPIR-V bytes (a multiple of 4; the magic number is checked).
+        static std::result<shader<A>, std::string> make(device<A>& gpu, std::span<u8> spirv);
+        u64 handle();
+        ~shader();
+    }
+
+    template<std::graphics::api A>
+    class pipeline_layout : unsafe std::sendable, unsafe std::shareable {
+    public:
+        // A layout with descriptor set layouts `sets` (set 0, 1, ...) and `push_constant_bytes`
+        // of push constants visible to every stage (0: none).
+        static std::result<pipeline_layout<A>, std::string> make(device<A>& gpu, std::span<u64> sets, u32 push_constant_bytes);
+        u64 handle();
+        // Pushes the bytes of `value` at byte 0, for every stage.
+        template<type T>
+        void push(u64 command_buffer, T& value);
+        ~pipeline_layout();
+    }
+
+    // How a pipeline's output is mixed with what the attachment holds.
+    enum blend_mode : u8 {
+        // Replaces it.
+        none,
+        // Straight alpha: src * a + dst * (1 - a).
+        alpha,
+        // Premultiplied alpha: src + dst * (1 - a).
+        premultiplied,
+        // Adds: src + dst (particles, light accumulation).
+        additive,
+    }
+
+    // One vertex attribute read from the vertex buffer of binding 0.
+    struct vertex_attribute {
+        u32 location = 0;
+        // VkFormat (VK_FORMAT_R32G32B32_SFLOAT for a vec3).
+        i32 format = 0;
+        u32 offset = 0;
+    }
+
+    struct graphics_pipeline_desc {
+        u64 layout = 0;
+        u64 vertex = 0;
+        u64 fragment = 0;
+        std::static_str vertex_entry = "main";
+        std::static_str fragment_entry = "main";
+        // VkPrimitiveTopology, VkPolygonMode, VkCullModeFlags, VkFrontFace.
+        i32 topology = 3;
+        i32 polygon = 0;
+        u32 cull = 0;
+        i32 front_face = 0;
+        bool depth_test = false;
+        bool depth_write = false;
+        // VkCompareOp; GREATER_OR_EQUAL for reverse Z.
+        i32 depth_compare = 1;
+        bool depth_clamp = false;
+        blend_mode blend = blend_mode::none;
+        // The formats of the colour attachments (add_color), of depth and of stencil
+        // (VK_FORMAT_UNDEFINED: none).
+        std::array<i32, 8> color_formats = default;
+        u32 color_count = 0;
+        i32 depth_format = 0;
+        i32 stencil_format = 0;
+        u32 samples = 1;
+        // Vertex input: none (vertex pulling from buffers) unless a stride is given.
+        u32 vertex_stride = 0;
+        std::array<vertex_attribute, 8> attributes = default;
+        u32 attribute_count = 0;
+
+        void add_color(i32 format) mut;
+        void add_attribute(vertex_attribute a) mut;
+    }
+
+    template<std::graphics::api A>
+    class pipeline : unsafe std::sendable, unsafe std::shareable {
+    public:
+        // `cache` is a VkPipelineCache or 0.
+        static std::result<pipeline<A>, std::string> make_graphics(device<A>& gpu, graphics_pipeline_desc desc, u64 cache);
+        static std::result<pipeline<A>, std::string> make_compute(device<A>& gpu, u64 layout, u64 compute_shader, std::static_str entry, u64 cache);
+
+        u64 handle();
+        // VK_PIPELINE_BIND_POINT_GRAPHICS or _COMPUTE.
+        i32 bind_point();
+        void bind(u64 command_buffer);
+        ~pipeline();
+    }
+
+    template<std::graphics::api A>
+    class pipeline_cache : unsafe std::sendable, unsafe std::shareable {
+    public:
+        // `file` goes through the file table of the calling file (std::filesystem).
+        // A cache filled from `file` when it exists and was written by the same driver and GPU
+        // (the driver checks); empty otherwise.
+        static std::result<pipeline_cache<A>, std::string> load(device<A>& gpu, std::filesystem::path& file, implicit compile_time std::call_site where);
+        u64 handle();
+        // Writes the cache's data to `file`.
+        std::result<void, std::string> save(std::filesystem::path& file, implicit compile_time std::call_site where);
+        ~pipeline_cache();
+    }
+}

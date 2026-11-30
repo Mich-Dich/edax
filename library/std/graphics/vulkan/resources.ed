@@ -1,0 +1,349 @@
+// The Edax standard library: module std::graphics::vulkan::resources (see graphics/vulkan/resources.edh).
+
+namespace std::graphics::vulkan {
+    u32 format_bytes(i32 format) {
+        if (format == VK_FORMAT_R8_UNORM || format == VK_FORMAT_R8_UINT || format == VK_FORMAT_S8_UINT) { return 1; }
+        if (format == VK_FORMAT_R8G8_UNORM || format == VK_FORMAT_R16_SFLOAT || format == VK_FORMAT_R16_UNORM
+            || format == VK_FORMAT_R16_UINT || format == VK_FORMAT_D16_UNORM) { return 2; }
+        if (format == VK_FORMAT_R8G8B8A8_UNORM || format == VK_FORMAT_R8G8B8A8_SRGB || format == VK_FORMAT_B8G8R8A8_UNORM
+            || format == VK_FORMAT_B8G8R8A8_SRGB || format == VK_FORMAT_R16G16_SFLOAT || format == VK_FORMAT_R32_SFLOAT
+            || format == VK_FORMAT_R32_UINT || format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 || format == VK_FORMAT_B10G11R11_UFLOAT_PACK32
+            || format == VK_FORMAT_D32_SFLOAT || format == VK_FORMAT_D24_UNORM_S8_UINT || format == VK_FORMAT_X8_D24_UNORM_PACK32) { return 4; }
+        if (format == VK_FORMAT_R16G16B16A16_SFLOAT || format == VK_FORMAT_R32G32_SFLOAT || format == VK_FORMAT_D32_SFLOAT_S8_UINT) { return 8; }
+        if (format == VK_FORMAT_R32G32B32A32_SFLOAT || format == VK_FORMAT_R32G32B32A32_UINT) { return 16; }
+        return 0;
+    }
+
+    bool is_depth_format(i32 format) {
+        return format == VK_FORMAT_D16_UNORM || format == VK_FORMAT_D32_SFLOAT || format == VK_FORMAT_D24_UNORM_S8_UINT
+            || format == VK_FORMAT_D32_SFLOAT_S8_UINT || format == VK_FORMAT_X8_D24_UNORM_PACK32 || format == VK_FORMAT_D16_UNORM_S8_UINT;
+    }
+
+    bool has_stencil(i32 format) {
+        return format == VK_FORMAT_D24_UNORM_S8_UINT || format == VK_FORMAT_D32_SFLOAT_S8_UINT
+            || format == VK_FORMAT_D16_UNORM_S8_UINT || format == VK_FORMAT_S8_UINT;
+    }
+
+    u32 aspect_of(i32 format) {
+        if (format == VK_FORMAT_S8_UINT) {
+            return VK_IMAGE_ASPECT_STENCIL_BIT;
+        }
+        if (is_depth_format(format)) {
+            return if (has_stencil(format)) { VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT } else { VK_IMAGE_ASPECT_DEPTH_BIT };
+        }
+        return VK_IMAGE_ASPECT_COLOR_BIT;
+    }
+
+    template<std::graphics::api A>
+    void image_barrier(functions<A>& f, u64 command_buffer, u64 image, VkImageSubresourceRange range,
+                       i32 old_layout, i32 new_layout, u64 src_stages, u64 src_access, u64 dst_stages, u64 dst_access) {
+        VkImageMemoryBarrier2 barrier = VkImageMemoryBarrier2{
+            .srcStageMask = src_stages, .srcAccessMask = src_access, .dstStageMask = dst_stages, .dstAccessMask = dst_access,
+            .oldLayout = old_layout, .newLayout = new_layout,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = image, .subresourceRange = range };
+        VkDependencyInfo dependency = VkDependencyInfo{ .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &barrier };
+        unsafe { f.vkCmdPipelineBarrier2(command_buffer, &dependency); }
+    }
+
+    // ---- buffers -------------------------------------------------------------------------------
+
+    template<std::graphics::api A>
+    class buffer {
+    public:
+        static std::result<buffer<A>, std::string> make(device<A>& gpu, buffer_desc desc) {
+            mut u32 usage = desc.usage;
+            if (gpu.info().buffer_device_address) {
+                usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+            }
+            VkBufferCreateInfo info_in = VkBufferCreateInfo{ .size = desc.size.max(1), .usage = usage, .sharingMode = VK_SHARING_MODE_EXCLUSIVE };
+            mut u64 made = 0;
+            i32 r = unsafe { gpu.vk().vkCreateBuffer(gpu.handle(), &info_in, nullptr, mut &made) };
+            if (r != VK_SUCCESS) {
+                return std::error(std::format(f"vkCreateBuffer failed ({r}) for '{desc.name}'"));
+            }
+            match (gpu.memory().allocate_for_buffer(made, desc.memory)) {
+                std::ok(a) => {
+                    mut u64 where = 0;
+                    if (gpu.info().buffer_device_address) {
+                        VkBufferDeviceAddressInfo address_info = VkBufferDeviceAddressInfo{ .buffer = made };
+                        where = unsafe { gpu.vk().vkGetBufferDeviceAddress(gpu.handle(), &address_info) };
+                    }
+                    if (desc.name.length() > 0) {
+                        gpu.set_name(VK_OBJECT_TYPE_BUFFER, made, desc.name);
+                    }
+                    return std::ok(buffer<A>{ .gpu = gpu.clone(), .vk_buffer = made, .bytes = desc.size, .memory = a, .device_address = where });
+                },
+                std::error(e) => {
+                    unsafe { gpu.vk().vkDestroyBuffer(gpu.handle(), made, nullptr); }
+                    return std::error(std::format(f"no memory for buffer '{desc.name}' of {desc.size} bytes ({e})"));
+                },
+            }
+        }
+
+        u64 handle() { return vk_buffer; }
+        u64 size() { return bytes; }
+        u64 address() { return device_address; }
+        allocation memory_of() { return memory; }
+        std::raw_ptr<mut u8> mapped() { return memory.mapped; }
+
+        template<type T>
+        void write(u64 offset, std::span<T> items) mut {
+            u64 length = cast<u64>(items.length() * std::size_of<T>());
+            run_time check (memory.mapped != nullptr) else "std::graphics::vulkan::buffer.write: the buffer's memory isn't host-visible";
+            run_time check (offset <= bytes && length <= bytes - offset) else f"std::graphics::vulkan::buffer.write: {length} bytes at {offset} don't fit in {bytes}";
+            if (items.length() == 0) {
+                return;
+            }
+            unsafe {
+                std::raw_ptr<mut T> to = cast::reinterpret<std::raw_ptr<mut T>>(memory.mapped.offset(cast::truncate<usize>(offset)));
+                std::raw::copy(to, &items[0], items.length());
+            }
+            gpu.memory().flush(memory, offset, length);
+        }
+
+        template<type T>
+        std::darray<T> read(u64 offset, usize count) {
+            u64 length = cast<u64>(count * std::size_of<T>());
+            run_time check (memory.mapped != nullptr) else "std::graphics::vulkan::buffer.read: the buffer's memory isn't host-visible";
+            run_time check (offset <= bytes && length <= bytes - offset) else f"std::graphics::vulkan::buffer.read: {length} bytes at {offset} don't fit in {bytes}";
+            gpu.memory().invalidate(memory, offset, length);
+            mut std::darray<T> out = default;
+            unsafe {
+                std::raw_ptr<T> from = cast::reinterpret<std::raw_ptr<T>>(memory.mapped.offset(cast::truncate<usize>(offset)));
+                for (usize i : 0..count) {
+                    out.push(*from.offset(i));
+                }
+            }
+            return move out;
+        }
+
+        ~buffer() {
+            gpu.retire(retired_kind::buffer_object, vk_buffer, memory);
+        }
+
+    private:
+        device<A> gpu;
+        u64 vk_buffer;
+        u64 bytes;
+        allocation memory;
+        u64 device_address;
+    }
+
+    // ---- images --------------------------------------------------------------------------------
+
+    template<std::graphics::api A>
+    class gpu_image {
+    public:
+        static std::result<gpu_image<A>, std::string> make(device<A>& gpu, image_desc desc) {
+            i32 image_type = if (desc.kind == image_kind::volume) { VK_IMAGE_TYPE_3D } else { VK_IMAGE_TYPE_2D };
+            u32 flags = if (desc.kind == image_kind::cube) { VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT } else { 0u32 };
+            VkImageCreateInfo info_in = VkImageCreateInfo{
+                .flags = flags, .imageType = image_type, .format = desc.format,
+                .extent = VkExtent3D{ .width = desc.width, .height = desc.height, .depth = desc.depth },
+                .mipLevels = desc.mips, .arrayLayers = desc.layers, .samples = desc.samples,
+                .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = desc.usage, .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+                .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED };
+            mut u64 made = 0;
+            i32 r = unsafe { gpu.vk().vkCreateImage(gpu.handle(), &info_in, nullptr, mut &made) };
+            if (r != VK_SUCCESS) {
+                return std::error(std::format(f"vkCreateImage failed ({r}) for '{desc.name}'"));
+            }
+            allocation a = match (gpu.memory().allocate_for_image(made, desc.memory)) {
+                std::ok(a) => a,
+                std::error(e) => {
+                    unsafe { gpu.vk().vkDestroyImage(gpu.handle(), made, nullptr); }
+                    return std::error(std::format(f"no memory for image '{desc.name}' ({e})"));
+                },
+            };
+            i32 view_type = match (desc.kind) {
+                image_kind::volume => VK_IMAGE_VIEW_TYPE_3D,
+                image_kind::cube => if (desc.layers > 6) { VK_IMAGE_VIEW_TYPE_CUBE_ARRAY } else { VK_IMAGE_VIEW_TYPE_CUBE },
+                image_kind::flat => if (desc.layers > 1) { VK_IMAGE_VIEW_TYPE_2D_ARRAY } else { VK_IMAGE_VIEW_TYPE_2D },
+            };
+            VkImageViewCreateInfo view_info = VkImageViewCreateInfo{
+                .image = made, .viewType = view_type, .format = desc.format,
+                .subresourceRange = VkImageSubresourceRange{ .aspectMask = aspect_of(desc.format), .baseMipLevel = 0,
+                                                             .levelCount = desc.mips, .baseArrayLayer = 0, .layerCount = desc.layers } };
+            mut u64 made_view = 0;
+            i32 rv = unsafe { gpu.vk().vkCreateImageView(gpu.handle(), &view_info, nullptr, mut &made_view) };
+            if (rv != VK_SUCCESS) {
+                unsafe { gpu.vk().vkDestroyImage(gpu.handle(), made, nullptr); }
+                gpu.memory().free(a);
+                return std::error(std::format(f"vkCreateImageView failed ({rv}) for '{desc.name}'"));
+            }
+            if (desc.name.length() > 0) {
+                gpu.set_name(VK_OBJECT_TYPE_IMAGE, made, desc.name);
+            }
+            return std::ok(gpu_image<A>{ .gpu = gpu.clone(), .vk_image = made, .vk_view = made_view, .memory = a, .description = desc });
+        }
+
+        u64 handle() { return vk_image; }
+        u64 view() { return vk_view; }
+        image_desc& desc() { return description; }
+        u32 aspect() { return aspect_of(description.format); }
+
+        ~gpu_image() {
+            gpu.retire(retired_kind::image_view, vk_view, allocation{});
+            gpu.retire(retired_kind::image_object, vk_image, memory);
+        }
+
+    private:
+        device<A> gpu;
+        u64 vk_image;
+        u64 vk_view;
+        allocation memory;
+        image_desc description;
+    }
+
+    // ---- samplers ------------------------------------------------------------------------------
+
+    template<std::graphics::api A>
+    class sampler {
+    public:
+        static std::result<sampler<A>, std::string> make(device<A>& gpu, sampler_desc desc) {
+            i32 filter = if (desc.linear) { VK_FILTER_LINEAR } else { VK_FILTER_NEAREST };
+            i32 mip_mode = if (desc.linear) { VK_SAMPLER_MIPMAP_MODE_LINEAR } else { VK_SAMPLER_MIPMAP_MODE_NEAREST };
+            bool anisotropic = desc.anisotropy > 1.0 && gpu.info().anisotropy;
+            mut VkSamplerCreateInfo info_in = VkSamplerCreateInfo{
+                .magFilter = filter, .minFilter = filter, .mipmapMode = mip_mode,
+                .addressModeU = desc.address, .addressModeV = desc.address, .addressModeW = desc.address,
+                .anisotropyEnable = if (anisotropic) { VK_TRUE } else { VK_FALSE },
+                .maxAnisotropy = desc.anisotropy.clamp(1.0, gpu.info().max_anisotropy.max(1.0)),
+                .minLod = 0.0,
+                .maxLod = if (desc.mipmaps) { VK_LOD_CLAMP_NONE } else { 0.0 },
+                .borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK };
+            if (desc.compare is std::some(op)) {
+                info_in.compareEnable = VK_TRUE;
+                info_in.compareOp = op;
+            }
+            mut u64 made = 0;
+            i32 r = unsafe { gpu.vk().vkCreateSampler(gpu.handle(), &info_in, nullptr, mut &made) };
+            if (r != VK_SUCCESS) {
+                return std::error(std::format(f"vkCreateSampler failed ({r})"));
+            }
+            return std::ok(sampler<A>{ .gpu = gpu.clone(), .vk_sampler = made });
+        }
+
+        u64 handle() { return vk_sampler; }
+
+        ~sampler() {
+            gpu.retire(retired_kind::sampler_object, vk_sampler, allocation{});
+        }
+
+    private:
+        device<A> gpu;
+        u64 vk_sampler;
+    }
+
+    // ---- uploads -------------------------------------------------------------------------------
+
+    template<std::graphics::api A>
+    class uploader {
+    public:
+        static std::result<uploader<A>, std::string> make(device<A>& gpu) {
+            return std::ok(uploader<A>{ .gpu = gpu.clone() });
+        }
+
+        void copy_to_buffer(buffer<A>& target, u64 offset, std::span<u8> bytes) mut {
+            if (bytes.length() == 0) {
+                return;
+            }
+            u64 cmd = recording();
+            buffer<A> staging = staging_with(bytes);
+            VkBufferCopy region = VkBufferCopy{ .srcOffset = 0, .dstOffset = offset, .size = cast<u64>(bytes.length()) };
+            unsafe { gpu.vk().vkCmdCopyBuffer(cmd, staging.handle(), target.handle(), 1, &region); }
+            staged.push(move staging);
+        }
+
+        void copy_to_image(gpu_image<A>& target, std::span<u8> bytes, u32 mip, u32 layer) mut {
+            if (bytes.length() == 0) {
+                return;
+            }
+            u64 cmd = recording();
+            buffer<A> staging = staging_with(bytes);
+            image_desc d = target.desc();
+            VkImageSubresourceRange range = VkImageSubresourceRange{
+                .aspectMask = target.aspect(), .baseMipLevel = mip, .levelCount = 1, .baseArrayLayer = layer, .layerCount = 1 };
+            functions<A>& f = gpu.vk();
+            image_barrier(f, cmd, target.handle(), range, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                          VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+            VkBufferImageCopy region = VkBufferImageCopy{
+                .imageSubresource = VkImageSubresourceLayers{ .aspectMask = target.aspect(), .mipLevel = mip, .baseArrayLayer = layer, .layerCount = 1 },
+                .imageExtent = VkExtent3D{ .width = (d.width >> mip).max(1), .height = (d.height >> mip).max(1), .depth = (d.depth >> mip).max(1) } };
+            unsafe { f.vkCmdCopyBufferToImage(cmd, staging.handle(), target.handle(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region); }
+            image_barrier(f, cmd, target.handle(), range, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                          VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                          VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+            staged.push(move staging);
+        }
+
+        std::result<u64, std::string> submit() mut {
+            if (pool == 0) {
+                return std::ok(gpu.submitted());
+            }
+            i32 ended = unsafe { gpu.vk().vkEndCommandBuffer(command_buffer) };
+            if (ended != VK_SUCCESS) {
+                return std::error(std::format(f"vkEndCommandBuffer failed ({ended})"));
+            }
+            // Retired before the submit, so they go once it has finished.
+            staged.clear();
+            gpu.retire(retired_kind::command_pool, pool, allocation{});
+            u64 cmd = command_buffer;
+            pool = 0;
+            command_buffer = 0;
+            std::array<u64, 1> buffers = [cmd];
+            std::darray<semaphore_use> none = default;
+            return gpu.submit(submission{ .command_buffers = buffers.as_span(), .waits = none.as_span(), .signals = none.as_span() })
+                .map_error([](i32 r) { return std::format(f"vkQueueSubmit2 failed ({r})"); });
+        }
+
+        std::result<void, std::string> submit_and_wait() mut {
+            u64 value = submit()?;
+            if (!gpu.wait(value, std::time::duration::seconds(30))) {
+                return std::error(std::string::from("the upload didn't finish within 30 s"));
+            }
+            gpu.collect();
+            return std::ok();
+        }
+
+        ~uploader() {
+            if (pool != 0) {
+                staged.clear();
+                gpu.retire(retired_kind::command_pool, pool, allocation{});
+            }
+        }
+
+    private:
+        device<A> gpu;
+        u64 pool = 0;
+        u64 command_buffer = 0;
+        std::darray<buffer<A>> staged = default;
+
+        // The batch's command buffer, begun.
+        u64 recording() mut {
+            if (pool != 0) {
+                return command_buffer;
+            }
+            VkCommandPoolCreateInfo pool_info = VkCommandPoolCreateInfo{
+                .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT, .queueFamilyIndex = gpu.info().queue_family };
+            unsafe {
+                _ = gpu.vk().vkCreateCommandPool(gpu.handle(), &pool_info, nullptr, mut &pool);
+                VkCommandBufferAllocateInfo alloc = VkCommandBufferAllocateInfo{
+                    .commandPool = pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1 };
+                _ = gpu.vk().vkAllocateCommandBuffers(gpu.handle(), &alloc, mut &command_buffer);
+                VkCommandBufferBeginInfo begin = VkCommandBufferBeginInfo{ .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
+                _ = gpu.vk().vkBeginCommandBuffer(command_buffer, &begin);
+            }
+            return command_buffer;
+        }
+
+        buffer<A> staging_with(std::span<u8> bytes) mut {
+            mut buffer<A> staging = buffer<A>::make(gpu, buffer_desc{
+                .size = cast<u64>(bytes.length()), .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                .memory = memory_usage::upload, .name = "staging" }).expect("std::graphics::vulkan::uploader: no memory for a staging buffer");
+            staging.write(0, bytes);
+            return move staging;
+        }
+    }
+}

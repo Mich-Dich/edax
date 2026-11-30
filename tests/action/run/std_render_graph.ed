@@ -1,0 +1,107 @@
+// RUN: edaxc run %s
+// std::graphics::graph without a GPU: culling, lifetimes, shared memory, transitions per mip, history
+// textures, plan reuse and the errors of a broken frame.
+import std;
+namespace rg = std::graphics::graph;
+
+struct ctx { u32 ran = 0; }
+
+class sizer : rg::memory_sizer {
+public:
+    rg::memory_need need(rg::texture_desc& d, u32 uses) mut override {
+        return rg::memory_need{ .size = cast<u64>(d.width * d.height * 4), .alignment = 256 };
+    }
+}
+
+compile_time type fn = std::inline_function<void(mut ctx&), 16>;
+
+std::exit_code main() {
+    mut rg::frame_graph<fn> g = rg::frame_graph<fn>::make();
+    mut sizer s = sizer{};
+    for (u32 frame : 0..4) {
+        g.begin_frame();
+        rg::texture back = g.import_texture(rg::imported_texture{ .desc = rg::texture_desc{ .name = "swapchain", .width = 64, .height = 64 }, .native = 1 });
+        rg::texture depth = g.create_texture(rg::texture_desc{ .name = "depth", .format = rg::pixel_format::d32_float, .width = 64, .height = 64 });
+        rg::texture hdr = g.create_texture(rg::texture_desc{ .name = "hdr", .format = rg::pixel_format::rgba16_float, .width = 64, .height = 64 });
+        rg::texture bloom = g.create_texture(rg::texture_desc{ .name = "bloom", .width = 32, .height = 32, .mips = 3 });
+        rg::texture unused = g.create_texture(rg::texture_desc{ .name = "debug", .width = 64, .height = 64 });
+        rg::history taa = g.history_of(rg::texture_desc{ .name = "taa", .width = 64, .height = 64 });
+        {
+            mut auto p = g.pass("opaque");
+            p.color(hdr, rg::load_op::clear, rg::clear_value::rgba(0.0, 0.0, 0.0, 1.0));
+            p.depth(depth, rg::load_op::clear, rg::clear_value::depth_of(1.0));
+            p.run([](mut ctx& c) { c.ran += 1; });
+        }
+        {
+            mut auto p = g.pass("debug view");
+            p.color(unused, rg::load_op::clear, rg::clear_value{});
+            p.run([](mut ctx& c) { c.ran += 100; });
+        }
+        {
+            mut auto p = g.compute_pass("bloom down");
+            p.sample(hdr);
+            p.use_texture(bloom.mip(0), rg::access_kind::storage_write);
+            p.run([](mut ctx& c) { c.ran += 1; });
+        }
+        {
+            mut auto p = g.compute_pass("bloom chain");
+            p.use_texture(bloom.mip(0), rg::access_kind::sampled);
+            p.use_texture(bloom.mips(1, 2), rg::access_kind::storage_write);
+            p.run([](mut ctx& c) { c.ran += 1; });
+        }
+        {
+            mut auto p = g.compute_pass("taa");
+            p.sample(hdr);
+            p.sample(taa.previous);
+            p.storage(taa.current, rg::access_kind::storage_write);
+            p.run([](mut ctx& c) { c.ran += 1; });
+        }
+        {
+            mut auto p = g.pass("tonemap");
+            p.sample(taa.current);
+            p.sample(bloom);
+            p.color(back, rg::load_op::dont_care, rg::clear_value{});
+            p.run([](mut ctx& c) { c.ran += 1; });
+        }
+        g.present(back);
+        match (g.compile(mut s)) {
+            std::ok(_) => {},
+            std::error(e) => { std::print(f"errors:\n{e}"); },
+        }
+        rg::plan& pl = g.compiled();
+        std::println(f"frame {frame}: reused {pl.reused}");
+        if (frame != 0 && frame != 3) {
+            continue;
+        }
+        std::print(g.dump().as_str());
+        for (rg::planned_pass pp : pl.passes) {
+            std::println(f"  before {g.pass_name(pp.pass)}:");
+            for (u32 i : pp.first_transition..(pp.first_transition + pp.transition_count)) {
+                rg::transition t = pl.transitions[cast<usize>(i)];
+                std::println(f"    {g.texture_info(t.resource).name} mip {t.base_mip}+{t.mip_count} layer {t.base_layer}+{t.layer_count}: {cast<u8>(t.old_state)} -> {cast<u8>(t.new_state)} after_write {t.after_write} reads {t.reads}");
+            }
+            for (u32 i : pp.first_handover..(pp.first_handover + pp.handover_count)) {
+                std::println(f"    memory of {g.texture_info(pl.handovers[cast<usize>(i)].resource).name} handed over");
+            }
+        }
+        for (rg::transition t : pl.final_transitions) {
+            std::println(f"  final {g.texture_info(t.resource).name}: {cast<u8>(t.old_state)} -> {cast<u8>(t.new_state)}");
+        }
+        mut ctx c = ctx{};
+        for (rg::planned_pass pp : pl.passes) { g.function_of(pp.pass)(mut c); }
+        std::println(f"ran {c.ran}");
+    }
+    // A mistake: reading a texture nobody wrote.
+    g.begin_frame();
+    rg::texture t = g.create_texture(rg::texture_desc{ .name = "never written" });
+    rg::texture out = g.import_texture(rg::imported_texture{ .desc = rg::texture_desc{ .name = "out" } });
+    mut auto p = g.pass("broken");
+    p.sample(t);
+    p.color(out, rg::load_op::clear, rg::clear_value{});
+    p.run([](mut ctx& c) {});
+    match (g.compile(mut s)) {
+        std::ok(_) => { std::println("no error?"); },
+        std::error(e) => { std::print(f"{e}"); },
+    }
+    return std::exit_code::success;
+}

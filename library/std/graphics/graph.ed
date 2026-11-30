@@ -1,0 +1,1129 @@
+// The Edax standard library: module std::graphics::graph (see graphics/graph.edh).
+
+namespace std::graphics::graph {
+    private compile_time u32 none_index = 0xffffffff;
+    private compile_time u64 not_shared = 0xffffffffffffffff;
+
+    // ---- resources ----------------------------------------------------------------------------
+
+    struct texture {
+        bool is_valid() { return id != none_index; }
+        texture_range mips(u32 base, u32 count) { return texture_range{ .target = this, .base_mip = base, .mip_count = count }; }
+        texture_range mip(u32 level) { return texture_range{ .target = this, .base_mip = level, .mip_count = 1 }; }
+        texture_range layers(u32 base, u32 count) { return texture_range{ .target = this, .base_layer = base, .layer_count = count }; }
+        texture_range layer(u32 index) { return texture_range{ .target = this, .base_layer = index, .layer_count = 1 }; }
+        texture_range all() { return texture_range{ .target = this }; }
+    }
+
+    struct texture_range {
+        texture_range mips(u32 base, u32 count) {
+            return texture_range{ .target = target, .base_mip = base, .mip_count = count, .base_layer = base_layer, .layer_count = layer_count };
+        }
+        texture_range layers(u32 base, u32 count) {
+            return texture_range{ .target = target, .base_mip = base_mip, .mip_count = mip_count, .base_layer = base, .layer_count = count };
+        }
+    }
+
+    struct buffer {
+        bool is_valid() { return id != none_index; }
+    }
+
+    bool is_depth(pixel_format f) {
+        return f == pixel_format::d16_unorm || f == pixel_format::d32_float || f == pixel_format::d24_unorm_s8_uint
+            || f == pixel_format::d32_float_s8_uint;
+    }
+
+    std::static_str format_name(pixel_format f) {
+        return match (f) {
+            pixel_format::undefined => "undefined",
+            pixel_format::r8_unorm => "r8_unorm",
+            pixel_format::rg8_unorm => "rg8_unorm",
+            pixel_format::rgba8_unorm => "rgba8_unorm",
+            pixel_format::rgba8_srgb => "rgba8_srgb",
+            pixel_format::bgra8_unorm => "bgra8_unorm",
+            pixel_format::bgra8_srgb => "bgra8_srgb",
+            pixel_format::r16_float => "r16_float",
+            pixel_format::rg16_float => "rg16_float",
+            pixel_format::rgba16_float => "rgba16_float",
+            pixel_format::r32_float => "r32_float",
+            pixel_format::rg32_float => "rg32_float",
+            pixel_format::rgba32_float => "rgba32_float",
+            pixel_format::r32_uint => "r32_uint",
+            pixel_format::rgb10a2_unorm => "rgb10a2_unorm",
+            pixel_format::rg11b10_float => "rg11b10_float",
+            pixel_format::d16_unorm => "d16_unorm",
+            pixel_format::d32_float => "d32_float",
+            pixel_format::d24_unorm_s8_uint => "d24_unorm_s8_uint",
+            pixel_format::d32_float_s8_uint => "d32_float_s8_uint",
+        };
+    }
+
+    bool is_write(access_kind a) {
+        return a == access_kind::storage_write || a == access_kind::storage_read_write || a == access_kind::color_attachment
+            || a == access_kind::depth_attachment || a == access_kind::transfer_dst;
+    }
+
+    private std::static_str access_name(access_kind a) {
+        return match (a) {
+            access_kind::sampled => "sampled",
+            access_kind::storage_read => "storage_read",
+            access_kind::storage_write => "storage_write",
+            access_kind::storage_read_write => "storage_read_write",
+            access_kind::color_attachment => "color",
+            access_kind::depth_attachment => "depth",
+            access_kind::depth_read => "depth_read",
+            access_kind::transfer_src => "transfer_src",
+            access_kind::transfer_dst => "transfer_dst",
+            access_kind::uniform => "uniform",
+            access_kind::vertex => "vertex",
+            access_kind::index => "index",
+            access_kind::indirect => "indirect",
+            access_kind::present => "present",
+        };
+    }
+
+    private u32 access_bit(access_kind a) {
+        return 1u32 << cast<u32>(cast<u8>(a));
+    }
+
+    // The access bits that change a resource.
+    private compile_time u32 write_bits = (1u32 << 2) | (1u32 << 3) | (1u32 << 4) | (1u32 << 5) | (1u32 << 8);
+
+    private u64 read_key(u32 access_index, pass_kind kind) {
+        return 1u64 << cast<u64>(access_index * 4 + cast<u32>(cast<u8>(kind)));
+    }
+
+    // The bits of every access in `accesses` done by a `kind` pass.
+    private u64 read_keys(u32 accesses, pass_kind kind) {
+        mut u64 keys = 0;
+        for (u32 i : 0..14) {
+            if ((accesses & (1u32 << i)) != 0) {
+                keys |= read_key(i, kind);
+            }
+        }
+        return keys;
+    }
+
+    // The image state for everything a pass does with one subresource.
+    private image_state state_for(u32 accesses) {
+        u32 storage = access_bit(access_kind::storage_read) | access_bit(access_kind::storage_write) | access_bit(access_kind::storage_read_write);
+        u32 sampled_bit = access_bit(access_kind::sampled);
+        u32 depth_read_bit = access_bit(access_kind::depth_read);
+        u32 attachment_depth = access_bit(access_kind::depth_attachment);
+        if ((accesses & storage) != 0) {
+            return image_state::general;
+        }
+        if (accesses == access_bit(access_kind::present)) {
+            return image_state::present;
+        }
+        if (accesses == access_bit(access_kind::color_attachment)) {
+            return image_state::color_attachment;
+        }
+        if ((accesses & attachment_depth) != 0) {
+            return if (accesses == attachment_depth) { image_state::depth_attachment } else { image_state::general };
+        }
+        if ((accesses & depth_read_bit) != 0) {
+            return if ((accesses & ~(depth_read_bit | sampled_bit)) == 0) { image_state::depth_read_only } else { image_state::general };
+        }
+        if (accesses == sampled_bit) {
+            return image_state::shader_read_only;
+        }
+        if (accesses == access_bit(access_kind::transfer_src)) {
+            return image_state::transfer_src;
+        }
+        if (accesses == access_bit(access_kind::transfer_dst)) {
+            return image_state::transfer_dst;
+        }
+        return image_state::general;
+    }
+
+    struct clear_value {
+        static clear_value rgba(f32 r, f32 g, f32 b, f32 a) {
+            return clear_value{ .color = [r, g, b, a] };
+        }
+        static clear_value depth_of(f32 value) {
+            return clear_value{ .depth = value };
+        }
+    }
+
+    // ---- internal records ---------------------------------------------------------------------
+
+    private enum origin : u8 {
+        transient,
+        persistent,
+        imported,
+    }
+
+    private struct texture_entry {
+        texture_desc desc = texture_desc{};
+        origin from = origin::transient;
+        imported_texture imported_as = imported_texture{};
+        // For persistent textures: their entry in the registry.
+        u32 registry = 0xffffffff;
+    }
+
+    private struct buffer_entry {
+        buffer_desc desc = buffer_desc{};
+        origin from = origin::transient;
+        imported_buffer imported_as = imported_buffer{};
+        u32 registry = 0xffffffff;
+    }
+
+    // What one subresource went through so far in the frame.
+    private struct sub_state {
+        image_state state = image_state::undefined;
+        // Its contents are defined (written this frame, or from before the frame).
+        bool defined = false;
+        bool written = false;
+        u32 write_accesses = 0;
+        pass_kind write_kind = pass_kind::graphics;
+        u64 reads = 0;
+        // Used outside the graph before this frame (imports), not yet changed in it.
+        bool external = false;
+    }
+
+    // A persistent texture or buffer: found by name (and history slot), kept across frames.
+    private struct persistent_entry {
+        std::static_str name = "";
+        u32 slot = 0;
+        bool is_texture = true;
+        texture_desc desc = texture_desc{};
+        buffer_desc buffer_info = buffer_desc{};
+        // The states its subresources ended the last frame in (empty: new, undefined).
+        std::darray<sub_state> states = default;
+    }
+
+    // One use of a resource by a pass.
+    private struct use_record {
+        bool is_texture = true;
+        u32 resource = 0;
+        u32 base_mip = 0;
+        u32 mip_count = 0xffffffff;
+        u32 base_layer = 0;
+        u32 layer_count = 0xffffffff;
+        access_kind how = access_kind::sampled;
+        // A colour attachment with load_op::load reads the old contents.
+        bool reads_old = false;
+    }
+
+    private template<type F>
+    struct pass_entry {
+        std::static_str name = "";
+        pass_kind kind = pass_kind::graphics;
+        std::call_site where = std::call_site{};
+        std::darray<use_record> uses = default;
+        std::darray<attachment> colors = default;
+        std::option<attachment> depth = std::none;
+        bool keep = false;
+        std::option<F> function = std::none;
+        bool live = false;
+    }
+
+    // FNV-1a over the frame's shape.
+    private u64 mix(u64 h, u64 value) {
+        mut u64 out = h;
+        for (u32 i : 0..8) {
+            out ^= (value >> cast<u64>(i * 8)) & 0xff;
+            out = cast::truncate<u64>(cast<u128>(out) * 1099511628211u128);
+        }
+        return out;
+    }
+
+    private u64 mix_text(u64 h, std::static_str text) {
+        mut u64 out = h;
+        for (usize i : 0..text.length()) {
+            out ^= cast<u64>(unsafe { *text.as_ptr().offset(i) });
+            out = cast::truncate<u64>(cast<u128>(out) * 1099511628211u128);
+        }
+        return out;
+    }
+
+    private u64 mix_desc(u64 h, texture_desc d) {
+        mut u64 out = mix_text(h, d.name);
+        out = mix(out, cast<u64>(cast<u8>(d.format)));
+        out = mix(out, cast<u64>(d.width) | (cast<u64>(d.height) << 32));
+        out = mix(out, cast<u64>(d.depth) | (cast<u64>(d.mips) << 32));
+        out = mix(out, cast<u64>(d.layers) | (cast<u64>(d.samples) << 32));
+        return mix(out, cast<u64>(cast<u8>(d.shape)));
+    }
+
+    private bool same_desc(texture_desc a, texture_desc b) {
+        return a.format == b.format && a.width == b.width && a.height == b.height && a.depth == b.depth && a.mips == b.mips
+            && a.layers == b.layers && a.samples == b.samples && a.shape == b.shape;
+    }
+
+    // ---- placement of transient textures --------------------------------------------------------
+
+    private struct placement_item {
+        u32 resource = 0;
+        u64 size = 0;
+        u64 alignment = 1;
+        u32 first = 0;
+        u32 last = 0;
+        u64 offset = 0;
+    }
+
+    private u64 round_up(u64 value, u64 alignment) {
+        if (alignment <= 1) {
+            return value;
+        }
+        return (value + alignment - 1) / alignment * alignment;
+    }
+
+    // Places the items (biggest first) at the lowest offset where they overlap no item that
+    // lives at the same time. Returns the bytes needed.
+    private u64 place_items(mut std::darray<placement_item>& items) {
+        items.sort_by([](placement_item& a, placement_item& b) {
+            if (a.size != b.size) {
+                return a.size > b.size;
+            }
+            return a.resource < b.resource;
+        });
+        mut u64 total = 0;
+        for (usize i : 0..items.length()) {
+            placement_item item = items[i];
+            mut u64 offset = 0;
+            mut bool moved = true;
+            while (moved) {
+                moved = false;
+                for (usize j : 0..i) {
+                    placement_item other = items[j];
+                    bool same_time = other.first <= item.last && item.first <= other.last;
+                    bool same_memory = offset < other.offset + other.size && other.offset < offset + item.size;
+                    if (same_time && same_memory) {
+                        offset = round_up(other.offset + other.size, item.alignment);
+                        moved = true;
+                    }
+                }
+            }
+            items[i].offset = offset;
+            total = total.max(offset + item.size);
+        }
+        return total;
+    }
+
+    // ---- the graph ----------------------------------------------------------------------------
+
+    template<type F>
+    class frame_graph {
+    public:
+        static frame_graph<F> make() {
+            return frame_graph<F>{};
+        }
+
+        void begin_frame() mut {
+            textures.clear();
+            buffers.clear();
+            passes.clear();
+            frame += 1;
+        }
+
+        u64 frame_number() { return frame; }
+
+        texture create_texture(texture_desc desc) mut {
+            textures.push(texture_entry{ .desc = desc, .from = origin::transient });
+            return texture{ .id = cast::truncate<u32>(textures.length() - 1) };
+        }
+
+        texture persistent_texture(texture_desc desc) mut {
+            return persistent_in_slot(desc, 0);
+        }
+
+        history history_of(texture_desc desc) mut {
+            u32 now = cast::truncate<u32>(frame % 2);
+            texture this_frame = persistent_in_slot(desc, now);
+            texture last_frame = persistent_in_slot(desc, 1 - now);
+            return history{ .current = this_frame, .previous = last_frame };
+        }
+
+        texture import_texture(imported_texture t) mut {
+            textures.push(texture_entry{ .desc = t.desc, .from = origin::imported, .imported_as = t });
+            return texture{ .id = cast::truncate<u32>(textures.length() - 1) };
+        }
+
+        buffer create_buffer(buffer_desc desc) mut {
+            buffers.push(buffer_entry{ .desc = desc, .from = origin::transient });
+            return buffer{ .id = cast::truncate<u32>(buffers.length() - 1) };
+        }
+
+        buffer persistent_buffer(buffer_desc desc) mut {
+            mut u32 found = none_index;
+            for (usize i : 0..registry.length()) {
+                if (!registry[i].is_texture && registry[i].name == desc.name) {
+                    found = cast::truncate<u32>(i);
+                }
+            }
+            if (found == none_index) {
+                registry.push(persistent_entry{ .name = desc.name, .is_texture = false, .buffer_info = desc });
+                found = cast::truncate<u32>(registry.length() - 1);
+            } else if (registry[cast<usize>(found)].buffer_info.size != desc.size) {
+                registry[cast<usize>(found)].buffer_info = desc;
+                registry[cast<usize>(found)].states.clear();
+            }
+            buffers.push(buffer_entry{ .desc = desc, .from = origin::persistent, .registry = found });
+            return buffer{ .id = cast::truncate<u32>(buffers.length() - 1) };
+        }
+
+        buffer import_buffer(imported_buffer b) mut {
+            buffers.push(buffer_entry{ .desc = b.desc, .from = origin::imported, .imported_as = b });
+            return buffer{ .id = cast::truncate<u32>(buffers.length() - 1) };
+        }
+
+        void present(texture t) mut {
+            run_time check (t.is_valid() && cast<usize>(t.id) < textures.length() && textures[cast<usize>(t.id)].from == origin::imported)
+                else "std::graphics::graph: present() takes an imported texture (the swapchain image)";
+            textures[cast<usize>(t.id)].imported_as.end_state = image_state::present;
+            presented.push(t.id);
+        }
+
+        pass_builder<F> pass(std::static_str name, implicit std::call_site where) mut {
+            return add_pass(name, pass_kind::graphics, where);
+        }
+
+        pass_builder<F> compute_pass(std::static_str name, implicit std::call_site where) mut {
+            return add_pass(name, pass_kind::compute, where);
+        }
+
+        pass_builder<F> transfer_pass(std::static_str name, implicit std::call_site where) mut {
+            return add_pass(name, pass_kind::transfer, where);
+        }
+
+        std::result<void, std::string> compile(mut memory_sizer& sizer) mut {
+            mut std::string problems = default;
+            check_passes(mut problems);
+            if (problems.length() > 0) {
+                presented.clear();
+                return std::error(move problems);
+            }
+            u64 shape = shape_hash();
+            cull();
+            mut plan made = plan{ .shape = shape };
+            mut u32 position = 0;
+            for (usize p : 0..passes.length()) {
+                if (passes[p].live) {
+                    made.passes.push(planned_pass{ .pass = cast::truncate<u32>(p) });
+                    position += 1;
+                }
+            }
+            lifetimes(mut made);
+            place_transients(mut made, mut sizer);
+            transitions(mut made, mut problems);
+            presented.clear();
+            if (problems.length() > 0) {
+                return std::error(move problems);
+            }
+            // History textures alternate, so a steady frame repeats every second frame.
+            made.reused = frame > 1 && (shape == last_shape || shape == older_shape);
+            older_shape = last_shape;
+            last_shape = shape;
+            current = move made;
+            return std::ok();
+        }
+
+        plan& compiled() { return current; }
+
+        usize texture_count() { return textures.length(); }
+        usize buffer_count() { return buffers.length(); }
+        usize pass_count() { return passes.length(); }
+        texture_desc& texture_info(u32 id) { return textures[cast<usize>(id)].desc; }
+        buffer_desc& buffer_info(u32 id) { return buffers[cast<usize>(id)].desc; }
+        bool is_transient(u32 id) { return textures[cast<usize>(id)].from == origin::transient; }
+        bool is_imported_texture(u32 id) { return textures[cast<usize>(id)].from == origin::imported; }
+        bool is_persistent_texture(u32 id) { return textures[cast<usize>(id)].from == origin::persistent; }
+        u32 persistent_index(u32 id) { return textures[cast<usize>(id)].registry; }
+        imported_texture& import_info(u32 id) { return textures[cast<usize>(id)].imported_as; }
+        bool is_imported_buffer(u32 id) { return buffers[cast<usize>(id)].from == origin::imported; }
+        imported_buffer& buffer_import_info(u32 id) { return buffers[cast<usize>(id)].imported_as; }
+        bool is_transient_buffer(u32 id) { return buffers[cast<usize>(id)].from == origin::transient; }
+        bool is_persistent_buffer(u32 id) { return buffers[cast<usize>(id)].from == origin::persistent; }
+        u32 persistent_buffer_index(u32 id) { return buffers[cast<usize>(id)].registry; }
+        std::static_str pass_name(u32 index) { return passes[cast<usize>(index)].name; }
+        pass_kind kind_of(u32 index) { return passes[cast<usize>(index)].kind; }
+
+        F& function_of(u32 index) {
+            return match (passes[cast<usize>(index)].function) {
+                std::some(f) => f,
+                std::none => { std::panic("std::graphics::graph: a pass without run()"); },
+            };
+        }
+
+        std::darray<attachment>& colors_of(u32 index) { return passes[cast<usize>(index)].colors; }
+        std::option<attachment> depth_of(u32 index) { return passes[cast<usize>(index)].depth; }
+        std::call_site written_at(u32 index) { return passes[cast<usize>(index)].where; }
+
+        std::darray<texture_range> texture_uses_of(u32 index) {
+            mut std::darray<texture_range> out = default;
+            for (use_record u : passes[cast<usize>(index)].uses) {
+                if (u.is_texture) {
+                    out.push(resolved(u));
+                }
+            }
+            return move out;
+        }
+
+        std::string dump() {
+            mut std::string out = default;
+            usize live = current.passes.length();
+            out.push_str(std::format(f"frame {frame}: {passes.length()} passes ({live} run, {passes.length() - live} dropped), {current.transitions.length()} transitions\n").as_str());
+            for (usize p : 0..passes.length()) {
+                pass_entry<F>& e = passes[p];
+                std::str status = if (e.live) { "run " } else { "drop" };
+                std::str kind = match (e.kind) {
+                    pass_kind::graphics => "graphics",
+                    pass_kind::compute => "compute ",
+                    pass_kind::transfer => "transfer",
+                };
+                mut std::string reads = default;
+                mut std::string writes = default;
+                for (use_record u : e.uses) {
+                    std::string text = std::format(f"{resource_name(u)}:{access_name(u.how)}");
+                    mut std::string& to = if (is_write(u.how) || u.how == access_kind::present) { writes } else { reads };
+                    if (to.length() > 0) {
+                        to.push_str(" ");
+                    }
+                    to.push_str(text.as_str());
+                }
+                out.push_str(std::format(f"  [{p}] {status} {kind} {e.name} ({e.where.file_name}:{e.where.line})  reads: {reads}  writes: {writes}\n").as_str());
+            }
+            for (usize t : 0..textures.length()) {
+                if (textures[t].from != origin::transient || t >= current.texture_first.length()) {
+                    continue;
+                }
+                u32 first = current.texture_first[t];
+                if (first == none_index) {
+                    out.push_str(std::format(f"  texture {textures[t].desc.name}: unused\n").as_str());
+                    continue;
+                }
+                placement where = current.placements[t];
+                std::string memory = if (where.offset == not_shared) {
+                    std::format(f"own memory")
+                } else {
+                    std::format(f"{where.size} bytes at {where.offset}")
+                };
+                u32 from_pass = current.passes[cast<usize>(first)].pass;
+                u32 to_pass = current.passes[cast<usize>(current.texture_last[t])].pass;
+                out.push_str(std::format(f"  texture {textures[t].desc.name}: passes {from_pass}..{to_pass}, {memory}\n").as_str());
+            }
+            out.push_str(std::format(f"  shared transient memory: {current.transient_bytes} bytes\n").as_str());
+            return move out;
+        }
+
+    private:
+        std::darray<texture_entry> textures = default;
+        std::darray<buffer_entry> buffers = default;
+        std::darray<pass_entry<F>> passes = default;
+        std::darray<persistent_entry> registry = default;
+        std::darray<u32> presented = default;
+        plan current = plan{};
+        u64 frame = 0;
+        u64 last_shape = 0;
+        u64 older_shape = 0;
+        // The last uses of transient memory in the frame compiled last (see plan.frame_start_waits).
+        u64 carried_waits = 0;
+        u32 carried_writes = 0;
+
+        pass_builder<F> add_pass(std::static_str name, pass_kind kind, std::call_site where) mut {
+            passes.push(pass_entry<F>{ .name = name, .kind = kind, .where = where });
+            return pass_builder<F>{ .owner = this, .index = passes.length() - 1 };
+        }
+
+        texture persistent_in_slot(texture_desc desc, u32 slot) mut {
+            mut u32 found = none_index;
+            for (usize i : 0..registry.length()) {
+                if (registry[i].is_texture && registry[i].name == desc.name && registry[i].slot == slot) {
+                    found = cast::truncate<u32>(i);
+                }
+            }
+            if (found == none_index) {
+                registry.push(persistent_entry{ .name = desc.name, .slot = slot, .desc = desc });
+                found = cast::truncate<u32>(registry.length() - 1);
+            } else if (!same_desc(registry[cast<usize>(found)].desc, desc)) {
+                registry[cast<usize>(found)].desc = desc;
+                registry[cast<usize>(found)].states.clear();
+            }
+            textures.push(texture_entry{ .desc = desc, .from = origin::persistent, .registry = found });
+            return texture{ .id = cast::truncate<u32>(textures.length() - 1) };
+        }
+
+        std::string resource_name(use_record u) {
+            if (u.is_texture) {
+                texture_desc d = textures[cast<usize>(u.resource)].desc;
+                if (u.base_mip != 0 || u.mip_count != none_index && u.mip_count != d.mips || u.base_layer != 0 || u.layer_count != none_index && u.layer_count != d.layers) {
+                    texture_range r = resolved(u);
+                    return std::format(f"{d.name}[mip {r.base_mip}+{r.mip_count}, layer {r.base_layer}+{r.layer_count}]");
+                }
+                return std::format(f"{d.name}");
+            }
+            return std::format(f"{buffers[cast<usize>(u.resource)].desc.name}");
+        }
+
+        texture_range resolved(use_record u) {
+            texture_desc d = textures[cast<usize>(u.resource)].desc;
+            u32 mips = if (u.mip_count == none_index) { d.mips - u.base_mip.min(d.mips) } else { u.mip_count };
+            u32 layers = if (u.layer_count == none_index) { d.layers - u.base_layer.min(d.layers) } else { u.layer_count };
+            return texture_range{ .target = texture{ .id = u.resource }, .base_mip = u.base_mip, .mip_count = mips, .base_layer = u.base_layer, .layer_count = layers };
+        }
+
+        // Mistakes that need no plan: passes without run(), unknown handles, ranges outside
+        // their texture, attachments of different sizes.
+        void check_passes(mut std::string& problems) {
+            for (usize p : 0..passes.length()) {
+                pass_entry<F>& e = passes[p];
+                std::string at = std::format(f"pass '{e.name}' ({e.where.file}:{e.where.line})");
+                if (e.function.is_none()) {
+                    problems.push_str(std::format(f"{at}: no run(): the pass has no function\n").as_str());
+                }
+                for (use_record u : e.uses) {
+                    if (u.is_texture) {
+                        if (cast<usize>(u.resource) >= textures.length()) {
+                            problems.push_str(std::format(f"{at}: a texture handle that isn't of this frame\n").as_str());
+                            continue;
+                        }
+                        texture_desc d = textures[cast<usize>(u.resource)].desc;
+                        texture_range r = resolved(u);
+                        if (r.mip_count == 0 || r.layer_count == 0 || r.base_mip + r.mip_count > d.mips || r.base_layer + r.layer_count > d.layers) {
+                            problems.push_str(std::format(f"{at}: mips {r.base_mip}+{r.mip_count}, layers {r.base_layer}+{r.layer_count} are outside '{d.name}' ({d.mips} mips, {d.layers} layers)\n").as_str());
+                        }
+                        if (u.how == access_kind::uniform || u.how == access_kind::vertex || u.how == access_kind::index || u.how == access_kind::indirect) {
+                            problems.push_str(std::format(f"{at}: '{d.name}' is a texture; {access_name(u.how)} is for buffers\n").as_str());
+                        }
+                    } else if (cast<usize>(u.resource) >= buffers.length()) {
+                        problems.push_str(std::format(f"{at}: a buffer handle that isn't of this frame\n").as_str());
+                    }
+                }
+                if ((e.colors.length() > 0 || e.depth.is_some()) && e.kind != pass_kind::graphics) {
+                    problems.push_str(std::format(f"{at}: attachments need a graphics pass\n").as_str());
+                }
+            }
+        }
+
+        u64 shape_hash() {
+            mut u64 h = 14695981039346656037;
+            h = mix(h, cast<u64>(textures.length()));
+            for (texture_entry& t : textures) {
+                h = mix_desc(h, t.desc);
+                h = mix(h, cast<u64>(cast<u8>(t.from)));
+                h = mix(h, cast<u64>(cast<u8>(t.imported_as.start_state)) | (cast<u64>(cast<u8>(t.imported_as.end_state)) << 8));
+                h = mix(h, cast<u64>(t.registry));
+                if (t.from == origin::persistent) {
+                    persistent_entry& r = registry[cast<usize>(t.registry)];
+                    for (sub_state s : r.states) {
+                        h = mix(h, cast<u64>(cast<u8>(s.state)));
+                    }
+                }
+            }
+            h = mix(h, cast<u64>(buffers.length()));
+            for (buffer_entry& b : buffers) {
+                h = mix_text(h, b.desc.name);
+                h = mix(h, b.desc.size);
+                h = mix(h, cast<u64>(cast<u8>(b.from)) | (cast<u64>(b.registry) << 8));
+            }
+            h = mix(h, cast<u64>(passes.length()));
+            for (pass_entry<F>& p : passes) {
+                h = mix_text(h, p.name);
+                h = mix(h, cast<u64>(cast<u8>(p.kind)) | (if (p.keep) { 256u64 } else { 0u64 }));
+                for (use_record u : p.uses) {
+                    h = mix(h, cast<u64>(u.resource) | (cast<u64>(cast<u8>(u.how)) << 32) | (if (u.is_texture) { 1u64 << 40 } else { 0u64 })
+                               | (if (u.reads_old) { 1u64 << 41 } else { 0u64 }));
+                    h = mix(h, cast<u64>(u.base_mip) | (cast<u64>(u.mip_count) << 32));
+                    h = mix(h, cast<u64>(u.base_layer) | (cast<u64>(u.layer_count) << 32));
+                }
+                for (attachment a : p.colors) {
+                    h = mix(h, cast<u64>(cast<u8>(a.load)));
+                }
+                if (p.depth is std::some(d)) {
+                    h = mix(h, 1000 + cast<u64>(cast<u8>(d.load)));
+                }
+            }
+            for (u32 t : presented) {
+                h = mix(h, cast<u64>(t));
+            }
+            return h;
+        }
+
+        // A pass runs when it has side effects, or writes something that is kept after the
+        // frame (persistent, imported) or read by a later pass that runs. One walk from the
+        // last pass to the first.
+        void cull() mut {
+            mut std::darray<bool> needed_textures = default;
+            needed_textures.resize(textures.length(), false);
+            mut std::darray<bool> needed_buffers = default;
+            needed_buffers.resize(buffers.length(), false);
+            for (usize t : 0..textures.length()) {
+                needed_textures[t] = textures[t].from != origin::transient;
+            }
+            for (usize b : 0..buffers.length()) {
+                needed_buffers[b] = buffers[b].from != origin::transient;
+            }
+            mut usize p = passes.length();
+            while (p > 0) {
+                p -= 1;
+                mut bool live = passes[p].keep;
+                for (use_record u : passes[p].uses) {
+                    if (is_write(u.how) || u.how == access_kind::present) {
+                        bool needed = if (u.is_texture) { needed_textures[cast<usize>(u.resource)] } else { needed_buffers[cast<usize>(u.resource)] };
+                        if (needed) {
+                            live = true;
+                        }
+                    }
+                }
+                passes[p].live = live;
+                if (!live) {
+                    continue;
+                }
+                for (use_record u : passes[p].uses) {
+                    if (!is_write(u.how) || u.reads_old || u.how == access_kind::storage_read_write) {
+                        if (u.is_texture) {
+                            needed_textures[cast<usize>(u.resource)] = true;
+                        } else {
+                            needed_buffers[cast<usize>(u.resource)] = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        void lifetimes(mut plan& made) {
+            made.texture_first.resize(textures.length(), none_index);
+            made.texture_last.resize(textures.length(), none_index);
+            made.texture_uses.resize(textures.length(), 0);
+            made.buffer_first.resize(buffers.length(), none_index);
+            made.buffer_last.resize(buffers.length(), none_index);
+            made.buffer_uses.resize(buffers.length(), 0);
+            for (usize i : 0..made.passes.length()) {
+                u32 position = cast::truncate<u32>(i);
+                for (use_record u : passes[cast<usize>(made.passes[i].pass)].uses) {
+                    usize r = cast<usize>(u.resource);
+                    if (u.is_texture) {
+                        if (made.texture_first[r] == none_index) {
+                            made.texture_first[r] = position;
+                        }
+                        made.texture_last[r] = position;
+                        made.texture_uses[r] |= access_bit(u.how);
+                    } else {
+                        if (made.buffer_first[r] == none_index) {
+                            made.buffer_first[r] = position;
+                        }
+                        made.buffer_last[r] = position;
+                        made.buffer_uses[r] |= access_bit(u.how);
+                    }
+                }
+            }
+            // Dropped passes still decide the usage flags of persistent textures, so turning a
+            // pass on later doesn't remake them.
+            for (pass_entry<F>& p : passes) {
+                for (use_record u : p.uses) {
+                    if (u.is_texture && textures[cast<usize>(u.resource)].from != origin::transient) {
+                        made.texture_uses[cast<usize>(u.resource)] |= access_bit(u.how);
+                    }
+                }
+            }
+            // A colour attachment whose texture no later pass uses needn't be stored.
+            for (usize i : 0..made.passes.length()) {
+                u32 position = cast::truncate<u32>(i);
+                mut pass_entry<F>& p = passes[cast<usize>(made.passes[i].pass)];
+                for (mut attachment& a : p.colors) {
+                    usize t = cast<usize>(a.target.target.id);
+                    a.store = textures[t].from != origin::transient || made.texture_last[t] != position;
+                }
+                match (mut p.depth) {
+                    std::some(d) => {
+                        usize t = cast<usize>(d.target.target.id);
+                        d.store = textures[t].from != origin::transient || made.texture_last[t] != position;
+                    },
+                    std::none => {},
+                }
+            }
+        }
+
+        void place_transients(mut plan& made, mut memory_sizer& sizer) {
+            made.placements.resize(textures.length(), placement{});
+            mut std::darray<placement_item> items = default;
+            for (usize t : 0..textures.length()) {
+                if (textures[t].from != origin::transient || made.texture_first[t] == none_index) {
+                    continue;
+                }
+                memory_need need = sizer.need(textures[t].desc, made.texture_uses[t]);
+                if (!need.shareable) {
+                    made.placements[t] = placement{ .size = need.size };
+                    continue;
+                }
+                items.push(placement_item{
+                    .resource = cast::truncate<u32>(t), .size = need.size, .alignment = need.alignment.max(1),
+                    .first = made.texture_first[t], .last = made.texture_last[t] });
+            }
+            made.transient_bytes = place_items(mut items);
+            for (placement_item item : items) {
+                made.placements[cast<usize>(item.resource)] = placement{ .offset = item.offset, .size = item.size };
+            }
+        }
+
+        // The state of every subresource at the start of the frame.
+        std::darray<sub_state> start_states(usize t) {
+            texture_entry& e = textures[t];
+            usize count = cast<usize>(e.desc.mips * e.desc.layers);
+            mut std::darray<sub_state> out = default;
+            match (e.from) {
+                origin::transient => { out.resize(count, sub_state{}); },
+                origin::imported => {
+                    out.resize(count, sub_state{ .state = e.imported_as.start_state, .defined = true, .external = true });
+                },
+                origin::persistent => {
+                    persistent_entry& r = registry[cast<usize>(e.registry)];
+                    if (r.states.length() == count) {
+                        for (sub_state s : r.states) {
+                            out.push(sub_state{ .state = s.state, .defined = true, .written = s.written,
+                                                .write_accesses = s.write_accesses, .write_kind = s.write_kind, .reads = s.reads });
+                        }
+                    } else {
+                        // New: its contents are undefined, which a history texture's first
+                        // frame has to live with; not an error.
+                        out.resize(count, sub_state{ .defined = true });
+                    }
+                },
+            }
+            return move out;
+        }
+
+        void transitions(mut plan& made, mut std::string& problems) mut {
+            mut std::darray<std::darray<sub_state>> texture_states = default;
+            for (usize t : 0..textures.length()) {
+                texture_states.push(start_states(t));
+            }
+            mut std::darray<sub_state> buffer_states = default;
+            for (usize b : 0..buffers.length()) {
+                buffer_states.push(sub_state{ .defined = buffers[b].from != origin::transient, .external = buffers[b].from == origin::imported });
+            }
+            // Which transient texture holds which memory now, for hand-overs.
+            mut std::darray<u32> occupant_order = default;
+            for (usize i : 0..made.passes.length()) {
+                u32 p = made.passes[i].pass;
+                pass_entry<F>& e = passes[cast<usize>(p)];
+                made.passes[i].first_transition = cast::truncate<u32>(made.transitions.length());
+                made.passes[i].first_handover = cast::truncate<u32>(made.handovers.length());
+                std::string at = std::format(f"pass '{e.name}' ({e.where.file}:{e.where.line})");
+
+                // Memory taken over from transient textures that died before this pass.
+                for (usize t : 0..textures.length()) {
+                    if (made.texture_first[t] != cast::truncate<u32>(i) || textures[t].from != origin::transient) {
+                        continue;
+                    }
+                    placement mine = made.placements[t];
+                    if (mine.offset == not_shared) {
+                        continue;
+                    }
+                    for (usize o : 0..textures.length()) {
+                        if (o == t || textures[o].from != origin::transient || made.texture_last[o] == none_index
+                            || made.texture_last[o] >= made.texture_first[t]) {
+                            continue;
+                        }
+                        placement theirs = made.placements[o];
+                        if (theirs.offset == not_shared || theirs.offset >= mine.offset + mine.size || mine.offset >= theirs.offset + theirs.size) {
+                            continue;
+                        }
+                        sub_state last = texture_states[o][0];
+                        mut u32 accesses = last.write_accesses;
+                        for (u32 k : 0..14) {
+                            if ((last.reads & (0xfu64 << cast<u64>(k * 4))) != 0) {
+                                accesses |= 1u32 << k;
+                            }
+                        }
+                        made.handovers.push(memory_handover{ .resource = cast::truncate<u32>(t), .accesses = accesses, .kind = last.write_kind });
+                    }
+                }
+
+                // Every texture this pass touches: the accesses per subresource.
+                mut std::darray<u32> touched = default;
+                for (use_record u : e.uses) {
+                    if (u.is_texture && !touched.contains(u.resource)) {
+                        touched.push(u.resource);
+                    }
+                }
+                for (u32 t : touched) {
+                    texture_desc d = textures[cast<usize>(t)].desc;
+                    usize count = cast<usize>(d.mips * d.layers);
+                    mut std::darray<u32> wants = default;
+                    wants.resize(count, 0);
+                    mut std::darray<bool> keeps_old = default;
+                    keeps_old.resize(count, false);
+                    for (use_record u : e.uses) {
+                        if (!u.is_texture || u.resource != t) {
+                            continue;
+                        }
+                        texture_range r = resolved(u);
+                        for (u32 m : r.base_mip..(r.base_mip + r.mip_count)) {
+                            for (u32 l : r.base_layer..(r.base_layer + r.layer_count)) {
+                                usize s = cast<usize>(m * d.layers + l);
+                                wants[s] |= access_bit(u.how);
+                                if (!is_write(u.how) || u.reads_old || u.how == access_kind::storage_read_write) {
+                                    keeps_old[s] = true;
+                                }
+                            }
+                        }
+                    }
+                    mut std::darray<transition> per_sub = default;
+                    mut std::darray<bool> needs = default;
+                    for (usize s : 0..count) {
+                        mut sub_state now = texture_states[cast<usize>(t)][s];
+                        u32 accesses = wants[s];
+                        if (accesses == 0) {
+                            per_sub.push(transition{});
+                            needs.push(false);
+                            continue;
+                        }
+                        if (keeps_old[s] && !now.defined) {
+                            u32 m = cast::truncate<u32>(s) / d.layers;
+                            u32 l = cast::truncate<u32>(s) % d.layers;
+                            problems.push_str(std::format(f"{at}: reads '{d.name}' (mip {m}, layer {l}), which no pass writes before it\n").as_str());
+                        }
+                        image_state wanted = state_for(accesses);
+                        bool writes = (accesses & write_bits) != 0;
+                        u64 keys = read_keys(accesses & ~write_bits, e.kind);
+                        bool layout_change = wanted != now.state;
+                        bool needed = layout_change || (writes && (now.written || now.reads != 0))
+                            || (!writes && now.written && (now.reads & keys) != keys);
+                        transition tr = transition{
+                            .is_texture = true, .resource = t, .base_mip = cast::truncate<u32>(s) / d.layers, .mip_count = 1,
+                            .base_layer = cast::truncate<u32>(s) % d.layers, .layer_count = 1,
+                            .old_state = if (keeps_old[s]) { now.state } else { image_state::undefined }, .new_state = wanted,
+                            .after_write = now.written, .write_accesses = now.write_accesses, .write_kind = now.write_kind,
+                            .reads = if (writes || layout_change) { now.reads } else { 0u64 },
+                            .after_external = now.external, .accesses = accesses, .kind = e.kind };
+                        per_sub.push(tr);
+                        needs.push(needed);
+                        if (needed) {
+                            now.external = false;
+                        }
+                        now.state = wanted;
+                        now.defined = true;
+                        if (writes) {
+                            now.written = true;
+                            now.write_accesses = accesses & write_bits;
+                            now.write_kind = e.kind;
+                            now.reads = 0;
+                        } else {
+                            now.reads |= keys;
+                        }
+                        texture_states[cast<usize>(t)][s] = now;
+                    }
+                    merge_transitions(mut made.transitions, per_sub, needs, d.mips, d.layers);
+                }
+
+                // Buffers: one state each.
+                mut std::darray<u32> touched_buffers = default;
+                for (use_record u : e.uses) {
+                    if (!u.is_texture && !touched_buffers.contains(u.resource)) {
+                        touched_buffers.push(u.resource);
+                    }
+                }
+                for (u32 b : touched_buffers) {
+                    mut u32 accesses = 0;
+                    mut bool keeps = false;
+                    for (use_record u : e.uses) {
+                        if (!u.is_texture && u.resource == b) {
+                            accesses |= access_bit(u.how);
+                            if (!is_write(u.how) || u.how == access_kind::storage_read_write) {
+                                keeps = true;
+                            }
+                        }
+                    }
+                    mut sub_state now = buffer_states[cast<usize>(b)];
+                    if (keeps && !now.defined) {
+                        problems.push_str(std::format(f"{at}: reads buffer '{buffers[cast<usize>(b)].desc.name}', which no pass writes before it\n").as_str());
+                    }
+                    bool writes = (accesses & write_bits) != 0;
+                    u64 keys = read_keys(accesses & ~write_bits, e.kind);
+                    bool needed = (writes && (now.written || now.reads != 0 || now.external)) || (!writes && now.written && (now.reads & keys) != keys);
+                    if (needed) {
+                        made.transitions.push(transition{
+                            .is_texture = false, .resource = b, .after_write = now.written, .write_accesses = now.write_accesses,
+                            .write_kind = now.write_kind, .reads = if (writes) { now.reads } else { 0u64 },
+                            .after_external = now.external, .accesses = accesses, .kind = e.kind });
+                        now.external = false;
+                    }
+                    now.defined = true;
+                    if (writes) {
+                        now.written = true;
+                        now.write_accesses = accesses & write_bits;
+                        now.write_kind = e.kind;
+                        now.reads = 0;
+                    } else {
+                        now.reads |= keys;
+                    }
+                    buffer_states[cast<usize>(b)] = now;
+                }
+                made.passes[i].transition_count = cast::truncate<u32>(made.transitions.length()) - made.passes[i].first_transition;
+                made.passes[i].handover_count = cast::truncate<u32>(made.handovers.length()) - made.passes[i].first_handover;
+            }
+
+            // Imported textures end in the state they were promised in.
+            for (usize t : 0..textures.length()) {
+                if (textures[t].from != origin::imported) {
+                    continue;
+                }
+                texture_desc d = textures[t].desc;
+                image_state end = textures[t].imported_as.end_state;
+                mut std::darray<transition> per_sub = default;
+                mut std::darray<bool> needs = default;
+                usize count = texture_states[t].length();
+                for (usize s : 0..count) {
+                    sub_state now = texture_states[t][s];
+                    u32 accesses = if (end == image_state::present) { access_bit(access_kind::present) } else { 0u32 };
+                    per_sub.push(transition{
+                        .is_texture = true, .resource = cast::truncate<u32>(t), .base_mip = cast::truncate<u32>(s) / d.layers, .mip_count = 1,
+                        .base_layer = cast::truncate<u32>(s) % d.layers, .layer_count = 1, .old_state = now.state, .new_state = end,
+                        .after_write = now.written, .write_accesses = now.write_accesses, .write_kind = now.write_kind,
+                        .reads = now.reads, .accesses = accesses, .kind = pass_kind::graphics });
+                    needs.push(end != now.state);
+                }
+                merge_transitions(mut made.final_transitions, per_sub, needs, d.mips, d.layers);
+            }
+
+            // What the next frame's transient memory waits for.
+            made.frame_start_waits = carried_waits;
+            made.frame_start_writes = carried_writes;
+            carried_waits = 0;
+            carried_writes = 0;
+            for (usize t : 0..textures.length()) {
+                if (textures[t].from != origin::transient) {
+                    continue;
+                }
+                for (sub_state st : texture_states[t]) {
+                    carried_waits |= st.reads;
+                    if (st.written) {
+                        carried_waits |= read_keys(st.write_accesses, st.write_kind);
+                        carried_writes |= st.write_accesses;
+                    }
+                }
+            }
+            for (usize b : 0..buffers.length()) {
+                if (buffers[b].from != origin::transient) {
+                    continue;
+                }
+                sub_state st = buffer_states[b];
+                carried_waits |= st.reads;
+                if (st.written) {
+                    carried_waits |= read_keys(st.write_accesses, st.write_kind);
+                    carried_writes |= st.write_accesses;
+                }
+            }
+
+            // Persistent textures carry their states into the next frame.
+            for (usize t : 0..textures.length()) {
+                if (textures[t].from == origin::persistent) {
+                    registry[cast<usize>(textures[t].registry)].states = std::take(mut texture_states[t]);
+                }
+            }
+        }
+
+        // Turns one transition per subresource into as few as possible: runs of layers in a
+        // mip, then runs of mips with the same layers.
+        void merge_transitions(mut std::darray<transition>& out, std::darray<transition>& per_sub, std::darray<bool>& needs, u32 mips, u32 layers) {
+            mut std::darray<transition> rows = default;
+            for (u32 m : 0..mips) {
+                mut u32 l = 0;
+                while (l < layers) {
+                    usize s = cast<usize>(m * layers + l);
+                    if (!needs[s]) {
+                        l += 1;
+                        continue;
+                    }
+                    mut transition run = per_sub[s];
+                    mut u32 next = l + 1;
+                    while (next < layers && needs[cast<usize>(m * layers + next)] && same_change(per_sub[cast<usize>(m * layers + next)], run)) {
+                        next += 1;
+                    }
+                    run.layer_count = next - l;
+                    rows.push(run);
+                    l = next;
+                }
+            }
+            mut usize i = 0;
+            while (i < rows.length()) {
+                mut transition merged = rows[i];
+                mut usize j = i + 1;
+                while (j < rows.length() && rows[j].base_mip == merged.base_mip + merged.mip_count && rows[j].base_layer == merged.base_layer
+                       && rows[j].layer_count == merged.layer_count && same_change(rows[j], merged)) {
+                    merged.mip_count += 1;
+                    j += 1;
+                }
+                out.push(merged);
+                i = j;
+            }
+        }
+
+        bool same_change(transition a, transition b) {
+            return a.old_state == b.old_state && a.new_state == b.new_state && a.after_write == b.after_write
+                && a.write_accesses == b.write_accesses && a.write_kind == b.write_kind && a.reads == b.reads
+                && a.accesses == b.accesses && a.kind == b.kind;
+        }
+    }
+
+    // ---- passes -------------------------------------------------------------------------------
+
+    template<type F>
+    view class pass_builder {
+    public:
+        void use_texture(texture_range r, access_kind how) mut {
+            mut pass_entry<F>& p = owner.passes[index];
+            p.uses.push(use_record{
+                .is_texture = true, .resource = r.target.id, .base_mip = r.base_mip, .mip_count = r.mip_count,
+                .base_layer = r.base_layer, .layer_count = r.layer_count, .how = how });
+        }
+
+        void use_buffer(buffer b, access_kind how) mut {
+            owner.passes[index].uses.push(use_record{ .is_texture = false, .resource = b.id, .how = how });
+        }
+
+        void sample(texture t) mut {
+            use_texture(t.all(), access_kind::sampled);
+        }
+
+        void storage(texture t, access_kind how) mut {
+            use_texture(t.all(), how);
+        }
+
+        void color(texture t, load_op load, clear_value clear) mut {
+            color_range(t.mip(0).layers(0, 1), load, clear);
+        }
+
+        void color_range(texture_range r, load_op load, clear_value clear) mut {
+            mut pass_entry<F>& p = owner.passes[index];
+            texture_range one = texture_range{ .target = r.target, .base_mip = r.base_mip, .mip_count = 1, .base_layer = r.base_layer, .layer_count = 1 };
+            p.uses.push(use_record{
+                .is_texture = true, .resource = r.target.id, .base_mip = one.base_mip, .mip_count = 1,
+                .base_layer = one.base_layer, .layer_count = 1, .how = access_kind::color_attachment, .reads_old = load == load_op::load });
+            p.colors.push(attachment{ .target = one, .load = load, .clear = clear });
+        }
+
+        void depth(texture t, load_op load, clear_value clear) mut {
+            mut pass_entry<F>& p = owner.passes[index];
+            texture_range one = t.mip(0).layers(0, 1);
+            p.uses.push(use_record{
+                .is_texture = true, .resource = t.id, .base_mip = 0, .mip_count = 1, .base_layer = 0, .layer_count = 1,
+                .how = access_kind::depth_attachment, .reads_old = load == load_op::load });
+            p.depth = std::some(attachment{ .target = one, .load = load, .clear = clear });
+        }
+
+        void depth_test(texture t) mut {
+            mut pass_entry<F>& p = owner.passes[index];
+            texture_range one = t.mip(0).layers(0, 1);
+            p.uses.push(use_record{
+                .is_texture = true, .resource = t.id, .base_mip = 0, .mip_count = 1, .base_layer = 0, .layer_count = 1,
+                .how = access_kind::depth_read });
+            p.depth = std::some(attachment{ .target = one, .load = load_op::load, .read_only = true });
+        }
+
+        void side_effects() mut {
+            owner.passes[index].keep = true;
+        }
+
+        void run(F function) move {
+            owner.passes[index].function = std::some(move function);
+        }
+
+    private:
+        mut frame_graph<F>& owner;
+        usize index;
+    }
+}

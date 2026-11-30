@@ -1,0 +1,253 @@
+// The Edax standard library: module std::graphics::vulkan::pipelines (see graphics/vulkan/pipelines.edh).
+
+namespace std::graphics::vulkan {
+    template<std::graphics::api A>
+    class shader {
+    public:
+        static std::result<shader<A>, std::string> make(device<A>& gpu, std::span<u8> spirv) {
+            if (spirv.length() < 4 || spirv.length() % 4 != 0) {
+                return std::error(std::format(f"SPIR-V is a multiple of 4 bytes; this is {spirv.length()}"));
+            }
+            // A copy as words: SPIR-V must be 4-byte aligned, embedded bytes needn't be.
+            mut std::darray<u32> words = default;
+            words.resize(spirv.length() / 4, 0);
+            unsafe { std::raw::copy(cast::reinterpret<std::raw_ptr<mut u8>>(mut &words[0]), &spirv[0], spirv.length()); }
+            if (words[0] != 0x07230203) {
+                return std::error(std::string::from("not SPIR-V (the magic number is missing)"));
+            }
+            VkShaderModuleCreateInfo info_in = VkShaderModuleCreateInfo{ .codeSize = spirv.length(), .pCode = &words[0] };
+            mut u64 made = 0;
+            i32 r = unsafe { gpu.vk().vkCreateShaderModule(gpu.handle(), &info_in, nullptr, mut &made) };
+            if (r != VK_SUCCESS) {
+                return std::error(std::format(f"vkCreateShaderModule failed ({r})"));
+            }
+            return std::ok(shader<A>{ .gpu = gpu.clone(), .module = made });
+        }
+
+        u64 handle() { return module; }
+
+        ~shader() {
+            gpu.retire(retired_kind::shader_module, module, allocation{});
+        }
+
+    private:
+        device<A> gpu;
+        u64 module;
+    }
+
+    template<std::graphics::api A>
+    class pipeline_layout {
+    public:
+        static std::result<pipeline_layout<A>, std::string> make(device<A>& gpu, std::span<u64> sets, u32 push_constant_bytes) {
+            VkPushConstantRange range = VkPushConstantRange{ .stageFlags = VK_SHADER_STAGE_ALL, .offset = 0, .size = push_constant_bytes };
+            mut VkPipelineLayoutCreateInfo info_in = VkPipelineLayoutCreateInfo{ .setLayoutCount = cast::truncate<u32>(sets.length()) };
+            unsafe {
+                if (sets.length() > 0) { info_in.pSetLayouts = &sets[0]; }
+                if (push_constant_bytes > 0) {
+                    info_in.pushConstantRangeCount = 1;
+                    info_in.pPushConstantRanges = &range;
+                }
+            }
+            mut u64 made = 0;
+            i32 r = unsafe { gpu.vk().vkCreatePipelineLayout(gpu.handle(), &info_in, nullptr, mut &made) };
+            if (r != VK_SUCCESS) {
+                return std::error(std::format(f"vkCreatePipelineLayout failed ({r})"));
+            }
+            return std::ok(pipeline_layout<A>{ .gpu = gpu.clone(), .vk_layout = made, .push_bytes = push_constant_bytes });
+        }
+
+        u64 handle() { return vk_layout; }
+
+        template<type T>
+        void push(u64 command_buffer, T& value) {
+            u32 size = cast::truncate<u32>(std::size_of<T>());
+            run_time check (size <= push_bytes) else f"std::graphics::vulkan::pipeline_layout.push: {size} bytes, the layout has {push_bytes}";
+            unsafe { gpu.vk().vkCmdPushConstants(command_buffer, vk_layout, VK_SHADER_STAGE_ALL, 0, size, cast::reinterpret<std::raw_ptr<u8>>(&value)); }
+        }
+
+        ~pipeline_layout() {
+            gpu.retire(retired_kind::pipeline_layout, vk_layout, allocation{});
+        }
+
+    private:
+        device<A> gpu;
+        u64 vk_layout;
+        u32 push_bytes;
+    }
+
+    struct graphics_pipeline_desc {
+        void add_color(i32 format) mut {
+            run_time check (color_count < 8) else "std::graphics::vulkan::graphics_pipeline_desc: at most 8 colour attachments";
+            color_formats[cast<usize>(color_count)] = format;
+            color_count += 1;
+        }
+
+        void add_attribute(vertex_attribute a) mut {
+            run_time check (attribute_count < 8) else "std::graphics::vulkan::graphics_pipeline_desc: at most 8 vertex attributes";
+            attributes[cast<usize>(attribute_count)] = a;
+            attribute_count += 1;
+        }
+    }
+
+    private VkPipelineColorBlendAttachmentState blend_state(blend_mode mode) {
+        u32 all = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+        return match (mode) {
+            blend_mode::none => VkPipelineColorBlendAttachmentState{ .colorWriteMask = all },
+            blend_mode::alpha => VkPipelineColorBlendAttachmentState{
+                .blendEnable = VK_TRUE, .srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA, .dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+                .colorBlendOp = VK_BLEND_OP_ADD, .srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE, .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+                .alphaBlendOp = VK_BLEND_OP_ADD, .colorWriteMask = all },
+            blend_mode::premultiplied => VkPipelineColorBlendAttachmentState{
+                .blendEnable = VK_TRUE, .srcColorBlendFactor = VK_BLEND_FACTOR_ONE, .dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+                .colorBlendOp = VK_BLEND_OP_ADD, .srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE, .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+                .alphaBlendOp = VK_BLEND_OP_ADD, .colorWriteMask = all },
+            blend_mode::additive => VkPipelineColorBlendAttachmentState{
+                .blendEnable = VK_TRUE, .srcColorBlendFactor = VK_BLEND_FACTOR_ONE, .dstColorBlendFactor = VK_BLEND_FACTOR_ONE,
+                .colorBlendOp = VK_BLEND_OP_ADD, .srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE, .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
+                .alphaBlendOp = VK_BLEND_OP_ADD, .colorWriteMask = all },
+        };
+    }
+
+    template<std::graphics::api A>
+    class pipeline {
+    public:
+        static std::result<pipeline<A>, std::string> make_graphics(device<A>& gpu, graphics_pipeline_desc desc, u64 cache) {
+            std::string vertex_entry = std::format(f"{desc.vertex_entry}\0");
+            std::string fragment_entry = std::format(f"{desc.fragment_entry}\0");
+            mut std::darray<VkPipelineShaderStageCreateInfo> stages = default;
+            stages.push(VkPipelineShaderStageCreateInfo{ .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = desc.vertex, .pName = vertex_entry.as_str().as_ptr() });
+            if (desc.fragment != 0) {
+                stages.push(VkPipelineShaderStageCreateInfo{ .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = desc.fragment, .pName = fragment_entry.as_str().as_ptr() });
+            }
+            VkVertexInputBindingDescription binding = VkVertexInputBindingDescription{ .binding = 0, .stride = desc.vertex_stride, .inputRate = VK_VERTEX_INPUT_RATE_VERTEX };
+            mut std::darray<VkVertexInputAttributeDescription> attributes = default;
+            for (u32 i : 0..desc.attribute_count) {
+                vertex_attribute a = desc.attributes[cast<usize>(i)];
+                attributes.push(VkVertexInputAttributeDescription{ .location = a.location, .binding = 0, .format = a.format, .offset = a.offset });
+            }
+            mut VkPipelineVertexInputStateCreateInfo vertex_input = VkPipelineVertexInputStateCreateInfo{};
+            if (desc.vertex_stride > 0) {
+                unsafe {
+                    vertex_input.vertexBindingDescriptionCount = 1;
+                    vertex_input.pVertexBindingDescriptions = &binding;
+                    vertex_input.vertexAttributeDescriptionCount = cast::truncate<u32>(attributes.length());
+                    if (!attributes.is_empty()) { vertex_input.pVertexAttributeDescriptions = &attributes[0]; }
+                }
+            }
+            VkPipelineInputAssemblyStateCreateInfo assembly = VkPipelineInputAssemblyStateCreateInfo{ .topology = desc.topology };
+            VkPipelineViewportStateCreateInfo viewport = VkPipelineViewportStateCreateInfo{ .viewportCount = 1, .scissorCount = 1 };
+            VkPipelineRasterizationStateCreateInfo raster = VkPipelineRasterizationStateCreateInfo{
+                .depthClampEnable = if (desc.depth_clamp) { VK_TRUE } else { VK_FALSE },
+                .polygonMode = desc.polygon, .cullMode = desc.cull, .frontFace = desc.front_face, .lineWidth = 1.0 };
+            VkPipelineMultisampleStateCreateInfo multisample = VkPipelineMultisampleStateCreateInfo{ .rasterizationSamples = desc.samples };
+            VkPipelineDepthStencilStateCreateInfo depth = VkPipelineDepthStencilStateCreateInfo{
+                .depthTestEnable = if (desc.depth_test) { VK_TRUE } else { VK_FALSE },
+                .depthWriteEnable = if (desc.depth_write) { VK_TRUE } else { VK_FALSE },
+                .depthCompareOp = desc.depth_compare, .maxDepthBounds = 1.0 };
+            mut std::darray<VkPipelineColorBlendAttachmentState> blends = default;
+            for (u32 i : 0..desc.color_count) {
+                blends.push(blend_state(desc.blend));
+            }
+            mut VkPipelineColorBlendStateCreateInfo blend = VkPipelineColorBlendStateCreateInfo{ .attachmentCount = desc.color_count };
+            if (!blends.is_empty()) {
+                unsafe { blend.pAttachments = &blends[0]; }
+            }
+            std::array<i32, 2> dynamic_states = [VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR];
+            VkPipelineDynamicStateCreateInfo dynamic = VkPipelineDynamicStateCreateInfo{ .dynamicStateCount = 2, .pDynamicStates = &dynamic_states[0] };
+            mut VkPipelineRenderingCreateInfo rendering = VkPipelineRenderingCreateInfo{
+                .colorAttachmentCount = desc.color_count, .depthAttachmentFormat = desc.depth_format, .stencilAttachmentFormat = desc.stencil_format };
+            if (desc.color_count > 0) {
+                unsafe { rendering.pColorAttachmentFormats = &desc.color_formats[0]; }
+            }
+            mut VkGraphicsPipelineCreateInfo info_in = VkGraphicsPipelineCreateInfo{
+                .stageCount = cast::truncate<u32>(stages.length()), .pStages = &stages[0],
+                .pVertexInputState = &vertex_input, .pInputAssemblyState = &assembly, .pViewportState = &viewport,
+                .pRasterizationState = &raster, .pMultisampleState = &multisample, .pDepthStencilState = &depth,
+                .pColorBlendState = &blend, .pDynamicState = &dynamic, .layout = desc.layout };
+            unsafe { info_in.pNext = cast::reinterpret<std::raw_ptr<u8>>(&rendering); }
+            mut u64 made = 0;
+            i32 r = unsafe { gpu.vk().vkCreateGraphicsPipelines(gpu.handle(), cache, 1, &info_in, nullptr, mut &made) };
+            if (r != VK_SUCCESS) {
+                return std::error(std::format(f"vkCreateGraphicsPipelines failed ({r})"));
+            }
+            return std::ok(pipeline<A>{ .gpu = gpu.clone(), .vk_pipeline = made, .point = VK_PIPELINE_BIND_POINT_GRAPHICS });
+        }
+
+        static std::result<pipeline<A>, std::string> make_compute(device<A>& gpu, u64 layout, u64 compute_shader, std::static_str entry, u64 cache) {
+            std::string entry_name = std::format(f"{entry}\0");
+            VkComputePipelineCreateInfo info_in = VkComputePipelineCreateInfo{
+                .stage = VkPipelineShaderStageCreateInfo{ .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = compute_shader, .pName = entry_name.as_str().as_ptr() },
+                .layout = layout };
+            mut u64 made = 0;
+            i32 r = unsafe { gpu.vk().vkCreateComputePipelines(gpu.handle(), cache, 1, &info_in, nullptr, mut &made) };
+            if (r != VK_SUCCESS) {
+                return std::error(std::format(f"vkCreateComputePipelines failed ({r})"));
+            }
+            return std::ok(pipeline<A>{ .gpu = gpu.clone(), .vk_pipeline = made, .point = VK_PIPELINE_BIND_POINT_COMPUTE });
+        }
+
+        u64 handle() { return vk_pipeline; }
+        i32 bind_point() { return point; }
+
+        void bind(u64 command_buffer) {
+            unsafe { gpu.vk().vkCmdBindPipeline(command_buffer, point, vk_pipeline); }
+        }
+
+        ~pipeline() {
+            gpu.retire(retired_kind::pipeline_object, vk_pipeline, allocation{});
+        }
+
+    private:
+        device<A> gpu;
+        u64 vk_pipeline;
+        i32 point;
+    }
+
+    template<std::graphics::api A>
+    class pipeline_cache {
+    public:
+        static std::result<pipeline_cache<A>, std::string> load(device<A>& gpu, std::filesystem::path& file, implicit compile_time std::call_site where) {
+            std::darray<u8> data = match (std::filesystem::read_bytes(file, where)) {
+                std::ok(bytes) => move bytes,
+                std::error(e) => std::darray<u8>{},
+            };
+            mut VkPipelineCacheCreateInfo info_in = VkPipelineCacheCreateInfo{ .initialDataSize = data.length() };
+            if (!data.is_empty()) {
+                unsafe { info_in.pInitialData = &data[0]; }
+            }
+            mut u64 made = 0;
+            mut i32 r = unsafe { gpu.vk().vkCreatePipelineCache(gpu.handle(), &info_in, nullptr, mut &made) };
+            if (r != VK_SUCCESS && !data.is_empty()) {
+                // Data the driver doesn't take: start empty.
+                VkPipelineCacheCreateInfo empty = VkPipelineCacheCreateInfo{};
+                r = unsafe { gpu.vk().vkCreatePipelineCache(gpu.handle(), &empty, nullptr, mut &made) };
+            }
+            if (r != VK_SUCCESS) {
+                return std::error(std::format(f"vkCreatePipelineCache failed ({r})"));
+            }
+            return std::ok(pipeline_cache<A>{ .gpu = gpu.clone(), .vk_cache = made });
+        }
+
+        u64 handle() { return vk_cache; }
+
+        std::result<void, std::string> save(std::filesystem::path& file, implicit compile_time std::call_site where) {
+            mut usize size = 0;
+            unsafe { _ = gpu.vk().vkGetPipelineCacheData(gpu.handle(), vk_cache, mut &size, nullptr); }
+            mut std::darray<u8> data = default;
+            data.resize(size, 0);
+            if (size > 0) {
+                unsafe { _ = gpu.vk().vkGetPipelineCacheData(gpu.handle(), vk_cache, mut &size, cast::reinterpret<std::raw_ptr<mut u8>>(mut &data[0])); }
+            }
+            std::filesystem::write_bytes(file, data.as_span(), where).map_error([](std::io_error e) { return std::format(f"the pipeline cache can't be written ({e})"); })?;
+            return std::ok();
+        }
+
+        ~pipeline_cache() {
+            unsafe { gpu.vk().vkDestroyPipelineCache(gpu.handle(), vk_cache, nullptr); }
+        }
+
+    private:
+        device<A> gpu;
+        u64 vk_cache;
+    }
+}

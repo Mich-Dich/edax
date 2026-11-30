@@ -713,9 +713,9 @@ GeneratedStdModule generate_opengl_module(std::string_view gl_xml) {
 namespace {
 
 // The extensions std::graphics::vulkan describes besides the core versions: what a program
-// needs to show something in a window and to debug.
+// needs to show something in a window, to watch its memory budget and to debug.
 const std::vector<std::string_view>& vulkan_extensions() {
-    static const std::vector<std::string_view> list = {"VK_KHR_surface", "VK_KHR_swapchain", "VK_KHR_xlib_surface",
+    static const std::vector<std::string_view> list = {"VK_KHR_surface", "VK_KHR_swapchain", "VK_KHR_xlib_surface", "VK_EXT_memory_budget",
                                                        "VK_EXT_debug_utils"};
     return list;
 }

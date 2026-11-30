@@ -32,7 +32,7 @@ Each API family has a module that edaxc writes from its registry:
 | Module | Registry | Contents |
 |---|---|---|
 | `std::graphics::opengl` | `gl.xml` | Every `GL_*` constant of OpenGL 1.0-4.6 and OpenGL ES 2.0-3.2; `functions<A>`, with a method for every command |
-| `std::graphics::vulkan` | `vk.xml` | The constants, types and structs of Vulkan 1.0-1.4 and the extensions `VK_KHR_surface`, `VK_KHR_swapchain`, `VK_KHR_xlib_surface` and `VK_EXT_debug_utils`; `functions<A>` |
+| `std::graphics::vulkan` | `vk.xml` | The constants, types and structs of Vulkan 1.0-1.4 and the extensions `VK_KHR_surface`, `VK_KHR_swapchain`, `VK_KHR_xlib_surface`, `VK_EXT_memory_budget` and `VK_EXT_debug_utils`; `functions<A>` |
 
 ```edax
 namespace gl = std::graphics::opengl;
@@ -128,3 +128,6 @@ The registries are files of the library: `library/std/graphics/registry/gl.xml` 
 - **Every command declared, the version checked per call:** declaring only the commands of one version would need a generated type per version, which the language doesn't have (see [Metaprogramming](../../language/compile-time/metaprogramming.md)). One class per family with checked methods gives the same errors, and `load` still looks up only what the version has.
 - **The registry's names:** renaming `glTexImage2D` to `tex_image_2d` would make every tutorial, specification and driver message harder to use. The names stay; only the types become Edax's.
 - **Handles as `u64`:** Vulkan's handles are 64-bit values on every platform Edax targets; one integer type keeps them interchangeable with `std::windowing` (`create_surface(u64 instance)`).
+
+## Helpers on top
+The generated modules are the raw API. [Vulkan helpers](vulkan.md) (device setup, GPU memory, frames and the swapchain, resources, descriptors, pipelines) and the [render graph](render-graph.md) are written in Edax on top of `std::graphics::vulkan`; a program that names Vulkan gets them too.

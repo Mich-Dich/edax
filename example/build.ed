@@ -44,6 +44,8 @@ namespace build {
         g.add_executable(std::build::edax_target{ .name = "annotations", .root = "annotations.ed" });
         // Several windows with std::windowing: OpenGL and Vulkan (windowing/README.md).
         g.add_executable(std::build::edax_target{ .name = "windowing", .root = "windowing/main.ed" });
+        // The render graph and the Vulkan helpers drawing to a window (render_graph/main.ed).
+        g.add_executable(std::build::edax_target{ .name = "render_graph", .root = "render_graph/main.ed" });
         // The std::ui spike (milestone M0): an immediate-mode UI over the windowing example's GL setup.
         g.add_executable(std::build::edax_target{ .name = "ui_spike", .root = "ui_spike/main.ed" });
         g.add_test(std::build::edax_target{ .name = "ui_spike_test", .root = "ui_spike/test.ed" });

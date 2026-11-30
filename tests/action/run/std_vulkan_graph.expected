@@ -1,0 +1,11 @@
+exit: 0
+--- stdout
+frame 0: pixel 64 64 191 255, shares memory true
+frame 1: pixel 64 64 191 255, shares memory true
+frame 2: pixel 64 64 191 255, shares memory true
+frame 3: pixel 64 64 191 255, shares memory true
+timed fill
+timed draw
+timed read back
+validation 0
+--- stderr

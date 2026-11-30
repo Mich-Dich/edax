@@ -1,0 +1,211 @@
+// The Edax standard library: module std::graphics::vulkan::memory, GPU memory for Vulkan.
+//
+// vkAllocateMemory is slow (a call into the kernel) and limited (often 4096 allocations per
+// device), so buffers and images don't get their own VkDeviceMemory. The allocator takes big
+// blocks from the driver and hands out pieces of them with a TLSF allocator (two-level
+// segregated fit: constant time, low fragmentation), the algorithm VMA uses:
+//
+//     mut vk::memory_allocator<vk_13> memory = vk::memory_allocator<vk_13>::make(functions, physical, device, vk::allocator_options{});
+//     vk::allocation a = memory.allocate_for_buffer(buffer, vk::memory_usage::upload)?;
+//     std::raw::copy(bytes, a.mapped, length);         // host-visible memory stays mapped
+//     memory.free(a);
+//
+// Usually the allocator comes with a std::graphics::vulkan::device, and buffers and images
+// (std::graphics::vulkan::resources) use it without the program seeing it.
+//
+// What it does for speed:
+//   - Blocks of 256 MiB (an eighth of a heap under 1 GiB); the first blocks of a memory type are
+//     smaller and grow, so a small program doesn't take 256 MiB.
+//   - Resources bigger than half a block, and those the driver wants alone
+//     (VkMemoryDedicatedRequirements), get their own VkDeviceMemory.
+//   - Buffers and images come from different blocks, so bufferImageGranularity never wastes
+//     memory or needs checks.
+//   - Host-visible blocks are mapped once, when they are made.
+//   - An empty block is kept for reuse; a second empty one is given back to the driver.
+//   - The memory type is picked by what the memory is for (memory_usage), like VMA's usage
+//     flags: device-local memory the CPU can write (resizable BAR) is used for gpu_upload when
+//     the device has it, and avoided for everything else.
+//   - The heap budget (VK_EXT_memory_budget when the device has it) keeps new blocks small when
+//     a heap is almost full.
+// All methods are thread-safe: one mutex, held for the time of a TLSF operation (and of
+// vkAllocateMemory when a block is made).
+
+namespace std::graphics::vulkan {
+    // ---- TLSF ---------------------------------------------------------------------------------
+
+    // A piece of a tlsf's range: where it starts, how long it is, and the node that frees it.
+    struct tlsf_allocation {
+        u64 offset = 0;
+        u64 size = 0;
+        u32 node = 0xffffffff;
+    }
+
+    // Two-level segregated fit over the range [0, capacity): allocate and free in constant time.
+    // Free blocks are sorted into 64 classes by their highest bit and 32 sub-classes below it;
+    // a request takes the first free block of the smallest class that is surely big enough.
+    // Neighbouring free blocks are merged when a block is freed. Knows nothing about Vulkan: it
+    // places pieces in a memory block, and the render graph uses it to place transient textures.
+    class tlsf {
+    public:
+        // An empty range of `capacity` bytes.
+        static tlsf make(u64 capacity);
+
+        // A piece of `size` bytes whose offset is a multiple of `alignment` (a power of two), or
+        // none when no free block is big enough.
+        std::option<tlsf_allocation> allocate(u64 size, u64 alignment) mut;
+
+        // Gives back the piece of `node`.
+        void free(u32 node) mut;
+
+        // The bytes of the range, of the pieces handed out, and the number of pieces.
+        u64 capacity();
+        u64 used();
+        usize allocation_count();
+
+        // The biggest free block (a piece of this size with alignment 1 fits).
+        u64 largest_free();
+
+        bool is_empty();
+
+        // Checks the bookkeeping (neighbours, free lists, sizes); the error says what is wrong.
+        // For tests.
+        std::result<void, std::string> validate();
+    }
+
+    // ---- memory -------------------------------------------------------------------------------
+
+    // What memory is for: decides the memory type.
+    enum memory_usage : u8 {
+        // Only the GPU uses it: render targets, meshes, textures. Device-local.
+        gpu_only,
+        // The CPU writes it once, the GPU reads it once: staging buffers. Host-visible, coherent.
+        upload,
+        // The GPU writes it, the CPU reads it: screenshots, queries. Host-visible, cached.
+        readback,
+        // The CPU writes it every frame, the GPU reads it: per-frame constants, instance data.
+        // Device-local and host-visible (resizable BAR) when the device has it, host memory
+        // otherwise.
+        gpu_upload,
+    }
+
+    // How a resource lays out its bytes. Buffers and linear images are `linear`, images with
+    // VK_IMAGE_TILING_OPTIMAL `optimal`; the two come from different blocks.
+    enum resource_kind : u8 {
+        linear,
+        optimal,
+    }
+
+    // A request for memory: the resource's requirements and what it is for.
+    struct memory_request {
+        u64 size = 0;
+        u64 alignment = 1;
+        // VkMemoryRequirements::memoryTypeBits: the types the resource can live in.
+        u32 type_bits = 0xffffffff;
+        memory_usage usage = memory_usage::gpu_only;
+        resource_kind kind = resource_kind::linear;
+        // Its own VkDeviceMemory, not a piece of a block.
+        bool dedicated = false;
+        // With `dedicated`: the buffer or image it is for (VkMemoryDedicatedAllocateInfo).
+        u64 dedicated_buffer = 0;
+        u64 dedicated_image = 0;
+    }
+
+    // Memory handed out by an allocator: bind the resource to `memory` at `offset`. A copy type;
+    // freed with allocator.free().
+    struct allocation {
+        u64 memory = 0;
+        u64 offset = 0;
+        u64 size = 0;
+        // The first byte, for host-visible memory (mapped for as long as it exists); null
+        // otherwise.
+        std::raw_ptr<mut u8> mapped = nullptr;
+        u32 memory_type = 0;
+        // Where it came from: a block of a pool, or (pool 0xffffffff) its own VkDeviceMemory.
+        u32 pool = 0xffffffff;
+        u32 block = 0;
+        u32 node = 0xffffffff;
+
+        // Whether it holds memory (a default allocation doesn't).
+        bool is_valid();
+        // Whether it has its own VkDeviceMemory.
+        bool is_dedicated();
+    }
+
+    // A memory heap: its size, what the program uses of it and what it may use. The budget is
+    // the driver's (VK_EXT_memory_budget) when it has one, 80% of the heap otherwise.
+    struct heap_budget {
+        u64 size = 0;
+        u64 usage = 0;
+        u64 budget = 0;
+        bool device_local = false;
+    }
+
+    // What an allocator holds.
+    struct memory_stats {
+        // Blocks and their bytes.
+        u64 blocks = 0;
+        u64 block_bytes = 0;
+        // Pieces handed out of blocks and their bytes.
+        u64 allocations = 0;
+        u64 allocated_bytes = 0;
+        // Dedicated allocations and their bytes.
+        u64 dedicated = 0;
+        u64 dedicated_bytes = 0;
+        // Live VkDeviceMemory objects (blocks + dedicated): this is what maxMemoryAllocationCount
+        // limits.
+        u64 device_memory_objects = 0;
+    }
+
+    struct allocator_options {
+        // The size of a block in a heap of more than `small_heap` bytes.
+        u64 block_size = 268435456;
+        // Heaps up to this size get blocks of an eighth of the heap.
+        u64 small_heap = 1073741824;
+        // Blocks are made with VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT, so buffers in them can have
+        // a device address (needs the bufferDeviceAddress feature).
+        bool device_address = false;
+        // The device has VK_EXT_memory_budget enabled.
+        bool memory_budget = false;
+    }
+
+    // The memory of one VkDevice. Destroying it gives every block back to the driver: the
+    // resources in them must be gone.
+    template<std::graphics::api A>
+    class memory_allocator : unsafe std::sendable, unsafe std::shareable {
+    public:
+        // An allocator for `device` (made from `physical_device`); `f` has the instance's
+        // commands loaded.
+        static memory_allocator<A> make(std::shared_ptr<functions<A>> f, u64 physical_device, u64 device, allocator_options settings_in);
+
+        // Memory for `request`; the error is the VkResult (VK_ERROR_OUT_OF_DEVICE_MEMORY, ...),
+        // or VK_ERROR_FEATURE_NOT_PRESENT when no memory type fits the request.
+        std::result<allocation, i32> allocate(memory_request request);
+
+        // Memory for `buffer` (its requirements asked from the driver), bound to it.
+        std::result<allocation, i32> allocate_for_buffer(u64 buffer_handle, memory_usage usage);
+        // Memory for `image` (optimal tiling), bound to it.
+        std::result<allocation, i32> allocate_for_image(u64 image_handle, memory_usage usage);
+
+        // Gives `a` back. The resource bound to it must not be used any more by the GPU.
+        void free(allocation a);
+
+        // Makes the CPU's writes to [offset, offset + size) of `a` visible to the GPU, and the
+        // GPU's writes visible to the CPU. Needed only for memory that isn't host-coherent;
+        // nothing happens for coherent memory. VK_WHOLE_SIZE for the rest of `a`.
+        void flush(allocation a, u64 offset, u64 size);
+        void invalidate(allocation a, u64 offset, u64 size);
+
+        // The memory type `usage` would use for a resource that can live in `type_bits`.
+        std::option<u32> memory_type_for(u32 type_bits, memory_usage usage);
+        // The VkMemoryPropertyFlags of a memory type.
+        u32 memory_type_flags(u32 memory_type);
+        // Whether the device has device-local memory the CPU can write (resizable BAR).
+        bool has_host_visible_device_memory();
+
+        memory_stats stats();
+        // One entry per memory heap.
+        std::darray<heap_budget> budgets();
+
+        ~memory_allocator();
+    }
+}

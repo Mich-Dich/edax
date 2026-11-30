@@ -1,0 +1,177 @@
+// The Edax standard library: module std::graphics::vulkan::device, a ready Vulkan device.
+//
+// Everything between "the program wants Vulkan" and "it can record commands": the instance
+// (with validation and a debug messenger when asked for), the physical device, one queue that
+// draws, computes and presents, the features a modern renderer needs, the memory allocator, a
+// timeline semaphore that counts submissions, and the deferred destruction of objects the GPU
+// may still use.
+//
+//     compile_time std::graphics::api vk_13 = std::graphics::api{
+//         .name = std::graphics::api_name::vulkan, .version = std::version{ .major = 1, .minor = 3 } };
+//     namespace vk = std::graphics::vulkan;
+//
+//     vk::device<vk_13> gpu = vk::device<vk_13>::make(vk::device_options{ .validation = true })?;   // no window
+//     vk::device<vk_13> gpu = vk::device<vk_13>::make_for_window(vk::device_options{}, mut window)?;
+//     unsafe { gpu.vk().vkCmdDraw(cmd, 3, 1, 0, 0); }
+//
+// A device<A> is a handle: clone() is another handle to the same device, and the device is
+// destroyed when the last handle is gone. Buffers, images, pipelines and the other helpers keep
+// a handle, so the device always outlives them, whatever order the program drops them in. A
+// window made with make_for_window owns the surface and must be destroyed before the last
+// handle (declare the window after the device).
+//
+// Needs Vulkan 1.3 (synchronization2, dynamic rendering) on the device; A must be 1.3 or newer.
+// Enabled when the device has them: timeline semaphores, buffer device addresses, descriptor
+// indexing (bindless), sampler anisotropy, VK_EXT_memory_budget.
+
+namespace std::graphics::vulkan {
+    // libvulkan, opened with dlopen: where the instance's commands come from without a window
+    // system (tools, tests, compute), and the source device<A>::make uses.
+    class vulkan_library : std::graphics::function_source, unsafe std::sendable, unsafe std::shareable {
+    public:
+        // Opens libvulkan.so.1; the error says why it can't.
+        static std::result<vulkan_library, std::string> open();
+        std::option<std::raw_ptr<u8>> proc_address(std::str name) override;
+    }
+
+    // Which kind of GPU make() takes when there are several.
+    enum gpu_preference : u8 {
+        discrete,
+        integrated,
+        // The CPU implementation (lavapipe, SwiftShader): tests that must not depend on the GPU.
+        software,
+    }
+
+    struct device_options {
+        std::static_str application = "edax";
+        // The validation layer (VK_LAYER_KHRONOS_validation) and a debug messenger that prints
+        // its warnings and errors to stderr and counts them (device.validation_messages()).
+        // Only when the layer is installed; a note is printed otherwise.
+        bool validation = false;
+        // VK_EXT_debug_utils without validation: names and labels for RenderDoc and Nsight.
+        // On whenever `validation` is.
+        bool debug_labels = false;
+        gpu_preference prefer = gpu_preference::discrete;
+        // A physical device by its index in vkEnumeratePhysicalDevices; overrides `prefer`.
+        std::option<u32> gpu_index = std::none;
+        // How the allocator makes its blocks (device_address and memory_budget are set by the
+        // device).
+        allocator_options memory = allocator_options{};
+    }
+
+    // What the device is and what it can do.
+    struct gpu_info {
+        std::string name = default;
+        std::version api = std::version{};
+        u32 vendor = 0;
+        u32 device_id = 0;
+        // VkPhysicalDeviceType.
+        i32 kind = 0;
+        u32 queue_family = 0;
+        // Nanoseconds per timestamp tick, and whether the queue writes timestamps.
+        f32 timestamp_period = 1.0;
+        bool timestamps = false;
+        u64 min_uniform_alignment = 256;
+        u64 min_storage_alignment = 256;
+        u32 max_push_constants = 128;
+        f32 max_anisotropy = 1.0;
+        // The optional features that are on.
+        bool buffer_device_address = false;
+        bool descriptor_indexing = false;
+        bool anisotropy = false;
+        bool memory_budget = false;
+        bool debug_utils = false;
+        bool swapchain = false;
+    }
+
+    // A semaphore a submission waits for or signals. `value` is for timeline semaphores (0 for
+    // binary ones), `stages` the VkPipelineStageFlags2 that wait or signal.
+    struct semaphore_use {
+        u64 semaphore = 0;
+        u64 value = 0;
+        u64 stages = 0;
+    }
+
+    // What device.submit() sends to the queue.
+    view struct submission {
+        std::span<u64> command_buffers;
+        std::span<semaphore_use> waits;
+        std::span<semaphore_use> signals;
+    }
+
+    // An object that is destroyed once the GPU is done with it (device.retire).
+    enum retired_kind : u8 {
+        buffer_object,
+        image_object,
+        image_view,
+        sampler_object,
+        pipeline_object,
+        pipeline_layout,
+        descriptor_set_layout,
+        descriptor_pool,
+        shader_module,
+        semaphore,
+        fence,
+        command_pool,
+        query_pool,
+        swapchain_object,
+        // Only the memory: `handle` is 0.
+        memory_only,
+    }
+
+    template<std::graphics::api A>
+    class device : unsafe std::sendable, unsafe std::shareable {
+    public:
+        // A device without a window (no surface, no swapchain extension).
+        static std::result<device<A>, std::string> make(device_options options);
+        // A device that presents to `window`: makes the window's surface and takes a GPU whose
+        // queue can present to it.
+        static std::result<device<A>, std::string> make_for_window(device_options options, mut std::windowing::vulkan_window& window);
+
+        // Another handle to the same device.
+        device<A> clone();
+
+        // The device's commands.
+        functions<A>& vk();
+        u64 instance();
+        u64 physical_device();
+        u64 handle();
+        u64 queue();
+        // The window's surface, or 0.
+        u64 surface();
+        gpu_info& info();
+        memory_allocator<A>& memory();
+
+        // Sends command buffers to the queue (thread-safe) and signals the device's timeline
+        // semaphore: the value returned is reached when they have finished. Error: the VkResult.
+        std::result<u64, i32> submit(submission work);
+        // The newest value submit() returned, and the newest the GPU has reached.
+        u64 submitted();
+        u64 completed();
+        // Waits until the GPU has reached `value`; false on timeout.
+        bool wait(u64 value, std::time::duration timeout);
+        // Waits until the queue is idle, then destroys every retired object.
+        void wait_idle();
+
+        // Presents image `image_index` of `swapchain` once `wait_semaphore` is signalled
+        // (vkQueuePresentKHR, thread-safe like submit()). The VkResult.
+        i32 present(u64 swapchain_handle, u32 image_index, u64 wait_semaphore);
+
+        // Destroys `handle` (and frees `memory`) once every submission made so far, and the next
+        // one, have finished: an object may be retired while a command buffer that uses it is
+        // still being recorded, as long as that command buffer goes out with the next submit().
+        void retire(retired_kind kind, u64 object, allocation memory_in);
+        // Destroys the retired objects the GPU is done with. Called by submit().
+        void collect();
+
+        // Validation messages printed so far (warnings and errors), for tests and asserts.
+        u64 validation_messages();
+        // Names an object for validation messages and debuggers; nothing happens without debug
+        // labels. `object_type` is a VkObjectType.
+        void set_name(i32 object_type, u64 object, std::str name);
+        // Debug labels around commands (vkCmdBeginDebugUtilsLabelEXT); nothing happens without
+        // debug labels.
+        void begin_label(u64 command_buffer, std::str name);
+        void end_label(u64 command_buffer);
+    }
+}

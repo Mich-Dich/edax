@@ -1,0 +1,155 @@
+// A window drawn through the render graph (std::graphics::graph) with the Vulkan helpers
+// (std::graphics::vulkan): a compute pass paints a texture, a draw pass shows it with a wave, and
+// a pass nobody needs is dropped. Every frame prints nothing; the first frame dumps the plan.
+//
+//   edaxc run example/render_graph/main.ed                  (needs an X server and a Vulkan driver)
+//   FRAMES=120 edaxc run example/render_graph/main.ed       (closes itself after 120 frames)
+//
+// The shaders are GLSL in shaders/, compiled with: glslangValidator -V --target-env vulkan1.3 <file> -o <file>.spv
+import std;
+
+namespace vk = std::graphics::vulkan;
+namespace rg = std::graphics::graph;
+namespace wnd = std::windowing;
+
+compile_time std::graphics::api vk_13 = std::graphics::api{
+    .name = std::graphics::api_name::vulkan, .version = std::version{ .major = 1, .minor = 3 } };
+
+// Push constants: std430, so the vec4 / float start where GLSL puts them.
+struct fill_constants {
+    u32 target = 0;
+    u32 pad0 = 0;
+    u32 pad1 = 0;
+    u32 pad2 = 0;
+    f32 r = 0.0;
+    f32 g = 0.0;
+    f32 b = 0.0;
+    f32 a = 1.0;
+}
+
+struct blit_constants {
+    u32 source = 0;
+    u32 smp = 0;
+    f32 time = 0.0;
+}
+
+// What the passes use: the program's state, given to the graph's execute().
+class renderer {
+public:
+    vk::bindless<vk_13> table;
+    vk::pipeline_layout<vk_13> layout;
+    vk::pipeline<vk_13> fill;
+    vk::pipeline<vk_13> blit;
+    vk::sampler<vk_13> linear;
+    u32 sampler_index = 0;
+    f32 time = 0.0;
+}
+
+std::result<renderer, std::string> make_renderer(vk::device<vk_13>& gpu, i32 target_format) {
+    mut vk::bindless<vk_13> table = vk::bindless<vk_13>::make(gpu, vk::bindless_options{})?;
+    std::array<u64, 1> sets = [table.layout()];
+    vk::pipeline_layout<vk_13> layout = vk::pipeline_layout<vk_13>::make(gpu, sets.as_span(), 32)?;
+    vk::shader<vk_13> fill_shader = vk::shader<vk_13>::make(gpu, std::embed("shaders/fill.comp.spv"))?;
+    vk::shader<vk_13> vertex = vk::shader<vk_13>::make(gpu, std::embed("shaders/blit.vert.spv"))?;
+    vk::shader<vk_13> fragment = vk::shader<vk_13>::make(gpu, std::embed("shaders/blit.frag.spv"))?;
+    vk::pipeline<vk_13> fill = vk::pipeline<vk_13>::make_compute(gpu, layout.handle(), fill_shader.handle(), "main", 0)?;
+    mut vk::graphics_pipeline_desc blit_desc = vk::graphics_pipeline_desc{ .layout = layout.handle(), .vertex = vertex.handle(), .fragment = fragment.handle() };
+    blit_desc.add_color(target_format);
+    vk::pipeline<vk_13> blit = vk::pipeline<vk_13>::make_graphics(gpu, blit_desc, 0)?;
+    vk::sampler<vk_13> linear = vk::sampler<vk_13>::make(gpu, vk::sampler_desc{})?;
+    u32 sampler_index = table.add_sampler(linear.handle());
+    return std::ok(renderer{ .table = move table, .layout = move layout, .fill = move fill, .blit = move blit,
+                             .linear = move linear, .sampler_index = sampler_index });
+}
+
+// The frame: what it draws and in which passes. The graph works out the rest.
+void describe_frame(mut rg::vulkan_graph<vk_13, renderer>& g, vk::frame f) {
+    rg::texture back = g.import_frame(f);
+    rg::texture painted = g.create_texture(rg::texture_desc{ .name = "painted", .width = 256, .height = 256 });
+    rg::texture debug_view = g.create_texture(rg::texture_desc{ .name = "debug view", .width = 256, .height = 256 });
+
+    mut auto paint = g.compute_pass("paint");
+    paint.storage(painted, rg::access_kind::storage_write);
+    paint.run([painted](mut renderer& r, mut rg::vulkan_pass<vk_13>& ctx) {
+        u32 index = r.table.add_storage_image(ctx.view(painted));
+        r.fill.bind(ctx.commands());
+        r.table.bind(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_COMPUTE, r.layout.handle(), 0);
+        fill_constants c = fill_constants{ .target = index, .r = 0.2, .g = 0.45, .b = 0.9 };
+        r.layout.push(ctx.commands(), c);
+        unsafe { ctx.vk().vkCmdDispatch(ctx.commands(), 256 / 8, 256 / 8, 1); }
+        r.table.remove_storage_image(index);
+    });
+
+    // Nobody reads "debug view": the graph drops this pass.
+    mut auto unused = g.pass("debug overlay");
+    unused.color(debug_view, rg::load_op::clear, rg::clear_value{});
+    unused.run([](mut renderer& r, mut rg::vulkan_pass<vk_13>& ctx) {});
+
+    mut auto show = g.pass("show");
+    show.sample(painted);
+    show.color(back, rg::load_op::dont_care, rg::clear_value{});
+    show.run([painted](mut renderer& r, mut rg::vulkan_pass<vk_13>& ctx) {
+        u32 index = r.table.add_sampled_image(ctx.view(painted));
+        ctx.begin_rendering();
+        r.blit.bind(ctx.commands());
+        r.table.bind(ctx.commands(), vk::VK_PIPELINE_BIND_POINT_GRAPHICS, r.layout.handle(), 0);
+        blit_constants c = blit_constants{ .source = index, .smp = r.sampler_index, .time = r.time };
+        r.layout.push(ctx.commands(), c);
+        unsafe { ctx.vk().vkCmdDraw(ctx.commands(), 3, 1, 0, 0); }
+        ctx.end_rendering();
+        r.table.remove_sampled_image(index);
+    });
+}
+
+std::result<void, std::string> run() {
+    u64 frame_limit = std::env::variable("FRAMES").value_or(std::string::from("0")).as_str().parse<u64>().value_or(0);
+    mut wnd::system sys = wnd::system::start().map_error([](wnd::error e) { return std::format(f"no window system: {e}"); })?;
+    // The device first: the window (and its surface) must go before the device's last handle.
+    mut std::option<vk::device<vk_13>> keep_device = std::none;
+    mut wnd::vulkan_window window = sys.create_vulkan_window(wnd::window::config{ .title = "Edax render graph", .size = wnd::size{ .width = 800, .height = 500 } }, vk_13)
+        .map_error([](wnd::error e) { return std::format(f"no Vulkan window: {e}"); })?;
+    vk::device<vk_13> gpu = vk::device<vk_13>::make_for_window(vk::device_options{ .application = "render graph", .validation = true }, mut window)?;
+    keep_device = std::some(gpu.clone());
+    std::println(f"{gpu.info().name}, Vulkan {gpu.info().api}");
+
+    mut vk::swapchain<vk_13> chain = vk::swapchain<vk_13>::make(gpu, vk::swapchain_options{})?;
+    mut renderer r = make_renderer(gpu, vk::VK_FORMAT_B8G8R8A8_UNORM)?;
+    mut rg::vulkan_graph<vk_13, renderer> g = rg::vulkan_graph<vk_13, renderer>::make(gpu, rg::vulkan_graph_options{})?;
+    std::time::instant start = std::time::instant::now();
+    mut std::darray<wnd::event> events = default;
+    mut u64 frames = 0;
+    while (!window.should_close() && (frame_limit == 0 || frames < frame_limit)) {
+        sys.poll();
+        window.drain_events(mut events);
+        wnd::size size = window.framebuffer_size();
+        match (chain.begin_frame(size.width, size.height)) {
+            std::some(f) => {
+                r.time = cast::round<f32>(start.elapsed().as_seconds());
+                g.begin_frame();
+                describe_frame(mut g, f);
+                g.execute(f.commands, mut r)?;
+                chain.end_frame(f)?;
+                if (frames == 0) {
+                    std::print(g.dump().as_str());
+                }
+                frames += 1;
+            },
+            std::none => { sys.wait_for(std::time::duration::milliseconds(50)); },
+        }
+    }
+    for (rg::pass_timing t : g.timings()) {
+        std::println(f"{t.name}: {t.milliseconds} ms");
+    }
+    std::println(f"{frames} frames, {gpu.validation_messages()} validation messages");
+    return std::ok();
+}
+
+std::exit_code main() {
+    match (run()) {
+        std::ok(_) => { return std::exit_code::success; },
+        std::error(e) => {
+            std::eprintln(f"render graph example: {e}");
+            return std::exit_code::failure;
+        },
+    }
+}

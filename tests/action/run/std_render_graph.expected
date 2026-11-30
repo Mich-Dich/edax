@@ -1,0 +1,72 @@
+exit: 0
+--- stdout
+frame 0: reused false
+frame 1: 6 passes (5 run, 1 dropped), 12 transitions
+  [0] run  graphics opaque (std_render_graph.ed:30)  reads:   writes: hdr:color depth:depth
+  [1] drop graphics debug view (std_render_graph.ed:36)  reads:   writes: debug:color
+  [2] run  compute  bloom down (std_render_graph.ed:41)  reads: hdr:sampled  writes: bloom[mip 0+1, layer 0+1]:storage_write
+  [3] run  compute  bloom chain (std_render_graph.ed:47)  reads: bloom[mip 0+1, layer 0+1]:sampled  writes: bloom[mip 1+2, layer 0+1]:storage_write
+  [4] run  compute  taa (std_render_graph.ed:53)  reads: hdr:sampled taa:sampled  writes: taa:storage_write
+  [5] run  graphics tonemap (std_render_graph.ed:60)  reads: taa:sampled bloom:sampled  writes: swapchain:color
+  texture depth: passes 0..0, 16384 bytes at 0
+  texture hdr: passes 0..4, 16384 bytes at 16384
+  texture bloom: passes 2..5, 4096 bytes at 0
+  texture debug: unused
+  shared transient memory: 32768 bytes
+  before opaque:
+    hdr mip 0+1 layer 0+1: 0 -> 2 after_write false reads 0
+    depth mip 0+1 layer 0+1: 0 -> 3 after_write false reads 0
+  before bloom down:
+    hdr mip 0+1 layer 0+1: 2 -> 5 after_write true reads 0
+    bloom mip 0+1 layer 0+1: 0 -> 1 after_write false reads 0
+    memory of bloom handed over
+  before bloom chain:
+    bloom mip 0+1 layer 0+1: 1 -> 5 after_write true reads 0
+    bloom mip 1+2 layer 0+1: 0 -> 1 after_write false reads 0
+  before taa:
+    taa mip 0+1 layer 0+1: 0 -> 5 after_write false reads 0
+    taa mip 0+1 layer 0+1: 0 -> 1 after_write false reads 0
+  before tonemap:
+    taa mip 0+1 layer 0+1: 1 -> 5 after_write true reads 0
+    bloom mip 0+1 layer 0+1: 5 -> 5 after_write true reads 0
+    bloom mip 1+2 layer 0+1: 1 -> 5 after_write true reads 0
+    swapchain mip 0+1 layer 0+1: 0 -> 2 after_write false reads 0
+  final swapchain: 2 -> 8
+ran 5
+frame 1: reused false
+frame 2: reused false
+frame 3: reused true
+frame 4: 6 passes (5 run, 1 dropped), 12 transitions
+  [0] run  graphics opaque (std_render_graph.ed:30)  reads:   writes: hdr:color depth:depth
+  [1] drop graphics debug view (std_render_graph.ed:36)  reads:   writes: debug:color
+  [2] run  compute  bloom down (std_render_graph.ed:41)  reads: hdr:sampled  writes: bloom[mip 0+1, layer 0+1]:storage_write
+  [3] run  compute  bloom chain (std_render_graph.ed:47)  reads: bloom[mip 0+1, layer 0+1]:sampled  writes: bloom[mip 1+2, layer 0+1]:storage_write
+  [4] run  compute  taa (std_render_graph.ed:53)  reads: hdr:sampled taa:sampled  writes: taa:storage_write
+  [5] run  graphics tonemap (std_render_graph.ed:60)  reads: taa:sampled bloom:sampled  writes: swapchain:color
+  texture depth: passes 0..0, 16384 bytes at 0
+  texture hdr: passes 0..4, 16384 bytes at 16384
+  texture bloom: passes 2..5, 4096 bytes at 0
+  texture debug: unused
+  shared transient memory: 32768 bytes
+  before opaque:
+    hdr mip 0+1 layer 0+1: 0 -> 2 after_write false reads 0
+    depth mip 0+1 layer 0+1: 0 -> 3 after_write false reads 0
+  before bloom down:
+    hdr mip 0+1 layer 0+1: 2 -> 5 after_write true reads 0
+    bloom mip 0+1 layer 0+1: 0 -> 1 after_write false reads 0
+    memory of bloom handed over
+  before bloom chain:
+    bloom mip 0+1 layer 0+1: 1 -> 5 after_write true reads 0
+    bloom mip 1+2 layer 0+1: 0 -> 1 after_write false reads 0
+  before taa:
+    taa mip 0+1 layer 0+1: 5 -> 5 after_write true reads 0
+    taa mip 0+1 layer 0+1: 0 -> 1 after_write true reads 3
+  before tonemap:
+    taa mip 0+1 layer 0+1: 1 -> 5 after_write true reads 0
+    bloom mip 0+1 layer 0+1: 5 -> 5 after_write true reads 0
+    bloom mip 1+2 layer 0+1: 1 -> 5 after_write true reads 0
+    swapchain mip 0+1 layer 0+1: 0 -> 2 after_write false reads 0
+  final swapchain: 2 -> 8
+ran 5
+pass 'broken' (tests/action/run/std_render_graph.ed:98): reads 'never written' (mip 0, layer 0), which no pass writes before it
+--- stderr

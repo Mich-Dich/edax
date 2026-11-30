@@ -1,0 +1,301 @@
+// The Edax standard library: module std::graphics::vulkan::frames (see graphics/vulkan/frames.edh).
+
+namespace std::graphics::vulkan {
+    // One frame in flight: its command pool and buffer, and the timeline value of its last
+    // submission.
+    private struct frame_slot {
+        u64 pool = 0;
+        u64 commands = 0;
+        u64 value = 0;
+    }
+
+    template<std::graphics::api A>
+    class frames {
+    public:
+        static std::result<frames<A>, std::string> make(device<A>& gpu, u32 count) {
+            mut frames<A> made = frames<A>{ .gpu = gpu.clone() };
+            for (u32 i : 0..count.max(1)) {
+                mut frame_slot s = frame_slot{};
+                VkCommandPoolCreateInfo pool_info = VkCommandPoolCreateInfo{
+                    .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT, .queueFamilyIndex = gpu.info().queue_family };
+                i32 r = unsafe { gpu.vk().vkCreateCommandPool(gpu.handle(), &pool_info, nullptr, mut &s.pool) };
+                if (r != VK_SUCCESS) {
+                    return std::error(std::format(f"vkCreateCommandPool failed ({r})"));
+                }
+                VkCommandBufferAllocateInfo alloc = VkCommandBufferAllocateInfo{
+                    .commandPool = s.pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1 };
+                unsafe { _ = gpu.vk().vkAllocateCommandBuffers(gpu.handle(), &alloc, mut &s.commands); }
+                made.slots.push(s);
+            }
+            return std::ok(move made);
+        }
+
+        frame begin() mut {
+            u32 slot = cast::truncate<u32>(counter % cast<u64>(slots.length()));
+            frame_slot s = slots[cast<usize>(slot)];
+            if (s.value > 0) {
+                _ = gpu.wait(s.value, std::time::duration::seconds(60));
+            }
+            gpu.collect();
+            unsafe {
+                _ = gpu.vk().vkResetCommandPool(gpu.handle(), s.pool, 0);
+                VkCommandBufferBeginInfo begin_info = VkCommandBufferBeginInfo{ .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
+                _ = gpu.vk().vkBeginCommandBuffer(s.commands, &begin_info);
+            }
+            frame f = frame{ .commands = s.commands, .slot = slot, .number = counter };
+            counter += 1;
+            return f;
+        }
+
+        std::result<u64, i32> end_with(frame f, std::span<semaphore_use> waits, std::span<semaphore_use> signals) mut {
+            i32 ended = unsafe { gpu.vk().vkEndCommandBuffer(f.commands) };
+            if (ended != VK_SUCCESS) {
+                return std::error(ended);
+            }
+            std::array<u64, 1> buffers = [f.commands];
+            u64 value = gpu.submit(submission{ .command_buffers = buffers.as_span(), .waits = waits, .signals = signals })?;
+            slots[cast<usize>(f.slot)].value = value;
+            return std::ok(value);
+        }
+
+        std::result<u64, i32> end(frame f) mut {
+            std::darray<semaphore_use> none = default;
+            return end_with(f, none.as_span(), none.as_span());
+        }
+
+        void wait_all() {
+            for (frame_slot s : slots) {
+                if (s.value > 0) {
+                    _ = gpu.wait(s.value, std::time::duration::seconds(60));
+                }
+            }
+        }
+
+        u32 count() { return cast::truncate<u32>(slots.length()); }
+
+        ~frames() {
+            for (frame_slot s : slots) {
+                gpu.retire(retired_kind::command_pool, s.pool, allocation{});
+            }
+        }
+
+    private:
+        device<A> gpu;
+        std::darray<frame_slot> slots = default;
+        u64 counter = 0;
+    }
+
+    template<std::graphics::api A>
+    class swapchain {
+    public:
+        static std::result<swapchain<A>, std::string> make(device<A>& gpu, swapchain_options options) {
+            run_time check (gpu.surface() != 0) else "std::graphics::vulkan::swapchain: the device has no surface (make it with device<A>::make_for_window)";
+            frames<A> inflight = frames<A>::make(gpu, options.frames_in_flight)?;
+            mut swapchain<A> made = swapchain<A>{ .gpu = gpu.clone(), .settings = options, .inflight = move inflight };
+            for (u32 i : 0..made.inflight.count()) {
+                made.acquire_semaphores.push(made.new_semaphore()?);
+            }
+            return std::ok(move made);
+        }
+
+        std::option<frame> begin_frame(u32 frame_width, u32 frame_height) mut {
+            if (frame_width == 0 || frame_height == 0) {
+                return std::none;
+            }
+            if (vk_swapchain == 0 || stale || frame_width != extent_width || frame_height != extent_height) {
+                if (rebuild(frame_width, frame_height).is_error()) {
+                    return std::none;
+                }
+            }
+            mut frame f = inflight.begin();
+            u64 acquire = acquire_semaphores[cast<usize>(f.slot)];
+            mut u32 index = 0;
+            mut i32 r = unsafe { gpu.vk().vkAcquireNextImageKHR(gpu.handle(), vk_swapchain, 0xffffffffffffffff, acquire, 0, mut &index) };
+            if (r == VK_ERROR_OUT_OF_DATE_KHR) {
+                if (rebuild(frame_width, frame_height).is_error()) {
+                    return std::none;
+                }
+                r = unsafe { gpu.vk().vkAcquireNextImageKHR(gpu.handle(), vk_swapchain, 0xffffffffffffffff, acquire, 0, mut &index) };
+            }
+            if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
+                // The begun command buffer is reset when its slot comes round again.
+                return std::none;
+            }
+            if (r == VK_SUBOPTIMAL_KHR) {
+                stale = true;
+            }
+            f.image_index = index;
+            f.image = images[cast<usize>(index)];
+            f.view = views[cast<usize>(index)];
+            f.format = surface_format;
+            f.width = extent_width;
+            f.height = extent_height;
+            return std::some(f);
+        }
+
+        std::result<void, std::string> end_frame(frame f) mut {
+            std::array<semaphore_use, 1> waits = [semaphore_use{
+                .semaphore = acquire_semaphores[cast<usize>(f.slot)], .stages = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT }];
+            u64 present_semaphore = present_semaphores[cast<usize>(f.image_index)];
+            std::array<semaphore_use, 1> signals = [semaphore_use{ .semaphore = present_semaphore, .stages = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT }];
+            _ = inflight.end_with(f, waits.as_span(), signals.as_span()).map_error([](i32 r) { return std::format(f"the frame's submission failed ({r})"); })?;
+            i32 r = gpu.present(vk_swapchain, f.image_index, present_semaphore);
+            if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) {
+                stale = true;
+            } else if (r != VK_SUCCESS) {
+                return std::error(std::format(f"vkQueuePresentKHR failed ({r})"));
+            }
+            return std::ok();
+        }
+
+        i32 format() { return surface_format; }
+        u32 width() { return extent_width; }
+        u32 height() { return extent_height; }
+        u32 image_count() { return cast::truncate<u32>(images.length()); }
+
+        ~swapchain() {
+            inflight.wait_all();
+            drop_images();
+            for (u64 s : acquire_semaphores) {
+                gpu.retire(retired_kind::semaphore, s, allocation{});
+            }
+            if (vk_swapchain != 0) {
+                gpu.retire(retired_kind::swapchain_object, vk_swapchain, allocation{});
+            }
+            // Nothing else is submitted for these: destroy them now that the frames are done.
+            gpu.wait_idle();
+        }
+
+    private:
+        device<A> gpu;
+        swapchain_options settings;
+        frames<A> inflight;
+        u64 vk_swapchain = 0;
+        std::darray<u64> images = default;
+        std::darray<u64> views = default;
+        std::darray<u64> acquire_semaphores = default;
+        // One per image: a binary semaphore can be reused only once its present has waited.
+        std::darray<u64> present_semaphores = default;
+        i32 surface_format = 0;
+        u32 extent_width = 0;
+        u32 extent_height = 0;
+        bool stale = false;
+
+        std::result<u64, std::string> new_semaphore() {
+            VkSemaphoreCreateInfo info_in = VkSemaphoreCreateInfo{};
+            mut u64 made = 0;
+            i32 r = unsafe { gpu.vk().vkCreateSemaphore(gpu.handle(), &info_in, nullptr, mut &made) };
+            if (r != VK_SUCCESS) {
+                return std::error(std::format(f"vkCreateSemaphore failed ({r})"));
+            }
+            return std::ok(made);
+        }
+
+        void drop_images() mut {
+            for (u64 v : views) {
+                gpu.retire(retired_kind::image_view, v, allocation{});
+            }
+            for (u64 s : present_semaphores) {
+                gpu.retire(retired_kind::semaphore, s, allocation{});
+            }
+            views.clear();
+            images.clear();
+            present_semaphores.clear();
+        }
+
+        std::result<void, std::string> rebuild(u32 wanted_width, u32 wanted_height) mut {
+            gpu.wait_idle();
+            functions<A>& f = gpu.vk();
+            u64 physical = gpu.physical_device();
+            u64 surface = gpu.surface();
+            mut VkSurfaceCapabilitiesKHR caps = default;
+            unsafe { _ = f.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical, surface, mut &caps); }
+            mut u32 format_count = 0;
+            unsafe { _ = f.vkGetPhysicalDeviceSurfaceFormatsKHR(physical, surface, mut &format_count, nullptr); }
+            mut std::darray<VkSurfaceFormatKHR> formats = default;
+            formats.resize(cast<usize>(format_count), VkSurfaceFormatKHR{});
+            if (format_count > 0) {
+                unsafe { _ = f.vkGetPhysicalDeviceSurfaceFormatsKHR(physical, surface, mut &format_count, mut &formats[0]); }
+            }
+            i32 wanted_format = if (settings.srgb) { VK_FORMAT_B8G8R8A8_SRGB } else { VK_FORMAT_B8G8R8A8_UNORM };
+            mut VkSurfaceFormatKHR chosen = if (formats.is_empty()) { VkSurfaceFormatKHR{ .format = wanted_format } } else { formats[0] };
+            for (VkSurfaceFormatKHR sf : formats) {
+                if (sf.format == wanted_format && sf.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
+                    chosen = sf;
+                }
+            }
+            mut u32 mode_count = 0;
+            unsafe { _ = f.vkGetPhysicalDeviceSurfacePresentModesKHR(physical, surface, mut &mode_count, nullptr); }
+            mut std::darray<i32> modes = default;
+            modes.resize(cast<usize>(mode_count), 0);
+            if (mode_count > 0) {
+                unsafe { _ = f.vkGetPhysicalDeviceSurfacePresentModesKHR(physical, surface, mut &mode_count, mut &modes[0]); }
+            }
+            mut i32 mode = VK_PRESENT_MODE_FIFO_KHR;
+            if (!settings.vsync) {
+                for (i32 m : modes) {
+                    if (m == VK_PRESENT_MODE_MAILBOX_KHR) {
+                        mode = m;
+                    }
+                }
+                if (mode == VK_PRESENT_MODE_FIFO_KHR) {
+                    for (i32 m : modes) {
+                        if (m == VK_PRESENT_MODE_IMMEDIATE_KHR) {
+                            mode = m;
+                        }
+                    }
+                }
+            }
+            mut u32 w = wanted_width;
+            mut u32 h = wanted_height;
+            if (caps.currentExtent.width != 0xffffffff) {
+                w = caps.currentExtent.width;
+                h = caps.currentExtent.height;
+            }
+            w = w.clamp(caps.minImageExtent.width, caps.maxImageExtent.width.max(caps.minImageExtent.width));
+            h = h.clamp(caps.minImageExtent.height, caps.maxImageExtent.height.max(caps.minImageExtent.height));
+            if (w == 0 || h == 0) {
+                return std::error(std::string::from("the surface has no size"));
+            }
+            mut u32 count = settings.images.max(caps.minImageCount);
+            if (caps.maxImageCount > 0) {
+                count = count.min(caps.maxImageCount);
+            }
+            u64 old = vk_swapchain;
+            VkSwapchainCreateInfoKHR info_in = VkSwapchainCreateInfoKHR{
+                .surface = surface, .minImageCount = count, .imageFormat = chosen.format, .imageColorSpace = chosen.colorSpace,
+                .imageExtent = VkExtent2D{ .width = w, .height = h }, .imageArrayLayers = 1,
+                .imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | settings.extra_usage,
+                .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE, .preTransform = caps.currentTransform,
+                .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, .presentMode = mode, .clipped = VK_TRUE, .oldSwapchain = old };
+            mut u64 made = 0;
+            i32 r = unsafe { f.vkCreateSwapchainKHR(gpu.handle(), &info_in, nullptr, mut &made) };
+            if (r != VK_SUCCESS) {
+                return std::error(std::format(f"vkCreateSwapchainKHR failed ({r})"));
+            }
+            drop_images();
+            if (old != 0) {
+                gpu.retire(retired_kind::swapchain_object, old, allocation{});
+            }
+            vk_swapchain = made;
+            surface_format = chosen.format;
+            extent_width = w;
+            extent_height = h;
+            stale = false;
+            mut u32 image_total = 0;
+            unsafe { _ = f.vkGetSwapchainImagesKHR(gpu.handle(), made, mut &image_total, nullptr); }
+            images.resize(cast<usize>(image_total), 0);
+            unsafe { _ = f.vkGetSwapchainImagesKHR(gpu.handle(), made, mut &image_total, mut &images[0]); }
+            for (u64 img : images) {
+                VkImageViewCreateInfo view_info = VkImageViewCreateInfo{
+                    .image = img, .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = chosen.format,
+                    .subresourceRange = VkImageSubresourceRange{ .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .levelCount = 1, .layerCount = 1 } };
+                mut u64 v = 0;
+                unsafe { _ = f.vkCreateImageView(gpu.handle(), &view_info, nullptr, mut &v); }
+                views.push(v);
+                present_semaphores.push(new_semaphore()?);
+            }
+            return std::ok();
+        }
+    }
+}

@@ -1,0 +1,151 @@
+// The Edax standard library: module std::graphics::vulkan::resources, buffers, images, samplers
+// and uploads.
+//
+//     vk::buffer<vk_13> vertices = vk::buffer<vk_13>::make(gpu, vk::buffer_desc{
+//         .size = 4096, .usage = vk::VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, .memory = vk::memory_usage::gpu_upload })?;
+//     vertices.write(0, points.as_span());                // mapped memory: no staging needed
+//
+//     vk::gpu_image<vk_13> albedo = vk::gpu_image<vk_13>::make(gpu, vk::image_desc{
+//         .format = vk::VK_FORMAT_R8G8B8A8_SRGB, .width = 512, .height = 512,
+//         .usage = vk::VK_IMAGE_USAGE_SAMPLED_BIT | vk::VK_IMAGE_USAGE_TRANSFER_DST_BIT })?;
+//     mut vk::uploader<vk_13> up = vk::uploader<vk_13>::make(gpu)?;
+//     up.copy_to_image(mut albedo, pixels, 0, 0);
+//     up.submit_and_wait()?;                              // albedo is now SHADER_READ_ONLY_OPTIMAL
+//
+// Every object keeps a handle to its device and is destroyed through device.retire() when it is
+// dropped: the GPU may still use it in a frame in flight, so it goes once that frame is done.
+
+namespace std::graphics::vulkan {
+    struct buffer_desc {
+        u64 size = 0;
+        // VkBufferUsageFlags. VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT is added when the device
+        // has buffer device addresses, so address() always works.
+        u32 usage = 0;
+        memory_usage memory = memory_usage::gpu_only;
+        // For validation messages and debuggers.
+        std::static_str name = "";
+    }
+
+    // A VkBuffer and its memory.
+    template<std::graphics::api A>
+    class buffer : unsafe std::sendable, unsafe std::shareable {
+    public:
+        // Error: what failed, with the VkResult.
+        static std::result<buffer<A>, std::string> make(device<A>& gpu, buffer_desc desc);
+
+        u64 handle();
+        u64 size();
+        // The buffer's address for shaders (buffer_reference, bindless), or 0 without buffer
+        // device addresses.
+        u64 address();
+        allocation memory_of();
+        // The first byte of host-visible memory, or null for gpu_only memory.
+        std::raw_ptr<mut u8> mapped();
+
+        // Copies `items` to byte `offset` of mapped memory and flushes it. Panics for memory
+        // that isn't mapped and for writes past the end.
+        template<type T>
+        void write(u64 offset, std::span<T> items) mut;
+        // Copies `count` values from byte `offset` of mapped memory (readback buffers).
+        template<type T>
+        std::darray<T> read(u64 offset, usize count);
+
+        ~buffer();
+    }
+
+    // What an image is for: its Vulkan image type and default view type.
+    enum image_kind : u8 {
+        // 2D, or a 2D array with layers > 1.
+        flat,
+        // 3D.
+        volume,
+        // A cube (layers = 6), or a cube array (layers a multiple of 6).
+        cube,
+    }
+
+    struct image_desc {
+        // VkFormat.
+        i32 format = 0;
+        u32 width = 1;
+        u32 height = 1;
+        u32 depth = 1;
+        u32 mips = 1;
+        u32 layers = 1;
+        // VkSampleCountFlagBits.
+        u32 samples = 1;
+        // VkImageUsageFlags.
+        u32 usage = 0;
+        image_kind kind = image_kind::flat;
+        memory_usage memory = memory_usage::gpu_only;
+        std::static_str name = "";
+    }
+
+    // A VkImage (optimal tiling), its memory and a view of all of it (the cube view for cubes).
+    // Starts in VK_IMAGE_LAYOUT_UNDEFINED; the program (or the render graph) tracks its layout.
+    template<std::graphics::api A>
+    class gpu_image : unsafe std::sendable, unsafe std::shareable {
+    public:
+        static std::result<gpu_image<A>, std::string> make(device<A>& gpu, image_desc desc);
+
+        u64 handle();
+        u64 view();
+        image_desc& desc();
+        // VK_IMAGE_ASPECT_DEPTH_BIT (and STENCIL) for depth formats, COLOR otherwise.
+        u32 aspect();
+
+        ~gpu_image();
+    }
+
+    struct sampler_desc {
+        // Linear filtering (false: nearest), between mips too.
+        bool linear = true;
+        bool mipmaps = true;
+        // VkSamplerAddressMode for u, v and w.
+        i32 address = 0;
+        // Anisotropic filtering up to this (clamped to the device's limit); 0 or 1: off.
+        f32 anisotropy = 0.0;
+        // A comparison sampler (shadow maps): VkCompareOp, or none.
+        std::option<i32> compare = std::none;
+    }
+
+    template<std::graphics::api A>
+    class sampler : unsafe std::sendable, unsafe std::shareable {
+    public:
+        static std::result<sampler<A>, std::string> make(device<A>& gpu, sampler_desc desc);
+        u64 handle();
+        ~sampler();
+    }
+
+    // Copies data into gpu_only buffers and images through staging buffers, in one command
+    // buffer per batch. The staging memory is freed when the batch has finished.
+    template<std::graphics::api A>
+    class uploader : unsafe std::sendable {
+    public:
+        static std::result<uploader<A>, std::string> make(device<A>& gpu);
+
+        // Copies `bytes` to byte `offset` of `target`. The GPU sees it after submit().
+        void copy_to_buffer(buffer<A>& target, u64 offset, std::span<u8> bytes) mut;
+        // Copies the pixels of one mip of one layer (tightly packed rows) to `target` and leaves
+        // that mip and layer in VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL. The image's earlier
+        // contents of that mip and layer are discarded.
+        void copy_to_image(gpu_image<A>& target, std::span<u8> bytes, u32 mip, u32 layer) mut;
+
+        // Sends the batch; the value is the device timeline value it reaches when done (the
+        // current value when the batch is empty).
+        std::result<u64, std::string> submit() mut;
+        std::result<void, std::string> submit_and_wait() mut;
+        ~uploader();
+    }
+
+    // The bytes of one pixel of `format` (0 for compressed and unknown formats).
+    u32 format_bytes(i32 format);
+    bool is_depth_format(i32 format);
+    bool has_stencil(i32 format);
+    // The aspect flags of a format: DEPTH (| STENCIL) for depth formats, COLOR otherwise.
+    u32 aspect_of(i32 format);
+
+    // Records one image layout transition (synchronization2) for the whole of `range`.
+    template<std::graphics::api A>
+    void image_barrier(functions<A>& f, u64 command_buffer, u64 image, VkImageSubresourceRange range,
+                       i32 old_layout, i32 new_layout, u64 src_stages, u64 src_access, u64 dst_stages, u64 dst_access);
+}

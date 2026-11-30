@@ -167,9 +167,16 @@ private:
     // as naming a module).
     static std::vector<std::string_view> on_demand_triggers(std::string_view name) {
         if (name == "std::log") return {name, "std::ui::debug"};
-        if (name == "std::windowing" || name.starts_with("std::windowing::")) return {"std::windowing"};
+        // The Vulkan helpers make devices for windows, so naming Vulkan brings the windows too.
+        if (name == "std::windowing" || name.starts_with("std::windowing::")) return {"std::windowing", "std::graphics::vulkan"};
         if (name == "std::graphics") return {"std::graphics", "std::windowing"};
-        if (name == "std::graphics::opengl" || name == "std::graphics::vulkan") return {name};
+        if (name == "std::graphics::opengl") return {name};
+        // The Vulkan helpers (memory, device, resources, frames, descriptors, pipelines) come with
+        // the generated module: a program that names Vulkan gets both.
+        if (name == "std::graphics::vulkan" || name.starts_with("std::graphics::vulkan::")) return {"std::graphics::vulkan"};
+        // The render graph's core; its Vulkan backend only for programs that also name Vulkan
+        // (see wanted()).
+        if (name == "std::graphics::graph" || name == "std::graphics::graph::vulkan") return {"std::graphics::graph"};
         // std::ui and the modules it builds on; its OpenGL renderer only for programs that also
         // name OpenGL (see ui_opengl_named).
         if (name == "std::ui" || name == "std::ui::opengl" || name == "std::ui::platform") return {"std::ui"};
@@ -223,6 +230,7 @@ private:
         if (name == "std::ui::routing") {
             return program_names({"std::ui::immediate", "std::ui::plot", "std::ui::debug", "std::ui::dock", "std::ui::nodes"}) && (ui_gl || program_names({"std::windowing"}));
         }
+        if (name == "std::graphics::graph::vulkan") return program_names({"std::graphics::graph"}) && program_names({"std::graphics::vulkan"});
         if (ui_gl && (name == "std::windowing" || name.starts_with("std::windowing::") || name == "std::graphics" ||
                       name == "std::graphics::opengl")) {
             return true;

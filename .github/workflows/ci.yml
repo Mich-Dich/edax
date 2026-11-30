@@ -19,7 +19,7 @@ jobs:
       - name: Install toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build python3 clang g++-14 llvm-18-dev libzstd-dev
+          sudo apt-get install -y ninja-build python3 clang g++-14 llvm-18-dev libzstd-dev libvulkan1 mesa-vulkan-drivers vulkan-validationlayers
 
       - name: Configure
         run: >

@@ -1,0 +1,858 @@
+// The Edax standard library: module std::graphics::vulkan::memory (see graphics/vulkan/memory.edh).
+
+namespace std::graphics::vulkan {
+    // ---- TLSF ---------------------------------------------------------------------------------
+
+    private compile_time u32 no_node = 0xffffffff;
+    private compile_time u32 no_pool = 0xffffffff;
+    // 2^sl_log sub-classes per class.
+    private compile_time u32 sl_log = 5;
+    private compile_time u32 sl_count = 32;
+    private compile_time u32 fl_count = 64;
+    // A free rest smaller than this stays part of the piece instead of becoming a block.
+    private compile_time u64 min_split = 16;
+
+    // A block of the range: free or handed out. Neighbours in the range are linked
+    // (prev_phys/next_phys), free blocks of one class too (prev_free/next_free).
+    private struct tlsf_node {
+        u64 offset = 0;
+        u64 size = 0;
+        u32 prev_phys = 0xffffffff;
+        u32 next_phys = 0xffffffff;
+        u32 prev_free = 0xffffffff;
+        u32 next_free = 0xffffffff;
+        bool free = false;
+        // The slot holds a block (unused slots are on the spare list).
+        bool live = false;
+    }
+
+    // The class of a size: (first level, second level).
+    private struct tlsf_class {
+        u32 fl = 0;
+        u32 sl = 0;
+    }
+
+    private u32 highest_bit(u64 x) {
+        return 63 - std::leading_zeros(x);
+    }
+
+    private tlsf_class class_of(u64 size) {
+        if (size < cast<u64>(sl_count)) {
+            return tlsf_class{ .fl = 0, .sl = cast::truncate<u32>(size) };
+        }
+        u32 top = highest_bit(size);
+        u32 sl = cast::truncate<u32>(size >> cast<u64>(top - sl_log)) - sl_count;
+        return tlsf_class{ .fl = top - sl_log + 1, .sl = sl };
+    }
+
+    // The smallest class all of whose blocks hold `size`: the size rounded up to the next
+    // sub-class boundary.
+    private tlsf_class class_holding(u64 size) {
+        if (size < cast<u64>(sl_count)) {
+            return class_of(size);
+        }
+        u64 step = (1u64 << cast<u64>(highest_bit(size) - sl_log)) - 1;
+        if (size > 0xffffffffffffffff - step) {
+            return tlsf_class{ .fl = fl_count, .sl = 0 };
+        }
+        return class_of(size + step);
+    }
+
+    private u64 align_up(u64 value, u64 alignment) {
+        if (alignment <= 1) {
+            return value;
+        }
+        return (value + alignment - 1) & ~(alignment - 1);
+    }
+
+    private u64 align_down(u64 value, u64 alignment) {
+        if (alignment <= 1) {
+            return value;
+        }
+        return value & ~(alignment - 1);
+    }
+
+    class tlsf {
+    public:
+        static tlsf make(u64 capacity) {
+            mut tlsf t = tlsf{ .total = capacity };
+            t.heads.resize(cast<usize>(fl_count * sl_count), no_node);
+            t.second.resize(cast<usize>(fl_count), 0);
+            if (capacity > 0) {
+                u32 first = t.new_node();
+                t.nodes[cast<usize>(first)].size = capacity;
+                t.insert_free(first);
+            }
+            return move t;
+        }
+
+        std::option<tlsf_allocation> allocate(u64 size, u64 alignment) mut {
+            if (size == 0 || size > total) {
+                return std::none;
+            }
+            u64 align = if (alignment == 0) { 1u64 } else { alignment };
+            // A block of the size's class fits when it happens to be aligned; one of the
+            // padded size always fits.
+            mut u32 found = find_free(class_holding(size));
+            if (found != no_node && !fits(found, size, align)) {
+                found = no_node;
+            }
+            if (found == no_node && align > 1) {
+                if (size > 0xffffffffffffffff - align) {
+                    return std::none;
+                }
+                found = find_free(class_holding(size + align - 1));
+            }
+            if (found == no_node || !fits(found, size, align)) {
+                return std::none;
+            }
+            remove_free(found);
+            u64 start = nodes[cast<usize>(found)].offset;
+            u64 aligned = align_up(start, align);
+            if (aligned > start) {
+                // The padding before the piece becomes a free block of its own.
+                u32 pad = new_node();
+                nodes[cast<usize>(pad)].offset = start;
+                nodes[cast<usize>(pad)].size = aligned - start;
+                link_before(pad, found);
+                nodes[cast<usize>(found)].offset = aligned;
+                nodes[cast<usize>(found)].size -= aligned - start;
+                insert_free(pad);
+            }
+            u64 rest = nodes[cast<usize>(found)].size - size;
+            if (rest >= min_split) {
+                u32 tail = new_node();
+                nodes[cast<usize>(tail)].offset = aligned + size;
+                nodes[cast<usize>(tail)].size = rest;
+                link_after(tail, found);
+                nodes[cast<usize>(found)].size = size;
+                insert_free(tail);
+            }
+            nodes[cast<usize>(found)].free = false;
+            in_use += nodes[cast<usize>(found)].size;
+            count += 1;
+            return std::some(tlsf_allocation{ .offset = aligned, .size = nodes[cast<usize>(found)].size, .node = found });
+        }
+
+        void free(u32 node) mut {
+            run_time check (cast<usize>(node) < nodes.length() && nodes[cast<usize>(node)].live && !nodes[cast<usize>(node)].free)
+                else "std::graphics::vulkan::tlsf: free() of a piece that isn't handed out";
+            in_use -= nodes[cast<usize>(node)].size;
+            count -= 1;
+            mut u32 block = node;
+            u32 prev = nodes[cast<usize>(block)].prev_phys;
+            if (prev != no_node && nodes[cast<usize>(prev)].free) {
+                remove_free(prev);
+                nodes[cast<usize>(prev)].size += nodes[cast<usize>(block)].size;
+                unlink(block);
+                block = prev;
+            }
+            u32 next = nodes[cast<usize>(block)].next_phys;
+            if (next != no_node && nodes[cast<usize>(next)].free) {
+                remove_free(next);
+                nodes[cast<usize>(block)].size += nodes[cast<usize>(next)].size;
+                unlink(next);
+            }
+            insert_free(block);
+        }
+
+        u64 capacity() { return total; }
+        u64 used() { return in_use; }
+        usize allocation_count() { return count; }
+        bool is_empty() { return count == 0; }
+
+        u64 largest_free() {
+            if (first == 0) {
+                return 0;
+            }
+            u32 fl = highest_bit(first);
+            u32 sl = highest_bit(cast<u64>(second[cast<usize>(fl)]));
+            mut u64 best = 0;
+            mut u32 at = heads[cast<usize>(fl * sl_count + sl)];
+            while (at != no_node) {
+                best = best.max(nodes[cast<usize>(at)].size);
+                at = nodes[cast<usize>(at)].next_free;
+            }
+            return best;
+        }
+
+        std::result<void, std::string> validate() {
+            mut u64 covered = 0;
+            mut u64 handed = 0;
+            mut usize pieces = 0;
+            mut usize free_blocks = 0;
+            mut u32 at = no_node;
+            for (usize i : 0..nodes.length()) {
+                if (nodes[i].live && nodes[i].prev_phys == no_node) {
+                    at = cast::truncate<u32>(i);
+                }
+            }
+            mut u64 expected = 0;
+            mut bool last_free = false;
+            while (at != no_node) {
+                tlsf_node n = nodes[cast<usize>(at)];
+                if (n.offset != expected) {
+                    return std::error(std::format(f"block {at} starts at {n.offset}, expected {expected}"));
+                }
+                if (n.free && last_free) {
+                    return std::error(std::format(f"free block {at} follows a free block"));
+                }
+                if (n.free) {
+                    free_blocks += 1;
+                } else {
+                    handed += n.size;
+                    pieces += 1;
+                }
+                last_free = n.free;
+                expected = n.offset + n.size;
+                covered += n.size;
+                at = n.next_phys;
+            }
+            if (covered != total) {
+                return std::error(std::format(f"blocks cover {covered} of {total} bytes"));
+            }
+            if (handed != in_use || pieces != count) {
+                return std::error(std::format(f"{pieces} pieces of {handed} bytes, counted {count} of {in_use}"));
+            }
+            mut usize listed = 0;
+            for (u32 fl : 0..fl_count) {
+                for (u32 sl : 0..sl_count) {
+                    mut u32 node = heads[cast<usize>(fl * sl_count + sl)];
+                    bool has_bit = (second[cast<usize>(fl)] & (1u32 << sl)) != 0;
+                    if (has_bit != (node != no_node)) {
+                        return std::error(std::format(f"class ({fl}, {sl}): bitmap and list disagree"));
+                    }
+                    while (node != no_node) {
+                        tlsf_class c = class_of(nodes[cast<usize>(node)].size);
+                        if (c.fl != fl || c.sl != sl || !nodes[cast<usize>(node)].free) {
+                            return std::error(std::format(f"block {node} is in the wrong free list"));
+                        }
+                        listed += 1;
+                        node = nodes[cast<usize>(node)].next_free;
+                    }
+                }
+            }
+            if (listed != free_blocks) {
+                return std::error(std::format(f"{free_blocks} free blocks, {listed} in the lists"));
+            }
+            return std::ok();
+        }
+
+    private:
+        u64 total = 0;
+        u64 in_use = 0;
+        usize count = 0;
+        // Bit fl: class fl has a free block; second[fl] bit sl: sub-class sl has one.
+        u64 first = 0;
+        std::darray<u32> second = default;
+        std::darray<u32> heads = default;
+        std::darray<tlsf_node> nodes = default;
+        // Slots of `nodes` that hold no block.
+        std::darray<u32> spare = default;
+
+        u32 new_node() mut {
+            if (spare.length() > 0) {
+                u32 slot = spare.pop().expect("spare slot");
+                nodes[cast<usize>(slot)] = tlsf_node{ .live = true };
+                return slot;
+            }
+            nodes.push(tlsf_node{ .live = true });
+            return cast::truncate<u32>(nodes.length() - 1);
+        }
+
+        bool fits(u32 node, u64 size, u64 alignment) {
+            tlsf_node n = nodes[cast<usize>(node)];
+            u64 aligned = align_up(n.offset, alignment);
+            return aligned - n.offset <= n.size && n.size - (aligned - n.offset) >= size;
+        }
+
+        // The first free block of class `c` or bigger, or no_node.
+        u32 find_free(tlsf_class c) {
+            if (c.fl >= fl_count) {
+                return no_node;
+            }
+            mut u32 fl = c.fl;
+            u32 below = if (c.sl >= 32) { 0xffffffff } else { (1u32 << c.sl) - 1 };
+            mut u32 sl_map = second[cast<usize>(fl)] & ~below;
+            if (sl_map == 0) {
+                u64 above = if (fl + 1 >= 64) { 0u64 } else { first & ~((1u64 << cast<u64>(fl + 1)) - 1) };
+                if (above == 0) {
+                    return no_node;
+                }
+                fl = std::trailing_zeros(above);
+                sl_map = second[cast<usize>(fl)];
+            }
+            u32 sl = std::trailing_zeros(sl_map);
+            return heads[cast<usize>(fl * sl_count + sl)];
+        }
+
+        void insert_free(u32 node) mut {
+            tlsf_class c = class_of(nodes[cast<usize>(node)].size);
+            usize slot = cast<usize>(c.fl * sl_count + c.sl);
+            u32 head = heads[slot];
+            nodes[cast<usize>(node)].free = true;
+            nodes[cast<usize>(node)].prev_free = no_node;
+            nodes[cast<usize>(node)].next_free = head;
+            if (head != no_node) {
+                nodes[cast<usize>(head)].prev_free = node;
+            }
+            heads[slot] = node;
+            first |= 1u64 << cast<u64>(c.fl);
+            second[cast<usize>(c.fl)] |= 1u32 << c.sl;
+        }
+
+        void remove_free(u32 node) mut {
+            tlsf_class c = class_of(nodes[cast<usize>(node)].size);
+            usize slot = cast<usize>(c.fl * sl_count + c.sl);
+            u32 prev = nodes[cast<usize>(node)].prev_free;
+            u32 next = nodes[cast<usize>(node)].next_free;
+            if (prev != no_node) {
+                nodes[cast<usize>(prev)].next_free = next;
+            } else {
+                heads[slot] = next;
+            }
+            if (next != no_node) {
+                nodes[cast<usize>(next)].prev_free = prev;
+            }
+            nodes[cast<usize>(node)].free = false;
+            nodes[cast<usize>(node)].prev_free = no_node;
+            nodes[cast<usize>(node)].next_free = no_node;
+            if (heads[slot] == no_node) {
+                second[cast<usize>(c.fl)] &= ~(1u32 << c.sl);
+                if (second[cast<usize>(c.fl)] == 0) {
+                    first &= ~(1u64 << cast<u64>(c.fl));
+                }
+            }
+        }
+
+        // Puts `node` into the range right before `at`.
+        void link_before(u32 node, u32 at) mut {
+            u32 prev = nodes[cast<usize>(at)].prev_phys;
+            nodes[cast<usize>(node)].prev_phys = prev;
+            nodes[cast<usize>(node)].next_phys = at;
+            nodes[cast<usize>(at)].prev_phys = node;
+            if (prev != no_node) {
+                nodes[cast<usize>(prev)].next_phys = node;
+            }
+        }
+
+        void link_after(u32 node, u32 at) mut {
+            u32 next = nodes[cast<usize>(at)].next_phys;
+            nodes[cast<usize>(node)].next_phys = next;
+            nodes[cast<usize>(node)].prev_phys = at;
+            nodes[cast<usize>(at)].next_phys = node;
+            if (next != no_node) {
+                nodes[cast<usize>(next)].prev_phys = node;
+            }
+        }
+
+        // Takes `node` out of the range and frees its slot.
+        void unlink(u32 node) mut {
+            u32 prev = nodes[cast<usize>(node)].prev_phys;
+            u32 next = nodes[cast<usize>(node)].next_phys;
+            if (prev != no_node) {
+                nodes[cast<usize>(prev)].next_phys = next;
+            }
+            if (next != no_node) {
+                nodes[cast<usize>(next)].prev_phys = prev;
+            }
+            nodes[cast<usize>(node)] = tlsf_node{};
+            spare.push(node);
+        }
+    }
+
+    // ---- allocations ---------------------------------------------------------------------------
+
+    struct allocation {
+        bool is_valid() { return memory != 0; }
+        bool is_dedicated() { return memory != 0 && pool == no_pool; }
+    }
+
+    // A VkDeviceMemory split into pieces.
+    private struct memory_block {
+        u64 memory = 0;
+        u64 size = 0;
+        std::raw_ptr<mut u8> mapped = nullptr;
+        tlsf space;
+    }
+
+    // The blocks of one memory type and resource kind. A freed block leaves a `none`, so the
+    // indices in allocations stay valid.
+    private struct memory_pool {
+        u32 memory_type = 0;
+        std::darray<std::option<memory_block>> blocks = default;
+    }
+
+    private struct allocator_state {
+        // Two pools per memory type: linear, then optimal.
+        std::darray<memory_pool> pools = default;
+        u64 dedicated = 0;
+        u64 dedicated_bytes = 0;
+        // Bytes of VkDeviceMemory per heap (blocks + dedicated).
+        std::array<u64, 16> heap_bytes = default;
+    }
+
+    private VkMemoryType type_at(VkPhysicalDeviceMemoryProperties& p, u32 index) {
+        return unsafe { *cast::reinterpret<std::raw_ptr<VkMemoryType>>(&p.memoryTypes).offset(cast<usize>(index)) };
+    }
+
+    private VkMemoryHeap heap_at(VkPhysicalDeviceMemoryProperties& p, u32 index) {
+        return unsafe { *cast::reinterpret<std::raw_ptr<VkMemoryHeap>>(&p.memoryHeaps).offset(cast<usize>(index)) };
+    }
+
+    private u64 raw_u64_at(std::raw_ptr<std::raw::array<u64, 16>> values, u32 index) {
+        return unsafe { *cast::reinterpret<std::raw_ptr<u64>>(values).offset(cast<usize>(index)) };
+    }
+
+    // The flags a memory type must have, should have and should not have for a usage.
+    private struct type_wish {
+        u32 required = 0;
+        u32 preferred = 0;
+        u32 avoided = 0;
+    }
+
+    private type_wish wish_for(memory_usage usage) {
+        return match (usage) {
+            memory_usage::gpu_only => type_wish{
+                .preferred = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                .avoided = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT },
+            memory_usage::upload => type_wish{
+                .required = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+                .preferred = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                .avoided = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT },
+            memory_usage::readback => type_wish{
+                .required = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+                .preferred = VK_MEMORY_PROPERTY_HOST_CACHED_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT },
+            memory_usage::gpu_upload => type_wish{
+                .required = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+                .preferred = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                .avoided = VK_MEMORY_PROPERTY_HOST_CACHED_BIT },
+        };
+    }
+
+    // The flags the allocator understands; types with others (protected, lazily allocated,
+    // vendor flags) are never picked.
+    private compile_time u32 known_flags = 0x1 | 0x2 | 0x4 | 0x8;
+
+    template<std::graphics::api A>
+    class memory_allocator {
+    public:
+        static memory_allocator<A> make(std::shared_ptr<functions<A>> f, u64 physical_device, u64 device, allocator_options settings_in) {
+            mut VkPhysicalDeviceProperties properties = default;
+            mut VkPhysicalDeviceMemoryProperties memory = default;
+            unsafe {
+                (*f).vkGetPhysicalDeviceProperties(physical_device, mut &properties);
+                (*f).vkGetPhysicalDeviceMemoryProperties(physical_device, mut &memory);
+            }
+            mut allocator_state state = allocator_state{};
+            for (u32 t : 0..memory.memoryTypeCount) {
+                state.pools.push(memory_pool{ .memory_type = t });
+                state.pools.push(memory_pool{ .memory_type = t });
+            }
+            return memory_allocator<A>{
+                .f = move f,
+                .physical = physical_device,
+                .vk_device = device,
+                .settings = settings_in,
+                .properties = memory,
+                .atom = properties.limits.nonCoherentAtomSize.max(1),
+                .state = std::mutex<allocator_state>::make(move state),
+            };
+        }
+
+        std::result<allocation, i32> allocate(memory_request request) {
+            if (request.size == 0) {
+                return std::error(VK_ERROR_FEATURE_NOT_PRESENT);
+            }
+            mut std::darray<u32> types = candidate_types(request.type_bits, request.usage);
+            if (types.is_empty()) {
+                return std::error(VK_ERROR_FEATURE_NOT_PRESENT);
+            }
+            mut i32 last_error = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+            for (u32 mem_type : types) {
+                mut std::mutex_guard<allocator_state> s = state.lock();
+                u64 preferred = preferred_block_size(mem_type);
+                bool alone = request.dedicated || request.size > preferred / 2;
+                std::result<allocation, i32> made = if (alone) {
+                    allocate_dedicated(mut *s, request, mem_type)
+                } else {
+                    allocate_in_pool(mut *s, request, mem_type, preferred)
+                };
+                match (made) {
+                    std::ok(a) => { return std::ok(a); },
+                    std::error(e) => { last_error = e; },
+                }
+            }
+            return std::error(last_error);
+        }
+
+        std::result<allocation, i32> allocate_for_buffer(u64 buffer_handle, memory_usage usage) {
+            mut VkMemoryDedicatedRequirements dedicated = VkMemoryDedicatedRequirements{};
+            mut VkMemoryRequirements2 requirements = VkMemoryRequirements2{};
+            VkBufferMemoryRequirementsInfo2 info = VkBufferMemoryRequirementsInfo2{ .buffer = buffer_handle };
+            unsafe {
+                requirements.pNext = cast::reinterpret<std::raw_ptr<mut u8>>(mut &dedicated);
+                (*f).vkGetBufferMemoryRequirements2(vk_device, &info, mut &requirements);
+            }
+            VkMemoryRequirements r = requirements.memoryRequirements;
+            allocation a = allocate(memory_request{
+                .size = r.size, .alignment = r.alignment, .type_bits = r.memoryTypeBits, .usage = usage,
+                .kind = resource_kind::linear,
+                .dedicated = dedicated.prefersDedicatedAllocation != 0 || dedicated.requiresDedicatedAllocation != 0,
+                .dedicated_buffer = buffer_handle })?;
+            i32 bound = unsafe { (*f).vkBindBufferMemory(vk_device, buffer_handle, a.memory, a.offset) };
+            if (bound != VK_SUCCESS) {
+                free(a);
+                return std::error(bound);
+            }
+            return std::ok(a);
+        }
+
+        std::result<allocation, i32> allocate_for_image(u64 image_handle, memory_usage usage) {
+            mut VkMemoryDedicatedRequirements dedicated = VkMemoryDedicatedRequirements{};
+            mut VkMemoryRequirements2 requirements = VkMemoryRequirements2{};
+            VkImageMemoryRequirementsInfo2 info = VkImageMemoryRequirementsInfo2{ .image = image_handle };
+            unsafe {
+                requirements.pNext = cast::reinterpret<std::raw_ptr<mut u8>>(mut &dedicated);
+                (*f).vkGetImageMemoryRequirements2(vk_device, &info, mut &requirements);
+            }
+            VkMemoryRequirements r = requirements.memoryRequirements;
+            allocation a = allocate(memory_request{
+                .size = r.size, .alignment = r.alignment, .type_bits = r.memoryTypeBits, .usage = usage,
+                .kind = resource_kind::optimal,
+                .dedicated = dedicated.prefersDedicatedAllocation != 0 || dedicated.requiresDedicatedAllocation != 0,
+                .dedicated_image = image_handle })?;
+            i32 bound = unsafe { (*f).vkBindImageMemory(vk_device, image_handle, a.memory, a.offset) };
+            if (bound != VK_SUCCESS) {
+                free(a);
+                return std::error(bound);
+            }
+            return std::ok(a);
+        }
+
+        void free(allocation a) {
+            if (!a.is_valid()) {
+                return;
+            }
+            mut std::mutex_guard<allocator_state> s = state.lock();
+            u32 heap = type_at(properties, a.memory_type).heapIndex;
+            if (a.pool == no_pool) {
+                unsafe { (*f).vkFreeMemory(vk_device, a.memory, nullptr); }
+                (*s).dedicated -= 1;
+                (*s).dedicated_bytes -= a.size;
+                (*s).heap_bytes[cast<usize>(heap)] -= a.size;
+                return;
+            }
+            mut memory_pool& pool = (*s).pools[cast<usize>(a.pool)];
+            mut bool now_empty = false;
+            match (mut pool.blocks[cast<usize>(a.block)]) {
+                std::some(b) => {
+                    b.space.free(a.node);
+                    now_empty = b.space.is_empty();
+                },
+                std::none => { run_time check (false) else "std::graphics::vulkan::allocator: free() of memory of a freed block"; },
+            }
+            if (!now_empty) {
+                return;
+            }
+            // Keep one empty block per pool for the next allocation; give back the others.
+            mut usize empty = 0;
+            for (usize i : 0..pool.blocks.length()) {
+                if (pool.blocks[i] is std::some(b) && b.space.is_empty()) {
+                    empty += 1;
+                }
+            }
+            if (empty > 1) {
+                mut u64 memory = 0;
+                mut u64 size = 0;
+                if (pool.blocks[cast<usize>(a.block)] is std::some(b)) {
+                    memory = b.memory;
+                    size = b.size;
+                }
+                pool.blocks[cast<usize>(a.block)] = std::none;
+                unsafe { (*f).vkFreeMemory(vk_device, memory, nullptr); }
+                (*s).heap_bytes[cast<usize>(heap)] -= size;
+            }
+        }
+
+        void flush(allocation a, u64 offset, u64 size) {
+            if (!needs_flush(a)) {
+                return;
+            }
+            VkMappedMemoryRange range = mapped_range(a, offset, size);
+            unsafe { _ = (*f).vkFlushMappedMemoryRanges(vk_device, 1, &range); }
+        }
+
+        void invalidate(allocation a, u64 offset, u64 size) {
+            if (!needs_flush(a)) {
+                return;
+            }
+            VkMappedMemoryRange range = mapped_range(a, offset, size);
+            unsafe { _ = (*f).vkInvalidateMappedMemoryRanges(vk_device, 1, &range); }
+        }
+
+        std::option<u32> memory_type_for(u32 type_bits, memory_usage usage) {
+            std::darray<u32> types = candidate_types(type_bits, usage);
+            if (types.is_empty()) {
+                return std::none;
+            }
+            return std::some(types[0]);
+        }
+
+        u32 memory_type_flags(u32 memory_type) {
+            return type_at(properties, memory_type).propertyFlags;
+        }
+
+        bool has_host_visible_device_memory() {
+            u32 both = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+            for (u32 t : 0..properties.memoryTypeCount) {
+                if ((type_at(properties, t).propertyFlags & both) == both) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        memory_stats stats() {
+            std::mutex_guard<allocator_state> s = state.lock();
+            mut memory_stats out = memory_stats{ .dedicated = (*s).dedicated, .dedicated_bytes = (*s).dedicated_bytes };
+            for (memory_pool& pool : (*s).pools) {
+                for (std::option<memory_block>& slot : pool.blocks) {
+                    if (slot is std::some(b)) {
+                        out.blocks += 1;
+                        out.block_bytes += b.size;
+                        out.allocations += cast<u64>(b.space.allocation_count());
+                        out.allocated_bytes += b.space.used();
+                    }
+                }
+            }
+            out.device_memory_objects = out.blocks + out.dedicated;
+            return out;
+        }
+
+        std::darray<heap_budget> budgets() {
+            mut std::darray<heap_budget> out = default;
+            mut VkPhysicalDeviceMemoryBudgetPropertiesEXT budget = VkPhysicalDeviceMemoryBudgetPropertiesEXT{};
+            if (settings.memory_budget) {
+                mut VkPhysicalDeviceMemoryProperties2 props = VkPhysicalDeviceMemoryProperties2{};
+                unsafe {
+                    props.pNext = cast::reinterpret<std::raw_ptr<mut u8>>(mut &budget);
+                    (*f).vkGetPhysicalDeviceMemoryProperties2(physical, mut &props);
+                }
+            }
+            std::mutex_guard<allocator_state> s = state.lock();
+            for (u32 h : 0..properties.memoryHeapCount) {
+                VkMemoryHeap heap = heap_at(properties, h);
+                mut heap_budget b = heap_budget{
+                    .size = heap.size,
+                    .usage = (*s).heap_bytes[cast<usize>(h)],
+                    .budget = heap.size / 10 * 8,
+                    .device_local = (heap.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0,
+                };
+                if (settings.memory_budget && raw_u64_at(&budget.heapBudget, h) > 0) {
+                    b.usage = raw_u64_at(&budget.heapUsage, h);
+                    b.budget = raw_u64_at(&budget.heapBudget, h);
+                }
+                out.push(b);
+            }
+            return move out;
+        }
+
+        ~memory_allocator() {
+            mut std::mutex_guard<allocator_state> s = state.lock();
+            for (mut memory_pool& pool : (*s).pools) {
+                for (mut std::option<memory_block>& slot : pool.blocks) {
+                    if (slot is std::some(b)) {
+                        unsafe { (*f).vkFreeMemory(vk_device, b.memory, nullptr); }
+                    }
+                }
+                pool.blocks.clear();
+            }
+        }
+
+    private:
+        std::shared_ptr<functions<A>> f;
+        u64 physical;
+        u64 vk_device;
+        allocator_options settings;
+        VkPhysicalDeviceMemoryProperties properties;
+        u64 atom;
+        std::mutex<allocator_state> state;
+
+        // The memory types `usage` can use among `type_bits`, the best first: those with the
+        // fewest missing preferred flags and present avoided flags.
+        std::darray<u32> candidate_types(u32 type_bits, memory_usage usage) {
+            type_wish wish = wish_for(usage);
+            mut std::darray<u32> out = default;
+            mut std::darray<u32> costs = default;
+            for (u32 t : 0..properties.memoryTypeCount) {
+                u32 flags = type_at(properties, t).propertyFlags;
+                if ((type_bits & (1u32 << t)) == 0 || (flags & wish.required) != wish.required || (flags & ~known_flags) != 0) {
+                    continue;
+                }
+                u32 cost = std::count_ones(wish.preferred & ~flags) + std::count_ones(wish.avoided & flags);
+                mut usize at = out.length();
+                while (at > 0 && costs[at - 1] > cost) {
+                    at -= 1;
+                }
+                out.insert(at, t);
+                costs.insert(at, cost);
+            }
+            return move out;
+        }
+
+        // The size of a full block of memory type `mem_type`.
+        u64 preferred_block_size(u32 mem_type) {
+            u64 heap = heap_at(properties, type_at(properties, mem_type).heapIndex).size;
+            if (heap <= settings.small_heap) {
+                return align_up(heap / 8, 32);
+            }
+            return settings.block_size;
+        }
+
+        std::result<allocation, i32> allocate_dedicated(mut allocator_state& s, memory_request request, u32 mem_type) {
+            mut VkMemoryDedicatedAllocateInfo dedicated = VkMemoryDedicatedAllocateInfo{
+                .image = request.dedicated_image, .buffer = request.dedicated_buffer };
+            mut VkMemoryAllocateFlagsInfo flags = VkMemoryAllocateFlagsInfo{ .flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT };
+            mut VkMemoryAllocateInfo info = VkMemoryAllocateInfo{ .allocationSize = request.size, .memoryTypeIndex = mem_type };
+            unsafe {
+                if (settings.device_address && request.dedicated_image == 0) {
+                    flags.pNext = info.pNext;
+                    info.pNext = cast::reinterpret<std::raw_ptr<u8>>(&flags);
+                }
+                if (request.dedicated_buffer != 0 || request.dedicated_image != 0) {
+                    dedicated.pNext = info.pNext;
+                    info.pNext = cast::reinterpret<std::raw_ptr<u8>>(&dedicated);
+                }
+            }
+            mut u64 memory = 0;
+            i32 made = unsafe { (*f).vkAllocateMemory(vk_device, &info, nullptr, mut &memory) };
+            if (made != VK_SUCCESS) {
+                return std::error(made);
+            }
+            std::raw_ptr<mut u8> mapped = map_if_visible(memory, mem_type);
+            u32 heap = type_at(properties, mem_type).heapIndex;
+            s.dedicated += 1;
+            s.dedicated_bytes += request.size;
+            s.heap_bytes[cast<usize>(heap)] += request.size;
+            return std::ok(allocation{ .memory = memory, .offset = 0, .size = request.size, .mapped = mapped, .memory_type = mem_type });
+        }
+
+        std::result<allocation, i32> allocate_in_pool(mut allocator_state& s, memory_request request, u32 mem_type, u64 preferred) {
+            u32 pool_index = mem_type * 2 + (if (request.kind == resource_kind::optimal) { 1u32 } else { 0u32 });
+            u64 alignment = request.alignment.max(1);
+            // In an existing block: the newest first (it has the most room).
+            {
+                mut memory_pool& pool = s.pools[cast<usize>(pool_index)];
+                mut usize i = pool.blocks.length();
+                while (i > 0) {
+                    i -= 1;
+                    match (mut pool.blocks[i]) {
+                        std::some(b) => {
+                            if (b.space.allocate(request.size, alignment) is std::some(piece)) {
+                                return std::ok(piece_of(b, piece, mem_type, pool_index, cast::truncate<u32>(i)));
+                            }
+                        },
+                        std::none => {},
+                    }
+                }
+            }
+            // A new block: smaller than a full one while the pool's blocks are small, so a
+            // program with little memory doesn't take a full block.
+            mut u64 largest = 0;
+            for (std::option<memory_block>& slot : s.pools[cast<usize>(pool_index)].blocks) {
+                if (slot is std::some(b)) {
+                    largest = largest.max(b.size);
+                }
+            }
+            u32 heap = type_at(properties, mem_type).heapIndex;
+            u64 heap_size = heap_at(properties, heap).size;
+            u64 limit = heap_size / 10 * 8;
+            mut u64 size = preferred;
+            for (u32 step : 0..3) {
+                u64 smaller = size / 2;
+                if (smaller > largest && smaller >= request.size * 2) {
+                    size = smaller;
+                }
+            }
+            // Over the budget: as small as the request allows.
+            while (s.heap_bytes[cast<usize>(heap)] + size > limit && size / 2 >= request.size + alignment) {
+                size /= 2;
+            }
+            mut VkMemoryAllocateFlagsInfo flags = VkMemoryAllocateFlagsInfo{ .flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT };
+            mut VkMemoryAllocateInfo info = VkMemoryAllocateInfo{ .allocationSize = size, .memoryTypeIndex = mem_type };
+            if (settings.device_address && request.kind == resource_kind::linear) {
+                unsafe { info.pNext = cast::reinterpret<std::raw_ptr<u8>>(&flags); }
+            }
+            mut u64 memory = 0;
+            mut i32 made = unsafe { (*f).vkAllocateMemory(vk_device, &info, nullptr, mut &memory) };
+            // The driver may refuse a big block when a smaller one would do.
+            while (made != VK_SUCCESS && size / 2 >= request.size + alignment) {
+                size /= 2;
+                info.allocationSize = size;
+                made = unsafe { (*f).vkAllocateMemory(vk_device, &info, nullptr, mut &memory) };
+            }
+            if (made != VK_SUCCESS) {
+                return std::error(made);
+            }
+            mut memory_block block = memory_block{
+                .memory = memory, .size = size, .mapped = map_if_visible(memory, mem_type), .space = tlsf::make(size) };
+            s.heap_bytes[cast<usize>(heap)] += size;
+            tlsf_allocation piece = block.space.allocate(request.size, alignment).expect("a new block holds the request");
+            allocation a = piece_of(block, piece, mem_type, pool_index, 0);
+            mut memory_pool& pool = s.pools[cast<usize>(pool_index)];
+            // Reuse a freed slot, so indices stay small.
+            for (usize i : 0..pool.blocks.length()) {
+                if (pool.blocks[i].is_none()) {
+                    pool.blocks[i] = std::some(move block);
+                    return std::ok(allocation{
+                        .memory = a.memory, .offset = a.offset, .size = a.size, .mapped = a.mapped,
+                        .memory_type = a.memory_type, .pool = a.pool, .block = cast::truncate<u32>(i), .node = a.node });
+                }
+            }
+            pool.blocks.push(std::some(move block));
+            return std::ok(allocation{
+                .memory = a.memory, .offset = a.offset, .size = a.size, .mapped = a.mapped,
+                .memory_type = a.memory_type, .pool = a.pool, .block = cast::truncate<u32>(pool.blocks.length() - 1), .node = a.node });
+        }
+
+        allocation piece_of(memory_block& b, tlsf_allocation piece, u32 mem_type, u32 pool_index, u32 block_index) {
+            std::raw_ptr<mut u8> mapped = if (b.mapped) {
+                unsafe { b.mapped.offset(cast::truncate<usize>(piece.offset)) }
+            } else {
+                nullptr
+            };
+            return allocation{
+                .memory = b.memory, .offset = piece.offset, .size = piece.size, .mapped = mapped,
+                .memory_type = mem_type, .pool = pool_index, .block = block_index, .node = piece.node };
+        }
+
+        std::raw_ptr<mut u8> map_if_visible(u64 memory, u32 mem_type) {
+            if ((type_at(properties, mem_type).propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) == 0) {
+                return nullptr;
+            }
+            mut std::raw_ptr<mut u8> mapped = nullptr;
+            i32 r = unsafe { (*f).vkMapMemory(vk_device, memory, 0, VK_WHOLE_SIZE, 0, mut &mapped) };
+            if (r != VK_SUCCESS) {
+                return nullptr;
+            }
+            return mapped;
+        }
+
+        bool needs_flush(allocation a) {
+            if (!a.is_valid()) {
+                return false;
+            }
+            u32 flags = type_at(properties, a.memory_type).propertyFlags;
+            return (flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0 && (flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) == 0;
+        }
+
+        // [offset, offset + size) of `a` widened to whole atoms (nonCoherentAtomSize).
+        VkMappedMemoryRange mapped_range(allocation a, u64 offset, u64 size) {
+            u64 length = if (size == VK_WHOLE_SIZE) { a.size - offset.min(a.size) } else { size };
+            u64 start = align_down(a.offset + offset, atom);
+            u64 end = align_up(a.offset + offset + length, atom);
+            return VkMappedMemoryRange{ .memory = a.memory, .offset = start, .size = end - start };
+        }
+    }
+}

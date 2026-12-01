@@ -3543,8 +3543,12 @@ namespace std {
     }
 
     // Sleeps on the word while it holds `seen`, after marking that a sleeper is there (and, for a
-    // writer, that a writer waits).
-    private unsafe void rw_sleep(std::raw_ptr<u32> word, u32 seen, u32 bits) {
+    // writer, that a writer waits). Only when `seen` still has a bit of `blocked` (the lock is
+    // taken): a word loaded after the last holder left must not be slept on, nobody would wake it.
+    private unsafe void rw_sleep(std::raw_ptr<u32> word, u32 seen, u32 bits, u32 blocked) {
+        if ((seen & blocked) == 0) {
+            return;
+        }
         mut u32 expected = seen;
         u32 marked = seen | rw_sleepers | bits;
         if (marked == seen || std::raw::atomic_compare_exchange(word, mut &expected, marked, std::memory_order::relaxed, std::memory_order::relaxed, false)) {
@@ -3559,7 +3563,7 @@ namespace std {
                 std::raw::spin_hint();
                 spins += 1;
             } else {
-                rw_sleep(word, std::raw::atomic_load(word, std::memory_order::relaxed), 0);
+                rw_sleep(word, std::raw::atomic_load(word, std::memory_order::relaxed), 0, rw_writer | rw_waiting);
             }
         }
     }
@@ -3571,7 +3575,7 @@ namespace std {
                 std::raw::spin_hint();
                 spins += 1;
             } else {
-                rw_sleep(word, std::raw::atomic_load(word, std::memory_order::relaxed), rw_waiting);
+                rw_sleep(word, std::raw::atomic_load(word, std::memory_order::relaxed), rw_waiting, rw_writer | rw_readers);
             }
         }
     }

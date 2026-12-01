@@ -97,12 +97,14 @@ module (cross-module inlining needs no interface bodies), `bench/` compares agai
 | Check removal beyond LLVM (range analysis, hoisting) | performance §5 | LLVM already removes the checks of `xs[i]` for `i in 0..xs.length()`, and others after `std::assume` |
 | `std::any_of<I...>`; bounds other than sendable/shareable; `std::function` with an allocator | lambdas | |
 | Generators, resumable functions, `std::raw::stack_switch` | generators | needs EIR |
-| Field-generating templates, `@std::reflect` run-time info, compile-time values as static data | metaprogramming | |
+| `@std::reflect` run-time info, compile-time values as static data; prefixes/suffixes and `@f.annotations` for generated fields | metaprogramming, annotations | field-generating templates themselves are done |
 | Fast compile-time evaluator (bytecode), cached std module; template instances without re-parsing | - (compiler internal) | instantiating the graphics templates is now most of a 0.6 s check: re-parsing each template (23%) and resolving the copy (25%). The generated graphics modules are cached (above) |
 | C++ interop extensions (virtual interfaces, instantiations, `@cpp::value`, exceptions) | c-interop | |
 | Compiled module interfaces on disk | modules | the front end is ~0.75 s for the windowing example; template instances re-parse their template (22%) |
 | `release` builds through the cache without a run-time cost | build-modes | ThinLTO costs up to 1.5x on `bench/` (functions called across units stay external) |
-| Windows (COFF, PDB, MSVC ABI), macOS, custom platform classes; generated debugger pretty-printers; `edaxc lsp` | - (tooling) | |
+| Windows: COFF/PDB output and the MSVC ABI, a Windows layer under std (threads, time, files, processes, dynamic libraries, hot reload), a Win32 backend for `std::windowing`; custom platform classes; generated debugger pretty-printers; `edaxc lsp` | README (Platforms), windowing | macOS is not planned |
+
+Smaller items marked **planned** in the pages (each page's **Planned (not implemented yet)** section): std::ui (clipboard/IME, plot types, docking extras, menus), std::ecs (run conditions, batched structural changes, relationships), std::event (static delivery, signals, broadcast), std::args (`from_arg`, run-time parser), std::filesystem (compression, io_uring, Windows paths), the render graph (async queues, split barriers, OpenGL backend), fonts (shaping, hinting).
 
 ## Order of the remaining work
 1. EIR, then check removal beyond LLVM.

@@ -85,5 +85,5 @@ The router is made for a program and its plugins (see [Dynamic libraries and plu
 - **Follow-ups instead of nested sends:** a handler never sees a half-delivered event, and a loop is a clear panic instead of a stack overflow.
 - **Requests are marked:** a notification may have no listener; a request that nobody takes is a bug, and two that take it is worse. `claim` and the count of unclaimed requests make both visible.
 
-## Not yet
+## Planned (not implemented yet)
 From the draft ([32-events](../../drafts/32-events.md)): static delivery (`@std::event::on`, `deliver(mut target, e)`), `std::event::signal<E, C>`, `std::event::broadcast<E>` with inboxes per thread, a bus without a context (`bus<void>`), `bus.inbound()` (use a router), `describe()` and tracing, `@std::must_use` on `subscribe`, a `when_full` choice other than dropping the newest event.

@@ -163,7 +163,7 @@ Calls with parameters a query can't hand out are compile errors at the call, wit
 - **Threads against one thread** (`tests/action/run/ecs_parallel.ed`): the same schedule (eight systems with conflicts, a filter, change detection, commands that destroy and spawn, events) run on a pool and on one thread must leave the same world. Clean under ThreadSanitizer.
 - **Many tables:** 500 000 entities spread over 4096 archetypes: 3.5 million adds in 0.28 s; a query over all 4096 tables takes 0.7 ms, one that matches an eighth of them 0.05 ms.
 
-## Not yet
+## Planned (not implemented yet)
 - Run conditions as functions, and the world itself as a system parameter (an exclusive system is a function called between two `run`s for now).
 - Batched structural changes: adding a component to many entities moves them one by one (about 50 ns each while the tables fit the cache, three times that when they don't; EnTT's sparse sets are about three times faster at this, and two to six times slower at queries).
 - Relationships beyond parent/child, prefabs, serialization of a world (reflection makes it a library function).

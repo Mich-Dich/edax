@@ -125,7 +125,7 @@ if (bar.icon_label_button(ui::icon::save, "Save", ui::variant::primary)) { save(
 - **Docked stacks are cards:** the `dock_stack` painter draws a stack's background behind its tab bar and its content (`ui::dock_stack_part`: bounds, bar, content, focused, floating), and the content panel has none of its own. The standard painter fills the content as before.
 - **Tab icons:** `ws.set_icon("Console", ui::icon::terminal)` shows an icon before a window's title.
 
-## Not yet
+## Planned (not implemented yet)
 - Submenus, keyboard navigation in menus, and context menus.
 - Columns that can be resized or hidden, and a filter row for tables.
 - An icon font, or icons loaded from SVG files.

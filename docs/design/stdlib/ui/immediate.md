@@ -147,8 +147,8 @@ mut im::context ctx = im::context::create(ui::theme::dark());
 
 `example/windowing` has a debug overlay made with this module and routed with `im::router` (the M2 dogfood).
 
-## Not yet
-`split` (two panes with a divider) is `w.split_x`/`split_y` of [docking](docking.md). The system clipboard and the IME area wait for `std::windowing` (M1).
+## Planned (not implemented yet)
+`split` (two panes with a divider) is `w.split_x`/`split_y` of [docking](docking.md). The system clipboard and the IME area wait for clipboard and IME support in `std::windowing`.
 
 ## Rationale
 - **Ids from call sites, scopes from views:** see draft 35 §10 and the M0 findings (`example/ui_spike/README.md`).

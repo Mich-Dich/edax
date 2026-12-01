@@ -13,7 +13,7 @@ i32 main() {
     return 0;
 }
 //> std::math::rect { x: 60.0, y: 0.0, width: 30.0, height: 30.0 }
-//> right 110.0, bottom 50.0, center std::math::vec2 { x: 60.0, y: 30.0 }
+//> right 110.0, bottom 50.0, center (60.0, 30.0)
 //> contains top-left true, bottom-right false
 //> overlap true: std::math::rect { x: 60.0, y: 10.0, width: 30.0, height: 20.0 }
 //> inner std::math::rect { x: 14.0, y: 14.0, width: 92.0, height: 32.0 }, empty true

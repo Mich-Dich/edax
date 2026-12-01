@@ -84,8 +84,8 @@ A **detail** is shown under the line it belongs to. Every detail is always writt
 ### Configuring the output in `build.ed`
 ```edax
 namespace std::build {
-    enum progress { automatic, live, lines, quiet }
-    enum detail { sources, units, commands, packages, toolchain, timings }
+    enum progress : u8 { automatic, live, lines, quiet }
+    enum detail : u8 { sources, units, commands, packages, toolchain, timings }
 
     view struct output {
         std::build::progress          progress = std::build::progress::automatic;

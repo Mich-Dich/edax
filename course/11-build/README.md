@@ -2,7 +2,7 @@
 
 There is no CMake, no Makefile and no preprocessor. A project's `build.ed` is ordinary Edax code that the compiler runs **at compile time** (lesson 8). It doesn't run commands: it **describes** a graph of targets, and `edaxc` decides the order, the parallelism, and what is up to date. The configuration that C++ passes through `#define` becomes typed **settings** that code reads at compile time, with misspellings caught on both sides.
 
-**You will learn:** targets and how they link, C libraries, settings and command-line options, build modes as classes, and the commands that build, run and test.
+**You will learn:** targets and how they link, where imports start (module roots), C libraries, settings and command-line options, build modes as classes, and the commands that build, run and test.
 
 **You will build:** you will complete a project's `build.ed` (`exercise/build.ed`).
 
@@ -21,7 +21,21 @@ namespace build {
 }
 ```
 
-That's the whole build of a program. The function is called `build::build`, it is `compile_time`, and it receives the graph to fill in. The root file is the program's `main` file; the modules it imports are found by their paths.
+That's the whole build of a program. The function is called `build::build`, it is `compile_time`, and it receives the graph to fill in. The root file is the program's `main` file; the modules it imports are found by their paths, from the project folder.
+
+### Where imports start: module roots
+
+With all code in `src/`, writing `import src::util::log;` everywhere is noise. A target says where its module names start, and can give other folders a name of their own:
+
+```edax
+std::build::target app = g.add_executable(std::build::edax_target{ .name = "app", .root = "src/main.ed", .modules = "src" });
+g.mount(app, "assets", "../shared/assets");                  // `import assets::icons;` is ../shared/assets/icons.edh
+```
+
+- `.modules = "src"`: `import util::log;` is `src/util/log.edh`.
+- The first word of an import picks the folder; there is no search path, so a name always means one file. A mount named like a folder of the module root is an error, not a guess.
+- Another **project** shares its modules with `g.export_modules(t, "engine", "src")` in its build.ed; a project that uses them writes `std::build::project core = g.dependency(std::build::local{ .path = "../core" });` and `g.import_modules(app, core, "engine");`, then `import engine::platform::window_system;`. The exported files keep their own names among themselves.
+- Single files without a build.ed: `edaxc check file.ed --modules=src --mount=engine=../core/src`.
 
 ```
 edaxc build                 # every program of ./build.ed, in debug
@@ -43,6 +57,7 @@ edaxc test                  # build and run the test targets
 | `g.add_library(edax_target{...})` | an Edax library, compiled into the programs that link it |
 | `g.add_shared_library(edax_target{...})` | `lib<name>.so`, loaded at startup |
 | `g.add_plugin(edax_target{...})` | a plugin, loaded at run time (lesson 12) |
+| `g.hot_reload(t)` | the program is built as a reloadable image plus a small runner: rebuilding it while it runs swaps the code in (debug and development builds) |
 | `g.add_c_library(c_target{ .name })` | C/C++ code, with `g.add_sources(t, "...")`, `g.add_include_dir`, `g.define(t, "NAME", "value")` |
 | `g.add_test(edax_target{...})` | run by `edaxc test`: its `main`, or each of its `@std::test` functions |
 | `g.package(...)` | outside code: git, archive or local; built by its own build.ed, its CMakeLists.txt (read by edaxc), or a description of yours |
@@ -120,6 +135,7 @@ g.add_mode(fast);
 | `#ifdef NDEBUG` | `if compile_time (std::build::mode_is(std::build::mode::debug))` |
 | `add_test` + CTest | `g.add_test` + `edaxc test` |
 | `FetchContent` | `g.package(...)` + `build.lock` |
+| `target_include_directories` for your own code | `.modules = "src"`, `g.mount`, `g.export_modules` / `g.import_modules` |
 
 ---
 
@@ -204,6 +220,7 @@ The option's default is `mode_is(debug)`, and `fast` derives from `release`. Wit
 
 - `build.ed` is compile-time Edax code that describes targets; `edaxc` schedules them.
 - `g.link` connects programs, Edax libraries and C libraries.
+- `.modules` and `g.mount` say where imports start; projects share modules with `export_modules` / `import_modules`.
 - Settings are typed and checked on both sides; `g.option` makes them `-D` options.
 - Modes are classes; `mode_is` follows inheritance; unsafe modes must say so.
 

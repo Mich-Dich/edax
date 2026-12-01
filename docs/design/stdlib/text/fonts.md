@@ -23,7 +23,7 @@
 - Inside and outside use the non-zero winding rule, like TrueType rasterizers.
 - A GPU draws a glyph from its distance field at any size with one texture sample and a `smoothstep`, which is how one atlas at 40 pixels serves every text size of `std::ui`.
 
-### Not yet
+### Planned (not implemented yet)
 Text shaping (ligatures, Arabic, Indic scripts), hinting, colour fonts and multi-channel distance fields (sharp corners at very large sizes) are later steps; the UI roadmap lists them.
 
 ## Example

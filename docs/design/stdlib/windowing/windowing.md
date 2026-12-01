@@ -1,6 +1,6 @@
 # Windowing: `std::windowing`
 
-`std::windowing` makes windows, reads their input and gives them to a graphics API: an OpenGL context or a Vulkan surface. It is a GLFW-style library written in Edax on the system's own libraries, which it loads when they are first needed, so a program that uses it builds and links like any other. The platform today is X11 (also under XWayland).
+`std::windowing` makes windows, reads their input and gives them to a graphics API: an OpenGL context or a Vulkan surface. It is a GLFW-style library written in Edax on the system's own libraries, which it loads when they are first needed, so a program that uses it builds and links like any other. The platform today is X11 (also under XWayland). A Win32 backend is **planned**, with the rest of Windows support; macOS is not planned.
 
 ## Rules
 

@@ -88,7 +88,7 @@ namespace std::windowing {
     // The window system std::windowing talks to.
     enum platform : u8 {
         x11,
-        // wayland, win32, cocoa: later
+        // win32: planned with Windows support; no macOS
     }
 
     // ---- keys, buttons, modifiers ----------------------------------------------------------------

@@ -2,7 +2,7 @@
 
 `std::chrono` is powerful and famously hard to read: clocks, durations with ratio templates, `duration_cast`, time points of different clocks that almost convert. `std::time` keeps the one idea that matters (measuring time and telling the date are different things, so they are different types) and drops the rest: one duration type in nanoseconds, two clocks, and civil times and zones for showing dates.
 
-**You will learn:** `std::time::duration` and why it's unsigned, `instant` (the monotonic clock), `wall_time` (the calendar clock), `civil_time`, time zones, `std::thread::sleep`, and testing time-dependent code with a simulated clock.
+**You will learn:** `std::time::duration` and why it's unsigned, `instant` (the monotonic clock), `wall_time` (the calendar clock), `civil_time`, time zones, `std::thread::sleep`, holding a loop at a fixed rate with `loop_repeat_limiter`, and testing time-dependent code with a simulated clock.
 
 **You will build:** a rate limiter, frame statistics and time stamps in several zones (`exercise.ed`).
 
@@ -46,6 +46,19 @@ t::duration took = start.elapsed();
 
 `std::thread::sleep(d)` pauses for at least `d`. Timed waits on locks and channels take a `duration` too (std lesson 12).
 
+"At least" is the catch for a game or tool loop: the OS wakes a sleeping thread late by a varying amount (often 50 µs to over 1 ms), so `sleep(frame - used)` gives an uneven frame rate. `t::loop_repeat_limiter` sleeps through most of the wait and busy-waits the last part, learning how late this loop's sleeps wake:
+
+```edax
+mut t::loop_repeat_limiter limiter = t::loop_repeat_limiter::per_second(60.0);
+while (running) {
+    f64 dt = limiter.limit().as_seconds_f64();     // waits for the next pass; the time since the last one
+    update(dt);
+    draw();
+}
+```
+
+A pass that comes a little late makes the next wait shorter, so the rate holds on average; `delta()`, `total()` and `passes()` read the loop's clock.
+
 Example: [`clocks.ed`](examples/clocks.ed).
 
 ## 3. Dates: civil time and zones
@@ -88,6 +101,7 @@ The real program passes `t::instant::now()`. The exercise is built this way.
 | `std::chrono::steady_clock::now()` | `t::instant::now()` |
 | `std::chrono::system_clock::now()` | `t::wall_time::now()` |
 | `std::this_thread::sleep_for(d)` | `std::thread::sleep(d)` |
+| a hand-written frame limiter (sleep + spin) | `t::loop_repeat_limiter::per_second(60.0)`, one `limit()` per pass |
 | `std::chrono::zoned_time{"Europe/Berlin", tp}` | `tp.in_zone(t::zone::load("Europe/Berlin")?)` |
 | `std::chrono::year_month_day` | `t::civil_time` |
 | negative durations | a panic: durations are lengths |
@@ -150,6 +164,7 @@ Start from `t::duration{}` (zero) and add; `total / cast<u64>(frames.length())` 
 
 - One `duration`, unsigned nanoseconds, every unit written; negative is a panic.
 - `instant` measures, `wall_time` dates; different types, so they can't be mixed.
+- `loop_repeat_limiter` holds a loop at a fixed rate (sleep, then a short busy wait).
 - `civil_time` and `zone` turn a `wall_time` into a date in a place.
 - Pass "now" as a parameter and time-dependent code becomes testable.
 

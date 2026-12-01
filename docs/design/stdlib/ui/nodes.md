@@ -215,7 +215,7 @@ for (nodes::link_request r : e.created) {
 if (changed) { compile(mut m); }   // topological_order, then one GLSL line per node
 ```
 
-## Not yet
+## Planned (not implemented yet)
 - **From §13.2:** groups collapsed into one node (subgraphs), finding a node, `nodes::custom_body` (a kind drawing its own body: a colour ramp, a curve, a preview), `evaluate(evaluator)` for interpreted graphs, and forms per graph.
 - **Two graph editors in one scope** share their ids (the editor's id comes from its call site in the library).
 - **Open question 11** (graph evaluation: only an interpreter interface, or also a build step) is still open; the graph being plain data allows both.

@@ -184,6 +184,8 @@ More rules worth knowing:
 
 `import inventory;` makes the module's declarations visible; their names come from the `namespace` blocks they're written in. So after `import inventory;` you write `shop::stock`, not `inventory::stock`. There is no `using namespace`; a file can shorten a namespace with a file-local alias, `namespace s = shop;`.
 
+Namespaces only organize names. Any module, even one of another project, may open `namespace shop { ... }` and add to it (only `std` is closed). What can't happen is two declarations of the same name: within a project that's an ambiguity error at the use, across two projects an error at the second declaration (another project's function never quietly joins an overload set).
+
 ### Privacy
 
 From outside the module:

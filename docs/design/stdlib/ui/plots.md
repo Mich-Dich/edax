@@ -136,11 +136,11 @@ f.log_view("Log", mut feed, ui::rect{ .x = 650.0, .y = 650.0, .width = 700.0, .h
 ```
 `example/ui_plots` shows every kind, the debug tools, linked plots and a logarithmic axis. `--screenshot out.png` writes one frame.
 
-## Not yet
+## Planned (not implemented yet)
 - Time axes (labels from `std::time`), category axes, more than one y axis and subplots.
 - `stairs`, `bar_groups`, `stacked_bars`, `histogram`, `heatmap`, `error_bars`, `candles`, `pie`.
 - `region`, `text_at`, `marker`, and the draggable `drag_line`, `drag_point` and `drag_rect`.
-- Box zoom, and Shift to zoom only one axis (the input has no modifier state yet).
+- Box zoom, and Shift to zoom only one axis.
 - Reducing `scatter` series.
 - `texture_viewer`, and memory in `perf_overlay` (no allocator statistics yet).
 

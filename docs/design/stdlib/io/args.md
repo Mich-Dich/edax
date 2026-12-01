@@ -133,7 +133,7 @@ struct cli {
 - **The error is a value:** `--help` and `--version` come back as an `error` that prints and gives `success`, so `main` keeps one exit path and the library never ends the process.
 - **Library only:** `std::args` is Edax code over `std::meta`; the compiler only registers the module (`compiler/CMakeLists.txt`, `modules.cpp`).
 
-## Not yet
+## Planned (not implemented yet)
 - Options of the outer struct after a subcommand's name.
 - Own value types (a static `from_arg(std::str)`), and a run-time `std::args::parser` for arguments only known while running (plugins adding their own).
 - Integer limits in the "expects a whole number" message: code generation doesn't support `V::min` on a template parameter yet.

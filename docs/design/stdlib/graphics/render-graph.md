@@ -88,7 +88,7 @@ match (chain.begin_frame(size.width, size.height)) {
 - Transient textures of one shape share one block of device memory from the device's allocator; persistent textures and buffers have their own.
 - `timings()`: the GPU time per pass of the newest finished frame (timestamps, read without waiting). `dump()`: the plan as a table (passes running or dropped, what they read and write, transient textures with their lifetimes and memory). `transient_bytes()`.
 
-## Not yet
+## Planned (not implemented yet)
 - Async compute and transfer queues (with queue ownership transfers), split barriers (`vkCmdSetEvent2`), merging passes for tile-based GPUs, reordering passes, ray-tracing resources (acceleration structures), the OpenGL backend.
 - `inspect()` for a node view of the graph in the editor (`std::ui::nodes`).
 

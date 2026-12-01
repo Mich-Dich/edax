@@ -132,11 +132,10 @@ for (std::filesystem::walk_problem& p : w.problems()) { std::log::warn(f"can't r
 - Format (little-endian): a 32-byte header (`EDAXPAK1`, `u32` version 1, `u32` count, `u64` index offset, `u64` index size); the files, each at a multiple of 16; the index, sorted by hash then path: per file `u64` FNV-1a 64 hash of the path, `u64` offset, `u64` size, `u32` path length, `u32` flags (0: stored as is), the path padded to a multiple of 8. A lookup is a binary search by hash.
 - An archive is a source like any other: it can itself be loaded from a mount (an archive inside an archive).
 
-## Not yet
-- `for (auto e : ...)`: the loop variable of a walk is written with its type.
+## Planned (not implemented yet)
 - Compression per file (the flags field), and archives appended to the executable.
 - Asynchronous reads (io_uring); `read_at` with the thread pool covers streaming for now.
-- Windows paths and sources.
+- Windows paths and sources (edaxc and std target Linux only today).
 - Programs with plugins: each plugin has its own copy of std's state, so a plugin doesn't see the host's tables yet (the host can hand a source over with `mount_shared`).
 
 ## Rationale

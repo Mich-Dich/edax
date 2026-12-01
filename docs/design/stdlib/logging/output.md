@@ -11,12 +11,11 @@ namespace std::log {
     view struct record {
         std::log::level      level;
         std::call_site       where;         // file, line, function, module, target (see Functions)
-        std::thread::id      thread_id;
+        u64                  thread_id;
         std::str             thread_name;   // set at spawn or with std::thread::set_current_name
         std::time::wall_time time;          // when the call was made
         std::str             message;       // the formatted message, without a line break
         bool                 from_panic;    // the message of a panic: the runtime prints it after the hook
-        std::span<std::log::field> fields;  // the message's holes, as name and value (below)
     }
 }
 ```
@@ -57,9 +56,11 @@ private compile_time std::log::pattern console_pattern = std::log::pattern::from
 
   All but `file` wrap the time and level in `{color}` ... `{/color}`.
 - A pattern owns its text (a `std::string`). Built at compile time it lives in static memory (see [Compile-Time Evaluation](../../language/compile-time/compile-time.md)), so a pattern can be a `compile_time` constant.
-- **Patterns from run-time text** (a config file): `std::log::pattern::parse(text) → std::result<std::log::pattern, std::log::pattern_error>` runs the same checks at run time.
+- **Patterns from run-time text** (a config file) (**planned**): `std::log::pattern::parse(text) → std::result<std::log::pattern, std::log::pattern_error>` would run the same checks at run time.
 - Rendering scans the text once per record, byte by byte.
 - Sinks add the line break.
+
+> **Planned:** structured fields. Records don't carry them yet, and `json_lines` writes the formatted message only.
 
 **Structured fields.** Every hole of the message is also in `record.fields`, as a `std::log::field`:
 ```edax
@@ -132,7 +133,7 @@ The standard library provides:
 | Sink | Writes to | Options and behaviour |
 |---|---|---|
 | `std::log::console::make()`, `make_with(colors)` | stdout; `error` and `fatal` to stderr | `std::log::colors::automatic` (colors when stdout and stderr are terminals), `always`, `off`. Skips panic records, which the runtime prints itself. `flush()` flushes the C streams |
-| `std::log::writer_sink::make(writer, writer_options)` | Any `std::writer`: a `std::file`, a `std::filesystem::rotating_file`, ... The program opens it, so where the records go is the file system's business (mount tables, missing folders, rotation) | `.flush_at` (default `warn`: those records are flushed at once), `.format = text / json_lines` (`json_lines`: one JSON object per record, with the time, level, location, message and each field as a key), `.banners` (default `true`: "log started" / "log stopped" lines with the date and time; text only) |
+| `std::log::writer_sink::make(writer, writer_options)` | Any `std::writer`: a `std::file`, a `std::filesystem::rotating_file`, ... The program opens it, so where the records go is the file system's business (mount tables, missing folders, rotation) | `.flush_at` (default `warn`: those records are flushed at once), `.format = text / json_lines` (`json_lines`: one JSON object per record, with the time, level, location, message and each field as a key once fields exist), `.banners` (default `true`: "log started" / "log stopped" lines with the date and time; text only) |
 | `std::log::memory::make(history&)` | A `std::log::history` | `history::make(capacity)` keeps the last lines; `snapshot()` copies them from any thread (an in-game console) |
 
 Any other destination (network, GUI, an engine plugin) is a type implementing `std::log::sink`.

@@ -4,7 +4,14 @@ Edax (Latin for "devouring") is a C++-inspired systems language: explicit, simpl
 
 - Source files are `.ed`, header files `.edh`.
 - Undecided points are collected in [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md), not in the pages.
-- Decided but not implemented yet: such parts carry a **Planned** note (`> **Planned:** ...`) where they are described, so that every page without one describes what edaxc does today. [`../compiler/spec-34-status.md`](../compiler/spec-34-status.md) lists them all.
+- **Decided but not implemented yet** is always marked where it is described, so everything without a mark describes what edaxc does today:
+  - a paragraph: `> **Planned:** ...`;
+  - an item in a list or table: **planned**;
+  - a whole topic at the end of a page: a section **Planned (not implemented yet)**.
+
+  [`../compiler/spec-34-status.md`](../compiler/spec-34-status.md) lists them all.
+- **Platforms:** edaxc and the standard library run on and build for **Linux** (x86-64, AArch64, RISC-V 64) today; `std::windowing` uses X11. Windows support is **planned** (the compiler's COFF/PDB output, a Windows layer under std, a Win32 windowing backend); macOS is not planned.
+- [`drafts/`](drafts) holds design drafts that haven't become pages yet; they describe intentions, not edaxc.
 - Example programs: [`example/`](../../example/README.md).
 
 ## Design principles
@@ -72,16 +79,17 @@ New to Edax? Read in this order; each step only uses what came before.
 | `memory/` | [Smart pointers](stdlib/memory/smart-pointers.md), [Allocators](stdlib/memory/allocators.md), [Raw memory](stdlib/memory/raw-memory.md) |
 | `concurrency/` | [Threads](stdlib/concurrency/threads.md), [Synchronization](stdlib/concurrency/synchronization.md), [Channels](stdlib/concurrency/channels.md), [Thread pool](stdlib/concurrency/thread-pool.md) |
 | `events/` | [Events](stdlib/events/events.md): the bus and the router |
-| `io/` | [Files, filesystem and environment](stdlib/io/io.md) |
-| `time/` | [Time](stdlib/time/time.md) |
-| `system/` | [Dynamic libraries and plugins](stdlib/system/dynamic-libraries.md) |
+| `ecs/` | [Entity component system](stdlib/ecs/ecs.md): worlds, components, queries, systems |
+| `io/` | [Files and environment](stdlib/io/io.md), [Filesystem](stdlib/io/filesystem.md) (paths, mount tables, walks, watching), [Command-line arguments](stdlib/io/args.md) |
+| `time/` | [Time](stdlib/time/time.md): durations, clocks, dates, fixed-rate loops |
+| `system/` | [Dynamic libraries and plugins](stdlib/system/dynamic-libraries.md) (and hot reload), [Processes](stdlib/system/processes.md) |
 | `logging/` | [Logging](stdlib/logging/logging.md), [Logging output](stdlib/logging/output.md) |
 | `windowing/` | [Windowing](stdlib/windowing/windowing.md): windows, input, OpenGL contexts and Vulkan surfaces |
-| `graphics/` | [Graphics APIs](stdlib/graphics/graphics.md): an API is a name and a version; OpenGL and Vulkan from the Khronos registries |
-| `math/` | [Math](stdlib/math/math.md): vectors, rectangles, colours, OKLCH |
-| `image/` | [Images](stdlib/image/image.md): RGBA images, PNG and QOI |
+| `graphics/` | [Graphics APIs](stdlib/graphics/graphics.md): an API is a name and a version; OpenGL and Vulkan from the Khronos registries; [Vulkan helpers](stdlib/graphics/vulkan.md); [Render graph](stdlib/graphics/render-graph.md); [Ready-made renderers](stdlib/graphics/renderers.md) |
+| `math/` | [Math](stdlib/math/math.md): vectors, matrices, quaternions, geometry, rectangles, colours, OKLCH, easing, noise |
+| `image/` | [Images](stdlib/image/image.md): RGBA images, PNG, QOI and JPEG |
 | `text/` | [Fonts](stdlib/text/fonts.md): TrueType fonts and distance fields |
-| `ui/` | [User interface core](stdlib/ui/core.md): themes, skins and painters, text, the draw list, the OpenGL renderer; [immediate-mode widgets](stdlib/ui/immediate.md); [UIs from types](stdlib/ui/forms.md); [plots and debug tools](stdlib/ui/plots.md); [docking](stdlib/ui/docking.md); [tools and editors](stdlib/ui/studio.md) (studio look, icons, toolbars, menus); [node editor and node graphs](stdlib/ui/nodes.md) |
+| `ui/` | [User interface core](stdlib/ui/core.md): themes, skins and painters, text, the draw list, the OpenGL renderer; [immediate-mode widgets](stdlib/ui/immediate.md); [UIs from types](stdlib/ui/forms.md); [plots and debug tools](stdlib/ui/plots.md); [docking](stdlib/ui/docking.md); [tools and editors](stdlib/ui/studio.md) (studio look, icons, toolbars, menus); [node editor and node graphs](stdlib/ui/nodes.md); [styled look](stdlib/ui/styled.md) (one settings value for the whole look) |
 
 ### Building: `build/`
 [Build system](build/build-system.md) (`build.ed`, targets, C/C++), [Packages](build/packages.md) (outside code, CMake projects, the lock file), [Build modes](build/build-modes.md) (`debug`, `release`, user-defined modes), [Build output and diagnostics](build/build-output.md) (the checklist, `build.log`, the error limit)

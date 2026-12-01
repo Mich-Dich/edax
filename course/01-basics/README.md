@@ -79,8 +79,8 @@ Read the first line carefully, because it is the one that surprises C++ programm
 | C++ | Edax | Meaning |
 |---|---|---|
 | `(int64_t)x`, widening | `cast<i64>(x)` | **lossless only**: a cast that could lose anything is a compile error |
-| `(uint8_t)x` | `cast::truncate<u8>(x)` | keeps the low bits (`1000` becomes `232`) |
-| `std::clamp` + cast | `cast::saturate<u8>(x)` | clamps into range (`-5` becomes `0`); float to int rounds toward zero |
+| `(uint8_t)x` | `cast::truncate<u8>(x)` | keeps the low bits (`1000` becomes `232`); float to int drops the fraction (`3.9` becomes `3`), the one CPU instruction |
+| `std::clamp` + cast | `cast::saturate<u8>(x)` | clamps into range (`-5` becomes `0`); float to int rounds toward zero and also clamps (NaN becomes `0`) |
 | `(double)big_int` | `cast::round<f64>(x)` | to the nearest float: `i64`/`u64`/`usize` to `f64` can round |
 | - | `cast::checked<u8>(x)` | an `std::option<u8>`: `none` when it doesn't fit |
 

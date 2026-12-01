@@ -161,9 +161,9 @@ while (running) {
 ```
 `example/editor` is the docked editor of the mockup. `--screenshot out.png` writes one frame, and `--screenshot out.png --drag` writes one while a tab is dragged over the scene's left target.
 
-## Not yet
+## Planned (not implemented yet)
 - A menu bar (M7). For now, `window_menu` lives in a docked window.
-- Shift to drop floating: `ui::input` has no modifier state yet, so a drop on no target floats the window.
+- Shift to drop floating (today a drop on no target floats the window).
 - Tab overflow menus, pinned tabs, closing with the middle button, and reordering tabs within a stack.
 - Resizing floating stacks.
 - Compile-time layouts (`compile_time dock::layout`). They need compile-time values as static data; layouts are built at run time, which costs a few small allocations once.

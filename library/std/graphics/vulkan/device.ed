@@ -172,6 +172,8 @@ namespace std::graphics::vulkan {
         u64 messenger = 0;
         u64 vk_device = 0;
         u64 timeline = 0;
+        // A surface made by make_for_surface; a std::windowing window owns its own.
+        u64 surface = 0;
 
         ~device_owner() {
             unsafe {
@@ -180,6 +182,9 @@ namespace std::graphics::vulkan {
                         (*f).vkDestroySemaphore(vk_device, timeline, nullptr);
                     }
                     (*f).vkDestroyDevice(vk_device, nullptr);
+                }
+                if (surface != 0) {
+                    (*f).vkDestroySurfaceKHR(instance, surface, nullptr);
                 }
                 if (messenger != 0) {
                     (*f).vkDestroyDebugUtilsMessengerEXT(instance, messenger, nullptr);
@@ -278,11 +283,15 @@ namespace std::graphics::vulkan {
             else f"std::graphics::vulkan::device needs Vulkan 1.3 or newer; the program asks for {A.version.major}.{A.version.minor}";
     public:
         static std::result<device<A>, std::string> make(device_options options) {
-            return device<A>::create(options, std::none);
+            return device<A>::create(options, std::none, std::none);
         }
 
         static std::result<device<A>, std::string> make_for_window(device_options options, mut std::windowing::vulkan_window& window) {
-            return device<A>::create(options, std::some(mut window));
+            return device<A>::create(options, std::some(mut window), std::none);
+        }
+
+        static unsafe std::result<device<A>, std::string> make_for_surface(device_options options, std::windowing::native_handle window) {
+            return device<A>::create(options, std::none, std::some(window));
         }
 
         device<A> clone() {
@@ -412,10 +421,12 @@ namespace std::graphics::vulkan {
     private:
         std::shared_ptr<device_core<A>> core;
 
-        static std::result<device<A>, std::string> create(device_options options, std::option<mut std::windowing::vulkan_window&> window) {
+        // The surface comes from `window` (which owns it) or is made from `native` (the device owns it).
+        static std::result<device<A>, std::string> create(device_options options, std::option<mut std::windowing::vulkan_window&> window,
+                                                          std::option<std::windowing::native_handle> native) {
             vulkan_library lib = vulkan_library::open()?;
             mut functions<A> f = functions<A>::load(lib).map_error([](std::string missing) { return std::format(f"the Vulkan loader has no {missing}"); })?;
-            bool wants_window = window.is_some();
+            bool wants_window = window.is_some() || native.is_some();
 
             // The instance.
             mut std::darray<std::raw_ptr<u8>> layers = default;
@@ -486,6 +497,14 @@ namespace std::graphics::vulkan {
                     surface = unsafe { w.create_surface(instance) }.map_error([](i32 r) { return std::format(f"the window's surface can't be made ({r})"); })?;
                 },
                 std::none => {},
+            }
+            if (native is std::some(n)) {
+                VkXlibSurfaceCreateInfoKHR surface_info = VkXlibSurfaceCreateInfoKHR{ .dpy = n.display, .window = n.window };
+                i32 result = unsafe { fi.vkCreateXlibSurfaceKHR(instance, &surface_info, nullptr, mut &surface) };
+                if (result != VK_SUCCESS) {
+                    return std::error(std::format(f"the window's surface can't be made ({result})"));
+                }
+                owner.surface = surface;
             }
 
             // The physical device.

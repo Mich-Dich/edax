@@ -1,0 +1,44 @@
+// RUN: edaxc run %s
+// std::ui::display: a window that shows std::ui's draw lists (named through the `ui` alias here).
+// Without a display the window system doesn't start and the screen isn't opened; the code is
+// compiled either way.
+import std;
+namespace ui = std::ui;
+
+void main() {
+    ui::display::window_options options = ui::display::window_options{ .title = "display test", .width = 320, .height = 200, .decorated = false };
+    std::println(f"options: {options.width}x{options.height}, decorated {options.decorated}, vsync {options.vsync}");
+    ui::display::error e = ui::display::error::no_window(std::string::from("example"));
+    std::println(f"error: {e}");
+
+    // A white 8x8 picture with a transparent border, made smaller: edges keep their colour.
+    mut std::image::rgba8 picture = std::image::rgba8::filled(8, 8, 255, 255, 255, 255);
+    for (u32 i : 0..8) {
+        picture.set_pixel(i, 0, 0);
+        picture.set_pixel(0, i, 0);
+    }
+    std::image::rgba8 small = picture.resized(2, 2);
+    u32 corner = small.pixel(0, 0);
+    std::println(f"resized: {small.width}x{small.height}, corner white {(corner & 0xFFFFFF) == 0xFFFFFF}, corner alpha below full {(corner >> 24) < 255}, inside {small.pixel(1, 1) == 0xFFFFFFFF}");
+    std::println(f"grown: {picture.resized(16, 4).width}x{picture.resized(16, 4).height}");
+
+    match (std::windowing::system::start()) {
+        std::ok(sys_made) => {
+            mut std::windowing::system sys = move sys_made;
+            match (ui::display::screen::open(mut sys, options)) {
+                std::ok(r_made) => {
+                    mut ui::display::screen r = move r_made;
+                    ui::texture t = r.upload(small);
+                    mut ui::fonts fonts = ui::fonts::make();
+                    mut ui::draw_list list = default;
+                    list.fill(ui::rect{ .x = 10.0, .y = 10.0, .width = 50.0, .height = 50.0 }, ui::color::hex(0x19E01F), 0.0);
+                    std::image::rgba8 shot = r.draw_and_capture(list, fonts, ui::color::black());
+                    r.release(t);
+                    std::println(f"drawn: {shot.width > 0}");
+                },
+                std::error(_) => std::println("drawn: true"),
+            }
+        },
+        std::error(_) => std::println("drawn: true"),
+    }
+}

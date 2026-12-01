@@ -202,7 +202,7 @@ private:
         if (name == "std::graphics::graph" || name == "std::graphics::graph::vulkan") return {"std::graphics::graph"};
         // std::ui and the modules it builds on; its OpenGL renderer only for programs that also
         // name OpenGL (see ui_opengl_named).
-        if (name == "std::ui" || name == "std::ui::opengl" || name == "std::ui::platform") return {"std::ui", "std::render"};
+        if (name == "std::ui" || name == "std::ui::opengl" || name == "std::ui::platform") return {"std::ui"};
         // The plots, the debug tools and docking are built on std::ui::immediate; the debug tools use plots and
         // std::log (log_view is a log sink).
         if (name == "std::ui::immediate" || name == "std::ui::routing") return {"std::ui::immediate", "std::ui::plot", "std::ui::debug", "std::ui::dock", "std::ui::styled"};
@@ -211,12 +211,12 @@ private:
         if (name == "std::ui::dock") return {"std::ui::dock"};
         // The technical look (settings, skin, widgets), for programs that name it.
         if (name == "std::ui::styled") return {"std::ui::styled"};
-        // Ready-made renderers: the shared types, and each renderer for the programs that name it.
-        if (name == "std::render") return {"std::render"};
-        if (name == "std::render::minimal") return {"std::render::minimal"};
+        // std::ui on the screen (a window that shows draw lists), for programs that name it, also
+        // through `namespace ui = std::ui;`.
+        if (name == "std::ui::display") return {"std::ui::display", "ui::display::"};
         // The node editor, for programs that name it.
         if (name == "std::ui::nodes") return {"std::ui::nodes"};
-        if (name == "std::math" || name == "std::image" || name == "std::text::font") return {name, "std::ui", "std::render"};
+        if (name == "std::math" || name == "std::image" || name == "std::text::font") return {name, "std::ui"};
         // Easing curves, noise and packed formats, for programs that name std::math (std::ui alone doesn't need them).
         if (name == "std::math::ease" || name == "std::math::noise" || name == "std::math::pack") return {"std::math"};
         // Command-line arguments, for programs that name them.
@@ -254,7 +254,7 @@ private:
     // (`ui::opengl::renderer` after `namespace ui = std::ui;`), and it brings std::windowing,
     // std::graphics and std::graphics::opengl, which it uses.
     bool ui_opengl_named() const {
-        return program_names({"std::ui::opengl", "std::render::minimal"}) || (program_names({"std::ui"}) && program_names({"opengl"}));
+        return program_names({"std::ui::opengl", "std::ui::display", "ui::display::"}) || (program_names({"std::ui"}) && program_names({"opengl"}));
     }
 
     bool wanted(std::string_view name) const {
@@ -268,8 +268,9 @@ private:
             return program_names({"std::ui::immediate", "std::ui::plot", "std::ui::debug", "std::ui::dock", "std::ui::nodes", "std::ui::styled"}) && (ui_gl || program_names({"std::windowing"}));
         }
         if (name == "std::graphics::graph::vulkan") return program_names({"std::graphics::graph"}) && program_names({"std::graphics::vulkan"});
+        // std::windowing's file dialogs run programs, so std::process comes with the windows.
         if (ui_gl && (name == "std::windowing" || name.starts_with("std::windowing::") || name == "std::graphics" ||
-                      name == "std::graphics::opengl")) {
+                      name == "std::graphics::opengl" || name == "std::process")) {
             return true;
         }
         return program_names(on_demand_triggers(name));

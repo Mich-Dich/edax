@@ -85,11 +85,11 @@ New to Edax? Read in this order; each step only uses what came before.
 | `system/` | [Dynamic libraries and plugins](stdlib/system/dynamic-libraries.md) (and hot reload), [Processes](stdlib/system/processes.md) |
 | `logging/` | [Logging](stdlib/logging/logging.md), [Logging output](stdlib/logging/output.md) |
 | `windowing/` | [Windowing](stdlib/windowing/windowing.md): windows, input, OpenGL contexts and Vulkan surfaces |
-| `graphics/` | [Graphics APIs](stdlib/graphics/graphics.md): an API is a name and a version; OpenGL and Vulkan from the Khronos registries; [Vulkan helpers](stdlib/graphics/vulkan.md); [Render graph](stdlib/graphics/render-graph.md); [Ready-made renderers](stdlib/graphics/renderers.md) |
+| `graphics/` | [Graphics APIs](stdlib/graphics/graphics.md): an API is a name and a version; OpenGL and Vulkan from the Khronos registries; [Vulkan helpers](stdlib/graphics/vulkan.md); [Render graph](stdlib/graphics/render-graph.md) |
 | `math/` | [Math](stdlib/math/math.md): vectors, matrices, quaternions, geometry, rectangles, colours, OKLCH, easing, noise |
 | `image/` | [Images](stdlib/image/image.md): RGBA images, PNG, QOI and JPEG |
 | `text/` | [Fonts](stdlib/text/fonts.md): TrueType fonts and distance fields |
-| `ui/` | [User interface core](stdlib/ui/core.md): themes, skins and painters, text, the draw list, the OpenGL renderer; [immediate-mode widgets](stdlib/ui/immediate.md); [UIs from types](stdlib/ui/forms.md); [plots and debug tools](stdlib/ui/plots.md); [docking](stdlib/ui/docking.md); [tools and editors](stdlib/ui/studio.md) (studio look, icons, toolbars, menus); [node editor and node graphs](stdlib/ui/nodes.md); [styled look](stdlib/ui/styled.md) (one settings value for the whole look) |
+| `ui/` | [User interface core](stdlib/ui/core.md): themes, skins and painters, text, the draw list, the OpenGL renderer; [immediate-mode widgets](stdlib/ui/immediate.md); [UIs from types](stdlib/ui/forms.md); [plots and debug tools](stdlib/ui/plots.md); [docking](stdlib/ui/docking.md); [tools and editors](stdlib/ui/studio.md) (studio look, icons, toolbars, menus); [node editor and node graphs](stdlib/ui/nodes.md); [styled look](stdlib/ui/styled.md) (one settings value for the whole look); [display](stdlib/ui/display.md) (a window that shows draw lists) |
 
 ### Building: `build/`
 [Build system](build/build-system.md) (`build.ed`, targets, C/C++), [Packages](build/packages.md) (outside code, CMake projects, the lock file), [Build modes](build/build-modes.md) (`debug`, `release`, user-defined modes), [Build output and diagnostics](build/build-output.md) (the checklist, `build.log`, the error limit)

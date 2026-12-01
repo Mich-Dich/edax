@@ -1,0 +1,76 @@
+import std;
+import api::renderer;
+
+namespace vk = std::graphics::vulkan;
+
+namespace clear {
+    compile_time std::graphics::api vk_13 = std::graphics::api{
+        .name = std::graphics::api_name::vulkan, .version = std::version{ .major = 1, .minor = 3 } };
+
+    @std::plugin_entry
+    class vulkan_clear : api::renderer {
+    public:
+        std::result<void, std::string> attach(std::windowing::native_handle window) mut override {
+            vk::device<vk_13> made = unsafe { vk::device<vk_13>::make_for_surface(vk::device_options{ .validation = true }, window) }?;
+            vk::swapchain<vk_13> chain = vk::swapchain<vk_13>::make(made, vk::swapchain_options{ .vsync = true, .extra_usage = vk::VK_IMAGE_USAGE_TRANSFER_DST_BIT })?;
+            gpu = std::some(move made);
+            swapchain = std::some(move chain);
+            return std::ok();
+        }
+
+        std::result<bool, std::string> render(u32 width, u32 height, f32 red, f32 green, f32 blue) mut override {
+            match (gpu) {
+                std::some(g) => {
+                    match (mut swapchain) {
+                        std::some(chain) => { return vulkan_clear::clear_frame(g, mut chain, width, height, red, green, blue); },
+                        std::none => {},
+                    }
+                },
+                std::none => {},
+            }
+            return std::error(std::format(f"not attached"));
+        }
+
+        std::string describe() override {
+            if (gpu is std::some(g)) {
+                return std::format(f"surface {g.surface() != 0}, validation {g.info().validation}");
+            }
+            return std::format(f"not attached");
+        }
+
+        u64 problems() override {
+            if (gpu is std::some(g)) { return g.validation_messages(); }
+            return 0;
+        }
+
+        static vulkan_clear make() { return vulkan_clear{}; }
+
+        ~vulkan_clear() {
+            if (gpu is std::some(g)) { g.wait_idle(); }
+        }
+
+    private:
+        static std::result<bool, std::string> clear_frame(vk::device<vk_13>& g, mut vk::swapchain<vk_13>& chain, u32 width, u32 height,
+                                                          f32 red, f32 green, f32 blue) {
+            vk::frame f = match (chain.begin_frame(width, height)) {
+                std::some(next) => next,
+                std::none => { return std::ok(false); },
+            };
+            vk::VkImageSubresourceRange all = vk::VkImageSubresourceRange{ .aspectMask = vk::VK_IMAGE_ASPECT_COLOR_BIT, .levelCount = 1, .layerCount = 1 };
+            vk::image_barrier<vk_13>(g.vk(), f.commands, f.image, all, vk::VK_IMAGE_LAYOUT_UNDEFINED, vk::VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                vk::VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, 0, vk::VK_PIPELINE_STAGE_2_CLEAR_BIT, vk::VK_ACCESS_2_TRANSFER_WRITE_BIT);
+            mut vk::VkClearColorValue colour = default;
+            std::array<f32, 4> rgba = [red, green, blue, 1.0];
+            unsafe { std::raw::copy(cast::reinterpret<std::raw_ptr<mut f32>>(mut &colour.data), &rgba[0], 4); }
+            unsafe { g.vk().vkCmdClearColorImage(f.commands, f.image, vk::VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &colour, 1, &all); }
+            vk::image_barrier<vk_13>(g.vk(), f.commands, f.image, all, vk::VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, vk::VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                vk::VK_PIPELINE_STAGE_2_CLEAR_BIT, vk::VK_ACCESS_2_TRANSFER_WRITE_BIT, vk::VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0);
+            chain.end_frame(f)?;
+            return std::ok(true);
+        }
+
+        // Field order: the swapchain is destroyed before the device it was made from.
+        std::option<vk::device<vk_13>> gpu = std::none;
+        std::option<vk::swapchain<vk_13>> swapchain = std::none;
+    }
+}

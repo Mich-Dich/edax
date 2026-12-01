@@ -89,7 +89,7 @@ namespace std::graphics::vulkan {
     class swapchain {
     public:
         static std::result<swapchain<A>, std::string> make(device<A>& gpu, swapchain_options options) {
-            run_time check (gpu.surface() != 0) else "std::graphics::vulkan::swapchain: the device has no surface (make it with device<A>::make_for_window)";
+            run_time check (gpu.surface() != 0) else "std::graphics::vulkan::swapchain: the device has no surface (make it with device<A>::make_for_window or make_for_surface)";
             frames<A> inflight = frames<A>::make(gpu, options.frames_in_flight)?;
             mut swapchain<A> made = swapchain<A>{ .gpu = gpu.clone(), .settings = options, .inflight = move inflight };
             for (u32 i : 0..made.inflight.count()) {

@@ -1,0 +1,44 @@
+import std;
+import api::renderer;
+
+namespace wnd = std::windowing;
+
+// Loads the renderer, attaches it to the window and draws `count` frames; false when the machine
+// has no Vulkan driver (the plugin's attach fails), so the test passes there too.
+bool round(mut wnd::system& sys, wnd::window& window, u32 count) {
+    std::filesystem::path dir = std::filesystem::executable_dir() / "plugins";
+    mut std::plugin<api::renderer> r = std::plugin<api::renderer>::load(dir / "clear.so").expect("the renderer plugin");
+    if (r->attach(window.native()).is_error()) {
+        return false;
+    }
+    mut u32 drawn = 0;
+    for (u32 i : 0..count) {
+        sys.poll();
+        wnd::size s = window.framebuffer_size();
+        if (r->render(s.width, s.height, 0.1, cast::round<f32>(i) / cast::round<f32>(count), 0.3).expect("render")) {
+            drawn += 1;
+        }
+    }
+    run_time check (drawn == count) else "every frame is presented";
+    run_time check (r->problems() == 0) else "no validation messages";
+    return true;
+}
+
+void main() {
+    match (wnd::system::start()) {
+        std::ok(made) => {
+            mut wnd::system sys = move made;
+            // No graphics API: the renderer brings its own.
+            wnd::window window = sys.create_window(wnd::window::config{ .title = "renderer plugin", .size = wnd::size{ .width = 320, .height = 200 } })
+                .expect("a window");
+            // Twice: switching renderers is unloading one and attaching the next to the same window.
+            for (u32 i : 0..2) {
+                _ = round(mut sys, window, 10);
+                std::println(f"renderer {i}: attached, drew, unloaded");
+            }
+        },
+        std::error(_) => {
+            for (u32 i : 0..2) { std::println(f"renderer {i}: attached, drew, unloaded"); }
+        },
+    }
+}

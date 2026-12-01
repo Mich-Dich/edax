@@ -1,174 +1,201 @@
 # Edax
 
-The Edax programming language - C++-inspired, but explicitly simpler,
-safer, and more consistent. The language design lives in [`docs/design/`](docs/design/README.md).
+[![CI](https://github.com/Mich-Dich/edax/actions/workflows/ci.yml/badge.svg)](https://github.com/Mich-Dich/edax/actions/workflows/ci.yml)
 
-**Status: v0.8.0** - the language and standard library of [`docs/design/`](docs/design/README.md),
-with the gaps listed under "Known limits" below. `edaxc build` turns a program into a native
-executable through LLVM (no C code is generated; the system's `cc` only links). Supported: checked
-arithmetic, structs and classes with destructors, operators and nested types, inheritance with
-virtual calls, interfaces with default methods, enums with payloads and `match`, tuples and list
-literals, templates with constraints and default arguments, lambdas, `std::function` and
-`std::fn_ptr`, ownership and borrow checks, raw pointers and `extern(std::build::language::c)`,
-compile-time code, `compile_time` and `implicit` parameters, checks, reflection and registries
-(`std::meta::functions_with`), annotations (checks, `generate`, `wrap`), and SIMD vector types
-(`f32x8`, masks, blocks). The standard library (`library/std`) is written in Edax on the `std::raw`
-intrinsics: `option`/`result`, `darray`, `array`, `span`, `bitset`, `hash_map`, `tree_map`,
-`string` and the `str` methods, smart pointers, threads, synchronization, channels, the thread pool
-and `std::parallel`, `std::time`, `std::log`, `file`, `filesystem`, `env`, `std::version`, `std::windowing`
-(several windows with OpenGL share groups and Vulkan surfaces, input layers and key bindings, on
-X11; see `example/windowing/`), `std::graphics` (a graphics API is a name and a version; OpenGL and
-Vulkan's functions, constants and structs are made by edaxc from the Khronos registries, with a
-compile error for a command the program's API version doesn't have), and `std::build` for build
-scripts.
+**Edax** (Latin for "devouring") is a systems programming language that looks like C++ on purpose,
+but is explicitly simpler, safer and more consistent: immutable by default, no uninitialized values,
+checked arithmetic, ownership and borrow checks, data races as compile errors, errors as values,
+and compile-time code instead of macros. `edaxc` compiles it to native code through LLVM.
 
-**Projects** are built by a `build.ed`: everything in it is declared in `namespace build` and
-every target imports it. It describes targets (Edax programs, libraries and tests, C/C++ libraries,
-system libraries), build modes as classes with `compile_time` settings, declared settings
-(`compile_time std::build::setting<bool> validation = default;`, read in code as
-`build::validation.value()`), options, custom steps, and path or git dependencies pinned in
-`build.lock`:
+```edax
+import std;
 
-```bash
-edaxc build                      # every program of ./build.ed, in debug
-edaxc run app --mode=release     # build and run one target
-edaxc test                       # build and run the tests
-edaxc build --list               # targets, modes and options
+enum sum_error : u8 {
+    not_a_number(std::str),
+    too_large,
+}
+
+// Errors are values: the signature says this can fail.
+std::result<u32, sum_error> sum(std::span<std::str> words) {
+    mut u32 total = 0;
+    for (std::str w : words) {
+        u32 n = w.parse<u32>().or_error(sum_error::not_a_number(w))?;   // `?` hands the error up
+        total = std::checked_add(total, n).or_error(sum_error::too_large)?;
+    }
+    return std::ok(total);
+}
+
+i32 main() {
+    mut std::darray<std::str> words = std::darray<std::str>::from(["12", "30"]);
+    words.push("7");
+    match (sum(words.as_span())) {
+        std::ok(n) => std::println(f"sum = {n}"),
+        std::error(sum_error::not_a_number(w)) => std::println(f"'{w}' is not a number"),
+        std::error(sum_error::too_large) => std::println("too large"),
+    }
+    return 0;
+}
 ```
 
-Example programs for most features are in [`example/`](example/README.md):
-`cmake --build build --target examples` builds them into `build/example/bin`.
+```console
+$ edaxc run sum.ed
+sum = 49
+```
 
-The standard library is built for speed from the start: a SwissTable `hash_map`, a B-tree
-`tree_map`, small-string-optimized `string`, introsort and a stable merge sort. `bench/`
-compares it with libstdc++, Abseil and Boost (`python3 bench/run.py`, see
-[`bench/README.md`](bench/README.md)); it is within ~1.3x of the fastest C++ container on every
-benchmark and ahead on several.
+## Where to go
 
-Threads (spec 27, 28): `std::thread::spawn`, `std::atomic`, `std::mutex`, `std::condition`,
-channels, `thread_local` and `std::thread_pool` (work stealing, parallel loops over chunks,
-deterministic reductions). **Data races are compile errors:** the compiler derives
-`std::sendable` / `std::shareable` from a type's fields, and a thread that borrows keeps what it
-borrows borrowed until it is joined. See `example/concurrency.ed`.
+| You want to | Read |
+|---|---|
+| Install edaxc and write a first program or project | [Wiki: Getting started](https://github.com/Mich-Dich/edax/wiki/Getting-Started) |
+| Learn the language coming from C++ | [The course](course/README.md) (12 language lessons + 13 standard-library lessons, with a checker) |
+| Look up how something works and why | [Language design](docs/design/README.md), the reference: one page per topic, with rules, examples and rationale |
+| Find the right part of the standard library | [Standard library map](docs/design/stdlib/README.md) |
+| Copy a working program | [`example/`](example/README.md) |
+| Set up the editor and debugger | [VS Code extension](editors/vscode/README.md) |
+| Recipes, FAQ, troubleshooting, roadmap | [The wiki](https://github.com/Mich-Dich/edax/wiki) |
 
-Also in 0.8.0: **packages** (`g.package` with git (commit or tag), archive and local sources,
-`.path`, `.options`, `.uses`, `.patches`, locked in `build.lock`; packages with a `build.ed`,
-a `CMakeLists.txt` read by edaxc's own CMake reader, a description in `packages/<name>.ed`,
-real CMake as a last resort (`cmake_external`), or only headers; `edaxc package
-list|fetch|status|update|convert`), **C and C++ interop** (`g.import_c_headers` turns C headers into a Edax module,
-`g.wrap_cpp` wraps C++ classes through generated C wrappers with exceptions as
-`std::cpp_exception` errors, structs passed by value to and from C as the C calling convention
-does on x86-64 and AArch64), shared Edax, C and C++ libraries and Edax plugins (`g.add_shared_library`, `g.add_plugin`, `std::plugin_library` with typed exports, `std::plugin<I>` with hot reload, `std::c_library`, `std::filesystem::watch`), allocators (`std::allocator`, arenas,
-`g.set_global_allocator`, a sealable heap), target platforms and CPU levels (`--target`, `--cpu`,
-target descriptions), step verification, parameter packs, file annotation checks, SIMD
-multiversioning, `must_vectorize`, raw SIMD intrinsics and `edaxc simd-report`, `std::rw_mutex`
-and the timed waits, thread platform options, time zones, and wrapping annotations on templates.
+`docs/design/` is the single source of truth for the language and the library. The wiki doesn't copy
+it: it holds what isn't design (setup, tooling, recipes, FAQ, status) and links into `docs/design/`
+for the rules.
 
-Known limits of 0.8.0 (designed, not implemented yet):
-- The CMake reader stops, with the command's file and line, at what it doesn't translate
-  (`execute_process`, `ExternalProject_Add`, `FetchContent`, ...); `edaxc package convert` turns
-  such a package into a description with TODOs to finish.
-- `g.wrap_cpp` reads the headers with clang (`clang++`, or `$EDAX_CLANGXX`); it wraps numbers,
-  `bool`, strings (`std::string`, `std::string_view`, `const char*`) and the wrapped classes
-  themselves, and lists everything else in its report.
-- Structs by value through `extern` functions are supported on x86-64 (System V) and AArch64; other
-  targets report it.
-- Generators and resumable functions, `@std::reflect` and compile-time values as static data,
-  field-generating templates and compiled module interfaces on disk: their pages carry a
-  **Planned** note, and [`docs/compiler/spec-34-status.md`](docs/compiler/spec-34-status.md) lists
-  them all.
+## Status
+
+**v0.8.0**, Linux only (x86-64, AArch64, RISC-V 64; windowing on X11). Windows is planned, macOS is not.
+Everything in `docs/design/` is implemented unless its page marks it **Planned**;
+[`docs/compiler/spec-34-status.md`](docs/compiler/spec-34-status.md) lists what's still open.
+
+### The language
+
+- **Safe by default:** overflow, out-of-bounds access and bad shifts panic; unsafe operations live in
+  a visible `unsafe { }` block; ownership, moves and second-class references checked at compile time;
+  the compiler derives `std::sendable` / `std::shareable`, so **data races are compile errors**.
+- **Types:** structs, classes with destructors, inheritance (`open`, `virtual`/`override`),
+  interfaces with default methods, enums with payloads and `match`, tuples, list literals,
+  `distinct type`, singletons, integers up to 128 bits, 8-bit floats, SIMD vector types (`f32x8`, masks, blocks).
+- **Generic and compile-time code:** templates with constraints, default arguments and parameter packs;
+  `compile_time` functions, parameters and values; `if`/`for compile_time`; reflection (`std::meta`);
+  registries; annotations that generate members or wrap bodies; checks (custom compile errors and
+  warnings with ids).
+- **Functions:** lambdas with named captures, `std::function`, `std::inline_function`, `std::fn_ptr`,
+  `implicit` parameters, `std::call_site`.
+- **Interop:** raw pointers, `extern(std::build::language::c)`, C headers turned into modules,
+  C++ classes wrapped through generated C wrappers.
+- **Performance:** the safety rules double as optimizer facts (no aliasing `mut` references, no
+  exceptions); `edaxc explain-checks` shows which run-time checks the optimizer removes;
+  `edaxc simd-report` shows what vector code becomes; SIMD multiversioning; `must_vectorize`.
+
+### The standard library
+
+Written in Edax on the `std::raw` intrinsics, and built for speed (within ~1.3x of the fastest C++
+container on every [benchmark](bench/README.md), ahead on several):
+
+| Area | What's there |
+|---|---|
+| Core | `option`/`result`, checked and saturating arithmetic, bits, hashing, versions, formatting and f-strings, `string`/`str` |
+| Containers | `darray`, `array`, `span`, `bitset`, SwissTable `hash_map`, B-tree `tree_map`, sorts |
+| Memory | `unique_ptr`/`shared_ptr`/`weak_ptr`, allocators and arenas, a global allocator from `build.ed` |
+| Concurrency | threads, atomics, `mutex`, `rw_mutex`, conditions, channels, a work-stealing `thread_pool`, `std::parallel` |
+| System | files, `std::filesystem` (paths, mount tables / VFS, archives, walks, watching), `std::env`, command-line arguments, time and time zones, logging, crash handling, processes, dynamic libraries, plugins with hot reload |
+| Engine | `std::ecs` (worlds, components, queries, systems), events (bus and router), `std::math` (vectors, matrices, quaternions, geometry, colours, OKLCH, easing, noise), images (PNG, QOI, JPEG), TrueType fonts |
+| Windowing and graphics | `std::windowing` (several windows, input layers, key bindings, OpenGL share groups, Vulkan surfaces); `std::graphics` with OpenGL and Vulkan generated from the Khronos registries (a call the program's API version doesn't have is a compile error) |
+| Vulkan helpers | `std::graphics::vulkan`: device and queues with timeline submits, a VMA-style memory allocator (TLSF, budgets), buffers, images, samplers, uploads, frames in flight, swapchain, bindless descriptors, pipelines and a pipeline cache, debug names and labels |
+| Render graph | `std::graphics::graph`: passes declare what they use; the graph culls, orders, places transient memory, inserts barriers per subresource, reuses plans; a Vulkan backend with GPU timings (`example/render_graph/`) |
+| UI | `std::ui`: an immediate-mode UI with themes, docking, plots, UIs from types, a node editor and the studio look |
+| Build | `std::build`: the API of `build.ed` |
+
+### Tools
+
+- **`edaxc`**: `build`, `run`, `test`, `check`, `emit-llvm`, `explain`, `insights`, `expand`,
+  `explain-checks`, `simd-report`, `package`, `pack`, `registry`, and `complete`/`definition` for editors.
+  `edaxc --help` lists them all.
+- **`build.ed` projects:** a build script written in Edax. Targets (Edax programs, libraries, plugins
+  and tests, C/C++ libraries, system libraries), build modes as classes, settings and options, custom
+  steps that are verified after they run, module roots (`.modules`, `g.mount`, `g.export_modules`,
+  `g.import_modules`) for projects that share code, and packages (git, archives, local folders,
+  CMake projects) pinned in `build.lock`.
+- **VS Code** ([`editors/vscode`](editors/vscode/README.md)): highlighting, suggestions, go to
+  definition, code insights, F5 builds and debugs with LLDB and formatters for the std types.
 
 ## Building
 
 Requires:
 
-- CMake ≥ 3.25
-- Ninja (recommended) or Make
+- CMake ≥ 3.25 and Ninja (recommended) or Make
 - Clang 18+ or GCC 14+, with `-std=c++2c` support
-- LLVM 18, 19, 20 or 21 development files (e.g. `llvm-20-dev`, plus `libzstd-dev` for its CMake exports); the backend emits LLVM IR. CMake takes the first of 18, 20, 21, 19 it finds; `-DEDAX_LLVM_VERSION=21` or `-DLLVM_DIR=...` picks one
-- Python 3.10+ (test runner only)
-- To link Edax programs: a system linker driver such as GCC or Clang as `cc` (or set `EDAX_CC` / `--cc=`)
+- LLVM 18, 19, 20 or 21 development files (e.g. `llvm-20-dev`, plus `libzstd-dev` for its CMake
+  exports). CMake takes the first of 18, 20, 21, 19 it finds; `-DEDAX_LLVM_VERSION=21` or
+  `-DLLVM_DIR=...` picks one
+- Python 3.10+ (tests and the course checker)
+- To link Edax programs: `cc` (GCC or Clang), or set `EDAX_CC` / `--cc=`
+- Optional, for the graphics examples and tests: an X server, `libvulkan1` and a Vulkan driver
+  (`mesa-vulkan-drivers` gives lavapipe), `vulkan-validationlayers`
 
 ```bash
-cmake -S . -B build -G Ninja && cmake --build build -j10
+cmake -S . -B build -G Ninja && cmake --build build -j10      # -> build/compiler/edaxc
+cmake --install build --prefix ~/.local                          # optional: edaxc on PATH
 ```
 
-The binary is `build/compiler/edaxc`:
+The install puts `edaxc` in `<prefix>/bin` and the standard library's source (for debuggers and go to
+definition; the library itself is compiled into `edaxc`) plus the LLDB formatters in
+`<prefix>/share/edax`. Run it again after each build; `xargs rm < build/install_manifest.txt` removes it.
 
 ```bash
-$ ./build/compiler/edaxc --version
-edaxc 0.8.0
-$ ./build/compiler/edaxc run example/hello.ed                   # build in a temp dir and run
-$ ./build/compiler/edaxc build example/hello.ed                 # -> example/build/debug/hello
-$ ./build/compiler/edaxc build --mode=release example/hello.ed  # -> example/build/release/hello
-$ ./build/compiler/edaxc emit-llvm example/hello.ed             # the generated LLVM IR
-$ ./build/compiler/edaxc check example/zoo.ed                   # silent + exit 0 when clean
-$ ./build/compiler/edaxc lex example/hello.ed                   # token dump
-$ ./build/compiler/edaxc parse example/zoo.ed                   # syntax tree (S-expressions)
-$ ./build/compiler/edaxc symbols example/zoo.ed                 # merged module symbol table
-$ ./build/compiler/edaxc typed example/zoo.ed                   # syntax tree with every expression's type
-$ ./build/compiler/edaxc check --root=proj proj/main.ed         # project root for imports
-$ ./build/compiler/edaxc explain E1003                          # what a diagnostic code means
+edaxc run example/hello.ed                    # build in a temporary directory and run
+edaxc build example/hello.ed                  # -> example/build/debug/hello
+edaxc build --mode=release example/hello.ed   # -> example/build/release/hello
+edaxc check example/zoo.ed                    # silent, exit 0 when clean
+edaxc explain E1003                           # what a diagnostic code means
+
+# in a folder with a build.ed:
+edaxc build                                   # every program, in debug
+edaxc run app --mode=release                  # build and run one target
+edaxc test                                    # build and run the tests
+edaxc build --list                            # targets, modes and options
 ```
 
-### Installing
-
-```bash
-cmake -S . -B build -G Ninja && cmake --build build -j10 && cmake --install build --prefix ~/.local
-# or: sudo cmake --install build (/usr/local)
-```
-
-This puts `edaxc` in `<prefix>/bin`, and in `<prefix>/share/edax` the standard library's source (the
-library is compiled into `edaxc`; the source is for debuggers and go-to-definition) and the lldb
-formatters. With `~/.local/bin` on `PATH`, `edaxc` works from any folder, and the VS Code extension finds
-it there (outside the Edax checkout, where it prefers `build/compiler/edaxc`). Run the install again after
-each build to update it; `xargs rm < build/install_manifest.txt` removes it.
+The example programs: `cmake --build build --target examples` builds them into `build/example/bin`.
 
 ## Testing
 
 ```bash
-scripts/test.sh                 # build + run unit, feature and action tests
-scripts/test.sh --suite feature # one suite
-scripts/test.sh lexer           # filter by name/path
-scripts/test.sh --update        # re-record golden files for action tests
+scripts/test.sh                     # build + run the unit, feature and action tests
+scripts/test.sh --suite feature     # one suite
+scripts/test.sh lexer               # filter by name or path
+scripts/test.sh --update            # re-record the golden files of action tests
+python3 course/check.py --solutions # every course solution prints its expected output
+python3 course/check.py --examples  # every course example does what its lesson says
 ```
 
 | Suite | What | Where |
 |---|---|---|
 | unit | C++ tests of compiler internals | `tests/unit/test_*.cpp` |
-| feature | good/bad `.ed` files per spec rule, inline `//~ error[E1009]` annotations | `tests/feature/<chapter>/` |
+| feature | good/bad `.ed` files per rule, with inline `//~ error[E1009]` annotations | `tests/feature/<chapter>/` |
 | action | real `edaxc` runs; stdout, stderr and exit code compared with golden files (`tests/action/run/` runs compiled programs) | `tests/action/**/*.ed` + `.expected` |
 
-Details, file formats and the `XFAIL` workflow for not-yet-implemented features:
-[`docs/testing.md`](docs/testing.md). CTest runs the same suites:
-`ctest --test-dir build --output-on-failure`.
+Formats and the `XFAIL` workflow: [`docs/testing.md`](docs/testing.md). CTest runs the same suites
+(`ctest --test-dir build --output-on-failure`). `EDAX_TEST_TIMEOUT` (seconds, default 20) raises the
+per-test limit for slow machines and debug builds; CI uses 120.
 
 ## Layout
 
 | Path | Purpose |
 |---|---|
-| `compiler/include/edax/` | Public headers of `libedax` (source map, diagnostics, tokens, lexer, AST, parser, driver) |
-| `compiler/include/edax/ast.hpp` | The syntax tree; `ast_printer.hpp` prints it for `edaxc parse` |
-| `compiler/include/edax/symbols.hpp` | Modules and symbols; `modules.hpp` loads imports, `resolve.hpp` resolves names |
-| `compiler/include/edax/types.hpp` | Types; `check.hpp` is the type checker, `ownership.hpp` the ownership checker |
-| `compiler/include/edax/compile_time.hpp` | The compile-time evaluator (constants, `if`/`for compile_time`, `std::meta`); `ast_clone.hpp` copies loop bodies |
-| `compiler/include/edax/llvm_backend.hpp` | The LLVM backend: checked program to LLVM IR, object file, executable; the runtime is LLVM IR in `src/llvm_runtime.cpp` |
+| `compiler/include/edax/`, `compiler/src/` | `libedax`: lexer, parser, modules, resolver, type and ownership checkers, compile-time evaluator, LLVM backend, driver |
 | `compiler/include/edax/diagnostic_codes.def` | Every diagnostic code, in one table |
-| `compiler/include/edax/token_kinds.def` | Every token kind, keyword and operator |
-| `compiler/src/` | `libedax` implementation |
-| `library/std/` | The standard library's Edax source, compiled into `edaxc` and loaded by `import std;` |
-| `compiler/driver/main.cpp` | The `edaxc` executable (thin wrapper around `edax::run_driver`) |
-| `tests/run_tests.py` | Test runner for all three suites |
-| `tests/unit/`, `tests/feature/`, `tests/action/` | The test suites |
-| `scripts/test.sh` | Build + test in one command |
-| `example/` | Showcase programs (`--target examples`) |
-| `bench/` | Standard library benchmarks against C++ STL / Abseil / Boost |
-| `docs/design/` | Language and standard library design (`language/`, `stdlib/`, `build/`) |
+| `compiler/driver/main.cpp` | The `edaxc` executable |
+| `library/std/` | The standard library's Edax source, compiled into `edaxc` |
+| `docs/design/` | The language and library design: the reference |
+| `docs/compiler/` | Compiler status and notes |
+| `course/` | The course for C++ developers (language track and `std/` track) |
+| `example/` | Example programs and their `build.ed` |
+| `editors/vscode/` | The VS Code extension and LLDB formatters |
+| `bench/` | Standard library benchmarks against libstdc++, Abseil and Boost |
+| `tests/` | The test suites and `run_tests.py` |
+| `scripts/` | `test.sh`, `package_vscode.sh`, `check_wiki_links.py` |
 
+## License
 
-
-
-
+[MIT](LICENSE)
 
 # NOTES:
 - Why can class members be declared without mut?

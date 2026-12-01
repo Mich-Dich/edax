@@ -1,0 +1,88 @@
+// The Edax standard library: module std::ui::display, std::ui on the screen: a window that shows
+// std::ui's draw lists through OpenGL 3.3, for programs whose window is mostly UI (a launcher, a
+// tool, an editor without a scene view). It is not a renderer for a program's own content: it draws
+// draw lists and nothing else. Engines and games draw their scenes with their own renderer, made
+// of std::graphics, the Vulkan helpers and the render graph, and can still show std::ui with a
+// presenter in their window.
+//
+//     mut std::windowing::system sys = std::windowing::system::start()?;
+//     mut std::ui::display::screen s = std::ui::display::screen::open(mut sys,
+//         std::ui::display::window_options{ .title = "Tool", .decorated = false })?;
+//     std::ui::texture logo = s.upload(picture);
+//     mut std::ui::immediate::context ctx = std::ui::immediate::context::create(theme);
+//     while (!s.window().should_close()) {
+//         sys.poll();
+//         s.window().drain_events(mut events);
+//         ... a frame of ctx ...
+//         s.draw(ctx.draw_data(), ctx.fonts(), theme.colors.background);
+//     }
+//
+// Loaded for programs that name std::ui::display (or ui::display:: after `namespace ui = std::ui;`);
+// it brings std::windowing, std::graphics::opengl and std::ui::opengl.
+import std;
+
+namespace std::ui::display {
+    // The OpenGL a screen asks for; a presenter needs this version or newer (core profile).
+    compile_time std::graphics::api api = std::graphics::api{
+        .name = std::graphics::api_name::opengl_core, .version = std::version{ .major = 3, .minor = 3 } };
+
+    // The window a screen opens.
+    view struct window_options {
+        std::str title = "Edax";
+        u32      width = 1280;
+        u32      height = 720;
+        bool     resizable = true;
+        // A title bar and borders; false when the program draws its own.
+        bool     decorated = true;
+        // Multisampling: 0 (off), 2, 4 or 8.
+        u8       samples = 0;
+        // Wait for the screen's refresh when presenting.
+        bool     vsync = true;
+    }
+
+    // Why a screen or a presenter couldn't start; the text is the window system's or the driver's message.
+    @std::derive::formattable
+    enum error : u8 {
+        no_window(std::string),
+        no_graphics(std::string),
+    }
+
+    // The GL objects that draw std::ui's lists into an OpenGL window someone else owns (an engine's
+    // window system): a screen without the window. The window's context must be of `api` or newer
+    // (core profile), and the window must outlive the presenter.
+    class presenter {
+    public:
+        // Makes the GL objects in the context of `win`.
+        static std::result<presenter, std::ui::display::error> make(mut std::windowing::gl_window& win);
+
+        // An image as a texture for draw_list.image(); linear filtering, clamped edges.
+        std::ui::texture upload(std::image::rgba8& picture) mut;
+        // Frees a texture made by upload().
+        void release(std::ui::texture t) mut;
+
+        // One frame of `win`: clears to `background`, draws `list` with the glyphs of `fonts`, presents.
+        void draw(mut std::windowing::gl_window& win, std::ui::draw_list& list, std::ui::fonts& fonts, std::ui::color background) mut;
+        // The same, and what the frame showed, top row first (screenshots, tests).
+        std::image::rgba8 draw_and_capture(mut std::windowing::gl_window& win, std::ui::draw_list& list, std::ui::fonts& fonts, std::ui::color background) mut;
+    }
+
+    // A window and the presenter that shows std::ui's lists in it.
+    class screen {
+    public:
+        // Opens the window and makes the GL objects in its context.
+        static std::result<screen, std::ui::display::error> open(mut std::windowing::system& sys, std::ui::display::window_options options);
+
+        // The window: events, input, size, closing, the title bar's actions.
+        mut std::windowing::gl_window& window() mut;
+
+        // An image as a texture for draw_list.image(); linear filtering, clamped edges.
+        std::ui::texture upload(std::image::rgba8& picture) mut;
+        // Frees a texture made by upload().
+        void release(std::ui::texture t) mut;
+
+        // One frame: clears to `background`, draws `list` with the glyphs of `fonts`, presents.
+        void draw(std::ui::draw_list& list, std::ui::fonts& fonts, std::ui::color background) mut;
+        // The same, and what the frame showed, top row first (screenshots, tests).
+        std::image::rgba8 draw_and_capture(std::ui::draw_list& list, std::ui::fonts& fonts, std::ui::color background) mut;
+    }
+}

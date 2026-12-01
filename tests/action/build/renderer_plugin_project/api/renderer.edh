@@ -1,0 +1,15 @@
+// The renderer interface the host and its renderer plugins share.
+import std;
+
+namespace api {
+    interface renderer {
+        // Makes the device and the swapchain for the host's window.
+        std::result<void, std::string> attach(std::windowing::native_handle window) mut;
+        // One frame of `width` x `height` pixels, cleared to the colour; false while minimized.
+        std::result<bool, std::string> render(u32 width, u32 height, f32 red, f32 green, f32 blue) mut;
+        // The GPU and whether validation is on.
+        std::string describe();
+        // Validation messages so far.
+        u64 problems();
+    }
+}

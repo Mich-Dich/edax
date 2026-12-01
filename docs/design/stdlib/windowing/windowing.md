@@ -45,6 +45,11 @@ The API is a [`std::graphics::api`](../graphics/graphics.md): a name and a versi
 - **Vulkan:** `sys.create_vulkan_window(config, vk_13)`. `error::version_unavailable` when the loader's newest version is older than the api's, `error::wrong_api` for an OpenGL api. The program makes the instance and the device; the window makes and owns the surface (`create_surface(instance)`, `unsafe` because the instance must outlive the window) and answers `presentation_support(instance, physical_device, family)`.
 - **Where the functions come from:** a `frame` (or a share group's `current`) and the `vulkan::loader` (`sys.vulkan()`) are `std::graphics::function_source`s, what `std::graphics::opengl::functions<A>::load` and `std::graphics::vulkan::functions<A>::load` take. The loader also tells its newest Vulkan `version()` and the instance extensions a surface needs (`required_extensions()`).
 
+### Native handles
+- `w.native()` on any window gives a `std::windowing::native_handle`: the window as the operating system knows it (`platform`; on X11 `display`, the `Display*`, and `window`, the XID).
+- It is a plain value (sendable, shareable), so it crosses plugin and library boundaries: a renderer plugin presents to a window its host made ([`vk::device<A>::make_for_surface`](../graphics/vulkan.md#the-device-devicea)), and C libraries get what they ask for.
+- It is valid while the window is open, which nothing checks; the APIs that take one are `unsafe`.
+
 ### A current OpenGL context is a value
 - `gl_window.begin_frame()` makes the window's context current and returns a `frame`: a `view` that borrows the window mutably, so it can't be closed, resized or moved while it is drawn. `frame.present()` swaps the buffers and consumes the frame. GL code takes the frame as the proof that a context is current.
 - One frame (or `current`) per thread at a time, checked in debug builds.

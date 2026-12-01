@@ -74,7 +74,7 @@ namespace std::graphics::vulkan {
     template<std::graphics::api A>
     class swapchain : unsafe std::sendable {
     public:
-        // A swapchain for the surface of `gpu` (a device made with make_for_window).
+        // A swapchain for the surface of `gpu` (a device made with make_for_window or make_for_surface).
         static std::result<swapchain<A>, std::string> make(device<A>& gpu, swapchain_options options);
 
         // The next frame for a framebuffer of `frame_width` x `frame_height` pixels, or none while the window

@@ -1,0 +1,8 @@
+// RUN: edaxc run %s
+// std::ui::display named on its own (no std::windowing in the program): the windows and what they
+// need (std::process for the file dialogs) come with it.
+import std;
+void main() {
+    std::ui::display::window_options o = std::ui::display::window_options{ .width = 10 };
+    std::println(f"{o.width} {std::ui::display::error::no_graphics(std::string::from("x"))}");
+}

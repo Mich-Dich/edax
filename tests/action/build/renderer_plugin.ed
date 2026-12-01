@@ -1,0 +1,4 @@
+// RUN: edaxc run --root=%S/renderer_plugin_project --out-dir=%t host
+// A renderer plugin presents to a window its host made, given only the window's native handle
+// (std::windowing::native_handle, vk::device::make_for_surface); unloading it and loading it
+// again on the same window works. Without a display or a Vulkan driver only the build is tested.

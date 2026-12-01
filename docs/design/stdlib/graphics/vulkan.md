@@ -21,12 +21,13 @@ The helpers are templates over the `std::graphics::api` the program states once 
 
 ### The device: `device<A>`
 - `device<A>::make(options)` makes a device without a window (tools, tests, compute); `make_for_window(options, mut window)` makes the window's surface and takes a GPU whose queue presents to it.
+- `make_for_surface(options, native)` does the same for a window given by its [`std::windowing::native_handle`](../windowing/windowing.md#native-handles): a window of `std::windowing`, of another library, or of the program that loaded this code as a plugin. The device makes the surface and owns it. It is `unsafe`: the window must stay open until the last device handle is gone, which the compiler can't check.
 - What `make` does: opens libvulkan (`vulkan_library`, no window system needed), makes the instance (with `VK_LAYER_KHRONOS_validation` and a debug messenger when `validation` is set and the layer is installed), picks the GPU (`gpu_preference`: discrete, integrated, software; or `gpu_index`), makes one queue that draws, computes and presents, and enables:
   - always: synchronization2, dynamic rendering, timeline semaphores;
   - when the device has them: buffer device addresses, descriptor indexing (bindless), scalar block layout, sampler anisotropy, 64-bit integers in shaders, `VK_EXT_memory_budget`.
   `info()` says what the device is and what is on (`gpu_info`).
 - A `device<A>` is a **handle**: `clone()` is another handle to the same device, and the device is destroyed when the last handle is gone. Every helper object keeps a handle, so the device outlives everything made from it, whatever order the program drops things in.
-- The surface belongs to the window (`std::windowing`): the window must be destroyed before the last device handle. Declare the window after the device.
+- With `make_for_window` the surface belongs to the window (`std::windowing`): the window must be destroyed before the last device handle. Declare the window after the device. With `make_for_surface` the surface belongs to the device and the window must outlive it.
 - `vk()` gives the device's commands; `instance()`, `physical_device()`, `handle()`, `queue()`, `surface()` the handles.
 - Validation messages (warnings and errors) are printed to stderr and counted: `validation_messages()`. `set_name` and `begin_label` / `end_label` name objects and mark commands for validation messages and debuggers when debug labels are on (`debug_labels`, or `validation`).
 
@@ -81,4 +82,5 @@ The helpers are templates over the `std::graphics::api` the program states once 
 - **Helpers instead of a wrapper API:** the generated module stays the real Vulkan, names and all, so tutorials, the specification and the validation layer's messages apply as they are. The helpers take over the parts where every program writes the same code; they hand out the raw handles, so nothing has to go through them.
 - **A device handle in every object:** destruction order is the classic Vulkan crash. With the device kept alive by what was made from it, and destruction deferred until the GPU is done, dropping things is always safe; the cost is a reference count per object.
 - **Our own allocator instead of binding VMA:** VMA's speed comes from a few rules (big blocks, TLSF, dedicated memory where it pays, the right memory type, mapped once, the budget), which fit in a page of Edax and can be tested without a GPU. The render graph uses the same TLSF.
+- **Native handles for renderers in plugins:** a renderer that is a plugin gets the window from its host. The host's `std::windowing` objects live in the host's copy of std, so the plugin gets the window as plain data (the X display and window) and makes its own surface from it. Switching renderers then means unloading one and attaching the next to the same window.
 - **One queue:** one queue that draws, computes and presents keeps submission and destruction simple (one timeline). Async compute and transfer queues are planned with the render graph's queues.

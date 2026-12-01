@@ -128,6 +128,11 @@ namespace std::graphics::vulkan {
         // A device that presents to `window`: makes the window's surface and takes a GPU whose
         // queue can present to it.
         static std::result<device<A>, std::string> make_for_window(device_options options, mut std::windowing::vulkan_window& window);
+        // A device that presents to the window `window` names (a std::windowing window's native(),
+        // or one of another library, or of the program that loaded this plugin): makes the
+        // surface, owns it, and takes a GPU whose queue can present to it. The window must stay
+        // open until the device is gone, which the compiler can't check: hence `unsafe`.
+        static unsafe std::result<device<A>, std::string> make_for_surface(device_options options, std::windowing::native_handle window);
 
         // Another handle to the same device.
         device<A> clone();
@@ -138,7 +143,7 @@ namespace std::graphics::vulkan {
         u64 physical_device();
         u64 handle();
         u64 queue();
-        // The window's surface, or 0.
+        // The surface it presents to (make_for_window, make_for_surface), or 0.
         u64 surface();
         gpu_info& info();
         memory_allocator<A>& memory();

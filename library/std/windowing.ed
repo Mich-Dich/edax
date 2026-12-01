@@ -585,6 +585,15 @@ namespace std::windowing {
     public:
         u32 id() { unsafe { return (*this.state).id; } }
         std::option<std::graphics::api> graphics() { unsafe { return (*this.state).graphics; } }
+        native_handle native() {
+            unsafe {
+                return native_handle{
+                    .platform = std::windowing::platform::x11,
+                    .display  = (*(*this.state).platform).display,
+                    .window   = (*this.state).handle,
+                };
+            }
+        }
 
         void drain_events(mut std::darray<event>& out) mut {
             unsafe {

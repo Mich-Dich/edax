@@ -204,6 +204,18 @@ namespace std::windowing {
 
     // A window without graphics (software rendering, or input only). The base of every kind:
     // gl_window and vulkan_window are windows too, and a `window&` accepts all of them.
+    // A window as the operating system knows it: what a graphics API needs to present to it (a
+    // Vulkan surface, an EGL or GLX drawable) without std::windowing. A plain value, so it crosses
+    // plugin and library boundaries: a renderer in a plugin presents to a window its host made.
+    // Valid while the window is open, which nothing checks; the APIs that take one are `unsafe`.
+    struct native_handle : unsafe std::sendable, unsafe std::shareable {
+        std::windowing::platform platform = std::windowing::platform::x11;
+        // x11: the Display* of the connection the window belongs to.
+        std::raw_ptr<mut u8>     display = nullptr;
+        // x11: the Window (XID).
+        u64                      window = 0;
+    }
+
     open class window {
     public:
         // How a window starts. Fields not written keep their defaults.
@@ -227,6 +239,9 @@ namespace std::windowing {
 
         // The graphics API the window was made for; none for a window without graphics.
         std::option<std::graphics::api> graphics();
+
+        // The window for code outside std::windowing (see native_handle).
+        native_handle native();
 
         // Moves the window's events since the last call into `out` (cleared first) and starts a
         // new input frame (input()). Keeps `out`'s capacity: no allocation once it has grown.

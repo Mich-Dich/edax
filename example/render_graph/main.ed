@@ -110,7 +110,8 @@ std::result<void, std::string> run() {
         .map_error([](wnd::error e) { return std::format(f"no Vulkan window: {e}"); })?;
     vk::device<vk_13> gpu = vk::device<vk_13>::make_for_window(vk::device_options{ .application = "render graph", .validation = true }, mut window)?;
     keep_device = std::some(gpu.clone());
-    std::println(f"{gpu.info().name}, Vulkan {gpu.info().api}");
+    std::str validation = if (gpu.info().validation) { "on" } else { "off (the layer isn't installed)" };
+    std::println(f"{gpu.info().name}, Vulkan {gpu.info().api}, validation {validation}");
 
     mut vk::swapchain<vk_13> chain = vk::swapchain<vk_13>::make(gpu, vk::swapchain_options{})?;
     mut renderer r = make_renderer(gpu, vk::VK_FORMAT_B8G8R8A8_UNORM)?;

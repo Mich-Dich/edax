@@ -64,7 +64,9 @@ i32 main() {
     out4("look_at_rh", view);
     out4("look_at_lh", m::look_at_lh(m::vec3::make(3.0, 4.0, 5.0), m::vec3::make(0.0, 1.0, 0.0), m::vec3::unit_y()));
     outv("project_point", m::project_point(proj * view, p));
-    out4("inverse_view_projection", m::inverse(proj * view));
+    // The inverse of a projection is ill-conditioned in f32: its last digits depend on the CPU's
+    // fused multiply-adds, so the test checks that it undoes the matrix.
+    std::println(f"inverse_view_projection {m::approx_equal(m::inverse(proj * view) * (proj * view), m::mat4::identity(), 0.001)}");
 
     m::quat q = m::quat::from_axis_angle(axis, m::deg(37.0));
     m::quat q2 = m::quat::from_axis_angle(m::normalize(m::vec3::make(-1.0, 0.3, 0.8)), m::deg(140.0));

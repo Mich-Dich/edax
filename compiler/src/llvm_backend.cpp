@@ -8884,8 +8884,7 @@ void spell_calls_like_text(llvm::Module& mod) {
                 types.push_back(a->getType());
                 args.push_back(a);
             }
-            auto* nc = llvm::CallInst::Create(llvm::FunctionType::get(ft->getReturnType(), types, false), call->getCalledOperand(), args, "",
-                                              call->getIterator());
+            auto* nc = llvm::CallInst::Create(llvm::FunctionType::get(ft->getReturnType(), types, false), call->getCalledOperand(), args, "", call);
             nc->takeName(call);
             nc->setAttributes(call->getAttributes());
             nc->setCallingConv(call->getCallingConv());

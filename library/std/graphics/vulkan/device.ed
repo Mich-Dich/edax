@@ -424,8 +424,6 @@ namespace std::graphics::vulkan {
             if (options.validation) {
                 if (instance_has_layer(f, c"VK_LAYER_KHRONOS_validation")) {
                     layers.push(c"VK_LAYER_KHRONOS_validation");
-                } else {
-                    std::eprintln("std::graphics::vulkan: the validation layer isn't installed; running without it");
                 }
             }
             if (debug_utils && !instance_has_extension(f, c"VK_EXT_debug_utils")) {
@@ -586,6 +584,7 @@ namespace std::graphics::vulkan {
                 .min_storage_alignment = props.limits.minStorageBufferOffsetAlignment,
                 .max_push_constants = props.limits.maxPushConstantsSize,
                 .max_anisotropy = props.limits.maxSamplerAnisotropy,
+                .validation = !layers.is_empty(),
                 .buffer_device_address = wanted.v12.bufferDeviceAddress != 0,
                 .descriptor_indexing = indexing,
                 .anisotropy = wanted.base.features.samplerAnisotropy != 0,

@@ -36,6 +36,7 @@ import concurrent.futures
 import difflib
 import os
 import re
+import resource
 import shlex
 import signal
 import subprocess
@@ -120,7 +121,10 @@ def rel(path: Path) -> str:
 
 
 def run(cmd: list[str], timeout: int = TIMEOUT_SECONDS) -> subprocess.CompletedProcess[str]:
-    env = dict(os.environ, NO_COLOR="1", LC_ALL="C.UTF-8")
+    # EDAX_PANIC_EXIT: a panicking program exits with 134 instead of raising SIGABRT (core dumps
+    # are off for the whole run, see main): tests that crash on purpose leave no core files and no
+    # crash reports on the desktop.
+    env = dict(os.environ, NO_COLOR="1", LC_ALL="C.UTF-8", EDAX_PANIC_EXIT="1")
     try:
         return subprocess.run(cmd, cwd=REPO, capture_output=True, text=True,
                               timeout=timeout, env=env, errors="replace")
@@ -339,6 +343,9 @@ def discover(suite_dir: Path, filters: list[str], projects: bool) -> list[Path]:
 
 
 def main() -> int:
+    # Programs that crash on purpose (expected panics, traps) dump no core: inherited by every
+    # process the run starts.
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     parser = argparse.ArgumentParser(description="Run the Edax compiler test suites.")
     parser.add_argument("--build-dir", default="build", help="CMake build directory (default: build)")
     parser.add_argument("--edaxc", help="path to edaxc (default: <build-dir>/compiler/edaxc)")

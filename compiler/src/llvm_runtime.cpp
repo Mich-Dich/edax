@@ -62,6 +62,7 @@ declare ptr @malloc(i64)
 declare ptr @realloc(ptr, i64)
 declare void @free(ptr)
 declare void @abort()
+declare ptr @getenv(ptr)
 declare i64 @fwrite(ptr, i64, i64, ptr)
 declare i32 @fputc(i32, ptr)
 declare i32 @fflush(ptr)
@@ -118,7 +119,7 @@ resize:
 oom:
   %err = load ptr, ptr @stderr
   call i64 @fwrite(ptr @edax_oom, i64 20, i64 1, ptr %err)
-  call void @abort()
+  call void @edax_abort()
   unreachable
 store:
   store ptr %new, ptr %datap
@@ -761,6 +762,22 @@ print:
 back:
   ret void
 end:
+  call void @edax_abort()
+  unreachable
+}
+
+; Every abort of the runtime. With EDAX_PANIC_EXIT set (the test runner sets it), the process
+; exits with abort's status (134) without raising SIGABRT: no core dump, no crash report from
+; the desktop for panics a test expects.
+define internal void @edax_abort() noreturn cold {
+entry:
+  %v = call ptr @getenv(ptr @edax_panic_exit_env)
+  %set = icmp ne ptr %v, null
+  br i1 %set, label %quiet, label %loud
+quiet:
+  call void @_exit(i32 134)
+  unreachable
+loud:
   call void @abort()
   unreachable
 }
@@ -775,7 +792,7 @@ quiet:
   call void @_exit(i32 134)
   unreachable
 loud:
-  call void @abort()
+  call void @edax_abort()
   unreachable
 }
 
@@ -1043,6 +1060,7 @@ std::string llvm_runtime_ir() {
     out += bytes_global("edax_colon_space", ": ");
     out += cstring_global("edax_proc_status", "/proc/self/status");
     out += cstring_global("edax_tracer_pid", "TracerPid:");
+    out += cstring_global("edax_panic_exit_env", "EDAX_PANIC_EXIT");
     out += bytes_global("edax_main_returned", "main returned ");
     out += bytes_global("edax_not_valid", ", which is not a valid exit status (0 to 255)");
     std::string body = kBuffers;

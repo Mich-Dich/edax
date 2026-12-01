@@ -46,7 +46,7 @@ namespace std::graphics::vulkan {
         std::static_str application = "edax";
         // The validation layer (VK_LAYER_KHRONOS_validation) and a debug messenger that prints
         // its warnings and errors to stderr and counts them (device.validation_messages()).
-        // Only when the layer is installed; a note is printed otherwise.
+        // Only when the layer is installed: info().validation says whether it is on.
         bool validation = false;
         // VK_EXT_debug_utils without validation: names and labels for RenderDoc and Nsight.
         // On whenever `validation` is.
@@ -76,6 +76,7 @@ namespace std::graphics::vulkan {
         u32 max_push_constants = 128;
         f32 max_anisotropy = 1.0;
         // The optional features that are on.
+        bool validation = false;
         bool buffer_device_address = false;
         bool descriptor_indexing = false;
         bool anisotropy = false;

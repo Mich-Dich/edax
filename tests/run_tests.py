@@ -47,7 +47,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 TESTS = REPO / "tests"
-TIMEOUT_SECONDS = 20
+# Per test. Unoptimized compilers on shared CI machines need more: EDAX_TEST_TIMEOUT=<seconds>.
+TIMEOUT_SECONDS = int(os.environ.get("EDAX_TEST_TIMEOUT", "20"))
 UNIT_TIMEOUT_SECONDS = 180   # the unit binary runs every unit test in one process
 
 SHORT_DIAG = re.compile(

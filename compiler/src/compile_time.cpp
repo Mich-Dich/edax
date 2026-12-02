@@ -7,8 +7,11 @@
 #include <bit>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <regex>
+#include <set>
 #include <unistd.h>
 #include <algorithm>
 #include <cctype>
@@ -91,6 +94,30 @@ i128 Value::as_signed() const {
     if (!type || !type->is_signed || bits >= 128) return static_cast<i128>(integer);
     u128 sign = u128{1} << (bits - 1);
     return (integer & sign) ? static_cast<i128>(integer | ~unsigned_max(bits)) : static_cast<i128>(integer);
+}
+
+BuildFileAccess build_file_access(const sema::Symbol* s) {
+    if (!s || !s->module || s->module->name != "std::filesystem") return BuildFileAccess::none;
+    if (s->kind != sema::SymbolKind::function && s->kind != sema::SymbolKind::method) return BuildFileAccess::none;
+    static const std::set<std::string> reads  = {"exists", "is_file", "is_directory", "is_link", "info", "list", "read_bytes", "read_text",
+                                                 "walk", "walk_all", "/"};
+    static const std::set<std::string> writes = {"write_bytes", "write_text", "create_directories", "rename", "remove"};
+    static const std::set<std::string> types  = {"path", "walk_entry", "entry", "file_info", "walker"};
+    const sema::Symbol* owner = s->parent && s->parent->kind != sema::SymbolKind::function ? s->parent : nullptr;
+    if (owner && (owner->kind == sema::SymbolKind::struct_ || owner->kind == sema::SymbolKind::class_)) {
+        const sema::Symbol* t = owner->template_of ? owner->template_of : owner;
+        return types.contains(t->name) && s->name != "next" && s->name != "skip_children" ? BuildFileAccess::read : BuildFileAccess::none;
+    }
+    if (reads.contains(s->name)) return BuildFileAccess::read;
+    if (writes.contains(s->name)) return BuildFileAccess::write;
+    return BuildFileAccess::none;
+}
+
+bool build_text_method(const sema::Symbol* s) {
+    static const std::set<std::string> methods = {"as_str", "length", "is_empty", "slice", "find", "contains", "starts_with", "ends_with", "byte"};
+    const sema::Symbol* owner = s ? s->parent : nullptr;
+    return owner && owner->name == "string" && owner->module && owner->module->name == "std" && s->kind == sema::SymbolKind::method &&
+           methods.contains(s->name);
 }
 
 std::string glob_regex(const std::string& pattern) {
@@ -266,7 +293,7 @@ std::string builtin_name(const CallExpr& c) {
     if (segs.size() == 3 && segs[0].name == "std" && segs[1].name == "meta") {
         const std::string& n = segs[2].name;
         if (n == "fields" || n == "alternatives" || n == "is_struct" || n == "is_class" || n == "is_enum" || n == "result_of" ||
-            n == "is_view" || n == "methods" || n == "interfaces" || n == "template_args" || n == "annotation" || n == "has_annotation" ||
+            n == "is_view" || n == "methods" || n == "interfaces" || n == "template_args" || n == "template_name" || n == "annotation" || n == "has_annotation" ||
             n == "function_annotation" || n == "type_annotation" || n == "file_annotation" || n == "functions_with" ||
             n == "types_with" || n == "interface_hash" || n == "compiler_version" || n == "type_id" || n == "parameters_of" ||
             n == "layout_hash" || n == "must_consume") {
@@ -758,6 +785,9 @@ struct Evaluator::Impl {
         Value               result;
         if (f && f->is_defaulted) {
             result = Value::of_bool(equal(l, r), tc.bool_());
+        } else if (program.build_graph && build_file_access(s) != BuildFileAccess::none) {   // `dir / "name"` in build.ed
+            bool method = s->kind == SymbolKind::method;
+            result = method ? filesystem_intrinsic(s, l, {r}, type_of(b), b.span) : filesystem_intrinsic(s, std::nullopt, {l, r}, type_of(b), b.span);
         } else {
             if (!f || !f->is_compile_time) {
                 std::string owner = s->parent ? s->parent->name : std::string("its type");
@@ -1479,6 +1509,13 @@ struct Evaluator::Impl {
             }
             return string_value(o.string.substr(static_cast<std::size_t>(from.integer), static_cast<std::size_t>(to.integer - from.integer)));
         }
+        if (o.kind == Value::Kind::string && name == "byte" && c.args.size() == 1) {   // u8 of the UTF-8 text
+            Value at = eval(*c.args[0]);
+            if (at.integer >= o.string.size()) {
+                failed(c.span, std::format("byte {} of a text of {} bytes", edax::to_string(at.integer), o.string.size()), "out of bounds");
+            }
+            return integer(static_cast<unsigned char>(o.string[static_cast<std::size_t>(at.integer)]), tc.builtin("u8"));
+        }
         if (o.kind == Value::Kind::string && name == "find" && c.args.size() == 1) {   // std::option<usize>
             Value       a      = eval(*c.args[0]);
             std::string needle = a.kind == Value::Kind::string ? a.string
@@ -1608,10 +1645,56 @@ struct Evaluator::Impl {
         return text;
     }
 
+    // Whether `fn` is marked `@std::diagnostic_frame{ .hide = true }` (on its declaration, or on the
+    // template it was made from).
+    bool hidden_function(const Symbol* fn) {
+        for (const Symbol* s : {fn, fn ? fn->template_of : nullptr}) {
+            const ast::Decl* d = s ? s->decl : nullptr;
+            const ast::AnnotationUse* u = d ? sema::find_annotation(d->annotations, "std::diagnostic_frame") : nullptr;
+            if (!u || !u->value_symbol) continue;
+            std::shared_ptr<const Value> v = u->value_symbol->ct_value;
+            if (!v && hooks.constant_value) v = hooks.constant_value(u->value_symbol);
+            if (v && !v->elements.empty() && v->elements[0].kind == Value::Kind::boolean && v->elements[0].boolean) return true;
+        }
+        return false;
+    }
+
+    bool in_std_file(Span s) {
+        for (const auto& [name, m] : program.modules) {
+            if (m->project != "std") continue;
+            for (const auto* f : {&m->header, &m->source}) {
+                if (*f && (*f)->id == s.file) return true;
+            }
+        }
+        return false;
+    }
+
+    // An error inside library functions marked `@std::diagnostic_frame{ .hide = true }` is reported
+    // at the call that reached them from the user's code (templates), with a note naming the
+    // outermost one: where the error happened, or the call site that leaves those frames.
+    std::pair<Span, const Symbol*> reported_at(Span happened) {
+        Span          at       = happened;
+        const Symbol* library  = nullptr;
+        for (auto it = frames.rbegin(); it != frames.rend(); ++it) {
+            if (!it->function) continue;
+            if (!hidden_function(it->function)) {
+                // Called from other library code: the checker moves the error on from there.
+                const sema::Module* m = it->function->module;
+                if (m && (m->name == "std" || m->name.starts_with("std::"))) return {happened, nullptr};
+                break;
+            }
+            at      = it->call_site;
+            library = it->function;
+        }
+        if (library && in_std_file(at)) return {happened, nullptr};   // the checker moves it on from there
+        return {at, library};
+    }
+
     // std::compile_error / compile_warning / compile_note (spec 23).
     Value diagnostic(const CallExpr& c, const std::string& name) {
         auto text = [&](std::size_t i) { return eval(*c.args.at(i)).string; };
-        Span at   = site ? *site : c.span;
+        auto [moved, library] = reported_at(c.span);
+        Span at   = site ? *site : moved;
         if (name == "compile_note") {
             pending_notes.push_back(Note{text(0), std::nullopt});
             return Value{};
@@ -1642,6 +1725,7 @@ struct Evaluator::Impl {
         }
         Diagnostic& d = diags.report(error ? DiagCode::E4210 : DiagCode::W4210, at, message,
                                      name == "compile_error" ? "check failed" : error ? "warning made an error" : "");
+        if (library && !site) d.notes.push_back(Note{std::format("reported by '{}' of the library", library->name), std::nullopt});
         for (Note& n : pending_notes) d.notes.push_back(std::move(n));
         pending_notes.clear();
         if (!id.empty()) d.notes.push_back(Note{std::format("{} id: {}", name == "compile_error" ? "error" : "warning", id), std::nullopt});
@@ -1891,6 +1975,10 @@ struct Evaluator::Impl {
             walk(t->symbol);
             for (const Symbol* i : found) list.elements.push_back(Value::of_type(tc.user(i), tc.type_value()));
             return list;
+        }
+        if (name == "meta::template_name") {   // the template an instance was made from: "std::darray"; "" for other types
+            if (!is_user || !t->symbol->template_of) return string_value("");
+            return string_value(types::qualified_name(tc.user(t->symbol->template_of)));
         }
         if (name == "meta::template_args") {
             if (!is_user) return list;
@@ -2186,6 +2274,7 @@ struct Evaluator::Impl {
             std::size_t dot  = file.find_last_of('.');
             if (n == "stem") return string_value(dot == std::string::npos || dot == 0 ? file : file.substr(0, dot));
             if (n == "extension") return string_value(dot == std::string::npos || dot == 0 ? "" : file.substr(dot));
+            if (n == "with_suffix") return path_value(text + static_text(eval(*c.args.at(0))), self->type);
             if (n == "with_extension") {
                 std::string ext  = static_text(eval(*c.args.at(0)));
                 std::string base = dot == std::string::npos || dot == 0 ? text : text.substr(0, text.size() - (file.size() - dot));
@@ -2215,6 +2304,7 @@ struct Evaluator::Impl {
         if (n == "add_executable" || n == "add_library" || n == "add_test" || n == "add_c_library" || n == "add_shared_library" ||
             n == "add_plugin") {
             BuildTarget t;
+            t.generated_dir = (std::filesystem::path(g->out_dir) / "gen").string();
             t.kind = n == "add_executable" ? BuildTarget::Kind::executable
                    : n == "add_library"    ? BuildTarget::Kind::library
                    : n == "add_test"       ? BuildTarget::Kind::test
@@ -2710,7 +2800,7 @@ struct Evaluator::Impl {
             for (const std::string& f : found) list.elements.push_back(path_value(f, path_type));
             return list;
         }
-        if (n == "find_program") {
+        if (n == "find_program" || n == "has_program") {
             std::string name = static_text(args.at(0));
             std::string found;
             if (name.find('/') != std::string::npos) {
@@ -2725,6 +2815,10 @@ struct Evaluator::Impl {
                     if (std::filesystem::is_regular_file(candidate, ec) && access(candidate.c_str(), X_OK) == 0) found = candidate.string();
                     dirs = colon == std::string_view::npos ? std::string_view{} : dirs.substr(colon + 1);
                 }
+            }
+            if (n == "has_program") {   // recorded like find_program: a program that appears changes the build
+                g->programs[name] = found;
+                return Value::of_bool(!found.empty(), tc.bool_());
             }
             if (found.empty()) failed(c.span, std::format("the program '{}' is not on the PATH", name), "not found");
             g->programs[name] = found;
@@ -2915,8 +3009,683 @@ struct Evaluator::Impl {
         failed(c.span, std::format("'{}' is not supported by edaxc's build interpreter yet", n), "unsupported");
     }
 
+    // --- std::filesystem in build.ed (build-system.md, "Reading files") -------------------------
+    // build.ed reads files and folders with the std::filesystem of programs: the calls run here,
+    // on the machine that builds, with relative paths taken from the project's folder. Each one is
+    // recorded as an input of the build (BuildGraph::files_read). A `path` is the aggregate of its
+    // type with the text as its only element; `absolute_path`/`relative_path` wrap one.
+
+    // The text of a path value (through distinct wrappers), or of a std::str / std::string.
+    static std::string fs_text(const Value& v) {
+        const Value* x = &v;
+        while (x->kind == Value::Kind::aggregate && !x->elements.empty()) x = &x->elements[0];
+        return x->kind == Value::Kind::string ? x->string : std::string();
+    }
+
+    const Type* fs_type(const char* name) {
+        auto m = program.modules.find("std::filesystem");
+        if (m == program.modules.end()) unknown();
+        const Symbol* s = m->second->item(std::string("std::filesystem::") + name);
+        if (!s) unknown();
+        return tc.user(s);
+    }
+
+    // A path value of type `want` (path, absolute_path or relative_path) with `text`.
+    Value fs_path(const std::string& text, const Type* want) {
+        want = types::strip_ref(want);
+        Value p;
+        p.kind = Value::Kind::aggregate;
+        p.type = is_distinct_type(want) ? fs_type("path") : want;
+        p.elements.push_back(string_value(text));
+        if (!is_distinct_type(want)) return p;
+        Value out;
+        out.kind = Value::Kind::aggregate;
+        out.type = want;
+        out.elements.push_back(std::move(p));
+        return out;
+    }
+
+    Value fs_enum(const Type* t, const std::string& alternative) {
+        Value v;
+        v.kind   = Value::Kind::enumeration;
+        v.type   = t;
+        v.symbol = t->symbol->members.at(alternative).front();
+        return v;
+    }
+
+    Value fs_str(const std::string& text, const Type* t) {
+        Value v = string_value(text);
+        if (t) v.type = types::strip_ref(t);
+        return v;
+    }
+
+    // The type of field `name` of struct `t`.
+    const Type* field_type(const Type* t, const std::string& name, Span span) {
+        for (const Symbol* f : fields_of(t)) {
+            if (f->name == name) return tc.lower(*f->decl->as<VariableDecl>().type, sema::substitution_of(f));
+        }
+        not_constant(span, std::format("'{}' is not a field that is known at compile time", name));
+    }
+
+    // The instance walk_entry<P> (made when build.ed names it).
+    const Type* walk_entry_of(const Type* p, Span span) {
+        for (const Symbol* i : program.instances) {
+            if (i->template_of && i->template_of->name == "walk_entry" && i->template_of->module && i->template_of->module->name == "std::filesystem" &&
+                !i->template_args.empty() && i->template_args[0] == p) {
+                return tc.user(i);
+            }
+        }
+        failed(span, std::format("build.ed walks with 'std::filesystem::walk_entry<{}>' but never names that type", types::to_string(p)),
+               "name the entries' type");
+    }
+
+    // `std::result<T, std::io_error>`: `ok(value)` or `error(e)`.
+    Value fs_result(const Type* result, std::optional<Value> ok, const std::string& error = "") {
+        Value v;
+        v.kind   = Value::Kind::enumeration;
+        v.type   = result;
+        v.symbol = result->symbol->members.at(ok ? "ok" : "error").front();
+        if (ok) {
+            if (ok->kind != Value::Kind::void_) v.elements.push_back(std::move(*ok));
+        } else {
+            v.elements.push_back(fs_enum(result->symbol->template_args.at(1), error));
+        }
+        return v;
+    }
+
+    static std::string fs_error(const std::error_code& ec) {
+        if (ec == std::errc::no_such_file_or_directory) return "not_found";
+        if (ec == std::errc::permission_denied) return "permission_denied";
+        if (ec == std::errc::not_a_directory) return "not_directory";
+        if (ec == std::errc::is_a_directory) return "is_directory";
+        return "other";
+    }
+
+    static std::string fs_kind(const std::filesystem::file_status& st) {
+        namespace fs = std::filesystem;
+        if (fs::is_symlink(st)) return "link";
+        if (fs::is_directory(st)) return "directory";
+        if (fs::is_regular_file(st)) return "file";
+        return "other";
+    }
+
+    // Where a path of build.ed is on this machine: relative ones from the project's folder.
+    std::filesystem::path fs_where(const std::string& text) {
+        std::filesystem::path p(text);
+        return p.is_absolute() ? p : std::filesystem::path(program.build_graph->root) / p;
+    }
+
+    void fs_record(const std::string& text, const char* what) {
+        std::error_code ec;
+        std::string key = std::filesystem::weakly_canonical(fs_where(text), ec).generic_string();
+        std::string& r = program.build_graph->files_read[key.empty() ? text : key];
+        if (r.find(what) == std::string::npos) r += r.empty() ? what : std::string(" ") + what;
+    }
+
+    static std::string fs_join(const std::string& dir, const std::string& name) {
+        if (dir.empty()) return name;
+        if (name.empty()) return dir;
+        return dir.back() == '/' ? dir + name : dir + "/" + name;
+    }
+
+    static std::string fs_file_name(const std::string& text) {
+        std::size_t slash = text.rfind('/');
+        return slash == std::string::npos ? text : text.substr(slash + 1);
+    }
+
+    static std::string fs_parent(const std::string& text) {
+        std::size_t slash = text.rfind('/');
+        if (slash == std::string::npos) return "";
+        return slash == 0 ? "/" : text.substr(0, slash);
+    }
+
+    static std::size_t fs_dot(const std::string& name) {
+        std::size_t dot = name.rfind('.');
+        return dot == std::string::npos || dot == 0 ? std::string::npos : dot;
+    }
+
+    static std::string fs_normalized(const std::string& text) {
+        bool absolute = text.starts_with("/");
+        std::vector<std::string> parts;
+        std::size_t start = 0;
+        while (start <= text.size()) {
+            std::size_t end = text.find('/', start);
+            if (end == std::string::npos) end = text.size();
+            std::string part = text.substr(start, end - start);
+            if (part == "..") {
+                if (!parts.empty() && parts.back() != "..") parts.pop_back();
+                else if (!absolute) parts.push_back(part);
+            } else if (!part.empty() && part != ".") {
+                parts.push_back(part);
+            }
+            start = end + 1;
+        }
+        std::string out = absolute ? "/" : "";
+        for (std::size_t i = 0; i < parts.size(); ++i) out += (i ? "/" : "") + parts[i];
+        return out;
+    }
+
+    // The entries below `dir` in the order and with the filters of `options` (walk_options).
+    Value fs_walk(const Value& dir, const Value* options, const Type* entry_type, const Type* list_type, Span span, std::string& error) {
+        namespace fs = std::filesystem;
+        std::uint32_t  deepest = 0xFFFFFFFFu;
+        bool breadth = false, dirs = true, hidden = false, follow = false;
+        if (options) {
+            for (const Symbol* f : fields_of(options->type)) {
+                const Value& v = options->elements.at(field_index(options->type, f->name, span));
+                if (f->name == "max_depth") deepest = static_cast<std::uint32_t>(v.integer);
+                if (f->name == "order") breadth = v.symbol && v.symbol->name == "breadth_first";
+                if (f->name == "include_directories") dirs = v.boolean;
+                if (f->name == "include_hidden") hidden = v.boolean;
+                if (f->name == "follow_links") follow = v.boolean;
+            }
+        }
+        std::string root = fs_text(dir);
+        std::error_code ec;
+        if (!fs::is_directory(fs_where(root), ec)) {
+            error = fs::exists(fs_where(root), ec) ? "not_directory" : "not_found";
+            return {};
+        }
+        const Type* kind_type = fs_type("kind");
+        const Type* path_type = field_type(entry_type, "path", span);
+        Value list;
+        list.kind = Value::Kind::list;
+        list.type = list_type;
+        struct Item {
+            std::string text;
+            std::uint32_t         depth;
+        };
+        // One directory's entries, sorted by name: (path text, kind).
+        auto read = [&](const std::string& text) {
+            std::vector<std::pair<std::string, std::string>> out;
+            fs_record(text, "list");
+            std::error_code e;
+            for (fs::directory_iterator it(fs_where(text), e), end; !e && it != end; it.increment(e)) {
+                std::string name = it->path().filename().string();
+                if (!hidden && name.starts_with(".")) continue;
+                std::error_code k;
+                fs::file_status st = follow ? it->status(k) : it->symlink_status(k);
+                out.emplace_back(fs_join(text, name), fs_kind(st));
+            }
+            std::sort(out.begin(), out.end());
+            return out;
+        };
+        auto add = [&](const std::string& text, const std::string& kind, std::uint32_t depth) {
+            if (kind == "directory" && !dirs) return;
+            list.elements.push_back(build_aggregate(entry_type, {{"path", fs_path(text, path_type)}, {"kind", fs_enum(kind_type, kind)},
+                                                           {"depth", integer(depth, tc.builtin("u32"))}}, span));
+            step(span);
+        };
+        if (breadth) {
+            std::vector<Item> level = {{root, 0}};
+            for (std::uint32_t depth = 0; !level.empty() && depth <= deepest; ++depth) {
+                std::vector<Item> next;
+                for (const Item& d : level) {
+                    for (const auto& [text, kind] : read(d.text)) {
+                        add(text, kind, depth);
+                        if (kind == "directory") next.push_back({text, depth + 1});
+                    }
+                }
+                level = std::move(next);
+            }
+        } else {
+            std::function<void(const std::string&, std::uint32_t)> down = [&](const std::string& text, std::uint32_t depth) {
+                for (const auto& [child, kind] : read(text)) {
+                    add(child, kind, depth);
+                    if (kind == "directory" && depth < deepest) down(child, depth + 1);
+                }
+            };
+            down(root, 0);
+        }
+        return list;
+    }
+
+    // A std::filesystem function or operator called in build.ed: `args` are its arguments without
+    // the call site, `result` the type of the call.
+    Value filesystem_intrinsic(const Symbol* s, std::optional<Value> self, std::vector<Value> args, const Type* result, Span span) {
+        namespace fs = std::filesystem;
+        const std::string& n = s->name;
+        const Symbol* owner = s->parent && (s->parent->kind == SymbolKind::struct_ || s->parent->kind == SymbolKind::class_) ? s->parent : nullptr;
+        std::string type_name = owner ? (owner->template_of ? owner->template_of->name : owner->name) : "";
+        const Type* boolean = tc.bool_();
+        auto arg_text = [&](std::size_t i) { return fs_text(args.at(i)); };
+        auto kind_of = [&](const Value& v) {
+            const Value& k = v.elements.at(field_index(v.type, "kind", span));
+            return k.symbol ? k.symbol->name : std::string();
+        };
+        if (build_file_access(s) == BuildFileAccess::write) {
+            failed(span, std::format("build.ed can read files but not change them: '{}' writes", n), "writes a file");
+        }
+        if (type_name == "walk_entry" || type_name == "entry" || type_name == "file_info") {
+            if (n == "is_file") return Value::of_bool(kind_of(*self) == "file", boolean);
+            if (n == "is_directory") return Value::of_bool(kind_of(*self) == "directory", boolean);
+            if (n == "is_link") return Value::of_bool(kind_of(*self) == "link", boolean);
+            if (n == "name") return fs_str(fs_file_name(fs_text(self->elements.at(field_index(self->type, "path", span)))), result);
+        }
+        if (type_name == "walker" && n == "problems") {
+            Value list;
+            list.kind = Value::Kind::list;
+            list.type = result;
+            return list;
+        }
+        if (type_name == "path" || (!owner && n == "/")) {
+            std::string text = self ? fs_text(*self) : args.empty() ? std::string() : arg_text(0);
+            if (n == "from") return fs_path(text, result);
+            if (n == "relative" || n == "absolute") {
+                if ((n == "absolute") != text.starts_with("/")) {
+                    failed(span, n == "absolute" ? std::format("'{}' is not an absolute path: it doesn't start with '/'", text)
+                                                 : std::format("'{}' is not a relative path: it starts with '/'", text),
+                           "wrong kind of path");
+                }
+                return fs_path(text, result);
+            }
+            if (n == "/") return fs_path(fs_join(arg_text(0), arg_text(1)), result);
+            if (n == "as_str" || n == "file_name") return fs_str(n == "as_str" ? text : fs_file_name(text), result);
+            if (n == "clone") return fs_path(text, result);
+            if (n == "parent") return fs_path(fs_parent(text), result);
+            std::string name = fs_file_name(text);
+            std::size_t dot  = fs_dot(name);
+            if (n == "extension") return fs_str(dot == std::string::npos ? "" : name.substr(dot + 1), result);
+            if (n == "stem") return fs_str(dot == std::string::npos ? name : name.substr(0, dot), result);
+            if (n == "has_extension") return Value::of_bool(dot != std::string::npos && name.substr(dot + 1) == arg_text(0), boolean);
+            if (n == "with_extension") {
+                std::string base = dot == std::string::npos ? text : text.substr(0, text.size() - (name.size() - dot));
+                std::string ext  = arg_text(0);
+                return fs_path(ext.empty() ? base : base + "." + ext, result);
+            }
+            if (n == "is_absolute") return Value::of_bool(text.starts_with("/"), boolean);
+            if (n == "normalized") return fs_path(fs_normalized(text), result);
+            if (n == "==") return Value::of_bool(text == arg_text(0), boolean);
+            if (n == "to_absolute" || n == "to_relative") {
+                bool  fits = (n == "to_absolute") == text.starts_with("/");
+                Value v    = fs_enum(result, fits ? "some" : "none");
+                if (fits) v.elements.push_back(fs_path(text, result->symbol->template_args.at(0)));
+                return v;
+            }
+        }
+        if (!owner) {
+            std::string     text = arg_text(0);
+            fs::path        at   = fs_where(text);
+            std::error_code ec;
+            if (n == "exists" || n == "is_file" || n == "is_directory" || n == "is_link") {
+                fs_record(text, "exists");
+                bool r = n == "exists"         ? fs::exists(at, ec)
+                       : n == "is_file"        ? fs::is_regular_file(at, ec)
+                       : n == "is_directory"   ? fs::is_directory(at, ec)
+                                               : fs::is_symlink(at, ec);
+                return Value::of_bool(r, boolean);
+            }
+            if (n == "info") {
+                fs_record(text, "info");
+                fs::file_status st = fs::status(at, ec);
+                if (ec || !fs::exists(st)) return fs_result(result, std::nullopt, ec ? fs_error(ec) : "not_found");
+                const Type* info = result->symbol->template_args.at(0);
+                std::uint64_t size = fs::is_regular_file(st) ? static_cast<std::uint64_t>(fs::file_size(at, ec)) : 0;
+                return fs_result(result, build_aggregate(info, {{"kind", fs_enum(fs_type("kind"), fs_kind(st))}, {"size", integer(size, tc.builtin("u64"))}}, span));
+            }
+            if (n == "list") {
+                fs_record(text, "list");
+                if (!fs::is_directory(at, ec)) return fs_result(result, std::nullopt, fs::exists(at, ec) ? "not_directory" : "not_found");
+                const Type* list_type  = result->symbol->template_args.at(0);
+                const Type* entry_type = list_type->symbol->template_args.at(0);
+                std::vector<std::pair<std::string, std::string>> found;
+                for (fs::directory_iterator it(at, ec), end; !ec && it != end; it.increment(ec)) {
+                    std::error_code k;
+                    found.emplace_back(it->path().filename().string(), fs_kind(it->symlink_status(k)));
+                }
+                std::sort(found.begin(), found.end());
+                Value list;
+                list.kind = Value::Kind::list;
+                list.type = list_type;
+                const Type* name_type = field_type(entry_type, "name", span);
+                for (const auto& [name, kind] : found) {
+                    list.elements.push_back(build_aggregate(entry_type, {{"name", fs_str(name, name_type)}, {"kind", fs_enum(fs_type("kind"), kind)}}, span));
+                }
+                return fs_result(result, list);
+            }
+            if (n == "read_text" || n == "read_bytes") {
+                fs_record(text, "read");
+                if (fs::is_directory(at, ec)) return fs_result(result, std::nullopt, "is_directory");
+                std::ifstream in(at, std::ios::binary);
+                if (!in) return fs_result(result, std::nullopt, fs::exists(at, ec) ? "permission_denied" : "not_found");
+                std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                const Type* value_type = result->symbol->template_args.at(0);
+                if (n == "read_text") return fs_result(result, fs_str(bytes, value_type));
+                Value list;
+                list.kind = Value::Kind::list;
+                list.type = value_type;
+                for (char b : bytes) list.elements.push_back(integer(static_cast<unsigned char>(b), tc.builtin("u8")));
+                return fs_result(result, list);
+            }
+            if (n == "walk" || n == "walk_all") {
+                // build.ed has no streams: `walk` gives the walker as the whole list, which `for` goes through.
+                const Type* value_type = result->symbol->template_args.at(0);
+                const Type* entry_type = n == "walk_all" ? value_type->symbol->template_args.at(0)
+                                                         : walk_entry_of(value_type->symbol->template_args.at(0), span);
+                std::string error;
+                Value list = fs_walk(args.at(0), args.size() > 1 && args[1].kind == Value::Kind::aggregate && args[1].type && args[1].type->is(Kind::user) && args[1].type->symbol->name == "walk_options" ? &args[1] : nullptr, entry_type,
+                                     value_type, span, error);
+                if (!error.empty()) return fs_result(result, std::nullopt, error);
+                return fs_result(result, list);
+            }
+        }
+        failed(span, std::format("'{}' of std::filesystem does not run in build.ed", n), "not in build.ed");
+    }
+
+    // --- std::graphics::spirv::reflect -------------------------------------------------------------
+    // A SPIR-V module read natively (a few thousand words; the interpreter would be slow at it): the
+    // first entry point's stage and name, its located inputs and outputs, and its uniform, storage
+    // and push-constant blocks with their members flattened.
+    Value spirv_reflect(const CallExpr& c) {
+        Value bytes = eval(*c.args.at(0));
+        const Type* result = type_of(c);
+        Span span = c.span;
+        if (bytes.kind != Value::Kind::string || bytes.string.size() < 20 || bytes.string.size() % 4 != 0) {
+            failed(c.args[0]->span, "std::graphics::spirv::reflect: these bytes aren't SPIR-V (a whole number of 32-bit words, with a header)", "not SPIR-V");
+        }
+        std::vector<std::uint32_t> w(bytes.string.size() / 4);
+        std::memcpy(w.data(), bytes.string.data(), bytes.string.size());
+        if (w[0] != 0x07230203u) failed(c.args[0]->span, "std::graphics::spirv::reflect: these bytes aren't SPIR-V (wrong magic number)", "not SPIR-V");
+
+        struct TypeInfo {
+            std::uint32_t op = 0, width = 0, sign = 0, elem = 0, count = 0, storage = 0;
+            std::vector<std::uint32_t> members;
+        };
+        auto make_type = [](std::uint32_t op, std::uint32_t width, std::uint32_t sign, std::uint32_t elem, std::uint32_t count, std::uint32_t storage) {
+            TypeInfo t;
+            t.op = op, t.width = width, t.sign = sign, t.elem = elem, t.count = count, t.storage = storage;
+            return t;
+        };
+        struct Deco {
+            std::optional<std::uint32_t> location, binding, set, offset, array_stride, matrix_stride;
+            bool block = false, buffer_block = false, builtin = false, row_major = false;
+        };
+        std::map<std::uint32_t, TypeInfo> types;
+        std::map<std::uint32_t, std::uint64_t> constants;
+        std::map<std::uint32_t, std::string> names;
+        std::map<std::pair<std::uint32_t, std::uint32_t>, std::string> member_names;
+        std::map<std::uint32_t, std::uint32_t> name_words;   // where the names start, for run-time messages
+        std::map<std::pair<std::uint32_t, std::uint32_t>, std::uint32_t> member_name_words;
+        std::uint32_t entry_word = 0;
+        std::map<std::uint32_t, Deco> decos;
+        std::map<std::pair<std::uint32_t, std::uint32_t>, Deco> member_decos;
+        struct Var { std::uint32_t type, id, storage; };
+        std::vector<Var> vars;
+        std::uint32_t model = 0xFFFFFFFFu;
+        std::string entry;
+        auto literal = [&](std::size_t at, std::size_t end) {
+            std::string s;
+            for (std::size_t i = at; i < end; ++i) {
+                for (int b = 0; b < 4; ++b) {
+                    char ch = static_cast<char>((w[i] >> (8 * b)) & 0xFF);
+                    if (ch == 0) return s;
+                    s += ch;
+                }
+            }
+            return s;
+        };
+        auto apply = [](Deco& d, std::uint32_t kind, const std::uint32_t* lit, std::size_t n) {
+            auto first = [&]() -> std::optional<std::uint32_t> { return n ? std::optional<std::uint32_t>(lit[0]) : std::nullopt; };
+            switch (kind) {
+            case 2: d.block = true; break;
+            case 3: d.buffer_block = true; break;
+            case 4: d.row_major = true; break;
+            case 6: d.array_stride = first(); break;
+            case 7: d.matrix_stride = first(); break;
+            case 11: d.builtin = true; break;
+            case 30: d.location = first(); break;
+            case 33: d.binding = first(); break;
+            case 34: d.set = first(); break;
+            case 35: d.offset = first(); break;
+            default: break;
+            }
+        };
+        for (std::size_t i = 5; i < w.size();) {
+            std::uint32_t count = w[i] >> 16, op = w[i] & 0xFFFF;
+            if (count == 0 || i + count > w.size()) failed(c.args[0]->span, "std::graphics::spirv::reflect: the SPIR-V is cut off", "not SPIR-V");
+            const std::uint32_t* a = &w[i + 1];
+            std::size_t n = count - 1;
+            switch (op) {
+            case 15:   // OpEntryPoint
+                if (model == 0xFFFFFFFFu && n >= 3) {
+                    model = a[0];
+                    entry = literal(i + 3, i + count);
+                    entry_word = static_cast<std::uint32_t>(i + 3);
+                }
+                break;
+            case 5:
+                if (n >= 2) {
+                    names[a[0]]      = literal(i + 2, i + count);
+                    name_words[a[0]] = static_cast<std::uint32_t>(i + 2);
+                }
+                break;
+            case 6:
+                if (n >= 3) {
+                    member_names[{a[0], a[1]}]      = literal(i + 3, i + count);
+                    member_name_words[{a[0], a[1]}] = static_cast<std::uint32_t>(i + 3);
+                }
+                break;
+            case 71: if (n >= 2) apply(decos[a[0]], a[1], a + 2, n - 2); break;
+            case 72: if (n >= 3) apply(member_decos[{a[0], a[1]}], a[2], a + 3, n - 3); break;
+            case 20: types[a[0]] = make_type(op, 32, 0, 0, 0, 0); break;
+            case 21: types[a[0]] = make_type(op, a[1], a[2], 0, 0, 0); break;
+            case 22: types[a[0]] = make_type(op, a[1], 0, 0, 0, 0); break;
+            case 23: case 24: types[a[0]] = make_type(op, 0, 0, a[1], a[2], 0); break;
+            case 28: types[a[0]] = make_type(op, 0, 0, a[1], a[2], 0); break;
+            case 29: types[a[0]] = make_type(op, 0, 0, a[1], 0, 0); break;
+            case 30: {
+                TypeInfo t = make_type(op, 0, 0, 0, 0, 0);
+                t.members.assign(a + 1, a + n);
+                types[a[0]] = std::move(t);
+                break;
+            }
+            case 32: types[a[0]] = make_type(op, 0, 0, a[2], 0, a[1]); break;
+            case 43:   // OpConstant
+                if (n >= 3) constants[a[1]] = n >= 4 ? (static_cast<std::uint64_t>(a[3]) << 32 | a[2]) : a[2];
+                break;
+            case 59: if (n >= 3) vars.push_back(Var{a[0], a[1], a[2]}); break;
+            default: break;
+            }
+            i += count;
+        }
+
+        const Type* u32t = tc.builtin("u32");
+        auto u32v = [&](std::uint64_t v) { return integer(static_cast<u128>(v), u32t); };
+        auto set = [&](Value& agg, const char* name, Value v) { agg.elements.at(field_index(agg.type, name, span)) = std::move(v); };
+        auto get = [&](Value& agg, const char* name) -> Value& { return agg.elements.at(field_index(agg.type, name, span)); };
+        const Type* value_type_t = fs_field_type(result, "inputs", span);   // std::array<variable, 32>
+        const Type* variable_t   = value_type_t->symbol->template_args.at(0);
+        const Type* vt_t         = fs_field_type(variable_t, "type", span);
+        const Type* number_t     = fs_field_type(vt_t, "kind", span);
+        const Type* blocks_t     = fs_field_type(result, "blocks", span);
+        const Type* block_t      = blocks_t->symbol->template_args.at(0);
+        const Type* members_t    = fs_field_type(block_t, "members", span);
+        const Type* member_t     = members_t->symbol->template_args.at(0);
+
+        // The type of `id` as a value_type, with the member decorations `md` (matrix stride, order).
+        std::function<Value(std::uint32_t, const Deco*)> value_of = [&](std::uint32_t id, const Deco* md) {
+            Value v = build_aggregate(vt_t, {}, span);
+            std::uint32_t t = id;
+            auto info = [&](std::uint32_t x) -> const TypeInfo& {
+                static const TypeInfo none;
+                auto it = types.find(x);
+                return it == types.end() ? none : it->second;
+            };
+            if (info(t).op == 28 || info(t).op == 29) {   // an array
+                const TypeInfo& arr = info(t);
+                set(v, "array", u32v(arr.op == 29 ? 0xFFFFFFFFu : constants[arr.count]));
+                if (auto d = decos.find(t); d != decos.end() && d->second.array_stride) set(v, "array_stride", u32v(*d->second.array_stride));
+                t = arr.elem;
+            }
+            if (info(t).op == 24) {   // a matrix: its columns
+                set(v, "columns", u32v(info(t).count));
+                if (md && md->matrix_stride) set(v, "matrix_stride", u32v(*md->matrix_stride));
+                if (md) set(v, "row_major", Value::of_bool(md->row_major, tc.bool_()));
+                t = info(t).elem;
+            }
+            if (info(t).op == 23) {
+                set(v, "components", u32v(info(t).count));
+                t = info(t).elem;
+            }
+            const TypeInfo& s = info(t);
+            std::string kind = s.op == 22 ? "floating" : s.op == 21 ? (s.sign ? "signed_integer" : "unsigned_integer") : s.op == 20 ? "boolean" : "other";
+            set(v, "kind", fs_enum(number_t, kind));
+            set(v, "width", u32v(s.width));
+            set(v, "is_struct", Value::of_bool(s.op == 30, tc.bool_()));
+            return v;
+        };
+        auto unwrap_array = [&](std::uint32_t t) {
+            auto it = types.find(t);
+            return it != types.end() && (it->second.op == 28 || it->second.op == 29) ? it->second.elem : t;
+        };
+        // The bytes a value of type `id` takes (for the size of a block's fixed part).
+        std::function<std::uint64_t(std::uint32_t, const Deco*)> size_of = [&](std::uint32_t id, const Deco* md) -> std::uint64_t {
+            auto it = types.find(id);
+            if (it == types.end()) return 0;
+            const TypeInfo& t = it->second;
+            switch (t.op) {
+            case 20: case 21: case 22: return t.width / 8;
+            case 23: return t.count * size_of(t.elem, nullptr);
+            case 24: return md && md->matrix_stride ? t.count * *md->matrix_stride : t.count * size_of(t.elem, nullptr);
+            case 28: {
+                auto d = decos.find(id);
+                std::uint64_t stride = d != decos.end() && d->second.array_stride ? *d->second.array_stride : size_of(t.elem, md);
+                return constants[t.count] * stride;
+            }
+            case 29: return 0;
+            case 30: {
+                std::uint64_t end = 0;
+                for (std::uint32_t m = 0; m < t.members.size(); ++m) {
+                    auto md2 = member_decos.find({id, m});
+                    const Deco* d2 = md2 == member_decos.end() ? nullptr : &md2->second;
+                    std::uint64_t off = d2 && d2->offset ? *d2->offset : 0;
+                    end = std::max(end, off + size_of(t.members[m], d2));
+                }
+                return end;
+            }
+            default: return 0;
+            }
+        };
+
+        Value out = build_aggregate(result, {}, span);
+        static const std::map<std::uint32_t, std::string> stages = {
+            {0, "vertex"}, {1, "tessellation_control"}, {2, "tessellation_evaluation"}, {3, "geometry"}, {4, "fragment"}, {5, "compute"},
+            {5267, "task"}, {5364, "task"}, {5268, "mesh"}, {5365, "mesh"}, {5313, "ray_generation"}, {5314, "intersection"},
+            {5315, "any_hit"}, {5316, "closest_hit"}, {5317, "miss"}, {5318, "callable"}};
+        auto st = stages.find(model);
+        set(out, "stage", fs_enum(fs_field_type(result, "stage", span), st == stages.end() ? "other" : st->second));
+        set(out, "entry", string_value(entry));
+        set(out, "entry_word", u32v(entry_word));
+        auto add_variable = [&](const char* list, const char* count, const Var& var) {
+            Value& arr = elements_of(get(out, list));
+            Value& n   = get(out, count);
+            if (n.integer >= arr.elements.size()) return;
+            Value v = build_aggregate(variable_t, {}, span);
+            set(v, "name", string_value(names.count(var.id) ? names[var.id] : std::string()));
+            set(v, "name_word", u32v(name_words.count(var.id) ? name_words[var.id] : 0));
+            set(v, "location", u32v(*decos[var.id].location));
+            auto ptr = types.find(var.type);
+            set(v, "type", value_of(ptr == types.end() ? 0 : ptr->second.elem, nullptr));
+            arr.elements[static_cast<std::size_t>(n.integer)] = std::move(v);
+            n = u32v(static_cast<std::uint64_t>(n.integer) + 1);
+        };
+        for (const Var& var : vars) {
+            Deco& d = decos[var.id];
+            if ((var.storage == 1 || var.storage == 3) && d.location && !d.builtin) {
+                add_variable(var.storage == 1 ? "inputs" : "outputs", var.storage == 1 ? "input_count" : "output_count", var);
+            }
+        }
+        for (const Var& var : vars) {
+            auto ptr = types.find(var.type);
+            if (ptr == types.end()) continue;
+            std::uint32_t pointee = unwrap_array(ptr->second.elem);
+            auto ty = types.find(pointee);
+            if (ty == types.end() || ty->second.op != 30) continue;
+            const Deco& td = decos[pointee];
+            std::string kind;
+            if (var.storage == 9) kind = "push_constant";
+            else if (var.storage == 12 || (var.storage == 2 && td.buffer_block)) kind = "storage";
+            else if (var.storage == 2 && td.block) kind = "uniform";
+            else continue;
+            Value& blocks = elements_of(get(out, "blocks"));
+            Value& count  = get(out, "block_count");
+            if (count.integer >= blocks.elements.size()) break;
+            Value b = build_aggregate(block_t, {}, span);
+            std::string name = names.count(pointee) && !names[pointee].empty() ? names[pointee] : names[var.id];
+            set(b, "name", string_value(name));
+            set(b, "name_word", u32v(names.count(pointee) && !names[pointee].empty() ? name_words[pointee] : name_words.count(var.id) ? name_words[var.id] : 0));
+            set(b, "kind", fs_enum(fs_field_type(block_t, "kind", span), kind));
+            set(b, "set", u32v(decos[var.id].set.value_or(0)));
+            set(b, "binding", u32v(decos[var.id].binding.value_or(0)));
+            set(b, "size", u32v(size_of(pointee, nullptr)));
+            Value& members = elements_of(get(b, "members"));
+            std::uint32_t used = 0;
+            std::function<void(std::uint32_t, std::uint64_t, const std::string&)> flatten = [&](std::uint32_t sid, std::uint64_t base, const std::string& prefix) {
+                const TypeInfo& s = types[sid];
+                for (std::uint32_t m = 0; m < s.members.size(); ++m) {
+                    auto md = member_decos.find({sid, m});
+                    const Deco* d = md == member_decos.end() ? nullptr : &md->second;
+                    std::uint64_t off = base + (d && d->offset ? *d->offset : 0);
+                    std::string mname = prefix + (member_names.count({sid, m}) ? member_names[{sid, m}] : std::format("member{}", m));
+                    std::uint32_t mt = s.members[m];
+                    const TypeInfo& mi = types[mt];
+                    std::uint32_t elem = (mi.op == 28 || mi.op == 29) ? mi.elem : mt;
+                    if (types[elem].op == 30) {   // a struct, or an array of structs
+                        if (mi.op == 30) {
+                            flatten(mt, off, mname + ".");
+                        } else if (mi.op == 29) {   // the runtime array of structs at the end of a storage block
+                            auto ad = decos.find(mt);
+                            set(b, "first_element", u32v(used));
+                            set(b, "element_offset", u32v(off));
+                            set(b, "element_stride", u32v(ad != decos.end() && ad->second.array_stride ? *ad->second.array_stride : 0));
+                            flatten(elem, 0, mname + "[].");
+                        } else {
+                            auto ad = decos.find(mt);
+                            std::uint64_t stride = ad != decos.end() && ad->second.array_stride ? *ad->second.array_stride : 0;
+                            for (std::uint64_t k = 0; k < constants[mi.count]; ++k) flatten(elem, off + k * stride, std::format("{}[{}].", mname, k));
+                        }
+                        continue;
+                    }
+                    if (used >= members.elements.size()) return;
+                    Value mv = build_aggregate(member_t, {}, span);
+                    set(mv, "name", string_value(mname));
+                    set(mv, "name_word", u32v(member_name_words.count({sid, m}) ? member_name_words[{sid, m}] : 0));
+                    set(mv, "offset", u32v(off));
+                    set(mv, "type", value_of(mt, d));
+                    members.elements[used++] = std::move(mv);
+                }
+            };
+            flatten(pointee, 0, "");
+            set(b, "member_count", u32v(used));
+            blocks.elements[static_cast<std::size_t>(count.integer)] = std::move(b);
+            count = u32v(static_cast<std::uint64_t>(count.integer) + 1);
+        }
+        return out;
+    }
+
+    const Type* fs_field_type(const Type* t, const std::string& name, Span span) {
+        for (const Symbol* f : fields_of(t)) {
+            if (f->name == name) return tc.lower(*f->decl->as<VariableDecl>().type, sema::substitution_of(f));
+        }
+        not_constant(span, std::format("'{}' is not a field that is known at compile time", name));
+    }
+
     Value run(const Symbol* s, std::optional<Value> self, const CallExpr& c) {
         if (in_build_module(s) && (s->kind == SymbolKind::function || s->kind == SymbolKind::method)) return build_intrinsic(s, self, c);
+        if (s->kind == SymbolKind::function && s->name == "reflect" && s->module && s->module->name == "std::graphics::spirv") return spirv_reflect(c);
+        if (program.build_graph && build_text_method(s) && self && self->kind == Value::Kind::string) {   // text build.ed read
+            if (s->name == "as_str") {
+                Value v = *self;
+                v.type  = type_of(c);
+                return v;
+            }
+            return method(*self, s->name, c);
+        }
+        if (program.build_graph && build_file_access(s) != BuildFileAccess::none) {
+            std::vector<Value> args;
+            for (const ExprPtr& a : c.args) args.push_back(eval(*a));
+            return filesystem_intrinsic(s, std::move(self), std::move(args), type_of(c), c.span);
+        }
         const FunctionDecl* f = body_decl(s);
         if (!f || !f->body) not_constant(c.span, std::format("'{}' has no body to run at compile time", s->name));
         if (!f->is_compile_time && !is_mode_class(s->parent) && s->name != "$check") {   // a distinct type's check runs where it can

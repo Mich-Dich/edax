@@ -1,0 +1,10 @@
+import std;
+
+i32 main() {
+    std::println(f"notes: {build::notes.value()} ({build::notes_size.value()} bytes)");
+    std::println(f"parent: {build::parent.value()}, renamed: {build::renamed.value()}, normalized: {build::normalized.value()}");
+    std::println(f"the folder in data: {build::folder.value()}");
+    std::println(f"walked {build::files.value()} files, the last {build::walked.value()}");
+    std::println(f"missing folder: {build::missing.value()}");
+    return 0;
+}

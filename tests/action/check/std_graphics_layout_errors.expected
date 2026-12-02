@@ -1,0 +1,42 @@
+exit: 1
+--- stdout
+--- stderr
+error[E4210]: 'light.color' (std::math::vec3<f32>) is at byte 4, but std430 puts it at byte 16: a 3-component vector is aligned like a 4-component one; add 12 bytes of padding before it, or reorder the fields
+ --> tests/action/check/std_graphics_layout_errors.ed:7:1
+  |
+7 | @layout::block{ .rules = layout::rules::std430 }
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ check failed
+
+error[E4210]: 'weights.w': its elements (f32) are 4 bytes apart, but 16 in std140: std140 aligns arrays and matrix columns to 16 bytes
+  --> tests/action/check/std_graphics_layout_errors.ed:13:1
+   |
+13 | @layout::block{ .rules = layout::rules::std140 }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ check failed
+
+error[E4210]: 'normal_matrix.m': the columns of a std::math::mat3<f32> are 12 bytes apart, but 16 in std430; store its columns as vec4s (or use a mat4)
+  --> tests/action/check/std_graphics_layout_errors.ed:18:1
+   |
+18 | @layout::block{}
+   | ^^^^^^^^^^^^^^^^ check failed
+
+error[E4210]: 'tail' is 12 bytes, but 16 in std430 (where an array of them puts one every 16 bytes); add padding at its end
+  --> tests/action/check/std_graphics_layout_errors.ed:23:1
+   |
+23 | @layout::block{}
+   | ^^^^^^^^^^^^^^^^ check failed
+
+error[E4210]: 'hidden' of 'flags' is a bool, which has no GPU form (numbers, vectors, matrices, arrays and structs of them have one); mark it @std::graphics::layout::skip if the GPU doesn't read it
+  --> tests/action/check/std_graphics_layout_errors.ed:40:49
+   |
+40 | compile_time layout::description flags_layout = layout::of<flags>();
+   |                                                 ^^^^^^^^^^^^^^^^^^^ check failed
+   = note: reported by 'of' of the library
+
+error[E4210]: @std::graphics::layout::as on 'color': the field has 2 bytes, which isn't a whole number of 4-byte values
+  --> tests/action/check/std_graphics_layout_errors.ed:47:49
+   |
+47 | compile_time layout::description wrong_layout = layout::of<wrong_size>();
+   |                                                 ^^^^^^^^^^^^^^^^^^^^^^^^ check failed
+   = note: reported by 'of' of the library
+
+6 errors, 0 warnings

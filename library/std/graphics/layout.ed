@@ -1,0 +1,432 @@
+// The Edax standard library: module std::graphics::layout (see layout.edh).
+
+namespace std::graphics::layout {
+    struct format {
+        compile_time run_time static format of(component c, u8 count) {
+            return format{ .component = c, .count = count };
+        }
+
+        compile_time run_time usize component_bytes() {
+            if (this.component == component::float64 || this.component == component::int64 || this.component == component::uint64) {
+                return 8;
+            }
+            if (this.component == component::float16 || this.component == component::int16 || this.component == component::uint16 ||
+                this.component == component::unorm16 || this.component == component::snorm16) {
+                return 2;
+            }
+            if (this.component == component::int8 || this.component == component::uint8 || this.component == component::unorm8 || this.component == component::snorm8) {
+                return 1;
+            }
+            return 4;
+        }
+
+        compile_time run_time usize bytes() {
+            if (this.component == component::unorm10a2 || this.component == component::snorm10a2) {
+                return 4;
+            }
+            return component_bytes() * cast<usize>(count);
+        }
+
+        compile_time run_time bool is_integer() {
+            return this.component == component::int8 || this.component == component::uint8 || this.component == component::int16 ||
+                   this.component == component::uint16 || this.component == component::int32 || this.component == component::uint32 ||
+                   this.component == component::int64 || this.component == component::uint64;
+        }
+    }
+
+    struct field {
+        compile_time run_time u32 locations() {
+            if (!attribute) {
+                return 0;
+            }
+            return cast::truncate<u32>(columns * count);
+        }
+
+        compile_time run_time usize offset_of(usize element, usize column) {
+            return offset + element * stride + column * column_stride;
+        }
+    }
+
+    struct description {
+        compile_time run_time usize attributes() {
+            mut usize n = 0;
+            for (usize i : 0..count) {
+                if (fields[i].attribute) {
+                    n += 1;
+                }
+            }
+            return n;
+        }
+
+        compile_time run_time u32 locations() {
+            mut u32 end = 0;
+            for (usize i : 0..count) {
+                field f = fields[i];
+                if (f.attribute && f.location + f.locations() > end) {
+                    end = f.location + f.locations();
+                }
+            }
+            return end;
+        }
+    }
+
+    struct block {
+        compile_time check {
+            std::graphics::layout::fits<annotated>(annotation.rules);
+        }
+    }
+
+    // ---- what a type is to the GPU ------------------------------------------------------------------
+
+    private compile_time usize round_up(usize value, usize alignment) {
+        return (value + alignment - 1) / alignment * alignment;
+    }
+
+    // The format of a number type, or none.
+    private template<type T>
+    compile_time std::option<format> number_format() {
+        if compile_time (std::is_same<T, f16>()) { return std::some(format::of(component::float16, 1)); }
+        if compile_time (std::is_same<T, f32>()) { return std::some(format::of(component::float32, 1)); }
+        if compile_time (std::is_same<T, f64>()) { return std::some(format::of(component::float64, 1)); }
+        if compile_time (std::is_same<T, i8>()) { return std::some(format::of(component::int8, 1)); }
+        if compile_time (std::is_same<T, u8>()) { return std::some(format::of(component::uint8, 1)); }
+        if compile_time (std::is_same<T, i16>()) { return std::some(format::of(component::int16, 1)); }
+        if compile_time (std::is_same<T, u16>()) { return std::some(format::of(component::uint16, 1)); }
+        if compile_time (std::is_same<T, i32>()) { return std::some(format::of(component::int32, 1)); }
+        if compile_time (std::is_same<T, u32>()) { return std::some(format::of(component::uint32, 1)); }
+        if compile_time (std::is_same<T, i64>()) { return std::some(format::of(component::int64, 1)); }
+        if compile_time (std::is_same<T, u64>()) { return std::some(format::of(component::uint64, 1)); }
+        return std::none;
+    }
+
+    // std::math's vectors and quaternion, and types with @layout::vector.
+    private template<type T>
+    compile_time bool is_vector_type() {
+        std::static_str name = std::type_name<T>();
+        return name.starts_with("std::math::vec2<") || name.starts_with("std::math::vec3<") || name.starts_with("std::math::vec4<") ||
+               name.starts_with("std::math::quat<") || std::meta::has_annotation<vector, T>();
+    }
+
+    // std::math's matrices, and types with @layout::matrix.
+    private template<type T>
+    compile_time bool is_matrix_type() {
+        std::static_str name = std::type_name<T>();
+        return name.starts_with("std::math::mat2<") || name.starts_with("std::math::mat3<") || name.starts_with("std::math::mat4<") ||
+               name.starts_with("std::math::mat4x3<") || std::meta::has_annotation<matrix, T>();
+    }
+
+    private template<type T>
+    compile_time bool is_array_type() {
+        return std::type_name<T>().starts_with("std::array<");
+    }
+
+    template<type T>
+    compile_time std::option<format> format_of() {
+        if compile_time (number_format<T>().is_some()) {
+            return number_format<T>();
+        } else if compile_time (is_vector_type<T>()) {
+            compile_time usize n = std::meta::fields<T>().length();
+            if (n < 2 || n > 4) {
+                return std::none;
+            }
+            compile_time type first = std::meta::fields<T>()[0].type;
+            if compile_time (number_format<first>().is_none()) {
+                return std::none;
+            } else {
+                if (std::size_of<T>() != n * std::size_of<first>()) {
+                    return std::none;   // fields of different types, or padding
+                }
+                format one = number_format<first>().expect("a number");
+                return std::some(format::of(one.component, cast::truncate<u8>(n)));
+            }
+        }
+        return std::none;
+    }
+
+    // A matrix's column type is its first field's.
+    private template<type T>
+    compile_time usize matrix_columns() {
+        return std::meta::fields<T>().length();
+    }
+
+    // ---- descriptions ------------------------------------------------------------------------------
+
+    template<type T>
+    compile_time description of() {
+        if compile_time (!std::meta::is_struct<T>()) {
+            std::compile_error(f"std::graphics::layout::of<{std::type_name<T>()}>: only a struct has fields to describe");
+        }
+        mut description d = description{ .name = std::type_name<T>(), .size = std::size_of<T>(), .alignment = std::align_of<T>() };
+        mut u32 next = 0;
+        add_fields<T>(mut d, 0, mut next);
+        return d;
+    }
+
+    // The fields of `T`, at `base` in the described struct, from vertex location `next` on.
+    @std::diagnostic_frame{ .hide = true }
+    private template<type T>
+    compile_time void add_fields(mut description& d, usize base, mut u32& next) {
+        for compile_time (std::meta::field f : std::meta::fields<T>()) {
+            compile_time type ft = f.type;
+            if (f.has<location>()) {
+                next = f.annotation<location>().expect("has it").index;
+            }
+            mut field out = field{ .name = f.name, .offset = base + f.offset, .attribute = !f.has<skip>() };
+            if compile_time (f.has<skip>()) {
+                out.count = 0;
+            } else if compile_time (f.has<as>()) {
+                std::graphics::layout::format given = f.annotation<as>().expect("has it").format;
+                if (given.count < 1 || given.count > 4) {
+                    std::compile_error(f"@std::graphics::layout::as on '{f.name}': a format has 1 to 4 components, not {given.count}");
+                }
+                if (std::size_of<ft>() % given.bytes() != 0) {
+                    std::compile_error(f"@std::graphics::layout::as on '{f.name}': the field has {std::size_of<ft>()} bytes, which isn't a whole number of {given.bytes()}-byte values");
+                }
+                out.format = given;
+                out.count = std::size_of<ft>() / given.bytes();
+                out.stride = given.bytes();
+                if compile_time (format_of<ft>().is_some()) {
+                    out.stored = format_of<ft>().expect("a format");
+                } else if compile_time (is_array_type<ft>()) {
+                    compile_time type element = std::meta::template_args<ft>()[0];
+                    out.stored = format_of<element>().value_or(given);
+                } else {
+                    out.stored = given;
+                }
+            } else if compile_time (format_of<ft>().is_some()) {
+                out.format = format_of<ft>().expect("a format");
+            } else if compile_time (is_matrix_type<ft>()) {
+                compile_time type column = std::meta::fields<ft>()[0].type;
+                if compile_time (format_of<column>().is_none()) {
+                    std::compile_error(f"'{f.name}' of '{std::type_name<T>()}' is a matrix whose columns ({std::type_name<column>()}) aren't vectors");
+                } else {
+                    out.format = format_of<column>().expect("a format");
+                    out.columns = matrix_columns<ft>();
+                    out.column_stride = std::size_of<column>();
+                }
+            } else if compile_time (is_array_type<ft>()) {
+                compile_time type element = std::meta::template_args<ft>()[0];
+                usize n = std::size_of<ft>() / std::size_of<element>();
+                if compile_time (format_of<element>().is_some()) {
+                    out.format = format_of<element>().expect("a format");
+                    out.count = n;
+                    out.stride = std::size_of<element>();
+                } else if compile_time (is_matrix_type<element>()) {
+                    compile_time type column = std::meta::fields<element>()[0].type;
+                    out.format = format_of<column>().expect("a format");
+                    out.columns = matrix_columns<element>();
+                    out.column_stride = std::size_of<column>();
+                    out.count = n;
+                    out.stride = std::size_of<element>();
+                } else if compile_time (std::meta::is_struct<element>()) {
+                    for (usize i : 0..n) {
+                        add_fields<element>(mut d, base + f.offset + i * std::size_of<element>(), mut next);
+                    }
+                    continue;
+                } else {
+                    std::compile_error(f"'{f.name}' of '{std::type_name<T>()}' is an array of {std::type_name<element>()}, which has no GPU form");
+                }
+            } else if compile_time (std::meta::is_struct<ft>()) {
+                add_fields<ft>(mut d, base + f.offset, mut next);
+                continue;
+            } else {
+                std::compile_error(f"'{f.name}' of '{std::type_name<T>()}' is a {std::type_name<ft>()}, which has no GPU form (numbers, vectors, matrices, arrays and structs of them have one); mark it @std::graphics::layout::skip if the GPU doesn't read it");
+            }
+            if (d.count == 32) {
+                std::compile_error(f"std::graphics::layout: '{d.name}' has more than 32 fields to describe");
+            }
+            if compile_time (!f.has<as>()) {
+                out.stored = out.format;
+            }
+            out.location = next;
+            next += out.locations();
+            d.fields[d.count] = out;
+            d.count += 1;
+        }
+    }
+
+    // ---- buffer block rules ---------------------------------------------------------------------------
+
+    template<type T>
+    compile_time usize alignment_in(rules r) {
+        if compile_time (format_of<T>().is_some()) {
+            format f = format_of<T>().expect("a format");
+            if (r == rules::scalar || f.count == 1) {
+                return f.component_bytes();
+            }
+            return f.component_bytes() * if (f.count == 2) { 2 } else { 4 };
+        } else if compile_time (is_matrix_type<T>()) {
+            compile_time type column = std::meta::fields<T>()[0].type;
+            usize a = alignment_in<column>(r);
+            return if (r == rules::std140) { round_up(a, 16) } else { a };
+        } else if compile_time (is_array_type<T>()) {
+            compile_time type element = std::meta::template_args<T>()[0];
+            usize a = alignment_in<element>(r);
+            return if (r == rules::std140) { round_up(a, 16) } else { a };
+        } else if compile_time (std::meta::is_struct<T>()) {
+            mut usize a = 1;
+            for compile_time (std::meta::field f : std::meta::fields<T>()) {
+                compile_time type ft = f.type;
+                usize own = alignment_in<ft>(r);
+                if (own > a) {
+                    a = own;
+                }
+            }
+            return if (r == rules::std140) { round_up(a, 16) } else { a };
+        } else {
+            std::compile_error(f"std::graphics::layout: a {std::type_name<T>()} has no GPU form");
+        }
+    }
+
+    template<type T>
+    compile_time usize size_in(rules r) {
+        if compile_time (format_of<T>().is_some()) {
+            return format_of<T>().expect("a format").bytes();
+        } else if compile_time (is_matrix_type<T>()) {
+            compile_time type column = std::meta::fields<T>()[0].type;
+            return matrix_columns<T>() * element_stride<column>(r);
+        } else if compile_time (is_array_type<T>()) {
+            compile_time type element = std::meta::template_args<T>()[0];
+            return std::size_of<T>() / std::size_of<element>() * element_stride<element>(r);
+        } else if compile_time (std::meta::is_struct<T>()) {
+            mut usize end = 0;
+            for compile_time (std::meta::field f : std::meta::fields<T>()) {
+                compile_time type ft = f.type;
+                end = round_up(end, alignment_in<ft>(r)) + size_in<ft>(r);
+            }
+            return round_up(end, alignment_in<T>(r));
+        } else {
+            std::compile_error(f"std::graphics::layout: a {std::type_name<T>()} has no GPU form");
+        }
+    }
+
+    // The distance between two elements of an array of `T` (or two columns of a matrix) under `r`.
+    private template<type T>
+    compile_time usize element_stride(rules r) {
+        if (r == rules::scalar) {
+            return size_in<T>(r);
+        }
+        usize stride = round_up(size_in<T>(r), alignment_in<T>(r));
+        return if (r == rules::std140) { round_up(stride, 16) } else { stride };
+    }
+
+    // Why `r` puts a value of `T` where it does, for the errors of `fits`.
+    private template<type T>
+    compile_time std::static_str why(rules r) {
+        if compile_time (format_of<T>().is_some()) {
+            if (r != rules::scalar && format_of<T>().expect("a format").count == 3) {
+                return "a 3-component vector is aligned like a 4-component one";
+            }
+            return "";
+        } else if compile_time (is_array_type<T>() || is_matrix_type<T>()) {
+            if (r == rules::std140) {
+                return "std140 aligns arrays and matrix columns to 16 bytes";
+            }
+            return "";
+        } else {
+            if (r == rules::std140) {
+                return "std140 aligns structs to 16 bytes";
+            }
+            return "";
+        }
+    }
+
+    template<type T>
+    compile_time bool fits(rules r) {
+        if compile_time (!std::meta::is_struct<T>() || format_of<T>().is_some() || is_matrix_type<T>() || is_array_type<T>()) {
+            std::compile_error(f"std::graphics::layout::fits<{std::type_name<T>()}>: a buffer block is a struct");
+        }
+        std::static_str rule = match (r) { rules::scalar => "the scalar layout", rules::std430 => "std430", rules::std140 => "std140", };
+        mut usize end = 0;
+        for compile_time (std::meta::field f : std::meta::fields<T>()) {
+            compile_time type ft = f.type;
+            usize want = round_up(end, alignment_in<ft>(r));
+            if (f.offset != want) {
+                std::static_str reason = why<ft>(r);
+                if (want > f.offset) {
+                    std::compile_error(f"'{std::type_name<T>()}.{f.name}' ({std::type_name<ft>()}) is at byte {f.offset}, but {rule} puts it at byte {want}{if (reason.is_empty()) { "" } else { ": " }}{reason}; add {want - f.offset} bytes of padding before it, or reorder the fields");
+                } else {
+                    std::compile_error(f"'{std::type_name<T>()}.{f.name}' ({std::type_name<ft>()}) is at byte {f.offset}, but {rule} puts it at byte {want}; remove {f.offset - want} bytes before it");
+                }
+            }
+            if compile_time (is_array_type<ft>()) {
+                compile_time type element = std::meta::template_args<ft>()[0];
+                if (element_stride<element>(r) != std::size_of<element>()) {
+                    std::compile_error(f"'{std::type_name<T>()}.{f.name}': its elements ({std::type_name<element>()}) are {std::size_of<element>()} bytes apart, but {element_stride<element>(r)} in {rule}{if (why<ft>(r).is_empty() && why<element>(r).is_empty()) { "" } else { ": " }}{if (why<ft>(r).is_empty()) { why<element>(r) } else { why<ft>(r) }}");
+                }
+                if compile_time (std::meta::is_struct<element>() && format_of<element>().is_none() && !is_matrix_type<element>()) {
+                    fits<element>(r);
+                }
+            } else if compile_time (is_matrix_type<ft>()) {
+                compile_time type column = std::meta::fields<ft>()[0].type;
+                if (element_stride<column>(r) != std::size_of<column>()) {
+                    std::compile_error(f"'{std::type_name<T>()}.{f.name}': the columns of a {std::type_name<ft>()} are {std::size_of<column>()} bytes apart, but {element_stride<column>(r)} in {rule}; store its columns as vec4s (or use a mat4)");
+                }
+            } else if compile_time (std::meta::is_struct<ft>() && format_of<ft>().is_none()) {
+                fits<ft>(r);
+            }
+            end = want + size_in<ft>(r);
+        }
+        usize size = round_up(end, alignment_in<T>(r));
+        if (size != std::size_of<T>()) {
+            std::compile_error(f"'{std::type_name<T>()}' is {std::size_of<T>()} bytes, but {size} in {rule} (where an array of them puts one every {size} bytes); {if (size > std::size_of<T>()) { "add padding at its end" } else { "remove padding at its end" }}");
+        }
+        return true;
+    }
+
+    // ---- the graphics APIs' formats --------------------------------------------------------------------
+
+    compile_time run_time i32 vulkan_format(format f) {
+        if (f.count < 1 || f.count > 4) {
+            return 0;
+        }
+        i32 n = cast<i32>(f.count);
+        // 8-bit formats: R, RG, RGB and RGBA are 7 apart, except RGBA (BGR formats in between).
+        i32 eight = match (n) { 1 => 0, 2 => 7, 3 => 14, _ => 28, };
+        return match (f.component) {
+            component::unorm8 => 9 + eight,
+            component::snorm8 => 10 + eight,
+            component::uint8 => 13 + eight,
+            component::int8 => 14 + eight,
+            component::unorm16 => 70 + (n - 1) * 7,
+            component::snorm16 => 71 + (n - 1) * 7,
+            component::uint16 => 74 + (n - 1) * 7,
+            component::int16 => 75 + (n - 1) * 7,
+            component::float16 => 76 + (n - 1) * 7,
+            component::uint32 => 98 + (n - 1) * 3,
+            component::int32 => 99 + (n - 1) * 3,
+            component::float32 => 100 + (n - 1) * 3,
+            component::uint64 => 110 + (n - 1) * 3,
+            component::int64 => 111 + (n - 1) * 3,
+            component::float64 => 112 + (n - 1) * 3,
+            component::unorm10a2 => if (n == 4) { 64 } else { 0 },
+            component::snorm10a2 => if (n == 4) { 65 } else { 0 },
+        };
+    }
+
+    compile_time run_time std::option<opengl_attribute> opengl_attribute_of(format f) {
+        if (f.count < 1 || f.count > 4) {
+            return std::none;
+        }
+        i32 n = cast<i32>(f.count);
+        return match (f.component) {
+            component::float16 => std::some(opengl_attribute{ .size = n, .type = 0x140B }),
+            component::float32 => std::some(opengl_attribute{ .size = n, .type = 0x1406 }),
+            component::float64 => std::some(opengl_attribute{ .size = n, .type = 0x140A, .double_precision = true }),
+            component::int8 => std::some(opengl_attribute{ .size = n, .type = 0x1400, .integer = true }),
+            component::uint8 => std::some(opengl_attribute{ .size = n, .type = 0x1401, .integer = true }),
+            component::int16 => std::some(opengl_attribute{ .size = n, .type = 0x1402, .integer = true }),
+            component::uint16 => std::some(opengl_attribute{ .size = n, .type = 0x1403, .integer = true }),
+            component::int32 => std::some(opengl_attribute{ .size = n, .type = 0x1404, .integer = true }),
+            component::uint32 => std::some(opengl_attribute{ .size = n, .type = 0x1405, .integer = true }),
+            component::int64 => std::none,
+            component::uint64 => std::none,
+            component::unorm8 => std::some(opengl_attribute{ .size = n, .type = 0x1401, .normalized = true }),
+            component::snorm8 => std::some(opengl_attribute{ .size = n, .type = 0x1400, .normalized = true }),
+            component::unorm16 => std::some(opengl_attribute{ .size = n, .type = 0x1403, .normalized = true }),
+            component::snorm16 => std::some(opengl_attribute{ .size = n, .type = 0x1402, .normalized = true }),
+            component::unorm10a2 => if (n == 4) { std::some(opengl_attribute{ .size = 4, .type = 0x8368, .normalized = true }) } else { std::none },
+            component::snorm10a2 => if (n == 4) { std::some(opengl_attribute{ .size = 4, .type = 0x8D9F, .normalized = true }) } else { std::none },
+        };
+    }
+}

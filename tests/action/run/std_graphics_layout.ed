@@ -1,0 +1,79 @@
+// RUN: edaxc run %s
+// std::graphics::layout: structs described for the GPU (formats, vertex locations of matrices and
+// arrays, @layout::as/location/skip, nested structs, user vector types), checked against buffer
+// rules, and the Vulkan and OpenGL formats of their fields.
+import std;
+namespace layout = std::graphics::layout;
+
+@layout::block{ .rules = layout::rules::std430 }
+struct splat {
+    std::math::vec3 position = default;
+    f32             opacity = 0.0;
+    std::math::quat rotation = default;
+    std::math::vec3 scale = default;
+    @layout::as{ .format = layout::format::of(layout::component::unorm8, 4) }
+    u32             color = 0;
+}
+
+// A vector type of the program's own math library.
+@layout::vector
+struct half3 {
+    f16 x = default;
+    f16 y = default;
+    f16 z = default;
+}
+
+struct material {
+    half3 tint = default;
+    u16   flags = 0;
+}
+
+struct instance {
+    std::math::mat4x3 transform = default;
+    @layout::location{ .index = 8 }
+    std::array<f16, 2> uv_scale = default;
+    material           surface = default;
+    @layout::skip
+    bool               selected = false;
+}
+
+@layout::block{ .rules = layout::rules::std140 }
+struct camera {
+    std::math::mat4 view = default;
+    std::math::mat4 projection = default;
+    std::math::vec4 position = default;
+    std::array<std::math::vec4, 2> planes = default;
+}
+
+compile_time layout::description splat_layout = layout::of<splat>();
+compile_time layout::description instance_layout = layout::of<instance>();
+
+void show(layout::description d) {
+    std::println(f"{d.name}: {d.size} bytes, {d.count} fields, {d.attributes()} attributes, {d.locations()} locations");
+    for (usize i : 0..d.count) {
+        layout::field f = d.fields[i];
+        if (!f.attribute) {
+            std::println(f"  {f.name} at {f.offset}: skipped");
+            continue;
+        }
+        std::str gl = match (layout::opengl_attribute_of(f.format)) {
+            std::some(a) => if (a.integer) { "integer" } else if (a.normalized) { "normalized" } else { "float" },
+            std::none => "none",
+        };
+        std::println(f"  {f.name} at {f.offset}: {std::meta::name_of(f.format.component)} x {f.format.count}, {f.columns} columns, {f.count} elements, locations {f.location}..{f.location + f.locations()}, VkFormat {layout::vulkan_format(f.format)}, GL {gl}");
+    }
+}
+
+i32 main() {
+    show(splat_layout);
+    show(instance_layout);
+    std::println(f"splat in std430: {layout::size_in<splat>(layout::rules::std430)} bytes, aligned to {layout::alignment_in<splat>(layout::rules::std430)}");
+    std::println(f"camera in std140: {layout::size_in<camera>(layout::rules::std140)} bytes");
+    std::println(f"material in std430: {layout::size_in<material>(layout::rules::std430)}, in std140: {layout::size_in<material>(layout::rules::std140)}");
+    std::println(f"vec3 is a format: {layout::format_of<std::math::vec3>().is_some()}, mat4 is not: {layout::format_of<std::math::mat4>().is_none()}");
+    // A compile-time description indexed at run time (stored in read-only memory).
+    std::println(f"first instance field: {instance_layout.fields[0].name}, VkFormat {layout::vulkan_format(instance_layout.fields[1].format)}");
+    layout::format packed = layout::format::of(layout::component::snorm10a2, 4);
+    std::println(f"snorm10a2: {packed.bytes()} bytes, VkFormat {layout::vulkan_format(packed)}, integer {packed.is_integer()}");
+    return 0;
+}

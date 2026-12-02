@@ -1,0 +1,6 @@
+// RUN: edaxc run --root=%S/ecs_plugin_project --out-dir=%t app
+// std::ecs and plugins: a plugin fills the program's world with component types, a resource and a
+// system of its own. Before it is unloaded, world.forget_code turns the values of its types into
+// stored data (or drops those std::archive can't save), drops its resource and removes its system,
+// so the world never calls code that is gone. Saved with the world while the plugin is away, the
+// data comes back as components when the plugin is loaded again and registers its types.

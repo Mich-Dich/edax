@@ -33,12 +33,12 @@ target_include_directories(edax PUBLIC include)
 # The standard library's Edax source is compiled into edaxc. CMake re-runs when it changes.
 # Each module is a .edh and a .ed in library/std: `std` is std.*, `std::filesystem` is
 # filesystem.*. The first one is the core module.
-set(EDAX_STD_MODULES std filesystem env build build/mode thread time meta derive log parallel
+set(EDAX_STD_MODULES std filesystem env build build/mode build/shaders thread time meta derive log parallel
     graphics windowing/core windowing/bindings windowing/x11 windowing
     math math/ease math/noise math/pack image text/font ui ui/opengl ui/immediate ui/platform ui/routing ui/plot ui/debug ui/dock ui/nodes ui/styled ui/display
-    args ecs event process hot_reload
+    args archive ecs event process hot_reload
     graphics/vulkan/memory graphics/vulkan/device graphics/vulkan/resources graphics/vulkan/frames
-    graphics/vulkan/descriptors graphics/vulkan/pipelines graphics/graph graphics/graph/vulkan)
+    graphics/vulkan/descriptors graphics/vulkan/pipelines graphics/graph graphics/graph/vulkan graphics/layout graphics/spirv graphics/shaders)
 set(EDAX_STD_ENTRIES "")
 set(EDAX_STD_TEXTS "")
 # A text becomes a function that joins pieces of at most 60000 characters at startup: C++ only

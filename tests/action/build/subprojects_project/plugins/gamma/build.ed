@@ -1,0 +1,13 @@
+// A plugin that imports the engine's modules (the project that builds it) and uses beta's C
+// library: each project and package is built once.
+import std;
+
+namespace build {
+    compile_time void build(mut std::build::graph& g) {
+        std::build::project engine = g.dependency(std::build::local{ .path = "../.." });
+        std::build::package tiny   = g.package(std::build::package_spec{ .source = std::build::local{ .path = "../beta/vendor/tiny" } });
+        std::build::target  gamma  = g.add_plugin(std::build::edax_target{ .name = "gamma", .root = "gamma.ed" });
+        g.import_modules(gamma, engine, "engine");
+        g.link(gamma, tiny.target("tiny"));
+    }
+}

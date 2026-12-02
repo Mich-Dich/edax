@@ -1,0 +1,7 @@
+// What the engine offers its plugins.
+import std;
+
+namespace engine::api {
+    // The engine's name, for plugins to print.
+    compile_time std::static_str name = "the engine";
+}

@@ -1,0 +1,766 @@
+// The Edax standard library: module std::graphics::spirv (see spirv.edh). `reflect` is carried out
+// by edaxc's compile-time interpreter (its body is never run); `module` reads SPIR-V at run time.
+// The checks are written once (the `*_problem` functions) and reported twice: as compile errors
+// (`check_*`) and as error texts (`module::verify_*`).
+
+namespace std::graphics::spirv {
+    compile_time reflection reflect(std::span<u8> code) {
+        std::compile_error("provided by edaxc");
+    }
+
+    compile_time run_time std::static_str number_name(number n) {
+        return match (n) {
+            number::floating => "float",
+            number::signed_integer => "int",
+            number::unsigned_integer => "uint",
+            number::boolean => "bool",
+            number::other => "other",
+        };
+    }
+
+    // How a shader reads a component of a layout format.
+    private compile_time run_time number number_of(std::graphics::layout::component c) {
+        return match (c) {
+            std::graphics::layout::component::int8 => number::signed_integer,
+            std::graphics::layout::component::int16 => number::signed_integer,
+            std::graphics::layout::component::int32 => number::signed_integer,
+            std::graphics::layout::component::int64 => number::signed_integer,
+            std::graphics::layout::component::uint8 => number::unsigned_integer,
+            std::graphics::layout::component::uint16 => number::unsigned_integer,
+            std::graphics::layout::component::uint32 => number::unsigned_integer,
+            std::graphics::layout::component::uint64 => number::unsigned_integer,
+            _ => number::floating,
+        };
+    }
+
+    private compile_time run_time std::static_str component_name(std::graphics::layout::component c) {
+        return match (c) {
+            std::graphics::layout::component::float16 => "f16",
+            std::graphics::layout::component::float32 => "f32",
+            std::graphics::layout::component::float64 => "f64",
+            std::graphics::layout::component::int8 => "i8",
+            std::graphics::layout::component::uint8 => "u8",
+            std::graphics::layout::component::int16 => "i16",
+            std::graphics::layout::component::uint16 => "u16",
+            std::graphics::layout::component::int32 => "i32",
+            std::graphics::layout::component::uint32 => "u32",
+            std::graphics::layout::component::int64 => "i64",
+            std::graphics::layout::component::uint64 => "u64",
+            std::graphics::layout::component::unorm8 => "unorm8",
+            std::graphics::layout::component::snorm8 => "snorm8",
+            std::graphics::layout::component::unorm16 => "unorm16",
+            std::graphics::layout::component::snorm16 => "snorm16",
+            std::graphics::layout::component::unorm10a2 => "unorm10a2",
+            std::graphics::layout::component::snorm10a2 => "snorm10a2",
+        };
+    }
+
+    // "", "i", "u", "b" or "d": GLSL's prefix of a vector type.
+    private compile_time run_time std::static_str glsl_prefix(value_type t) {
+        return match (t.kind) {
+            number::signed_integer => "i",
+            number::unsigned_integer => "u",
+            number::boolean => "b",
+            _ => if (t.width == 64) { "d" } else { "" },
+        };
+    }
+
+    private compile_time run_time std::static_str stage_name(stage s) {
+        return match (s) {
+            stage::vertex => "vertex",
+            stage::tessellation_control => "tessellation control",
+            stage::tessellation_evaluation => "tessellation evaluation",
+            stage::geometry => "geometry",
+            stage::fragment => "fragment",
+            stage::compute => "compute",
+            stage::task => "task",
+            stage::mesh => "mesh",
+            _ => "ray tracing or other",
+        };
+    }
+
+    // ---- the checks --------------------------------------------------------------------------------
+
+    // What a check found: `none`, or a difference between the struct(s) and the shader. The
+    // indices say where: `stream` and `field` in the descriptions, `item` an input or a member.
+    private enum problem_kind : u8 {
+        none,
+        wrong_stage,
+        missing_location,
+        wrong_number,
+        element_stride,
+        block_too_big,
+        member_missing,
+        member_offset,
+        member_kind,
+        member_components,
+        member_columns,
+        member_matrix_stride,
+        member_elements,
+        member_array_stride,
+        extra_member,
+    }
+
+    private struct problem {
+        problem_kind kind = problem_kind::none;
+        usize stream = 0;
+        usize field = 0;
+        u32 item = 0;
+        u32 location = 0;
+        u64 ours = 0;
+        u64 theirs = 0;
+    }
+
+    // Where vertex stream `s` starts: after the locations of the ones before it (add_stream).
+    private compile_time run_time u32 stream_base(std::array<std::graphics::layout::description, 3> ds, usize s) {
+        mut u32 base = 0;
+        for (usize i : 0..s) {
+            base = base + ds[i].locations();
+        }
+        return base;
+    }
+
+    private compile_time run_time u32 locations_of(value_type t) {
+        return t.columns * if (t.array == 0) { 1 } else { t.array };
+    }
+
+    private compile_time run_time problem streams_problem(reflection m, std::array<std::graphics::layout::description, 3> ds, usize n) {
+        if (m.stage != stage::vertex) {
+            return problem{ .kind = problem_kind::wrong_stage };
+        }
+        for (u32 i : 0..m.input_count) {
+            variable v = m.inputs[cast<usize>(i)];
+            for (u32 k : 0..locations_of(v.type)) {
+                u32 at = v.location + k;
+                mut bool found = false;
+                for (usize s : 0..n) {
+                    for (usize j : 0..ds[s].count) {
+                        std::graphics::layout::field f = ds[s].fields[j];
+                        u32 first = stream_base(ds, s) + f.location;
+                        if (f.attribute && at >= first && at < first + f.locations()) {
+                            found = true;
+                            number reads = number_of(f.format.component);
+                            bool wide = f.format.component_bytes() == 8 && reads == number::floating;
+                            if (reads != v.type.kind || wide != (v.type.kind == number::floating && v.type.width == 64)) {
+                                return problem{ .kind = problem_kind::wrong_number, .stream = s, .field = j, .item = i, .location = at };
+                            }
+                        }
+                    }
+                }
+                if (!found) {
+                    return problem{ .kind = problem_kind::missing_location, .item = i, .location = at };
+                }
+            }
+        }
+        return problem{};
+    }
+
+    // Whether the vertex shader reads field `j` of stream `s`.
+    private compile_time run_time bool is_read(reflection m, std::array<std::graphics::layout::description, 3> ds, usize s, usize j) {
+        std::graphics::layout::field f = ds[s].fields[j];
+        u32 first = stream_base(ds, s) + f.location;
+        for (u32 i : 0..m.input_count) {
+            variable v = m.inputs[cast<usize>(i)];
+            if (first < v.location + locations_of(v.type) && v.location < first + f.locations()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // `d`'s fields against the members `first` to `last` of `b`.
+    private compile_time run_time problem members_problem(block b, std::graphics::layout::description d, u32 first, u32 last) {
+        mut u32 at = first;
+        for (usize j : 0..d.count) {
+            std::graphics::layout::field f = d.fields[j];
+            if (!f.attribute) {
+                continue;   // CPU-side data: the shader's block has nothing for it
+            }
+            if (at >= last) {
+                return problem{ .kind = problem_kind::member_missing, .field = j };
+            }
+            value_type t = b.members[cast<usize>(at)].type;
+            std::graphics::layout::format s = f.stored;
+            usize elements = if (t.array == 0) { 1 } else { cast<usize>(t.array) };
+            problem here = problem{ .field = j, .item = at };
+            if (cast<usize>(b.members[cast<usize>(at)].offset) != f.offset) {
+                return problem{ .kind = problem_kind::member_offset, .field = j, .item = at };
+            }
+            if (number_of(s.component) != t.kind || cast<usize>(t.width) != s.component_bytes() * 8) {
+                return problem{ .kind = problem_kind::member_kind, .field = j, .item = at };
+            }
+            if (cast<u32>(s.count) != t.components) {
+                return problem{ .kind = problem_kind::member_components, .field = j, .item = at };
+            }
+            if (cast<usize>(t.columns) != f.columns) {
+                return problem{ .kind = problem_kind::member_columns, .field = j, .item = at };
+            }
+            if (t.columns > 1 && cast<usize>(t.matrix_stride) != f.column_stride) {
+                return problem{ .kind = problem_kind::member_matrix_stride, .field = j, .item = at };
+            }
+            if (elements != f.count) {
+                return problem{ .kind = problem_kind::member_elements, .field = j, .item = at, .theirs = cast<u64>(elements) };
+            }
+            if (t.array != 0 && cast<usize>(t.array_stride) != f.stride) {
+                return problem{ .kind = problem_kind::member_array_stride, .field = j, .item = at };
+            }
+            at += 1;
+        }
+        if (at < last) {
+            return problem{ .kind = problem_kind::extra_member, .item = at };
+        }
+        return problem{};
+    }
+
+    private compile_time run_time problem block_problem(block b, std::graphics::layout::description d) {
+        if (b.first_element != u32::max) {
+            if (cast<usize>(b.element_stride) != d.size) {
+                return problem{ .kind = problem_kind::element_stride };
+            }
+            return members_problem(b, d, b.first_element, b.member_count);
+        }
+        if (cast<usize>(b.size) > d.size) {
+            return problem{ .kind = problem_kind::block_too_big };
+        }
+        return members_problem(b, d, 0, b.member_count);
+    }
+
+    // The index of the block `push` (push constants) or at `set`/`binding`, or u32::max.
+    private compile_time run_time u32 find_block(reflection m, bool push, u32 set, u32 binding) {
+        for (u32 i : 0..m.block_count) {
+            block b = m.blocks[cast<usize>(i)];
+            bool is_push = b.kind == block_kind::push_constant;
+            if (push && is_push) {
+                return i;
+            }
+            if (!push && !is_push && b.set == set && b.binding == binding) {
+                return i;
+            }
+        }
+        return u32::max;
+    }
+
+    template<type T, type U, type V>
+    private compile_time run_time std::array<std::graphics::layout::description, 3> streams_of() {
+        mut std::array<std::graphics::layout::description, 3> ds = default;
+        ds[0] = std::graphics::layout::of<T>();
+        if compile_time (!std::is_same<U, void>()) {
+            ds[1] = std::graphics::layout::of<U>();
+        }
+        if compile_time (!std::is_same<V, void>()) {
+            ds[2] = std::graphics::layout::of<V>();
+        }
+        return ds;
+    }
+
+    template<type U, type V>
+    private compile_time run_time usize stream_count() {
+        if compile_time (!std::is_same<V, void>()) {
+            return 3;
+        } else if compile_time (!std::is_same<U, void>()) {
+            return 2;
+        }
+        return 1;
+    }
+
+    // ---- at compile time ------------------------------------------------------------------------
+
+    @std::diagnostic_frame{ .hide = true }
+    private compile_time bool report_streams(problem p, reflection m, std::array<std::graphics::layout::description, 3> ds, usize n) {
+        if (p.kind == problem_kind::wrong_stage) {
+            std::compile_error(f"std::graphics::spirv::check_vertex_input: the shader ('{m.entry}') is a {stage_name(m.stage)} shader, not a vertex shader");
+        }
+        if (p.kind == problem_kind::missing_location) {
+            std::compile_error(f"the vertex shader reads location {p.location} ('{m.inputs[cast<usize>(p.item)].name}'), which no field of {ds[0].name}{if (n > 1) { " or the streams after it" } else { "" }} gives");
+        }
+        if (p.kind == problem_kind::wrong_number) {
+            std::graphics::layout::description d = ds[p.stream];
+            std::graphics::layout::field f = d.fields[p.field];
+            variable v = m.inputs[cast<usize>(p.item)];
+            std::compile_error(f"'{d.name}.{f.name}' ({component_name(f.format.component)} x {f.format.count}) gives location {p.location}, but the shader reads it as {number_name(v.type.kind)}{if (v.type.width == 64) { " (64-bit)" } else { "" }} ('{v.name}'); a float in the shader takes f16, f32 and the normalized formats, an int or uint the integers of that sign");
+        }
+        for (usize s : 0..n) {
+            for (usize j : 0..ds[s].count) {
+                std::graphics::layout::field f = ds[s].fields[j];
+                if (f.attribute && !is_read(m, ds, s, j)) {
+                    std::compile_warning(unread_attribute, f"'{ds[s].name}.{f.name}' (location {stream_base(ds, s) + f.location}) isn't read by the vertex shader; mark it @std::graphics::layout::skip if it's CPU-side data");
+                }
+            }
+        }
+        return true;
+    }
+
+    @std::diagnostic_frame{ .hide = true }
+    private compile_time bool report_block(problem p, block b, std::graphics::layout::description d) {
+        if (p.kind == problem_kind::none) {
+            return true;
+        }
+        if (p.kind == problem_kind::element_stride) {
+            std::compile_error(f"the elements of the shader's '{b.name}' are {b.element_stride} bytes apart, but a '{d.name}' is {d.size} bytes");
+        }
+        if (p.kind == problem_kind::block_too_big) {
+            std::compile_error(f"the shader's block '{b.name}' is {b.size} bytes, but '{d.name}' only {d.size}");
+        }
+        if (p.kind == problem_kind::extra_member) {
+            member extra = b.members[cast<usize>(p.item)];
+            std::compile_error(f"the shader's block '{b.name}' has '{extra.name}' at byte {extra.offset}, which no field of '{d.name}' gives");
+        }
+        std::graphics::layout::field f = d.fields[p.field];
+        if (p.kind == problem_kind::member_missing) {
+            std::compile_error(f"'{d.name}.{f.name}' (byte {f.offset}) has no member in the shader's block '{b.name}', which ends before it");
+        }
+        member mem = b.members[cast<usize>(p.item)];
+        value_type t = mem.type;
+        std::graphics::layout::format s = f.stored;
+        if (p.kind == problem_kind::member_offset) {
+            std::compile_error(f"'{d.name}.{f.name}' is at byte {f.offset}, but '{b.name}.{mem.name}' of the shader is at byte {mem.offset}");
+        }
+        if (p.kind == problem_kind::member_kind) {
+            std::compile_error(f"'{d.name}.{f.name}' holds {component_name(s.component)}, but '{b.name}.{mem.name}' of the shader is {t.width}-bit {number_name(t.kind)}");
+        }
+        if (p.kind == problem_kind::member_components) {
+            std::compile_error(f"'{d.name}.{f.name}' has {s.count} components, but '{b.name}.{mem.name}' of the shader has {t.components} (a {glsl_prefix(t)}vec{t.components})");
+        }
+        if (p.kind == problem_kind::member_columns) {
+            std::compile_error(f"'{d.name}.{f.name}' has {f.columns} columns, but '{b.name}.{mem.name}' of the shader has {t.columns}");
+        }
+        if (p.kind == problem_kind::member_matrix_stride) {
+            std::compile_error(f"the columns of '{d.name}.{f.name}' are {f.column_stride} bytes apart, but those of '{b.name}.{mem.name}' of the shader {t.matrix_stride}");
+        }
+        if (p.kind == problem_kind::member_elements) {
+            std::compile_error(f"'{d.name}.{f.name}' has {f.count} elements, but '{b.name}.{mem.name}' of the shader has {p.theirs}");
+        }
+        std::compile_error(f"the elements of '{d.name}.{f.name}' are {f.stride} bytes apart, but those of '{b.name}.{mem.name}' of the shader {t.array_stride}");
+    }
+
+    template<type T, type U, type V>
+    compile_time bool check_vertex_input(reflection m) {
+        compile_time std::array<std::graphics::layout::description, 3> ds = streams_of<T, U, V>();
+        compile_time usize n = stream_count<U, V>();
+        return report_streams(streams_problem(m, ds, n), m, ds, n);
+    }
+
+    template<type T>
+    compile_time bool check_block(reflection m, u32 set, u32 binding) {
+        u32 i = find_block(m, false, set, binding);
+        if (i == u32::max) {
+            std::compile_error(f"the shader ('{m.entry}') has no uniform or storage block at set {set}, binding {binding}");
+        }
+        compile_time std::graphics::layout::description d = std::graphics::layout::of<T>();
+        block b = m.blocks[cast<usize>(i)];
+        return report_block(block_problem(b, d), b, d);
+    }
+
+    template<type T>
+    compile_time bool check_push_constants(reflection m) {
+        u32 i = find_block(m, true, 0, 0);
+        if (i == u32::max) {
+            std::compile_error(f"the shader ('{m.entry}') has no push constants");
+        }
+        compile_time std::graphics::layout::description d = std::graphics::layout::of<T>();
+        block b = m.blocks[cast<usize>(i)];
+        return report_block(block_problem(b, d), b, d);
+    }
+
+    // ---- at run time ----------------------------------------------------------------------------
+
+    // What the parser keeps of an id.
+    private struct id_info {
+        // OpTypeBool/Int/Float/Vector/Matrix/Array/RuntimeArray/Struct/Pointer, 0 for none.
+        u32 op = 0;
+        u32 width = 0;
+        u32 sign = 0;
+        u32 element = 0;
+        // Vector and matrix sizes; an array's length id.
+        u32 count = 0;
+        // A struct's member type ids: `member_count` words from `first_member`.
+        usize first_member = 0;
+        u32 member_count = 0;
+        // OpConstant's value.
+        u64 constant = 0;
+        // OpName's text.
+        u32 name_word = 0;
+        // Decorations.
+        std::option<u32> location = std::none;
+        std::option<u32> binding = std::none;
+        std::option<u32> set = std::none;
+        std::option<u32> array_stride = std::none;
+        bool block = false;
+        bool buffer_block = false;
+        bool builtin = false;
+    }
+
+    private struct member_info {
+        u32 name_word = 0;
+        std::option<u32> offset = std::none;
+        std::option<u32> matrix_stride = std::none;
+        bool row_major = false;
+    }
+
+    private struct variable_info {
+        u32 pointer = 0;
+        u32 id = 0;
+        u32 storage = 0;
+    }
+
+    // A parsed module: what `fill` turns into a reflection.
+    private class parsed {
+    public:
+        std::hash_map<u32, id_info> ids = default;
+        std::hash_map<u64, member_info> members = default;
+        std::darray<variable_info> variables = default;
+        u32 model = u32::max;
+        u32 entry_word = 0;
+
+        id_info info(u32 id) {
+            return match (ids.get(id)) {
+                std::some(i) => i,
+                std::none => id_info{},
+            };
+        }
+
+        member_info member(u32 id, u32 index) {
+            return match (members.get((cast<u64>(id) << 32) | cast<u64>(index))) {
+                std::some(m) => m,
+                std::none => member_info{},
+            };
+        }
+    }
+
+    class module {
+    public:
+        static std::result<module, std::string> read(std::span<u8> code) {
+            return module::from(std::darray<u8>::from(code));
+        }
+
+        static std::result<module, std::string> from(std::darray<u8> code) {
+            if (code.length() < 20 || code.length() % 4 != 0) {
+                return std::error(std::string::from("std::graphics::spirv::module: the bytes aren't SPIR-V (a whole number of 32-bit words, with a header)"));
+            }
+            mut module m = module{ .code = move code };
+            if (m.word(0) != 0x07230203) {
+                return std::error(std::string::from("std::graphics::spirv::module: the bytes aren't SPIR-V (wrong magic number)"));
+            }
+            mut parsed p = m.parse()?;
+            m.fill(mut p);
+            return std::ok(move m);
+        }
+
+        std::span<u8> bytes() {
+            return code.as_span();
+        }
+
+        reflection& info() {
+            return refl;
+        }
+
+        std::str text_at(u32 at) {
+            if (at == 0) {
+                return "";
+            }
+            usize start = cast<usize>(at) * 4;
+            mut usize end = start;
+            while (end < code.length() && code[end] != 0) {
+                end += 1;
+            }
+            return unsafe { std::raw::str_from(&code[start], end - start) };
+        }
+
+        template<type T, type U, type V>
+        std::result<void, std::string> verify_vertex_input() {
+            compile_time std::array<std::graphics::layout::description, 3> ds = streams_of<T, U, V>();
+            compile_time usize n = stream_count<U, V>();
+            problem p = streams_problem(refl, ds, n);
+            if (p.kind == problem_kind::none) {
+                return std::ok();
+            }
+            if (p.kind == problem_kind::wrong_stage) {
+                return std::error(std::format(f"the shader is a {stage_name(refl.stage)} shader, not a vertex shader"));
+            }
+            variable v = refl.inputs[cast<usize>(p.item)];
+            if (p.kind == problem_kind::missing_location) {
+                return std::error(std::format(f"the vertex shader reads location {p.location} ('{text_at(v.name_word)}'), which no field of {ds[0].name}{if (n > 1) { " or the streams after it" } else { "" }} gives"));
+            }
+            std::graphics::layout::description d = ds[p.stream];
+            std::graphics::layout::field f = d.fields[p.field];
+            return std::error(std::format(f"'{d.name}.{f.name}' ({component_name(f.format.component)} x {f.format.count}) gives location {p.location}, but the shader reads it as {number_name(v.type.kind)} ('{text_at(v.name_word)}')"));
+        }
+
+        template<type T>
+        std::result<void, std::string> verify_block(u32 set, u32 binding) {
+            u32 i = find_block(refl, false, set, binding);
+            if (i == u32::max) {
+                return std::error(std::format(f"the shader has no uniform or storage block at set {set}, binding {binding}"));
+            }
+            compile_time std::graphics::layout::description d = std::graphics::layout::of<T>();
+            return block_message(block_problem(refl.blocks[cast<usize>(i)], d), refl.blocks[cast<usize>(i)], d);
+        }
+
+        template<type T>
+        std::result<void, std::string> verify_push_constants() {
+            u32 i = find_block(refl, true, 0, 0);
+            if (i == u32::max) {
+                return std::error(std::string::from("the shader has no push constants"));
+            }
+            compile_time std::graphics::layout::description d = std::graphics::layout::of<T>();
+            return block_message(block_problem(refl.blocks[cast<usize>(i)], d), refl.blocks[cast<usize>(i)], d);
+        }
+
+    private:
+        std::darray<u8> code;
+        reflection refl = default;
+
+        u32 word(usize i) {
+            usize at = i * 4;
+            return cast<u32>(code[at]) | (cast<u32>(code[at + 1]) << 8) | (cast<u32>(code[at + 2]) << 16) | (cast<u32>(code[at + 3]) << 24);
+        }
+
+        std::result<void, std::string> block_message(problem p, block b, std::graphics::layout::description d) {
+            if (p.kind == problem_kind::none) {
+                return std::ok();
+            }
+            std::str block_name = text_at(b.name_word);
+            if (p.kind == problem_kind::element_stride) {
+                return std::error(std::format(f"the elements of the shader's '{block_name}' are {b.element_stride} bytes apart, but a '{d.name}' is {d.size} bytes"));
+            }
+            if (p.kind == problem_kind::block_too_big) {
+                return std::error(std::format(f"the shader's block '{block_name}' is {b.size} bytes, but '{d.name}' only {d.size}"));
+            }
+            if (p.kind == problem_kind::extra_member) {
+                member extra = b.members[cast<usize>(p.item)];
+                return std::error(std::format(f"the shader's block '{block_name}' has '{text_at(extra.name_word)}' at byte {extra.offset}, which no field of '{d.name}' gives"));
+            }
+            std::graphics::layout::field f = d.fields[p.field];
+            if (p.kind == problem_kind::member_missing) {
+                return std::error(std::format(f"'{d.name}.{f.name}' (byte {f.offset}) has no member in the shader's block '{block_name}'"));
+            }
+            member mem = b.members[cast<usize>(p.item)];
+            value_type t = mem.type;
+            std::str there = text_at(mem.name_word);
+            std::string what = match (p.kind) {
+                problem_kind::member_offset => std::format(f"it is at byte {f.offset}, the shader's at byte {mem.offset}"),
+                problem_kind::member_kind => std::format(f"it holds {component_name(f.stored.component)}, the shader's is {t.width}-bit {number_name(t.kind)}"),
+                problem_kind::member_components => std::format(f"it has {f.stored.count} components, the shader's {t.components} (a {glsl_prefix(t)}vec{t.components})"),
+                problem_kind::member_columns => std::format(f"it has {f.columns} columns, the shader's {t.columns}"),
+                problem_kind::member_matrix_stride => std::format(f"its columns are {f.column_stride} bytes apart, the shader's {t.matrix_stride}"),
+                problem_kind::member_elements => std::format(f"it has {f.count} elements, the shader's {p.theirs}"),
+                _ => std::format(f"its elements are {f.stride} bytes apart, the shader's {t.array_stride}"),
+            };
+            return std::error(std::format(f"'{d.name}.{f.name}' doesn't match '{block_name}.{there}' of the shader: {what}"));
+        }
+
+        std::result<parsed, std::string> parse() {
+            mut parsed p = parsed{};
+            usize words = code.length() / 4;
+            mut usize i = 5;
+            while (i < words) {
+                u32 first = word(i);
+                usize count = cast<usize>(first >> 16);
+                u32 op = first & 0xFFFF;
+                if (count == 0 || i + count > words) {
+                    return std::error(std::string::from("std::graphics::spirv::module: the SPIR-V is cut off"));
+                }
+                u32 a0 = if (count > 1) { word(i + 1) } else { 0 };
+                u32 a1 = if (count > 2) { word(i + 2) } else { 0 };
+                u32 a2 = if (count > 3) { word(i + 3) } else { 0 };
+                u32 a3 = if (count > 4) { word(i + 4) } else { 0 };
+                if (op == 15 && p.model == u32::max && count > 3) {   // OpEntryPoint
+                    p.model = a0;
+                    p.entry_word = cast::truncate<u32>(i + 3);
+                } else if (op == 5 && count > 2) {   // OpName
+                    p.ids.get_or_insert(a0, id_info{}).name_word = cast::truncate<u32>(i + 2);
+                } else if (op == 6 && count > 3) {   // OpMemberName
+                    p.members.get_or_insert((cast<u64>(a0) << 32) | cast<u64>(a1), member_info{}).name_word = cast::truncate<u32>(i + 3);
+                } else if (op == 71 && count > 2) {   // OpDecorate
+                    mut id_info& d = p.ids.get_or_insert(a0, id_info{});
+                    if (a1 == 2) { d.block = true; }
+                    if (a1 == 3) { d.buffer_block = true; }
+                    if (a1 == 11) { d.builtin = true; }
+                    if (count > 3) {
+                        if (a1 == 6) { d.array_stride = std::some(a2); }
+                        if (a1 == 30) { d.location = std::some(a2); }
+                        if (a1 == 33) { d.binding = std::some(a2); }
+                        if (a1 == 34) { d.set = std::some(a2); }
+                    }
+                } else if (op == 72 && count > 3) {   // OpMemberDecorate
+                    mut member_info& d = p.members.get_or_insert((cast<u64>(a0) << 32) | cast<u64>(a1), member_info{});
+                    if (a2 == 4) { d.row_major = true; }
+                    if (count > 4) {
+                        if (a2 == 7) { d.matrix_stride = std::some(a3); }
+                        if (a2 == 35) { d.offset = std::some(a3); }
+                    }
+                } else if (op >= 20 && op <= 32) {   // the types
+                    mut id_info& t = p.ids.get_or_insert(a0, id_info{});
+                    t.op = op;
+                    if (op == 20) { t.width = 32; }
+                    if (op == 21) { t.width = a1; t.sign = a2; }
+                    if (op == 22) { t.width = a1; }
+                    if (op == 23 || op == 24 || op == 28) { t.element = a1; t.count = a2; }
+                    if (op == 29) { t.element = a1; }
+                    if (op == 30) { t.first_member = i + 2; t.member_count = cast::truncate<u32>(count - 2); }
+                    if (op == 32) { t.element = a2; t.count = a1; }   // a pointer: its storage class, its type
+                } else if (op == 43 && count > 3) {   // OpConstant
+                    p.ids.get_or_insert(a1, id_info{}).constant = cast<u64>(a2);
+                } else if (op == 59 && count > 3) {   // OpVariable
+                    p.variables.push(variable_info{ .pointer = a0, .id = a1, .storage = a2 });
+                }
+                i += count;
+            }
+            return std::ok(move p);
+        }
+
+        value_type type_of(parsed& p, u32 id, member_info m) {
+            mut value_type v = value_type{};
+            mut id_info t = p.info(id);
+            if (t.op == 28 || t.op == 29) {
+                v.array = if (t.op == 29) { u32::max } else { cast::truncate<u32>(p.info(t.count).constant) };
+                v.array_stride = t.array_stride.value_or(0);
+                t = p.info(t.element);
+            }
+            if (t.op == 24) {
+                v.columns = t.count;
+                v.matrix_stride = m.matrix_stride.value_or(0);
+                v.row_major = m.row_major;
+                t = p.info(t.element);
+            }
+            if (t.op == 23) {
+                v.components = t.count;
+                t = p.info(t.element);
+            }
+            v.kind = if (t.op == 22) { number::floating } else if (t.op == 21 && t.sign != 0) { number::signed_integer }
+                     else if (t.op == 21) { number::unsigned_integer } else if (t.op == 20) { number::boolean } else { number::other };
+            v.width = t.width;
+            v.is_struct = t.op == 30;
+            return v;
+        }
+
+        u64 size_of(parsed& p, u32 id, member_info m) {
+            id_info t = p.info(id);
+            if (t.op == 20 || t.op == 21 || t.op == 22) {
+                return cast<u64>(t.width / 8);
+            }
+            if (t.op == 23) {
+                return cast<u64>(t.count) * size_of(p, t.element, member_info{});
+            }
+            if (t.op == 24) {
+                return match (m.matrix_stride) {
+                    std::some(s) => cast<u64>(t.count) * cast<u64>(s),
+                    std::none => cast<u64>(t.count) * size_of(p, t.element, member_info{}),
+                };
+            }
+            if (t.op == 28) {
+                u64 stride = match (t.array_stride) {
+                    std::some(s) => cast<u64>(s),
+                    std::none => size_of(p, t.element, m),
+                };
+                return p.info(t.count).constant * stride;
+            }
+            if (t.op == 30) {
+                mut u64 end = 0;
+                for (u32 k : 0..t.member_count) {
+                    member_info mi = p.member(id, k);
+                    u64 off = cast<u64>(mi.offset.value_or(0));
+                    u64 size = size_of(p, word(t.first_member + cast<usize>(k)), mi);
+                    if (off + size > end) {
+                        end = off + size;
+                    }
+                }
+                return end;
+            }
+            return 0;
+        }
+
+        void flatten(parsed& p, mut block& b, u32 struct_id, u64 base) mut {
+            id_info s = p.info(struct_id);
+            for (u32 k : 0..s.member_count) {
+                member_info mi = p.member(struct_id, k);
+                u64 off = base + cast<u64>(mi.offset.value_or(0));
+                u32 member_type = word(s.first_member + cast<usize>(k));
+                id_info mt = p.info(member_type);
+                u32 element = if (mt.op == 28 || mt.op == 29) { mt.element } else { member_type };
+                if (p.info(element).op == 30) {
+                    if (mt.op == 30) {
+                        flatten(p, mut b, member_type, off);
+                    } else if (mt.op == 29) {
+                        b.first_element = b.member_count;
+                        b.element_offset = cast::truncate<u32>(off);
+                        b.element_stride = mt.array_stride.value_or(0);
+                        flatten(p, mut b, element, 0);
+                    } else {
+                        u64 stride = cast<u64>(mt.array_stride.value_or(0));
+                        for (u64 e : 0..p.info(mt.count).constant) {
+                            flatten(p, mut b, element, off + e * stride);
+                        }
+                    }
+                    continue;
+                }
+                if (cast<usize>(b.member_count) >= b.members.length()) {
+                    return;
+                }
+                b.members[cast<usize>(b.member_count)] = member{ .name_word = mi.name_word, .offset = cast::truncate<u32>(off), .type = type_of(p, member_type, mi) };
+                b.member_count += 1;
+            }
+        }
+
+        void fill(mut parsed& p) mut {
+            refl.entry_word = p.entry_word;
+            refl.stage = match (p.model) {
+                0 => stage::vertex,
+                1 => stage::tessellation_control,
+                2 => stage::tessellation_evaluation,
+                3 => stage::geometry,
+                4 => stage::fragment,
+                5 => stage::compute,
+                5267 => stage::task,
+                5364 => stage::task,
+                5268 => stage::mesh,
+                5365 => stage::mesh,
+                5313 => stage::ray_generation,
+                5314 => stage::intersection,
+                5315 => stage::any_hit,
+                5316 => stage::closest_hit,
+                5317 => stage::miss,
+                5318 => stage::callable,
+                _ => stage::other,
+            };
+            for (variable_info v : p.variables) {
+                id_info d = p.info(v.id);
+                bool input = v.storage == 1;
+                if ((v.storage == 1 || v.storage == 3) && d.location.is_some() && !d.builtin) {
+                    variable out = variable{ .name_word = d.name_word, .location = d.location.value_or(0), .type = type_of(p, p.info(v.pointer).element, member_info{}) };
+                    if (input && cast<usize>(refl.input_count) < refl.inputs.length()) {
+                        refl.inputs[cast<usize>(refl.input_count)] = out;
+                        refl.input_count += 1;
+                    } else if (!input && cast<usize>(refl.output_count) < refl.outputs.length()) {
+                        refl.outputs[cast<usize>(refl.output_count)] = out;
+                        refl.output_count += 1;
+                    }
+                }
+            }
+            for (variable_info v : p.variables) {
+                mut u32 pointee = p.info(v.pointer).element;
+                if (p.info(pointee).op == 28 || p.info(pointee).op == 29) {
+                    pointee = p.info(pointee).element;
+                }
+                id_info t = p.info(pointee);
+                if (t.op != 30 || cast<usize>(refl.block_count) >= refl.blocks.length()) {
+                    continue;
+                }
+                block_kind kind = if (v.storage == 9) { block_kind::push_constant }
+                                  else if (v.storage == 12 || (v.storage == 2 && t.buffer_block)) { block_kind::storage }
+                                  else { block_kind::uniform };
+                if (v.storage != 9 && v.storage != 12 && !(v.storage == 2 && (t.block || t.buffer_block))) {
+                    continue;
+                }
+                id_info var = p.info(v.id);
+                mut block b = block{
+                    .name_word = if (t.name_word != 0 && !text_at(t.name_word).is_empty()) { t.name_word } else { var.name_word },
+                    .kind = kind, .set = var.set.value_or(0), .binding = var.binding.value_or(0),
+                    .size = cast::truncate<u32>(size_of(p, pointee, member_info{})) };
+                flatten(p, mut b, pointee, 0);
+                refl.blocks[cast<usize>(refl.block_count)] = b;
+                refl.block_count += 1;
+            }
+        }
+    }
+}

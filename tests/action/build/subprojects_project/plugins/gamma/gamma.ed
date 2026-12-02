@@ -1,0 +1,17 @@
+import std;
+import engine::api;
+
+extern(std::build::language::c) i32 tiny_value();
+
+namespace gamma {
+    interface described {
+        std::str text();
+    }
+
+    @std::plugin_entry
+    class plugin : described {
+    public:
+        std::str text() override { return engine::api::name; }
+        static plugin make() { return plugin{}; }
+    }
+}

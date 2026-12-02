@@ -1,0 +1,24 @@
+// A build.ed that finds its plugins itself: every folder of `plugins` with a build.ed is a project
+// of its own (g.dependency), built before the engine (g.depends_on) into the folder it loads from.
+// std::filesystem reads the folders, like in a program; build.ed may read, but not write.
+import std;
+
+namespace build {
+    compile_time void build(mut std::build::graph& g) {
+        g.output_dir("{build}/{name}/{mode}");
+        std::build::target engine = g.add_executable(std::build::edax_target{ .name = "engine", .root = "engine/main.ed" });
+        g.export_modules(engine, "engine", "engine");   // what plugins import as `engine::...`
+
+        std::filesystem::relative_path plugins = std::filesystem::path::relative("plugins");
+        std::filesystem::walk_options  top     = std::filesystem::walk_options{ .max_depth = 0 };
+        for (std::filesystem::walk_entry<std::filesystem::relative_path> e : std::filesystem::walk_all(plugins, top).expect("no plugins folder")) {
+            if (!e.is_directory() || !std::filesystem::exists(e.path / "build.ed")) {
+                continue;
+            }
+            std::build::project p      = g.dependency(std::build::local{ .path = e.path.as_str() });
+            std::build::target  plugin = g.target_of(p, e.name());
+            g.output_dir(plugin, "{build}/engine/{mode}/plugins");
+            g.depends_on(engine, plugin);
+        }
+    }
+}

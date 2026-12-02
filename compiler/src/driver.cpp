@@ -1475,6 +1475,8 @@ std::string build_edax_target(const Options& opts, const std::filesystem::path& 
     program.warn_levels    = opts.warn;
     program.build_settings = t.settings;
     program.file_settings  = t.file_settings;
+    program.project_root   = fs::weakly_canonical(fs::absolute(base, ec), ec).string();
+    program.generated_dir  = t.generated_dir;
     program.build_target   = t.name;
     program.is_plugin      = plugin;
     program.is_shared_library = shared_library;
@@ -2117,9 +2119,10 @@ ExitCode run_pack(std::span<const std::string_view> args, DriverStreams& s) {
 }
 
 // Runs a step unless its outputs exist and are newer than its inputs (spec 25).
-bool run_step(const std::filesystem::path& root, const ct::BuildStep& st, DriverStreams& s) {
+bool run_step(const std::filesystem::path& project_root, const ct::BuildStep& st, DriverStreams& s) {
     namespace fs = std::filesystem;
     std::error_code ec;
+    const fs::path root = st.dir.empty() ? project_root : fs::path(st.dir);   // a dependency's step runs in its folder
     auto at = [&](const std::string& p) { return fs::path(p).is_absolute() ? fs::path(p) : root / p; };
     bool stale = st.outputs.empty();
     fs::file_time_type oldest = fs::file_time_type::max();
@@ -2219,7 +2222,8 @@ struct EvaluatedBuild {
 std::string command_output(const std::vector<std::string>& cmd, int* status = nullptr);
 
 std::string add_package_targets(const Options& opts, const std::filesystem::path&, const std::filesystem::path& out,
-                                ct::BuildGraph& graph, std::size_t d, DriverStreams& s, const std::map<std::string, std::string>& mode) {
+                                ct::BuildGraph& graph, std::size_t d, DriverStreams& s, const std::map<std::string, std::string>& mode,
+                                std::map<std::string, std::size_t>* names_out) {
     namespace fs = std::filesystem;
     std::error_code ec;
     (void)s;
@@ -2409,6 +2413,7 @@ std::string add_package_targets(const Options& opts, const std::filesystem::path
         graph.targets.push_back(std::move(t));
     }
     (void)first;
+    if (names_out) *names_out = names;
     for (ct::BuildTarget& t : graph.targets) {
         if (t.kind != ct::BuildTarget::Kind::foreign || t.dependency != d + 1 || !t.links.empty()) continue;
         auto it = names.find(t.name);
@@ -2903,16 +2908,44 @@ ExitCode run_project(const Options& opts, DriverStreams& s) {
 
     // Targets of dependencies: their own build.ed, evaluated in the same mode; their
     // targets join this graph (with paths relative to their root).
+    // A project is evaluated once, also when several build.ed name it (two plugins using the same
+    // library, a plugin naming the engine that builds it): its folder → its targets by name.
+    std::map<std::string, std::map<std::string, std::size_t>> built;
+    {
+        std::map<std::string, std::size_t>& own = built[fs::weakly_canonical(root, ec).string()];
+        for (std::size_t i = 0; i < graph.targets.size(); ++i) {
+            if (graph.targets[i].kind != ct::BuildTarget::Kind::foreign) own.emplace(graph.targets[i].name, i);
+        }
+    }
     for (std::size_t d = 0; d < graph.dependencies.size(); ++d) {
         bool used = false;
         for (const ct::BuildTarget& t : graph.targets) used = used || (t.kind == ct::BuildTarget::Kind::foreign && t.dependency == d + 1);
         if (!used) continue;
         fs::path dep_root = graph.dependencies[d].dir;
-        const ct::BuildDependency& dependency = graph.dependencies[d];
+        const ct::BuildDependency dependency = graph.dependencies[d];   // a copy: the loop adds to the list
         bool has_build = fs::is_regular_file(dep_root / "build.ed", ec);
-        if (dependency.is_package && (dependency.build == "cmake" || dependency.build == "headers_only" || dependency.build == "cmake_external" ||
-                                      (dependency.build == "automatic" && !has_build))) {
-            std::string error = add_package_targets(opts, root, out, graph, d, s, program.mode_settings);
+        std::string key = fs::weakly_canonical(dep_root, ec).string();   // a package built from CMake or headers: its own key
+        bool as_package = dependency.is_package && (dependency.build == "cmake" || dependency.build == "headers_only" ||
+                                                    dependency.build == "cmake_external" || (dependency.build == "automatic" && !has_build));
+        if (as_package) key = "package " + key;
+        if (auto it = built.find(key); it != built.end()) {   // evaluated already: its targets are in the graph
+            for (ct::BuildTarget& t : graph.targets) {
+                if (t.kind != ct::BuildTarget::Kind::foreign || t.dependency != d + 1 || !t.links.empty()) continue;
+                auto found = it->second.find(t.name);
+                if (found == it->second.end()) {
+                    s.err << std::format("edaxc: error: the dependency '{}' has no target '{}'\n", dependency.source, t.name);
+                    return ExitCode::compile_error;
+                }
+                t.links.push_back(found->second);
+                for (std::size_t l : t.links) {
+                    if (!t.output_dir.empty()) graph.targets[l].output_dir = t.output_dir;
+                    graph.targets[l].after.insert(graph.targets[l].after.end(), t.after.begin(), t.after.end());
+                }
+            }
+            continue;
+        }
+        if (as_package) {
+            std::string error = add_package_targets(opts, root, out, graph, d, s, program.mode_settings, &built[key]);
             if (!error.empty()) {
                 s.err << "edaxc: error: " << error << "\n";
                 return ExitCode::compile_error;
@@ -2935,17 +2968,40 @@ ExitCode run_project(const Options& opts, DriverStreams& s) {
         if (!evaluate_build(dep, dep_opts, out / "deps-build" / dep_root.filename(), s, lock, lock_errors)) return ExitCode::compile_error;
         std::size_t offset = graph.targets.size();
         std::string dep_project = fs::weakly_canonical(dep_root, ec).filename().string();
+        {
+            std::map<std::string, std::size_t>& names = built[key];
+            for (std::size_t i = 0; i < dep.graph.targets.size(); ++i) {
+                if (dep.graph.targets[i].kind != ct::BuildTarget::Kind::foreign) names.emplace(dep.graph.targets[i].name, offset + i);
+            }
+        }
+        // Its steps (g.add_step, g.add_archive) run in its own folder, as when it is built alone.
+        std::size_t step_offset = graph.steps.size();
+        for (ct::BuildStep st : dep.graph.steps) {
+            if (st.dir.empty()) st.dir = fs::weakly_canonical(dep_root, ec).string();
+            graph.steps.push_back(std::move(st));
+        }
+        // Its own packages and dependencies join this build's list, after the ones it has so far,
+        // so this loop reaches them too.
+        std::size_t dependency_offset = graph.dependencies.size();
+        for (ct::BuildDependency nested : dep.graph.dependencies) {
+            for (auto& [name, t] : nested.uses) t += offset;
+            for (auto& [name, t] : nested.exports) t += offset;
+            graph.dependencies.push_back(std::move(nested));
+        }
         for (ct::BuildTarget t : dep.graph.targets) {
             for (std::size_t& l : t.links) l += offset;
             for (std::size_t& a : t.after) a += offset;
+            for (std::size_t& st : t.steps) st += step_offset;
+            if (t.kind == ct::BuildTarget::Kind::foreign && t.dependency > 0) t.dependency += dependency_offset;
             if (t.output_dir.empty()) t.output_dir = dep.graph.output_dir;   // the dependency's own layout,
             if (!t.output_dir.empty() && !fs::path(t.output_dir).is_absolute() && !t.output_dir.starts_with("{build}")) {
                 t.output_dir = (fs::weakly_canonical(dep_root, ec) / t.output_dir).string();   // relative to its own folder
             }
             if (t.project.empty()) t.project = dep_project;
-            t.steps.clear();
             if (t.base.empty()) t.base = dep_root.string();
-            t.name = (graph.dependencies[d].is_package ? graph.dependencies[d].name : graph.dependencies[d].source) + ":" + t.name;
+            if (t.kind != ct::BuildTarget::Kind::foreign) {   // a target of its own dependencies keeps the name they know it by
+                t.name = (graph.dependencies[d].is_package ? graph.dependencies[d].name : graph.dependencies[d].source) + ":" + t.name;
+            }
             graph.targets.push_back(std::move(t));
         }
         for (ct::BuildTarget& t : graph.targets) {
@@ -3272,7 +3328,15 @@ ExitCode run_project(const Options& opts, DriverStreams& s) {
         else report->log_only(toolchain);
         std::size_t script = report->add_item("build.ed", "build.ed");
         std::string summary = std::format("{} target{}", graph.targets.size(), graph.targets.size() == 1 ? "" : "s");
-        if (!graph.dependencies.empty()) summary += std::format(", {} dependenc{}", graph.dependencies.size(), graph.dependencies.size() == 1 ? "y" : "ies");
+        {   // each project and package once: a dependency's dependencies may name one again (or this project)
+            std::set<std::string> folders;
+            std::string           own = fs::weakly_canonical(root, ec).string();
+            for (const ct::BuildDependency& dependency : graph.dependencies) {
+                std::string where = fs::weakly_canonical(dependency.dir, ec).string();
+                if (where != own) folders.insert(where);
+            }
+            if (!folders.empty()) summary += std::format(", {} dependenc{}", folders.size(), folders.size() == 1 ? "y" : "ies");
+        }
         report->start(script);
         report->finish(script, BuildReport::State::done, summary, {},
                        std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count());

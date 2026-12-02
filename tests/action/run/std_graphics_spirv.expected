@@ -1,0 +1,23 @@
+exit: 0
+--- stdout
+splats.comp: entry 'main', compute true; points.vert: vertex true, 5 inputs
+Push set 0 binding 0 size 16 members 3 first element 4294967295 stride 0
+   count @0 uint x1 cols 1 arr 0/0 ms 0
+   time @4 float x1 cols 1 arr 0/0 ms 0
+   viewport @8 float x2 cols 1 arr 0/0 ms 0
+Splats set 0 binding 1 size 16 members 9 first element 4 stride 48
+   count @0 uint x1 cols 1 arr 0/0 ms 0
+   pad0 @4 uint x1 cols 1 arr 0/0 ms 0
+   pad1 @8 uint x1 cols 1 arr 0/0 ms 0
+   pad2 @12 uint x1 cols 1 arr 0/0 ms 0
+   splats[].position @0 float x3 cols 1 arr 0/0 ms 0
+   splats[].opacity @12 float x1 cols 1 arr 0/0 ms 0
+   splats[].rotation @16 float x4 cols 1 arr 0/0 ms 0
+   splats[].scale @32 float x3 cols 1 arr 0/0 ms 0
+   splats[].color @44 uint x1 cols 1 arr 0/0 ms 0
+Camera set 0 binding 0 size 176 members 4 first element 4294967295 stride 0
+   view @0 float x4 cols 4 arr 0/0 ms 16
+   projection @64 float x4 cols 4 arr 0/0 ms 16
+   position @128 float x4 cols 1 arr 0/0 ms 0
+   planes @144 float x4 cols 1 arr 2/16 ms 0
+--- stderr

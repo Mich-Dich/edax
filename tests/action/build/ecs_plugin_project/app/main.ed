@@ -1,0 +1,45 @@
+import std;
+import api::content;
+
+std::plugin<api::content> load_notes() {
+    return std::plugin<api::content>::load(std::filesystem::executable_dir() / "plugins" / "notes.so").expect("notes plugin");
+}
+
+i32 main() {
+    mut std::ecs::world w = std::ecs::world::make();
+    mut std::darray<u8> saved = default;
+    {
+        mut std::plugin<api::content> p = load_notes();
+        p->bring(mut w);
+        p->fill(mut w);
+        w.run("update");
+        std::println(f"with the plugin: {p->describe(mut w).as_str()}");
+        std::ecs::forget_report r = w.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
+        std::println(f"forgotten: {r.types} types, {r.resources} resources, {r.systems} systems; {r.stored} values stored, {r.dropped} dropped");
+    }   // the plugin is unloaded here
+    w.run("update");   // its system is gone
+    std::println(f"without the plugin: {w.count()} entities, {w.count_with<std::ecs::stored_components>()} with stored data");
+    {
+        mut std::archive::writer out = std::archive::writer::make();
+        mut std::darray<std::ecs::entity> all = default;
+        w.each([mut &all](std::ecs::entity e) { all.push(e); });
+        std::ecs::save_report s = w.save_entities(all.as_span(), mut out);
+        std::println(f"saved {s.entities} entities with {s.components} components");
+        saved = out.finish();
+    }
+    mut std::ecs::world later = std::ecs::world::make();
+    mut std::archive::reader in = std::archive::reader::of(saved.as_span());
+    std::ecs::load_report l = later.load_entities(mut in).expect("load");
+    std::println(f"loaded {l.entities.length()} entities, {l.stored} components kept as stored data");
+    {
+        mut std::plugin<api::content> p = load_notes();
+        p->bring(mut w);
+        p->bring(mut later);
+        std::println(f"back in the first world: {p->describe(mut w).as_str()}");
+        std::println(f"back in the loaded world: {p->describe(mut later).as_str()}");
+        _ = w.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
+        _ = later.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
+    }
+    std::println("both worlds outlive the plugin");
+    return 0;
+}

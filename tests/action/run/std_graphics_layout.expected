@@ -1,0 +1,21 @@
+exit: 0
+--- stdout
+splat: 48 bytes, 5 fields, 5 attributes, 5 locations
+  position at 0: float32 x 3, 1 columns, 1 elements, locations 0..1, VkFormat 106, GL float
+  opacity at 12: float32 x 1, 1 columns, 1 elements, locations 1..2, VkFormat 100, GL float
+  rotation at 16: float32 x 4, 1 columns, 1 elements, locations 2..3, VkFormat 109, GL float
+  scale at 32: float32 x 3, 1 columns, 1 elements, locations 3..4, VkFormat 106, GL float
+  color at 44: unorm8 x 4, 1 columns, 1 elements, locations 4..5, VkFormat 37, GL normalized
+instance: 64 bytes, 5 fields, 4 attributes, 12 locations
+  transform at 0: float32 x 3, 4 columns, 1 elements, locations 0..4, VkFormat 106, GL float
+  uv_scale at 48: float16 x 1, 1 columns, 2 elements, locations 8..10, VkFormat 76, GL float
+  tint at 52: float16 x 3, 1 columns, 1 elements, locations 10..11, VkFormat 90, GL float
+  flags at 58: uint16 x 1, 1 columns, 1 elements, locations 11..12, VkFormat 74, GL integer
+  selected at 60: skipped
+splat in std430: 48 bytes, aligned to 16
+camera in std140: 176 bytes
+material in std430: 8, in std140: 16
+vec3 is a format: true, mat4 is not: true
+first instance field: transform, VkFormat 76
+snorm10a2: 4 bytes, VkFormat 65, integer false
+--- stderr

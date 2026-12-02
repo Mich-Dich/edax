@@ -1,0 +1,47 @@
+// build.ed reads files and folders with std::filesystem, as a program would: relative paths start
+// in the project's folder. What it found reaches the program as settings.
+import std;
+
+namespace build {
+    compile_time std::build::setting<std::static_str> notes      = default;
+    compile_time std::build::setting<u64>             notes_size = default;
+    compile_time std::build::setting<std::static_str> parent     = default;
+    compile_time std::build::setting<std::static_str> renamed    = default;
+    compile_time std::build::setting<std::static_str> normalized = default;
+    compile_time std::build::setting<std::static_str> folder     = default;
+    compile_time std::build::setting<std::static_str> walked     = default;
+    compile_time std::build::setting<u32>             files      = default;
+    compile_time std::build::setting<bool>            missing    = default;
+
+    compile_time void build(mut std::build::graph& g) {
+        std::build::target app = g.add_executable(std::build::edax_target{ .name = "app", .root = "app/main.ed" });
+
+        std::filesystem::relative_path data = std::filesystem::path::relative("data");
+        std::filesystem::relative_path file = data / "notes.txt";
+        std::string text = std::filesystem::read_text(file).expect("notes");
+        g.set(app, notes, text.as_str().slice(0, text.length() - 1));
+        g.set(app, notes_size, std::filesystem::info(file).expect("info").size);
+
+        // path methods: parent, file name, stem, extension, another extension, normalized
+        std::filesystem::path other = file.with_extension("md");
+        std::filesystem::path messy = std::filesystem::path::from("a/./b/../c");
+        g.set(app, parent, file.parent().as_str());
+        g.set(app, renamed, other.as_str());
+        g.set(app, normalized, messy.normalized().as_str());
+
+        for (std::filesystem::entry e : std::filesystem::list(data).expect("list")) {
+            if (e.is_directory()) {
+                g.set(app, folder, e.name.as_str());
+            }
+        }
+        // only files, level by level: data/notes.txt, data/sub/a.cfg, data/sub/deeper/b.cfg
+        std::filesystem::walk_options files_only = std::filesystem::walk_options{ .order = std::filesystem::walk_order::breadth_first, .include_directories = false };
+        mut u32 count = 0;
+        for (std::filesystem::walk_entry<std::filesystem::relative_path> e : std::filesystem::walk(data, files_only).expect("walk")) {
+            count = count + 1;
+            g.set(app, walked, e.path.as_str());
+        }
+        g.set(app, files, count);
+        g.set(app, missing, std::filesystem::list(std::filesystem::path::relative("nothing")).is_error() && !std::filesystem::exists(std::filesystem::path::relative("nothing")));
+    }
+}

@@ -1,0 +1,14 @@
+// A plugin with a step of its own: it runs in this folder, also when another project builds it.
+import std;
+
+namespace build {
+    compile_time void build(mut std::build::graph& g) {
+        std::build::target alpha = g.add_plugin(std::build::edax_target{ .name = "alpha", .root = "alpha.ed" });
+        std::build::path   made  = g.output_path(std::build::path{ .text = "version.txt" });
+        std::build::step   s     = g.add_step(std::build::step_spec{ .name = "version", .program = g.find_program("sh") });
+        g.add_arguments(s, ["-c", "cat version.in > \"$0\"", made.text]);
+        g.add_input(s, std::build::path{ .text = "version.in" });
+        g.add_output(s, made);
+        g.depends_on(alpha, s);
+    }
+}

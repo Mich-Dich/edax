@@ -1,0 +1,41 @@
+import std;
+import api::content;
+
+namespace notes {
+    @std::ecs::persist{ .name = "notes.note" }
+    struct note {
+        std::string text = default;
+        u32 votes = 0;
+    }
+
+    // Can't be saved (a raw pointer): dropped when the plugin goes.
+    struct scratch {
+        std::raw_ptr<u8> where = nullptr;
+    }
+
+    @std::ecs::resource
+    struct tally {
+        u32 runs = 0;
+    }
+
+    @std::plugin_entry
+    class notes_plugin : api::content {
+    public:
+        static notes_plugin make() { return notes_plugin{}; }
+
+        void bring(mut std::ecs::world& w) mut override { w.register_component<notes::note>(); }
+
+        void fill(mut std::ecs::world& w) mut override {
+            _ = w.spawn(notes::note{ .text = std::string::from("first"), .votes = 3 }, notes::scratch{});
+            _ = w.spawn(notes::note{ .text = std::string::from("second"), .votes = 1 });
+            w.set_resource(notes::tally{});
+            w.add_system("update", "vote", [](mut notes::note& n) { n.votes += 1; });
+        }
+
+        std::string describe(mut std::ecs::world& w) mut override {
+            mut std::string out = std::string{};
+            w.each([mut &out](notes::note& n) { out.push_str(std::format(f"[{n.text.as_str()}: {n.votes}]")); });
+            return out;
+        }
+    }
+}

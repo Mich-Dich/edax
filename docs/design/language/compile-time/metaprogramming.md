@@ -46,6 +46,7 @@ All functions are `compile_time` and take the type as a template argument, like 
 | `std::meta::methods<T>()` | `std::span<std::meta::function>`: the methods of a type (visible ones, see privacy below), including generated ones (see [Annotations](annotations.md)) |
 | `std::meta::interfaces<T>()` | `std::span<type>`: the interfaces `T` implements, directly or through its bases |
 | `std::meta::template_args<T>()` | `std::span<type>`: the type arguments of a template instance (`std::darray<u32>` → `u32`); empty for other types |
+| `std::meta::template_name<T>()` | `std::static_str`: the template an instance was made from (`std::darray<u32>` → `"std::darray"`), `""` for other types. Generic code tells containers apart with it (`std::archive`) |
 | `std::meta::annotation<A, T>()`, `std::meta::has_annotation<A, T>()` | Annotation `A` on type `T` (see [Annotations](annotations.md)) |
 | `std::meta::function_annotation<A>(where)`, `type_annotation<A>(where)`, `file_annotation<A>(where)` | `std::option<A>`: annotation `A` on the function a `std::call_site` is in, on that function's type, or on its file (see [Functions](../functions/functions.md), [Annotations](annotations.md)) |
 | `std::meta::name_of(value)` | `std::static_str`: the name of the enum alternative `value` holds. Works at run time too |
@@ -180,7 +181,7 @@ call_with_columns([](mut position& p, velocity& v) { ... }, cols, i);   // fn(mu
 - This is how a library calls a callable whose parameter list it learns by reflection: `std::ecs` hands a query's lambda one reference per component it asks for.
 
 ### Embedding files
-`std::embed("shaders/blit.spv")` is the file's bytes as a `std::span<u8>` in static memory; `std::embed_text("help.txt")` is a `std::static_str`. The path is relative to the source file and is a recorded input of the build, so changing the file rebuilds what embeds it.
+`std::embed("shaders/blit.spv")` is the file's bytes as a `std::span<u8>` in static memory; `std::embed_text("help.txt")` is a `std::static_str`. The path is relative to the source file and is a recorded input of the build, so changing the file rebuilds what embeds it. A file the build generates (a compiled shader, see [Edax as a Build System](../../build/build-system.md)) is found by its source's path: when the path doesn't exist next to the source, it is looked for at the same place inside the build's generated files.
 
 ### Seeing generated code
 `edaxc expand <file> <type>` prints a type with every annotation-generated member, every `for compile_time` unrolled and every generated field written out.

@@ -1,0 +1,50 @@
+// The Edax standard library: module std::build::shaders, shaders compiled to SPIR-V as steps of the
+// build (build.ed).
+//
+//     // build.ed
+//     std::build::target app = g.add_executable(std::build::edax_target{ .name = "app", .root = "app/main.ed" });
+//     std::build::shaders::compile_all(mut g, app, "shaders/*.vert");
+//     std::build::shaders::compile_all(mut g, app, "shaders/*.frag");
+//
+//     // app/main.ed: the SPIR-V is found where its source is, with ".spv" added
+//     compile_time std::span<u8> mesh_vs = std::embed("../shaders/mesh.vert.spv");
+//
+// Each shader is a step: it runs again when its source changes, before the target is built, and
+// its output goes to the build's generated files (g.output_path), where std::embed looks for a
+// file that isn't next to the source. GLSL goes through glslangValidator or glslc (the stage comes
+// from the extension: .vert .frag .comp .geom .tesc .tese .mesh .task .rgen .rchit .rmiss .rahit
+// .rint .rcall), Slang through slangc. Files a shader #includes aren't inputs of its step yet.
+//
+// To check what a shader reads against the program's structs, see std::graphics::spirv and
+// std::graphics::layout.
+
+namespace std::build::shaders {
+    // The program that compiles a shader.
+    enum compiler : u8 {
+        // slangc for .slang, otherwise glslangValidator, or glslc when only it is installed.
+        automatic,
+        glslang,
+        glslc,
+        slangc,
+    }
+
+    struct options {
+        std::build::shaders::compiler compiler = std::build::shaders::compiler::automatic;
+        // The Vulkan version the SPIR-V is for (glslang's and glslc's target environment).
+        std::static_str vulkan = "vulkan1.3";
+        // Slang: the entry point and its stage ("vertex", "fragment", "compute", ...); "" for none.
+        std::static_str entry = "";
+        std::static_str stage = "";
+        // Debug information (source lines, names for debuggers like RenderDoc).
+        bool debug_info = false;
+    }
+
+    // Compiles `source` (relative to the project) before `t` is built; returns the SPIR-V's path,
+    // `<build dir>/gen/<source>.spv`.
+    compile_time std::build::path compile(mut std::build::graph& g, std::build::target t, std::static_str source, options o);
+    compile_time std::build::path compile(mut std::build::graph& g, std::build::target t, std::static_str source);
+
+    // Compiles every file matching `pattern` (g.glob); returns how many.
+    compile_time usize compile_all(mut std::build::graph& g, std::build::target t, std::static_str pattern, options o);
+    compile_time usize compile_all(mut std::build::graph& g, std::build::target t, std::static_str pattern);
+}

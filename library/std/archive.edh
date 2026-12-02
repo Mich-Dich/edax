@@ -1,0 +1,118 @@
+// The Edax standard library: module std::archive, values as bytes and back (archive.md).
+//
+// Reflection writes a value field by field, so most types need nothing: numbers, bool, char,
+// enums (also with payloads), std::string, std::darray, std::array, std::option, std::shared_ptr,
+// std::unique_ptr, std::hash_map and structs of these. A struct's fields are stored with the hash
+// of their name and their length, so data outlives the code that wrote it: a field added later
+// keeps its default when older data is read, a removed field is skipped, a renamed one is found
+// through @std::archive::renamed. Enum alternatives are stored by name, too.
+//
+//     struct settings { f32 volume = 1.0; std::string name = default; @std::archive::skip u64 cache = 0; }
+//     std::darray<u8> bytes = std::archive::save(s);
+//     mut settings back = settings{};
+//     std::archive::load(bytes.as_span(), mut back)?;
+//
+// Classes (their private fields are hidden from reflection) and types that store more than their
+// fields implement std::archive::archivable. Views, references and raw pointers can't be saved:
+// that is a compile error naming the field.
+//
+// Loaded for programs that name std::archive or std::ecs.
+
+namespace std::archive {
+
+    // Why bytes couldn't be read back.
+    enum error : u8 {
+        // The bytes end in the middle of a value.
+        truncated,
+        // The bytes are no value of the type: an unknown enum alternative, text that isn't UTF-8.
+        malformed,
+    }
+
+    // On a field: it isn't saved, and keeps its default when the value is loaded.
+    annotation(std::meta::target::field)
+    struct skip { }
+
+    // On a field: data saved while the field had the name `from` is read into it too.
+    annotation(std::meta::target::field)
+    struct renamed {
+        std::static_str from = "";
+    }
+
+    // Bytes being written. `write` takes any value the module can save.
+    class writer {
+    public:
+        static std::archive::writer make();
+
+        template<type T>
+        void write(T& value) mut;
+
+        void write_u8(u8 value) mut;
+        void write_u32(u32 value) mut;
+        void write_u64(u64 value) mut;
+        // Bytes as they are, without a length.
+        void write_bytes(std::span<u8> raw) mut;
+        // A length (u64), then the text's bytes.
+        void write_text(std::str text) mut;
+
+        // A value written between begin_section and end_section gets its length in front, so a
+        // reader can skip it without knowing its type: `usize at = w.begin_section(); ...; w.end_section(at);`.
+        usize begin_section() mut;
+        void end_section(usize at) mut;
+        // Overwrites the u32 at byte `at` (a count known only after its items were written).
+        void patch_u32(usize at, u32 value) mut;
+
+        usize length();
+        std::span<u8> bytes();
+        std::darray<u8> finish() move;
+    }
+
+    // Bytes being read; a view of them.
+    view class reader {
+    public:
+        static std::archive::reader of(std::span<u8> bytes);
+
+        template<type T>
+        std::result<void, std::archive::error> read(mut T& into) mut;
+
+        std::result<u8, std::archive::error> read_u8() mut;
+        std::result<u32, std::archive::error> read_u32() mut;
+        std::result<u64, std::archive::error> read_u64() mut;
+        std::result<std::span<u8>, std::archive::error> read_bytes(usize count) mut;
+        // What write_text wrote, checked to be UTF-8.
+        std::result<std::str, std::archive::error> read_text() mut;
+        // What a section holds (its length was written in front), as a reader of its own; this
+        // reader continues after it.
+        std::result<std::archive::reader, std::archive::error> read_section() mut;
+
+        usize remaining();
+        bool at_end();
+    }
+
+    // What a type implements when reflection can't save it (classes, caches, handles to outside
+    // resources). `load` gets a value made with its defaults.
+    interface archivable {
+        void save(mut std::archive::writer& out);
+        std::result<void, std::archive::error> load(mut std::archive::reader& in) mut;
+    }
+
+    // The bytes of `value`.
+    template<type T>
+    std::darray<u8> save(T& value);
+
+    // Reads `bytes` into `into`; what the bytes don't hold keeps the value `into` had.
+    template<type T>
+    std::result<void, std::archive::error> load(std::span<u8> bytes, mut T& into);
+
+    // A value to load into: the type's defaults; pointers point at defaults, options are empty.
+    template<type T>
+    T fresh();
+
+    // Whether values of `T` can be saved and loaded (what `save` and `load` would accept): for
+    // generic code that saves what it can and leaves the rest (std::ecs).
+    template<type T>
+    compile_time bool supports();
+
+    // The name hash fields and enum alternatives are stored with: FNV-1a, 64 bits (the same as the
+    // C++ Gluttony engine's component_name_hash, so names hash alike in both).
+    compile_time run_time u64 name_hash(std::str name);
+}

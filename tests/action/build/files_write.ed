@@ -1,0 +1,2 @@
+// RUN: edaxc build --root=%S/files_write_project --out-dir=%t
+// build.ed may read files but not write them: a step writes files, with its outputs declared.

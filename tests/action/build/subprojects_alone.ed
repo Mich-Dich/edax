@@ -1,0 +1,2 @@
+// RUN: edaxc build --root=%S/subprojects_project/plugins/alpha --out-dir=%t
+// A plugin of subprojects_project built on its own: its step runs the same way.

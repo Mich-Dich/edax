@@ -1,0 +1,11 @@
+// Shaders compiled to SPIR-V as steps of the build (std::build::shaders): before the program is
+// built, into the build's generated files, where std::embed finds them by their source's path.
+import std;
+
+namespace build {
+    compile_time void build(mut std::build::graph& g) {
+        std::build::target app = g.add_executable(std::build::edax_target{ .name = "app", .root = "app/main.ed" });
+        std::build::shaders::compile_all(mut g, app, "shaders/*.vert");
+        std::build::shaders::compile(mut g, app, "shaders/points.frag", std::build::shaders::options{ .debug_info = true });
+    }
+}

@@ -168,6 +168,18 @@ the test starts passing, which is reported as `XPASS` **and fails the run**, so 
 removed and the test becomes a real regression test. This lets you write spec tests ahead of
 the implementation.
 
+## Tests that need a tool: `REQUIRES`
+
+An action test that runs an outside program says so:
+
+```edax
+// RUN: edaxc run --root=%S/shaders_project --out-dir=%t app
+// REQUIRES: glslangValidator
+```
+
+When a program it names isn't on the PATH, the test is reported as `SKIP` and doesn't count.
+`lib:<name>` asks for a shared library (`// REQUIRES: lib:shaderc_shared|lib:shaderc`), and `a|b` takes either.
+
 ## Exit codes of `edaxc`
 
 | Code | Meaning |

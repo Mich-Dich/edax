@@ -2,15 +2,15 @@ exit: 1
 --- stdout
 --- stderr
 error[E4210]: velocity is not marked @std::ecs::resource
-   --> tests/action/check/ecs_errors.ed:14:5
-    |
- 14 |     w.set_resource(velocity{});
-    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^ this call fails the check
-   ::: <std>/ecs.ed:<n>
-    |
-<n> |             compile_time check (std::meta::has_annotation<std::ecs::resource, R>())
-    |                                 --------------------------------------------------
-    = note: the check of 'set_resource' is here
+    --> tests/action/check/ecs_errors.ed:14:5
+     |
+  14 |     w.set_resource(velocity{});
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^ this call fails the check
+    ::: <std>/ecs.ed:<n>
+     |
+ <n> |             compile_time check (std::meta::has_annotation<std::ecs::resource, R>())
+     |                                 --------------------------------------------------
+     = note: the check of 'set_resource' is here
 
 error[E4210]: changed<position>() needs a component marked @std::ecs::tracked
    --> tests/action/check/ecs_errors.ed:15:26

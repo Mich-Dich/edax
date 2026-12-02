@@ -1,0 +1,7 @@
+exit: 0
+--- stdout
+ok true
+2 2 9 ß 1.5e+300
+shared
+bad utf8 error: true
+--- stderr

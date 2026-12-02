@@ -1,0 +1,12 @@
+// What the program and the plugin share: the plugin fills a world and reports on it.
+import std;
+
+namespace api {
+    interface content {
+        // Registers the plugin's component types (bringing back their stored data).
+        void bring(mut std::ecs::world& w) mut;
+        // Spawns entities with the plugin's components, sets its resource, adds its system.
+        void fill(mut std::ecs::world& w) mut;
+        std::string describe(mut std::ecs::world& w) mut;
+    }
+}

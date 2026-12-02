@@ -1,0 +1,220 @@
+// The Edax standard library: module std::graphics::layout, how a plain struct looks to a GPU.
+//
+//     namespace layout = std::graphics::layout;
+//
+//     @layout::block{ .rules = layout::rules::std430 }
+//     struct splat {
+//         std::math::vec3 position = default;
+//         f32             opacity = 0.0;
+//         std::math::quat rotation = default;
+//         std::math::vec3 scale = default;
+//         @layout::as{ .format = layout::format::of(layout::component::unorm8, 4) }
+//         u32             color = 0;            // pack::unorm8(...)
+//     }
+//
+//     compile_time layout::description d = layout::of<splat>();   // the same struct as instance data
+//
+// A struct is described once, by reflection, and the same description serves every way data goes
+// to a GPU: vertex and instance streams (with any topology: points, lines, triangles, patches),
+// storage buffers (particles, splats, voxels, BVH nodes, SDF primitives, meshlets), uniform buffers
+// and push constants. Nothing here knows about meshes or triangles, and nothing is tied to one
+// graphics API: the backends read a description (std::graphics::vulkan's add_stream, the OpenGL
+// attribute data below).
+//
+// What a field is to the GPU follows from its type:
+// - a number (f16, f32, f64, i8 ... u64) is one component;
+// - std::math's vec2/vec3/vec4/quat, and any struct with @layout::vector, is a vector of its
+//   fields' number type;
+// - std::math's mat2/mat3/mat4/mat4x3, and any struct with @layout::matrix, is a matrix: its fields
+//   are the columns, each a vector;
+// - std::array<T, N> is N of T;
+// - another struct is a structure: in a buffer it keeps its own layout, as a vertex or instance
+//   stream its fields become attributes of their own;
+// - @layout::as on a field reads its bytes in another format: a u32 holding four unorm8 (a packed
+//   colour), a u16 holding a half float.
+// bool, pointers, references and classes have no GPU form: describing a struct with one is a
+// compile error naming the field.
+//
+// Loaded when a program names std::graphics::layout or std::graphics::vulkan.
+
+namespace std::graphics::layout {
+    // One component of a format: a number type, or a normalized integer that the GPU reads as a
+    // float (`unorm` from 0 to 1, `snorm` from -1 to 1), or the packed 10-10-10-2 formats, which
+    // are four components in 32 bits.
+    enum component : u8 {
+        float16,
+        float32,
+        float64,
+        int8,
+        uint8,
+        int16,
+        uint16,
+        int32,
+        uint32,
+        int64,
+        uint64,
+        unorm8,
+        snorm8,
+        unorm16,
+        snorm16,
+        unorm10a2,
+        snorm10a2,
+    }
+
+    // What one value is to the GPU: `count` components (1 to 4) of `component`. A vec3 is
+    // { float32, 3 }, a packed colour { unorm8, 4 }.
+    struct format {
+        component component = component::float32;
+        u8        count = 1;
+
+        // The format of `count` values of `c`.
+        compile_time run_time static format of(component c, u8 count);
+        // Its size in bytes (unorm10a2 and snorm10a2 are 4 bytes for all four components).
+        compile_time run_time usize bytes();
+        // The size of one component (4 for the packed 10-10-10-2 formats).
+        compile_time run_time usize component_bytes();
+        // Whether the GPU reads it as integers (int and uint components), not as floats.
+        compile_time run_time bool is_integer();
+        bool operator==(format& other) = default;
+    }
+
+    // How a buffer block lays out its members (GLSL's `layout(...)`), what `fits` checks against.
+    enum rules : u8 {
+        // Every value at a multiple of its component size: the layout of a plain struct.
+        // Vulkan with scalarBlockLayout (std::graphics::vulkan's device enables it), Slang's
+        // `-fvk-use-scalar-layout`.
+        scalar,
+        // Storage buffers and push constants in GLSL: vec3 and vec4 at multiples of 4 components,
+        // vec2 of 2, arrays and structs at their elements' alignment.
+        std430,
+        // Uniform buffers in GLSL: as std430, and arrays and structs at multiples of 16 bytes.
+        std140,
+    }
+
+    // The struct is a buffer block laid out by `rules`: where it is declared, its fields are checked
+    // against them (`fits`), so a field in the wrong place is a compile error there instead of
+    // wrong data on the GPU. `@layout::block{ .rules = layout::rules::std140 } struct camera { ... }`
+    annotation(std::meta::target::type)
+    struct block {
+        std::graphics::layout::rules rules = std::graphics::layout::rules::std430;
+    }
+
+    // A type is a GPU vector: its 2 to 4 fields, of one number type, are the components
+    // (`@layout::vector struct float3 { f32 x; f32 y; f32 z; }`). Not needed for std::math's.
+    annotation(std::meta::target::type)
+    struct vector {
+    }
+
+    // A type is a GPU matrix: its 2 to 4 fields, of one vector type, are the columns. Not needed
+    // for std::math's.
+    annotation(std::meta::target::type)
+    struct matrix {
+    }
+
+    // The field's bytes, read in `format`: its size must be the format's (or a multiple of it, for an
+    // array of them).
+    annotation(std::meta::target::field)
+    struct as {
+        format format = default;
+    }
+
+    // The vertex location of the field (its first one, for matrices and arrays); the fields after it
+    // continue from there.
+    annotation(std::meta::target::field)
+    struct location {
+        u32 index = 0;
+    }
+
+    // The field isn't a vertex or instance attribute: it stays in the struct's bytes, which a shader
+    // doesn't read (CPU-side data, padding).
+    annotation(std::meta::target::field)
+    struct skip {
+    }
+
+    // One field of a described struct, as a vertex or instance attribute.
+    struct field {
+        std::static_str name = "";
+        // Where it starts in the struct, in bytes.
+        usize offset = 0;
+        // The format of one value: a matrix has `columns` of them, `column_stride` bytes apart, and
+        // an array `count` elements, `stride` bytes apart.
+        format format = default;
+        // The format of the field's own type, which a buffer block holds: `format` unless
+        // @layout::as reads the bytes differently (a u32 as unorm8 x 4 is still a uint in a block).
+        std::graphics::layout::format stored = default;
+        usize columns = 1;
+        usize column_stride = 0;
+        usize count = 1;
+        usize stride = 0;
+        // Its first vertex location; it uses `locations()` in a row.
+        u32 location = 0;
+        // False for @layout::skip.
+        bool attribute = true;
+
+        // The vertex locations it uses: one per column of each element.
+        compile_time run_time u32 locations();
+        // Where value `column` of element `element` starts in the struct.
+        compile_time run_time usize offset_of(usize element, usize column);
+    }
+
+    // The most fields a description holds; nested structs count with all their fields.
+    compile_time usize max_fields = 32;
+
+    // A struct as the GPU sees it: its size, alignment and fields (nested structs flattened, in
+    // order), with their formats and vertex locations.
+    struct description {
+        std::static_str name = "";
+        usize size = 0;
+        usize alignment = 1;
+        std::array<field, 32> fields = default;
+        usize count = 0;
+
+        // The fields that are attributes (not @layout::skip).
+        compile_time run_time usize attributes();
+        // The vertex locations all attributes use, from 0 (or the first @layout::location) on.
+        compile_time run_time u32 locations();
+    }
+
+    // The description of `T` (a struct). A field without a GPU form is a compile error.
+    @std::diagnostic_frame{ .hide = true }
+    template<type T>
+    compile_time description of();
+
+    // The GPU format of `T` when it is a number or a vector, else none.
+    template<type T>
+    compile_time std::option<format> format_of();
+
+    // Whether `T`'s fields are where a buffer block with `r` puts them, so its bytes can be copied
+    // to the GPU as they are. When one isn't, a compile error names it, where it is, where `r`
+    // wants it and why (the vec3 of std430 and std140, the 16-byte array elements of std140, ...).
+    // `@layout::block` calls it where the struct is declared; `compile_time bool ok = layout::fits<T>(r);`
+    // asks for any rules.
+    @std::diagnostic_frame{ .hide = true }
+    template<type T>
+    compile_time bool fits(rules r);
+
+    // Where `r` aligns `T`, and its size there (a struct's size rounded up to its alignment).
+    template<type T>
+    compile_time usize alignment_in(rules r);
+    template<type T>
+    compile_time usize size_in(rules r);
+
+    // The Vulkan format (VkFormat) of `f`, or 0 (VK_FORMAT_UNDEFINED) when Vulkan has none.
+    compile_time run_time i32 vulkan_format(format f);
+
+    // What glVertexAttribPointer (or glVertexAttribIPointer, when `integer`) takes for a format.
+    struct opengl_attribute {
+        // 1 to 4, components per vertex.
+        i32  size = 0;
+        // GL_FLOAT, GL_HALF_FLOAT, GL_UNSIGNED_BYTE, GL_INT_2_10_10_10_REV, ...
+        u32  type = 0;
+        bool normalized = false;
+        // Read as integers: glVertexAttribIPointer.
+        bool integer = false;
+        // A double attribute: glVertexAttribLPointer.
+        bool double_precision = false;
+    }
+
+    // The OpenGL attribute of `f`, or none when OpenGL has none (64-bit integers).
+    compile_time run_time std::option<opengl_attribute> opengl_attribute_of(format f);
+}

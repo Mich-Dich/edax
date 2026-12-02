@@ -1,0 +1,4 @@
+// RUN: edaxc run --root=%S/subprojects_project --out-dir=%t engine
+// build.ed walks its `plugins` folder and builds every folder with a build.ed as a project of its
+// own (g.dependency): alpha's step runs in alpha's folder, beta's package is fetched and linked
+// from beta's build.ed, and a folder without a build.ed is skipped.

@@ -200,6 +200,14 @@ private:
         // The render graph's core; its Vulkan backend only for programs that also name Vulkan
         // (see wanted()).
         if (name == "std::graphics::graph" || name == "std::graphics::graph::vulkan") return {"std::graphics::graph"};
+        // Shaders compiled as steps of build.ed.
+        if (name == "std::build::shaders") return {name};
+        // SPIR-V reflection and the checks of shaders against the program's structs.
+        if (name == "std::graphics::spirv") return {name, "std::graphics::shaders"};
+        // Shaders compiled at run time (libshaderc).
+        if (name == "std::graphics::shaders") return {name};
+        // GPU data layouts from structs; the Vulkan helpers describe vertex streams with them.
+        if (name == "std::graphics::layout") return {"std::graphics::layout", "std::graphics::vulkan", "std::graphics::spirv", "std::graphics::shaders"};
         // std::ui and the modules it builds on; its OpenGL renderer only for programs that also
         // name OpenGL (see ui_opengl_named).
         if (name == "std::ui" || name == "std::ui::opengl" || name == "std::ui::platform") return {"std::ui"};
@@ -223,6 +231,8 @@ private:
         if (name == "std::args") return {"std::args"};
         // The entity component system, for programs that name it.
         if (name == "std::ecs") return {"std::ecs"};
+        // Values as bytes; std::ecs saves and loads entities with it.
+        if (name == "std::archive") return {"std::archive", "std::ecs"};
         // Events: the bus, inboxes and the router, for programs that name them.
         if (name == "std::event" || name.starts_with("std::event::")) return {"std::event"};
         // Starting other programs, for programs that name it.

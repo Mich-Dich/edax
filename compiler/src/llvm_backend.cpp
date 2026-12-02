@@ -924,9 +924,23 @@ private:
             layout = new llvm::GlobalVariable(*mod_, array, true, llvm::GlobalValue::InternalLinkage, llvm::ConstantArray::get(array, rows),
                                               "edax.plugin.state_layout");
         }
-        auto* st = llvm::StructType::get(ctx_, {i64, i64, ptr_type(), ptr_type(), ptr_type(), ptr_type()});
+        // Every interface the entry class can be used through: { hash, itable } per interface, then
+        // a row with hash 0. std::plugin<I> takes the itable of I from here.
+        llvm::Constant* interfaces = null_ptr;
+        if (cls) {
+            auto*                        row = llvm::StructType::get(ctx_, {i64, ptr_type()});
+            std::vector<llvm::Constant*> rows;
+            for (auto& [iface, hash] : program_.plugin_interfaces) {
+                rows.push_back(llvm::ConstantStruct::get(row, {llvm::ConstantInt::get(i64, hash), itable_of(cls, iface)}));
+            }
+            rows.push_back(llvm::ConstantStruct::get(row, {llvm::ConstantInt::get(i64, 0), null_ptr}));
+            auto* array = llvm::ArrayType::get(row, rows.size());
+            interfaces  = new llvm::GlobalVariable(*mod_, array, true, llvm::GlobalValue::InternalLinkage, llvm::ConstantArray::get(array, rows),
+                                                   "edax.plugin.interfaces");
+        }
+        auto* st = llvm::StructType::get(ctx_, {i64, i64, ptr_type(), ptr_type(), ptr_type(), ptr_type(), ptr_type()});
         llvm::Constant* fields[] = {llvm::ConstantInt::get(i64, 0x5249465450474C33ull), llvm::ConstantInt::get(i64, cls ? program_.plugin_interface_hash : 0),
-                                    string_global(EDAX_VERSION_TEXT), create, layout, plugin_exports()};
+                                    string_global(EDAX_VERSION_TEXT), create, layout, plugin_exports(), interfaces};
         auto* descriptor = new llvm::GlobalVariable(*mod_, st, true, llvm::GlobalValue::InternalLinkage, llvm::ConstantStruct::get(st, fields),
                                                     "edax.plugin.descriptor");
         auto* entry = llvm::Function::Create(llvm::FunctionType::get(ptr_type(), {}, false), llvm::Function::ExternalLinkage,
@@ -6574,6 +6588,7 @@ private:
             }
             return build_struct(t->symbol, given);
         }
+        case ct::Value::Kind::list: return constant_of(v, lower_type(t));   // a std::raw::array (inside std::array) or a span
         default: return nullptr;
         }
     }
@@ -7068,6 +7083,14 @@ private:
         const auto& v    = g->decl->as<VariableDecl>();
         cur_             = g->span;
         llvm::GlobalVariable* gv = globals_[g];
+        if (v.storage == Storage::compile_time) {   // used as a place (`table.items[i]`): its value, stored once
+            llvm::Constant* c = g->ct_value ? constant_of(*g->ct_value, gv->getValueType())
+                              : v.init && v.init->constant ? constant_of(*v.init->constant, gv->getValueType()) : nullptr;
+            if (!c) unsupported(v.span, "storing this compile_time constant in the program");
+            gv->setInitializer(c);
+            gv->setConstant(true);
+            return;
+        }
         if (v.storage == Storage::thread_local_) {   // the initial value is a constant: no code runs per thread
             if (v.init) {
                 llvm::Constant* c = v.init->constant ? constant_of(*v.init->constant, gv->getValueType()) : nullptr;
@@ -8884,7 +8907,12 @@ void spell_calls_like_text(llvm::Module& mod) {
                 types.push_back(a->getType());
                 args.push_back(a);
             }
-            auto* nc = llvm::CallInst::Create(llvm::FunctionType::get(ft->getReturnType(), types, false), call->getCalledOperand(), args, "", call);
+            auto* nc = llvm::CallInst::Create(llvm::FunctionType::get(ft->getReturnType(), types, false), call->getCalledOperand(), args, "",
+#if LLVM_VERSION_MAJOR >= 19
+                                              call->getIterator());   // the Instruction* position is deprecated from LLVM 19 on
+#else
+                                              call);
+#endif
             nc->takeName(call);
             nc->setAttributes(call->getAttributes());
             nc->setCallingConv(call->getCallingConv());

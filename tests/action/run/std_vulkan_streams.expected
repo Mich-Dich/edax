@@ -1,0 +1,13 @@
+exit: 0
+--- stdout
+point: 12 bytes, 2 locations; instance: 28 bytes, 3 locations
+location 0: binding 0, format 103, offset 0
+location 1: binding 0, format 37, offset 8
+location 2: binding 1, format 103, offset 0
+location 3: binding 1, format 103, offset 8
+location 4: binding 1, format 103, offset 16
+lit (8, 8): 255 0 0
+lit (23, 16): 255 0 0
+lit (24, 24): 0 255 0
+validation 0
+--- stderr

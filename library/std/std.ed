@@ -1741,6 +1741,24 @@ namespace std {
         std::raw_ptr<mut u8> dlopen(std::raw_ptr<u8> name, i32 flags);
         std::raw_ptr<u8> dlsym(std::raw_ptr<mut u8> handle, std::raw_ptr<u8> symbol);
         i32 dlclose(std::raw_ptr<mut u8> handle);
+        i32 dladdr(std::raw_ptr<u8> address, std::raw_ptr<mut dl_info> info);
+    }
+
+    // What dladdr says about an address: the file and the load address of the library it is in.
+    private struct dl_info {
+        std::raw_ptr<u8> file = nullptr;
+        std::raw_ptr<u8> base = nullptr;
+        std::raw_ptr<u8> symbol = nullptr;
+        std::raw_ptr<u8> symbol_address = nullptr;
+    }
+
+    // The load address of the library (or program) `address` is in; null when it is in none.
+    private std::raw_ptr<u8> library_base_of(std::raw_ptr<u8> address) {
+        mut dl_info info = dl_info{};
+        unsafe {
+            if (dladdr(address, mut &info) == 0) { return nullptr; }
+        }
+        return info.base;
     }
 
     // --- Edax plugins ----------------------------------------------------------------------------
@@ -1775,6 +1793,25 @@ namespace std {
         std::raw_ptr<u8>                 create;     // void(std::raw_ptr<mut u8>), null: no entry class
         std::raw_ptr<plugin_state_field> state;      // null: the object carries no state over
         std::raw_ptr<plugin_export_row>  exports;
+        std::raw_ptr<plugin_interface_row> interfaces;   // every interface of the entry class; hash 0 ends it
+    }
+
+    // An interface a plugin's entry class can be used through: its hash and the class's itable for it.
+    private struct plugin_interface_row {
+        u64                              hash;
+        std::raw_ptr<u8>                 itable;
+    }
+
+    // The itable of the entry class for the interface with `hash`, or null when it doesn't implement it.
+    private unsafe std::raw_ptr<u8> plugin_itable_of(std::raw_ptr<plugin_descriptor> d, u64 hash) {
+        std::raw_ptr<plugin_interface_row> table = (*d).interfaces;
+        if (!table) { return nullptr; }
+        mut usize i = 0;
+        while ((*table.offset(i)).hash != 0) {
+            if ((*table.offset(i)).hash == hash) { return (*table.offset(i)).itable; }
+            i += 1;
+        }
+        return nullptr;
     }
 
     class plugin_library {
@@ -1840,7 +1877,17 @@ namespace std {
 
         template<type I>
         bool provides() {
-            unsafe { return (*this.descriptor).create && (*this.descriptor).interface_hash == std::meta::interface_hash<I>(); }
+            unsafe {
+                if (!(*this.descriptor).create) { return false; }
+                return (*this.descriptor).interface_hash == std::meta::interface_hash<I>()
+                    || plugin_itable_of(this.descriptor, std::meta::interface_hash<I>());
+            }
+        }
+
+        bool owns_code(std::raw_ptr<u8> address) {
+            if (!address) { return false; }
+            std::raw_ptr<u8> mine = library_base_of(unsafe { cast::reinterpret<std::raw_ptr<u8>>(this.descriptor) });
+            return mine && library_base_of(address) == mine;
         }
 
         ~plugin_library() {
@@ -1879,12 +1926,17 @@ namespace std {
             unsafe {
                 std::raw_ptr<plugin_descriptor> d = library.descriptor;
                 if (!(*d).create) { return std::error(plugin_error::no_entry); }
-                if ((*d).interface_hash != std::meta::interface_hash<I>()) { return std::error(plugin_error::incompatible); }
+                // the entry's own interface, or one it implements too (an interface it extends)
+                std::raw_ptr<u8> itable = if ((*d).interface_hash == std::meta::interface_hash<I>()) { nullptr } else { plugin_itable_of(d, std::meta::interface_hash<I>()) };
+                if ((*d).interface_hash != std::meta::interface_hash<I>() && !itable) { return std::error(plugin_error::incompatible); }
                 std::fn_ptr<void(std::raw_ptr<mut u8>)> make = cast::reinterpret<std::fn_ptr<void(std::raw_ptr<mut u8>)>>((*d).create);
                 mut std::raw::array<u64, 2> slot = default;
                 make(cast::reinterpret<std::raw_ptr<mut u8>>(mut &slot));
                 if (std::raw::read(cast::reinterpret<std::raw_ptr<u64>>(mut &slot)) == 0) {   // the object's address
                     return std::error(plugin_error::already_created);
+                }
+                if (itable) {   // the fat pointer's itable: I's
+                    std::raw::write(cast::reinterpret<std::raw_ptr<mut u64>>(mut &slot).offset(1), cast::reinterpret<u64>(itable));
                 }
                 std::raw_ptr<mut I> object = std::raw::read(cast::reinterpret<std::raw_ptr<mut std::raw_ptr<mut I>>>(mut &slot));
                 return std::ok(plugin<I>{ .loaded = move library, .object = object });
@@ -1953,6 +2005,8 @@ namespace std {
         mut I& operator*() mut {
             unsafe { return *this.object; }
         }
+
+        bool owns_code(std::raw_ptr<u8> address) { return this.loaded.owns_code(address); }
 
         ~plugin() {
             unsafe {

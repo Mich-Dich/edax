@@ -1,0 +1,11 @@
+exit: 1
+--- stdout
+--- stderr
+error[E4120]: build.ed can read files but not change them: 'write_text' writes
+ --> tests/action/build/files_write_project/build.ed:7:9
+  |
+7 |         std::filesystem::write_text(std::filesystem::path::relative("generated.txt"), "hello").expect("write");
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ writes a file
+  = note: a step writes files: g.add_step with its outputs declared (g.add_output)
+
+1 error, 0 warnings

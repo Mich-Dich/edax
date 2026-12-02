@@ -1,0 +1,10 @@
+import std;
+
+i32 main() {
+    std::filesystem::absolute_path plugins = std::filesystem::executable_dir() / "plugins";
+    std::println(f"alpha.so: {std::filesystem::exists(plugins / "alpha.so")}");
+    std::println(f"beta.so: {std::filesystem::exists(plugins / "beta.so")}");
+    std::println(f"gamma.so: {std::filesystem::exists(plugins / "gamma.so")}");
+    std::println(f"notes.so: {std::filesystem::exists(plugins / "notes.so")}");
+    return 0;
+}

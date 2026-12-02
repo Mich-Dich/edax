@@ -1,0 +1,16 @@
+import std;
+
+extern(std::build::language::c) i32 tiny_value();
+
+namespace beta {
+    interface valued {
+        i32 value();
+    }
+
+    @std::plugin_entry
+    class plugin : valued {
+    public:
+        i32 value() override { unsafe { return tiny_value(); } }
+        static plugin make() { return plugin{}; }
+    }
+}

@@ -41,7 +41,7 @@ mut std::plugin<renderer_api::renderer> vulkan = loaded?;
 vulkan->draw(frame);                        // the plugin's object, through the interface (dynamic dispatch)
 ```
 - **`std::plugin<I>::load(path)`** is a static function of the type that describes what is loaded, so the result's type says what the library must provide. It is `std::plugin_library::open(path)` followed by `std::plugin<I>::create` (below).
-- Loading checks that the library's entry class implements **this** `I`, built from the same declaration of `I` (a hash of the interface: its methods and their types), and with the same `edaxc` version. Any mismatch is `std::error(std::plugin_error::incompatible)` with the reason, never a crash at the first call.
+- Loading checks that the library's entry class implements **this** `I`, built from the same declaration of `I` (a hash of the interface: its methods and their types), and with the same `edaxc` version. `I` may be the interface the entry class implements or any interface that one extends: the plugin's descriptor lists all of them with the class's itable for each, so an entry `class vulkan : engine::renderer` with `interface renderer : engine::module` loads as `std::plugin<engine::renderer>` and as `std::plugin<engine::module>`. Any mismatch is `std::error(std::plugin_error::incompatible)` with the reason, never a crash at the first call.
 - `*p` / `p->` give the object as `I&` (`mut I&` through a `mut` plugin). These are references into the plugin, so they can't outlive it (see [Ownership, Copies, Moves and References](../../language/memory/ownership-and-references.md)).
 - **Destroying the `std::plugin` destroys its object and unloads the library.** Values the plugin returned that own memory from the plugin's code must be destroyed first; the borrow rules enforce this for everything that borrows the plugin.
 - Edax types (strings, containers, results) can cross the boundary, because both sides are built from the same modules by the same `edaxc`.
@@ -91,7 +91,8 @@ mut std::plugin<engine_api::renderer> r = std::plugin<engine_api::renderer>::cre
 | `std::plugin_library::open(path)` | Loads the library, checks that it is a plugin built by this edaxc. Makes nothing |
 | `lib.value<T>(name)` | The exported constant `name` as `T&`. Its name **and** type are checked: the hash of `T`'s name and shape (`std::meta::layout_hash<T>()`: fields, alternatives, element types, size). A plugin built with another `plugin_info` is `symbol_type_mismatch`, not garbage |
 | `lib.function<R(A...)>(name)` | The exported function as `std::plugin_library::function<R(A...)>`, checked by signature; called like any function, without `unsafe` |
-| `lib.provides<I>()` | Whether the entry class implements `I` (the interface hash); makes nothing |
+| `lib.owns_code(address)`, `p.owns_code(address)` | Whether a code or data address (a function pointer's, a constant's) is in the plugin: what must be let go before it is unloaded (`std::ecs::world::forget_code`) |
+| `lib.provides<I>()` | Whether the entry class implements `I`, directly or through an interface that extends `I` (the interface hash); makes nothing |
 | `std::plugin<I>::create(move lib)` | Makes the entry object with `make()`; the plugin owns the library from then on. `no_entry` without an entry class, `incompatible` for another interface. On an error the library is unloaded |
 | `p.reload(move lib)` | `reload` with a build that is open already, so its exports can be checked first |
 

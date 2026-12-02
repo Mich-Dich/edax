@@ -52,6 +52,7 @@ namespace std::build {
         compile_time std::span<std::build::path> glob(std::static_str pattern) { std::compile_error("provided by edaxc"); }
         compile_time void add_sources(std::build::target t, std::span<std::build::path> files) mut { }
         compile_time std::build::program find_program(std::static_str name) { return std::build::program{}; }
+        compile_time bool has_program(std::static_str name) { return false; }
         compile_time std::build::path output_path(std::build::path file) { return file; }
         compile_time std::build::step add_step(std::build::step_spec spec) mut { return std::build::step{}; }
         compile_time std::build::step add_archive(std::build::archive_spec spec) mut { return std::build::step{}; }
@@ -91,6 +92,7 @@ namespace std::build {
 
     struct path {
         compile_time std::static_str stem() { return ""; }
+        compile_time std::build::path with_suffix(std::static_str suffix) { return std::build::path{}; }
         compile_time std::static_str extension() { return ""; }
         compile_time std::build::path with_extension(std::static_str ext) { return this; }
     }

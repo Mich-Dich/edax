@@ -14,11 +14,12 @@ A project is built by **`build.ed`**, a Edax file at the project root. It descri
   ```
   The function adds things to `g`. The result is a **build graph**, which `edaxc` then executes, in parallel and incrementally.
 - The full language is available: variables, loops, `if`, `match`, helper functions, structs, list literals, `import`s of other build modules (see "Reuse" below).
-- **The build script is deterministic.** Like all compile-time code it has no I/O of its own. Its only view of the outside world is through `g`, and **every outside value it reads is recorded as an input**:
+- **The build script is deterministic.** Like all compile-time code it has no I/O of its own. Its only view of the outside world is through `g` and the reading functions of `std::filesystem` (below), and **every outside value it reads is recorded as an input**:
 
-| Read through `g` | Recorded as input |
+| Read through | Recorded as input |
 |---|---|
 | `g.glob("src/**/*.ed")` | The matching file list |
+| `std::filesystem::exists`, `list`, `walk`, `read_text`, ... | The paths asked about and the folders listed |
 | `g.option(setting, default, help)` | The option value from the command line |
 | `g.env("VULKAN_SDK")` | The variable's value |
 | `g.find_program("slangc")` | The program's path and hash |
@@ -138,6 +139,23 @@ g.output_dir(terrain, "../bin/{mode}/plugins");   // one target differs: next to
 - The build's log and timings are in the `.edax/` of the program the build is for (the last program built, so the launcher rather than what it depends on; without a program, the first output). `g.output(std::build::output{ .log_dir = "..." })` chooses another folder.
 - `--bin-dir=DIR` puts every output in one folder, whatever `build.ed` says.
 
+### Reading files and folders
+`build.ed` reads files and folders with `std::filesystem`, the same functions a program uses:
+```edax
+std::filesystem::relative_path plugins = std::filesystem::path::relative("plugins");
+for (std::filesystem::walk_entry<std::filesystem::relative_path> e : std::filesystem::walk(plugins, std::filesystem::walk_options{ .max_depth = 0 }).expect("plugins")) {
+    if (e.is_directory() && std::filesystem::exists(e.path / "build.ed")) {
+        std::build::project p = g.dependency(std::build::local{ .path = e.path.as_str() });
+        g.depends_on(engine, g.target_of(p, e.name()));
+    }
+}
+```
+- What runs: `exists`, `is_file`, `is_directory`, `is_link`, `info`, `list`, `walk`, `walk_all`, `read_text`, `read_bytes`; the methods of `path` (`parent`, `file_name`, `stem`, `extension`, `with_extension`, `normalized`, `as_str`, ...), `/`, and the methods of the entries they return. Text that was read can be used with `as_str`, `length`, `is_empty`, `slice`, `find`, `contains`, `starts_with` and `ends_with`.
+- **Relative paths start in the project's folder** (the one with `build.ed`), like `g.glob` and `g.output_dir`, wherever `edaxc` was started. Absolute paths are read as they are. Mount tables don't apply.
+- `walk` gives its entries to a `for` loop; build.ed has no streams, so `next()` and `skip_children()` don't run there.
+- **Reading only:** `write_text`, `write_bytes`, `create_directories`, `rename` and `remove` are an error in `build.ed`. A file the build makes is the output of a step (below), so it is declared and verified.
+- Text computed in `build.ed` (`e.path.as_str()`, an entry's `name()`, a file's contents) can be passed where `std::build` takes a `std::static_str`: at compile time all text lives as long as the build.
+
 ### Building other projects first
 A target can need another target at run time without linking it, for example a launcher and the plugins it loads, also from another project:
 ```edax
@@ -154,6 +172,7 @@ g.output_dir(terrain, "{build}/launcher/{mode}/plugins");      // optional: wher
   std::build::project launcher = g.dependency(std::build::local{ .path = "launcher" });
   g.depends_on(g.target_of(launcher, "launcher"), g.target_of(core, "engine"));
   ```
+- **A dependency's `build.ed` works as it does on its own:** its steps run in its own folder (relative arguments, inputs and outputs start there), and its packages and its own dependencies are fetched and built with this build. Their targets link where its `build.ed` says. The versions of its packages are locked in this build's `build.lock`.
 - `edaxc build --root=core` builds one project from another folder.
 - `edaxc build` in the dependency's own folder still builds it on its own.
 
@@ -204,6 +223,19 @@ for (std::build::path shader : g.glob("shaders/*.slang")) {
 - A step only runs when an input changed (or its outputs are missing).
 - **Steps are verified after they run:** every declared output must exist, and a step that created or changed any other file in the project or the build directory fails the build, with the list of undeclared files. This keeps incremental builds correct without an OS sandbox.
 - Steps run in parallel whenever the graph allows it.
+- `g.output_path(file)` is `<build dir>/gen/<file>`. **`std::embed` finds a generated file by its source's path:** a file that isn't where the embedding source file points is looked for at the same place inside the build's generated files, so `std::embed("../shaders/mesh.vert.spv")` finds what a step made from `shaders/mesh.vert`.
+- `g.has_program(name)` says whether a program is installed (to choose between tools); `path.with_suffix(".spv")` adds to a path.
+
+### Shaders
+Shaders that don't change while the program runs can be compiled by the build; those that do (hot reload, variants, mods) are compiled by the program itself with [`std::graphics::shaders`](../stdlib/graphics/shaders.md). `std::build::shaders` compiles shaders to SPIR-V as steps (the step above, written once):
+```edax
+std::build::shaders::compile_all(mut g, app, "shaders/*.vert");
+std::build::shaders::compile(mut g, app, "shaders/sky.slang", std::build::shaders::options{ .entry = "main", .stage = "fragment" });
+```
+- GLSL goes through `glslangValidator` (or `glslc` when only it is installed), with the stage from the extension (`.vert`, `.frag`, `.comp`, `.mesh`, `.task`, `.rgen`, ...); Slang through `slangc`. `options` chooses the compiler, the Vulkan version (`"vulkan1.3"`), Slang's entry and stage, and debug information.
+- The output is `<build dir>/gen/<source>.spv`; the program embeds it by its source's path (above) and can check it against its structs at compile time with [`std::graphics::spirv`](../stdlib/graphics/spirv.md).
+- Files a shader `#include`s aren't inputs of its step yet: touch the shader after changing one.
+- A plugin's own build.ed compiles its own shaders: its steps run in its folder (see "Building other projects first").
 
 ### Packages
 Outside code (Edax, C and C++ libraries, including CMake projects) comes in as **packages**: where it comes from, where it goes in the tree, and which targets link it:

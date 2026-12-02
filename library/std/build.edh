@@ -135,6 +135,8 @@ namespace std::build {
         compile_time std::static_str extension();
         // The same path with another extension: `with_extension("spv")`.
         compile_time std::build::path with_extension(std::static_str ext);
+        // The same path with `suffix` added: `"shaders/a.vert"` → `with_suffix(".spv")` → `"shaders/a.vert.spv"`.
+        compile_time std::build::path with_suffix(std::static_str suffix);
     }
 
     // An external program a step runs (`g.find_program("slangc")`).
@@ -424,6 +426,8 @@ namespace std::build {
         compile_time void add_sources(std::build::target t, std::span<std::build::path> files) mut;
         // A program on the PATH; the build fails when it is missing.
         compile_time std::build::program find_program(std::static_str name);
+        // Whether a program is on the PATH (to choose between tools; recorded like find_program).
+        compile_time bool has_program(std::static_str name);
         // Where a generated file goes: the same relative path under the build directory.
         compile_time std::build::path output_path(std::build::path file);
         // A step: `program` run with the arguments added to it.

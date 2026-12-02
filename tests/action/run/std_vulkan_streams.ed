@@ -1,0 +1,123 @@
+// RUN: edaxc run %s
+// Vertex streams described from structs (std::graphics::layout) and checked against the vertex
+// shader's SPIR-V (std::graphics::spirv): a point list, not triangles, with
+// one buffer per vertex (a position and a colour packed into a u32) and one per instance (an offset
+// and a 2x2 matrix, which takes two locations). The shaders' GLSL is in vulkan_shaders/points.*.
+import std;
+namespace vk = std::graphics::vulkan;
+namespace rg = std::graphics::graph;
+namespace layout = std::graphics::layout;
+namespace pack = std::math::pack;
+namespace spirv = std::graphics::spirv;
+compile_time std::graphics::api vk13 = std::graphics::api{ .name = std::graphics::api_name::vulkan, .version = std::version{ .major = 1, .minor = 3 } };
+
+struct point {
+    std::math::vec2 position = default;
+    @layout::as{ .format = layout::format::of(layout::component::unorm8, 4) }
+    u32 color = 0;
+}
+
+struct instance {
+    std::math::vec2 offset = default;
+    std::math::mat2 transform = default;
+    @layout::skip u32 id = 0;
+}
+
+// The vertex shader reads what the two streams give (std::graphics::spirv).
+compile_time bool streams_fit = spirv::check_vertex_input<point, instance>(spirv::reflect(std::embed("vulkan_shaders/points.vert.spv")));
+
+class scene {
+public:
+    vk::pipeline<vk13> points;
+    vk::buffer<vk13> vertices;
+    vk::buffer<vk13> instances;
+}
+
+std::exit_code main() {
+    compile_time layout::description pd = layout::of<point>();
+    compile_time layout::description id = layout::of<instance>();
+    std::println(f"point: {pd.size} bytes, {pd.locations()} locations; instance: {id.size} bytes, {id.locations()} locations");
+
+    vk::device<vk13> gpu = vk::device<vk13>::make(vk::device_options{ .validation = true, .prefer = vk::gpu_preference::software }).expect("device");
+    std::array<u64, 0> no_sets = [];
+    vk::pipeline_layout<vk13> pl = vk::pipeline_layout<vk13>::make(gpu, no_sets.as_span(), 0).expect("layout");
+    vk::shader<vk13> vs = vk::shader<vk13>::make(gpu, std::embed("vulkan_shaders/points.vert.spv")).expect("vs");
+    vk::shader<vk13> fs = vk::shader<vk13>::make(gpu, std::embed("vulkan_shaders/points.frag.spv")).expect("fs");
+    mut vk::graphics_pipeline_desc d = vk::graphics_pipeline_desc{ .layout = pl.handle(), .vertex = vs.handle(), .fragment = fs.handle(), .topology = vk::VK_PRIMITIVE_TOPOLOGY_POINT_LIST };
+    d.add_color(vk::VK_FORMAT_R8G8B8A8_UNORM);
+    d.add_stream<point>(0, vk::input_rate::per_vertex);
+    d.add_stream<instance>(1, vk::input_rate::per_instance);
+    for (u32 i : 0..d.attribute_count) {
+        vk::vertex_attribute a = d.attributes[cast<usize>(i)];
+        std::println(f"location {a.location}: binding {a.binding}, format {a.format}, offset {a.offset}");
+    }
+    vk::pipeline<vk13> points = vk::pipeline<vk13>::make_graphics(gpu, d, 0).expect("graphics");
+
+    // Pixel centres of a 32 x 32 target: x = (pixel + 0.5) / 16 - 1.
+    std::array<point, 2> ps = [
+        point{ .position = std::math::vec2::make(-0.46875, -0.46875), .color = pack::unorm8(std::math::vec4::make(1.0, 0.0, 0.0, 1.0)) },
+        point{ .position = std::math::vec2::make(0.53125, 0.53125), .color = pack::unorm8(std::math::vec4::make(0.0, 1.0, 0.0, 1.0)) },
+    ];
+    std::array<instance, 2> is = [
+        instance{},
+        instance{ .offset = std::math::vec2::make(0.0, 0.5), .transform = std::math::mat2::from_columns(std::math::vec2::make(-1.0, 0.0), std::math::vec2::make(0.0, 1.0)), .id = 7 },
+    ];
+    mut vk::buffer<vk13> vertices = vk::buffer<vk13>::make(gpu, vk::buffer_desc{ .size = cast<u64>(2 * pd.size), .usage = vk::VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, .memory = vk::memory_usage::gpu_upload, .name = "points" }).expect("vertices");
+    mut vk::buffer<vk13> instances = vk::buffer<vk13>::make(gpu, vk::buffer_desc{ .size = cast<u64>(2 * id.size), .usage = vk::VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, .memory = vk::memory_usage::gpu_upload, .name = "instances" }).expect("instances");
+    vertices.write(0, ps.as_span());
+    instances.write(0, is.as_span());
+    mut scene sc = scene{ .points = move points, .vertices = move vertices, .instances = move instances };
+
+    vk::buffer<vk13> readback = vk::buffer<vk13>::make(gpu, vk::buffer_desc{ .size = 32 * 32 * 4, .usage = vk::VK_BUFFER_USAGE_TRANSFER_DST_BIT, .memory = vk::memory_usage::readback, .name = "readback" }).expect("readback");
+    mut vk::frames<vk13> frames = vk::frames<vk13>::make(gpu, 2).expect("frames");
+    mut rg::vulkan_graph<vk13, scene> g = rg::vulkan_graph<vk13, scene>::make(gpu, rg::vulkan_graph_options{}).expect("graph");
+
+    vk::frame f = frames.begin();
+    g.begin_frame();
+    rg::texture target = g.create_texture(rg::texture_desc{ .name = "target", .width = 32, .height = 32 });
+    rg::buffer out = g.import_buffer(readback);
+    {
+        mut auto p = g.pass("points");
+        p.color(target, rg::load_op::clear, rg::clear_value::rgba(0.0, 0.0, 0.0, 1.0));
+        p.run([](mut scene& s, mut rg::vulkan_pass<vk13>& ctx) {
+            ctx.begin_rendering();
+            s.points.bind(ctx.commands());
+            std::array<u64, 2> buffers = [s.vertices.handle(), s.instances.handle()];
+            std::array<u64, 2> offsets = [0, 0];
+            unsafe {
+                ctx.vk().vkCmdBindVertexBuffers(ctx.commands(), 0, 2, &buffers[0], &offsets[0]);
+                ctx.vk().vkCmdDraw(ctx.commands(), 2, 2, 0, 0);
+            }
+            ctx.end_rendering();
+        });
+    }
+    {
+        mut auto p = g.transfer_pass("read back");
+        p.use_texture(target.all(), rg::access_kind::transfer_src);
+        p.use_buffer(out, rg::access_kind::transfer_dst);
+        p.run([target, out](mut scene& s, mut rg::vulkan_pass<vk13>& ctx) {
+            vk::VkBufferImageCopy region = vk::VkBufferImageCopy{
+                .imageSubresource = vk::VkImageSubresourceLayers{ .aspectMask = vk::VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1 },
+                .imageExtent = vk::VkExtent3D{ .width = 32, .height = 32, .depth = 1 } };
+            unsafe { ctx.vk().vkCmdCopyImageToBuffer(ctx.commands(), ctx.image(target), vk::VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, ctx.buffer_handle(out), 1, &region); }
+        });
+    }
+    match (g.execute(f.commands, mut sc)) {
+        std::ok(_) => {},
+        std::error(e) => { std::print(f"graph errors:\n{e}"); return std::exit_code::failure; },
+    }
+    u64 value = frames.end(f).expect("submit");
+    _ = gpu.wait(value, std::time::duration::seconds(10));
+    std::darray<u8> px = readback.read<u8>(0, 32 * 32 * 4);
+    for (usize y : 0..32) {
+        for (usize x : 0..32) {
+            usize at = 4 * (y * 32 + x);
+            if (px[at] != 0 || px[at + 1] != 0 || px[at + 2] != 0) {
+                std::println(f"lit ({x}, {y}): {px[at]} {px[at + 1]} {px[at + 2]}");
+            }
+        }
+    }
+    gpu.wait_idle();
+    std::println(f"validation {gpu.validation_messages()}");
+    return std::exit_code::success;
+}

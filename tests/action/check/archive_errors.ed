@@ -1,0 +1,14 @@
+// RUN: edaxc check %s
+// std::archive: a raw pointer can't be saved, and the error says how to fix it.
+import std;
+
+struct has_ptr {
+    u32 id = 0;
+    std::raw_ptr<u8> p = nullptr;
+}
+
+i32 main() {
+    has_ptr x = has_ptr{};
+    std::darray<u8> b = std::archive::save(x);
+    return 0;
+}

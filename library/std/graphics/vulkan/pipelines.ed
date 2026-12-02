@@ -83,9 +83,48 @@ namespace std::graphics::vulkan {
         }
 
         void add_attribute(vertex_attribute a) mut {
-            run_time check (attribute_count < 8) else "std::graphics::vulkan::graphics_pipeline_desc: at most 8 vertex attributes";
+            run_time check (attribute_count < 16) else "std::graphics::vulkan::graphics_pipeline_desc: at most 16 vertex attributes";
             attributes[cast<usize>(attribute_count)] = a;
             attribute_count += 1;
+        }
+
+        void add_binding(vertex_binding b) mut {
+            run_time check (binding_count < 8) else "std::graphics::vulkan::graphics_pipeline_desc: at most 8 vertex bindings";
+            bindings[cast<usize>(binding_count)] = b;
+            binding_count += 1;
+        }
+
+        template<type T>
+        void add_stream(u32 binding, input_rate rate) mut {
+            compile_time std::graphics::layout::description d = std::graphics::layout::of<T>();
+            u32 base = next_location();
+            add_binding(vertex_binding{ .binding = binding, .stride = cast::truncate<u32>(d.size), .rate = rate });
+            for (usize i : 0..d.count) {
+                std::graphics::layout::field f = d.fields[i];
+                if (!f.attribute) {
+                    continue;
+                }
+                i32 format = std::graphics::layout::vulkan_format(f.format);
+                run_time check (format != 0) else f"std::graphics::vulkan::graphics_pipeline_desc.add_stream: '{d.name}.{f.name}' has no Vulkan vertex format";
+                for (usize element : 0..f.count) {
+                    for (usize column : 0..f.columns) {
+                        add_attribute(vertex_attribute{
+                            .location = base + f.location + cast::truncate<u32>(element * f.columns + column),
+                            .format = format, .offset = cast::truncate<u32>(f.offset_of(element, column)), .binding = binding });
+                    }
+                }
+            }
+        }
+
+        u32 next_location() {
+            mut u32 next = 0;
+            for (u32 i : 0..attribute_count) {
+                vertex_attribute a = attributes[cast<usize>(i)];
+                if (a.location + 1 > next) {
+                    next = a.location + 1;
+                }
+            }
+            return next;
         }
     }
 
@@ -119,17 +158,25 @@ namespace std::graphics::vulkan {
             if (desc.fragment != 0) {
                 stages.push(VkPipelineShaderStageCreateInfo{ .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = desc.fragment, .pName = fragment_entry.as_str().as_ptr() });
             }
-            VkVertexInputBindingDescription binding = VkVertexInputBindingDescription{ .binding = 0, .stride = desc.vertex_stride, .inputRate = VK_VERTEX_INPUT_RATE_VERTEX };
+            mut std::darray<VkVertexInputBindingDescription> bindings = default;
+            if (desc.binding_count == 0 && desc.vertex_stride > 0) {
+                bindings.push(VkVertexInputBindingDescription{ .binding = 0, .stride = desc.vertex_stride, .inputRate = VK_VERTEX_INPUT_RATE_VERTEX });
+            }
+            for (u32 i : 0..desc.binding_count) {
+                vertex_binding b = desc.bindings[cast<usize>(i)];
+                i32 rate = if (b.rate == input_rate::per_instance) { VK_VERTEX_INPUT_RATE_INSTANCE } else { VK_VERTEX_INPUT_RATE_VERTEX };
+                bindings.push(VkVertexInputBindingDescription{ .binding = b.binding, .stride = b.stride, .inputRate = rate });
+            }
             mut std::darray<VkVertexInputAttributeDescription> attributes = default;
             for (u32 i : 0..desc.attribute_count) {
                 vertex_attribute a = desc.attributes[cast<usize>(i)];
-                attributes.push(VkVertexInputAttributeDescription{ .location = a.location, .binding = 0, .format = a.format, .offset = a.offset });
+                attributes.push(VkVertexInputAttributeDescription{ .location = a.location, .binding = a.binding, .format = a.format, .offset = a.offset });
             }
             mut VkPipelineVertexInputStateCreateInfo vertex_input = VkPipelineVertexInputStateCreateInfo{};
-            if (desc.vertex_stride > 0) {
+            if (!bindings.is_empty()) {
                 unsafe {
-                    vertex_input.vertexBindingDescriptionCount = 1;
-                    vertex_input.pVertexBindingDescriptions = &binding;
+                    vertex_input.vertexBindingDescriptionCount = cast::truncate<u32>(bindings.length());
+                    vertex_input.pVertexBindingDescriptions = &bindings[0];
                     vertex_input.vertexAttributeDescriptionCount = cast::truncate<u32>(attributes.length());
                     if (!attributes.is_empty()) { vertex_input.pVertexAttributeDescriptions = &attributes[0]; }
                 }

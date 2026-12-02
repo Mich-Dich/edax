@@ -329,6 +329,10 @@ struct Program {
     bool hot_reload_asked = false;
     // What build.ed passed to some files of that target: `std::build::setting_at<T>(where, name)`.
     std::vector<FileSetting>                       file_settings;
+    // The target's project folder and its build's generated files (`<build dir>/gen`): std::embed
+    // finds a file the build generated (a compiled shader) at the path its source has in the project.
+    std::string                                    project_root;
+    std::string                                    generated_dir;
     // The graph that build.ed' `build(g)` fills in; null when compiling ordinary code.
     ct::BuildGraph*                                build_graph = nullptr;
     // `--warn=id=level` (spec 23): the level of each named diagnostic that is not the default.
@@ -354,6 +358,9 @@ struct Program {
     const Symbol*                                  plugin_interface = nullptr;   // the interface it is used through
     const Symbol*                                  plugin_make = nullptr;        // its static make()
     std::uint64_t                                  plugin_interface_hash = 0;
+    // Every interface the entry class implements, the ones they extend included, with its hash:
+    // std::plugin<I> makes the object for any of them (a renderer plugin is also a module).
+    std::vector<std::pair<const Symbol*, std::uint64_t>> plugin_interfaces;
     std::vector<const Symbol*>                     plugin_exports;   // @std::plugin_export constants and functions
     // The plugin's own modules (its entry file and those in its folder): its singletons live there.
     std::set<const Module*>                        plugin_own_modules;

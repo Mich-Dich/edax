@@ -1,0 +1,61 @@
+exit: 1
+--- stdout
+--- stderr
+error[E4210]: 'raw_point.color' (u32 x 1) gives location 1, but the shader reads it as float ('color'); a float in the shader takes f16, f32 and the normalized formats, an int or uint the integers of that sign
+  --> tests/action/check/std_graphics_spirv_errors.ed:21:32
+   |
+21 | compile_time bool raw_colour = spirv::check_vertex_input<raw_point, instance>(points_vs);
+   |                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ check failed
+   = note: reported by 'check_vertex_input' of the library
+
+error[E4210]: the vertex shader reads location 3 ('column0'), which no field of point gives
+  --> tests/action/check/std_graphics_spirv_errors.ed:29:32
+   |
+29 | compile_time bool one_stream = spirv::check_vertex_input<point>(points_vs);
+   |                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ check failed
+   = note: reported by 'check_vertex_input' of the library
+
+warning[W4210]: 'extra.weight' (location 5) isn't read by the vertex shader; mark it @std::graphics::layout::skip if it's CPU-side data
+  --> tests/action/check/std_graphics_spirv_errors.ed:35:28
+   |
+35 | compile_time bool unread = spirv::check_vertex_input<point, instance, extra>(points_vs);
+   |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: reported by 'check_vertex_input' of the library
+   = note: warning id: std::graphics::spirv::unread_attribute
+
+error[E4210]: 'push.viewport' has 3 components, but 'Push.viewport' of the shader has 2 (a vec2)
+  --> tests/action/check/std_graphics_spirv_errors.ed:43:29
+   |
+43 | compile_time bool push_ok = spirv::check_push_constants<push>(splats_cs);
+   |                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ check failed
+   = note: reported by 'check_push_constants' of the library
+
+error[E4210]: 'splat.color' holds f32, but 'Splats.splats[].color' of the shader is 32-bit uint
+  --> tests/action/check/std_graphics_spirv_errors.ed:53:31
+   |
+53 | compile_time bool splats_ok = spirv::check_block<splat>(splats_cs, 0, 1);
+   |                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ check failed
+   = note: reported by 'check_block' of the library
+
+error[E4210]: the shader's block 'Camera' is 176 bytes, but 'camera' only 144
+  --> tests/action/check/std_graphics_spirv_errors.ed:61:31
+   |
+61 | compile_time bool camera_ok = spirv::check_block<camera>(splats_cs, 0, 0);
+   |                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ check failed
+   = note: reported by 'check_block' of the library
+
+error[E4210]: the shader ('main') has no uniform or storage block at set 1, binding 0
+  --> tests/action/check/std_graphics_spirv_errors.ed:62:29
+   |
+62 | compile_time bool missing = spirv::check_block<camera>(splats_cs, 1, 0);
+   |                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ check failed
+   = note: reported by 'check_block' of the library
+
+error[E4210]: std::graphics::spirv::check_vertex_input: the shader ('main') is a compute shader, not a vertex shader
+  --> tests/action/check/std_graphics_spirv_errors.ed:65:33
+   |
+65 | compile_time bool wrong_stage = spirv::check_vertex_input<point>(splats_cs);
+   |                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ check failed
+   = note: reported by 'check_vertex_input' of the library
+
+7 errors, 1 warning

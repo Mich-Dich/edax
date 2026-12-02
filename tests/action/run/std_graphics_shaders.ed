@@ -1,0 +1,58 @@
+// RUN: edaxc run %s
+// REQUIRES: lib:shaderc_shared|lib:shaderc
+// std::graphics::shaders: GLSL and HLSL compiled to SPIR-V while the program runs (libshaderc):
+// a file with a "relative" #include and a macro, the compiler's errors with their files and lines,
+// an <include> from an include folder, HLSL, and the result checked against a struct
+// (std::graphics::spirv::module). The sources are in shader_sources/.
+import std;
+namespace layout = std::graphics::layout;
+namespace shaders = std::graphics::shaders;
+namespace spirv = std::graphics::spirv;
+
+struct point {
+    std::math::vec2 position = default;
+    @layout::as{ .format = layout::format::of(layout::component::unorm8, 4) }
+    u32             color = 0;
+}
+
+struct wrong_point {
+    std::math::vec2 position = default;
+    u32             color = 0;
+}
+
+std::exit_code main() {
+    mut shaders::compiler c = match (shaders::compiler::make()) {
+        std::ok(made) => move made,
+        std::error(e) => { std::println(e); return std::exit_code::failure; },
+    };
+    c.define("TINT", "0.5");
+    spirv::module vs = match (c.compile_file(std::filesystem::path::relative("tests/action/run/shader_sources/points.vert"), shaders::options{})) {
+        std::ok(m) => move m,
+        std::error(e) => { std::println(f"error: {e}"); return std::exit_code::failure; },
+    };
+    std::println(f"points.vert: vertex {vs.info().stage == spirv::stage::vertex}, {vs.info().input_count} inputs, SPIR-V {vs.bytes().length() > 0}");
+    std::println(f"point fits: {vs.verify_vertex_input<point>().is_ok()}");
+    match (vs.verify_vertex_input<wrong_point>()) {
+        std::ok(_) => std::println("wrong_point fits?"),
+        std::error(e) => std::println(f"wrong_point: {e}"),
+    }
+
+    match (c.compile_file(std::filesystem::path::relative("tests/action/run/shader_sources/broken.frag"), shaders::options{})) {
+        std::ok(m) => std::println("broken.frag compiled?"),
+        std::error(e) => std::print(f"broken.frag:\n{e}"),
+    }
+
+    c.add_include_dir(std::filesystem::path::relative("tests/action/run/shader_sources/include"));
+    std::str inline_source = "#version 450\n#include <common.glsl>\nlayout(location = 0) out vec4 o;\nvoid main() { o = tint(vec4(1.0)); }\n";
+    match (c.compile(inline_source, "inline.frag", shaders::options{ .stage = shaders::stage::fragment, .optimization = shaders::optimization::speed })) {
+        std::ok(m) => std::println(f"inline.frag: fragment {m.info().stage == spirv::stage::fragment}, {m.info().output_count} output"),
+        std::error(e) => std::println(f"inline.frag error: {e}"),
+    }
+
+    std::str hlsl = "float4 shade(float4 p : SV_Position) : SV_Target { return p; }";
+    match (c.compile(hlsl, "shade.hlsl", shaders::options{ .stage = shaders::stage::fragment, .language = shaders::language::hlsl, .entry = "shade" })) {
+        std::ok(m) => std::println(f"shade.hlsl: entry '{m.text_at(m.info().entry_word)}', {m.info().output_count} output"),
+        std::error(e) => std::println(f"shade.hlsl error: {e}"),
+    }
+    return std::exit_code::success;
+}

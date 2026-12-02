@@ -129,7 +129,38 @@ w.run("update", pool);   // or w.run("update") on this thread
 - **A fixed time step** is a loop around `run`: `accumulated += dt; while (accumulated >= step) { w.run("fixed", pool); accumulated -= step; }`.
 - Systems must be `std::shareable` and must not change their captures.
 
-### 8. How it is stored
+### 8. Saving, loading and moving entities
+```edax
+@std::ecs::persist{ .name = "game.health" }        // the name its values are saved under
+struct health { f32 value = 100.0; }
+
+@std::ecs::transient                               // never saved
+struct gpu_handle { u64 buffer = 0; }
+
+mut std::archive::writer out = std::archive::writer::make();
+ecs::save_report saved = w.save_entities(region_entities.as_span(), mut out);   // saved.skipped: types it couldn't save
+
+mut std::archive::reader in = std::archive::reader::of(bytes.as_span());
+ecs::load_report loaded = w.load_entities(mut in)?;    // loaded.entities[i]: { .from = handle when saved, .to = new entity }
+
+std::darray<ecs::moved_entity> moved = w.merge(move built_on_a_worker);   // a whole world moved in
+w.destroy_all(region_entities.as_span());
+```
+- **What is saved:** per entity, every component whose type [`std::archive`](../io/archive.md) can save, under the hash of its persist name (`@ecs::persist`, else the type's full name): data outlives renamed types and fields, and is read by programs that know only some of the types. `@ecs::transient` components are left out; other types std::archive can't save (raw pointers, classes without `std::archive::archivable`) are left out and named in `save_report.skipped`.
+- **Handles inside components follow the entities.** Fields of type `ecs::entity` (also in darrays, arrays, options and nested structs: found by reflection) are fixed up by `load_entities` and `merge`. A handle to an entity that wasn't saved becomes null; a parent that wasn't saved is dropped, and so are children that weren't.
+- **Bulk:** `load_entities` reads an entity's components first and makes it straight in its table (one move, no table hops); `merge` moves rows table by table. Both stamp the components as added, so `added<C>()` filters see them. `merge` is how a region built on a worker thread (in its own world) enters the main world.
+- **Unknown types are kept, not lost.** A component of a type the world doesn't know becomes an entry of `ecs::stored_components` on its entity: saved again unchanged, and turned back into the component when the type is registered (`w.register_component<C>()`, or the type's first use with `add`, `spawn`, `each`, ...). `load_entities` knows only registered types, so a program registers its types first. Handles inside stored data can't be fixed up (the world doesn't know where they are): they are right only until the data is loaded into a world again.
+
+### 9. Plugins: component types whose code is unloaded
+A component type's drop (and save and load) code is the code of whoever registered the type first. When a plugin is unloaded, the world must not keep calling it:
+```edax
+std::ecs::forget_report r = w.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });   // before `p` is destroyed
+```
+- Values of the plugin's component types become stored data (the ones std::archive can save; the others and transient ones are dropped, counted in `r.dropped`), its resources and event types are dropped and its systems removed, all while its code is still loaded.
+- A forgotten type is registered again by its next use, with the user's code; its stored data comes back then. A plugin calls `w.register_component<C>()` for its types when it is activated.
+- `ecs::world::make()` registers the world's own types (`parent`, `children`, `stored_components`) with the code of whoever made the world, and a program registers the types it declares itself the same way, so a plugin that happens to use them first doesn't own them.
+
+### 10. How it is stored
 - **Archetype tables.** Every set of component types has a table; each component is one column, aligned to the cache line (`std::cache_line_size`), plus one column of entity handles. An entity is a row.
 - A query walks only the tables that have its components (matched once per new table, then cached), and calls the lambda row by row with references into the columns. After inlining, the loop is the plain loop over arrays one would write by hand: the movement query below runs as fast as `for (i) p[i].x += v[i].x * dt` over two arrays compiled by Clang (1.9 ms per frame for 1M entities in both).
 - Adding or removing a component moves the entity's row to another table (the target is cached per table and component). That makes structural changes slower than in a sparse-set ECS, and queries over several components much faster: there are no lookups per entity.
@@ -160,11 +191,12 @@ Calls with parameters a query can't hand out are compile errors at the call, wit
 
 ## How it is tested
 - **Against a model** (`tests/action/run/ecs_fuzz.ed`): random spawns, adds, removes, destroys, re-parenting, command batches (with commands on entities that die earlier in the batch) and queries, mirrored in plain arrays and compared in full every 500 operations: liveness of every handle ever made, every component value, parents and children, counts, and what `each`, filters and `each_table` visit. Millions of operations over many seeds agree, also under AddressSanitizer.
+- **Saving and plugins** (`tests/action/run/ecs_save_load.ed`, `tests/action/build/ecs_plugin.ed`): save, load into worlds that know all, some or none of the types, revive on registration, merge, handle fix-up; a plugin's types, resource and system forgotten before it is unloaded and its data back after it is loaded again (clean under Valgrind).
 - **Threads against one thread** (`tests/action/run/ecs_parallel.ed`): the same schedule (eight systems with conflicts, a filter, change detection, commands that destroy and spawn, events) run on a pool and on one thread must leave the same world. Clean under ThreadSanitizer.
 - **Many tables:** 500 000 entities spread over 4096 archetypes: 3.5 million adds in 0.28 s; a query over all 4096 tables takes 0.7 ms, one that matches an eighth of them 0.05 ms.
 
 ## Planned (not implemented yet)
 - Run conditions as functions, and the world itself as a system parameter (an exclusive system is a function called between two `run`s for now).
 - Batched structural changes: adding a component to many entities moves them one by one (about 50 ns each while the tables fit the cache, three times that when they don't; EnTT's sparse sets are about three times faster at this, and two to six times slower at queries).
-- Relationships beyond parent/child, prefabs, serialization of a world (reflection makes it a library function).
+- Relationships beyond parent/child, prefabs. Resources aren't saved by `save_entities`.
 - Sparse-set storage for components that are added and removed every frame.

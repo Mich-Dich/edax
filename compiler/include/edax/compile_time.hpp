@@ -117,6 +117,7 @@ struct BuildTarget {
     std::vector<std::string>                 shared_library_dirs;
     std::size_t                              dependency = 0;    // foreign: 1 + the dependency's index
     std::string                              base;              // the root its paths are relative to ("" = the project's)
+    std::string                              generated_dir;     // `<build dir>/gen` of the build.ed that added it (g.output_path)
     // Edax targets: module roots (build-system.md, "Module roots").
     std::string                              modules;           // `.modules`: where its names start ("" = the project's folder)
     struct Mount {
@@ -163,6 +164,9 @@ struct BuildStep {
     std::vector<std::string> outputs;
     Span                     span;
     std::optional<Pack>      pack;
+    // The folder it runs in and its relative paths start from: "" for the project's, else the
+    // folder of the dependency whose build.ed added it.
+    std::string              dir;
 };
 
 struct BuildDependency {
@@ -218,6 +222,7 @@ struct BuildGraph {
     std::vector<BuildStep>                    steps;
     std::vector<BuildDependency>              dependencies;
     std::map<std::string, std::vector<std::string>> globs;   // recorded inputs
+    std::map<std::string, std::string>        files_read; // recorded inputs: std::filesystem in build.ed (path → what was asked)
     std::map<std::string, std::string>        programs;   // find_program: name → path
     // Fetches a dependency (`git clone` of the pinned commit, or a local directory) and returns
     // its directory; empty with `error` set on failure. Set by the driver.
@@ -231,6 +236,15 @@ const std::vector<std::string>& output_dir_placeholders();
 // What is wrong with a `g.output_dir` pattern (an unknown placeholder, an unclosed `{`, nothing
 // left), or "" when it is fine.
 std::string check_output_dir(std::string_view pattern);
+
+// What build.ed may do with a function of std::filesystem: `read` ones run while build.ed is
+// evaluated (paths relative to the project's folder, recorded as inputs of the build), `write`
+// ones are an error there (a step writes files), `none` is any other function.
+enum class BuildFileAccess { none, read, write };
+BuildFileAccess build_file_access(const sema::Symbol* s);
+// Whether `s` is a method of std::string that build.ed may call on text it read (as_str, length,
+// slice, find, ...): they run like the same methods of std::str.
+bool build_text_method(const sema::Symbol* s);
 
 // `pattern` with every `{placeholder}` replaced by its value from `values` (a missing one by "").
 std::string expand_output_dir(std::string_view pattern, const std::map<std::string, std::string>& values);

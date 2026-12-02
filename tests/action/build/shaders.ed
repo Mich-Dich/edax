@@ -1,0 +1,4 @@
+// RUN: edaxc run --root=%S/shaders_project --out-dir=%t app
+// REQUIRES: glslangValidator
+// std::build::shaders compiles the project's shaders before the program; the program embeds the
+// SPIR-V by its source's path and checks its vertex streams against it (std::graphics::spirv).

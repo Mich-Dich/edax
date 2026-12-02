@@ -28,7 +28,7 @@ i32 main() {
         api::plugin_info& info = lib.value<api::plugin_info>("info").expect("info");
         std::println(f"{info.name} {info.version.major}.{info.version.minor}.{info.version.patch} ticks={info.ticks} late={info.load_phase == api::phase::late}");
         std::println(f"depends on: {list(info.dependencies)}");
-        std::println(f"renderer: {lib.provides<api::renderer>()}, physics: {lib.provides<api::physics>()}");
+        std::println(f"renderer: {lib.provides<api::renderer>()}, module: {lib.provides<api::module>()}, physics: {lib.provides<api::physics>()}");
         std::println(f"missing name: {outcome(lib.value<api::plugin_info>("nothing"))}");
         std::println(f"wrong type: {outcome(lib.value<u32>("info"))}");
         std::println(f"a function as a constant: {outcome(lib.value<u32>("feature_level"))}");
@@ -60,6 +60,13 @@ i32 main() {
         std::println(r->draw(100));
         std::println(r->draw(250));
         std::println(f"wrong interface: {outcome(std::plugin<api::physics>::load(dir / "renderer.so"))}");
+        std::println(r->name());
+    }
+
+    // Through an interface the entry's interface extends: a renderer is also a module.
+    {
+        std::plugin<api::module> m = std::plugin<api::module>::load(dir / "renderer.so").expect("as a module");
+        std::println(f"as a module: {m->name()}");
     }
     return 0;
 }

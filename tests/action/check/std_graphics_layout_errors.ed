@@ -1,0 +1,51 @@
+// RUN: edaxc check %s
+// std::graphics::layout: structs that don't fit their buffer rules, and a field without a GPU form,
+// reported where the struct is declared (@layout::block) or described (layout::of).
+import std;
+namespace layout = std::graphics::layout;
+
+@layout::block{ .rules = layout::rules::std430 }
+struct light {
+    f32             intensity = 0.0;
+    std::math::vec3 color = default;
+}
+
+@layout::block{ .rules = layout::rules::std140 }
+struct weights {
+    std::array<f32, 4> w = default;
+}
+
+@layout::block{}
+struct normal_matrix {
+    std::math::mat3 m = default;
+}
+
+@layout::block{}
+struct tail {
+    std::math::vec3 p = default;
+}
+
+// The same fields fit the scalar layout.
+@layout::block{ .rules = layout::rules::scalar }
+struct packed_light {
+    f32             intensity = 0.0;
+    std::math::vec3 color = default;
+}
+
+struct flags {
+    std::math::vec3 p = default;
+    bool            hidden = false;
+}
+
+compile_time layout::description flags_layout = layout::of<flags>();
+
+struct wrong_size {
+    @layout::as{ .format = layout::format::of(layout::component::unorm8, 4) }
+    u16 color = 0;
+}
+
+compile_time layout::description wrong_layout = layout::of<wrong_size>();
+
+i32 main() {
+    return 0;
+}

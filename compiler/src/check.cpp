@@ -442,6 +442,22 @@ public:
         program_.plugin_interface      = iface;
         program_.plugin_make           = make;
         program_.plugin_interface_hash = ct::interface_hash(iface);
+        program_.plugin_interfaces.clear();
+        std::vector<const Symbol*> pending;
+        for (const Symbol* b : t->bases) {
+            if (b->kind == SymbolKind::interface) pending.push_back(b);
+        }
+        while (!pending.empty()) {
+            const Symbol* i = pending.back();
+            pending.pop_back();
+            bool seen = false;
+            for (auto& [known, hash] : program_.plugin_interfaces) seen = seen || known == i;
+            if (seen) continue;
+            program_.plugin_interfaces.emplace_back(i, ct::interface_hash(i));
+            for (const Symbol* b : i->bases) {
+                if (b->kind == SymbolKind::interface) pending.push_back(b);
+            }
+        }
     }
 
     // `@std::plugin_export` in a plugin's own modules: compile_time constants of plain data and
@@ -1123,6 +1139,12 @@ private:
             return 0;
         }
         if (f->is(Kind::static_str) && t->is(Kind::external)) return 0;
+        // build.ed runs only at compile time, where all text lives as long as the build: text it
+        // computed (`e.path.as_str()`, a file it read) is a std::static_str for std::build.
+        if (t->is(Kind::static_str) && !to_ref && in_build_script() && fn_.is_compile_time &&
+            (is_std_text(f) || (f->is(Kind::external) && f->name == "std::str"))) {
+            return 1;
+        }
         if (is_std_text(f) && t->is(Kind::external) && t->name == "std::str" && !to_ref) return 0;   // a borrow (spec 19)
         if (f->is(Kind::static_str) && is_std_string(t) && !to_ref) return 0;   // allocates, with a warning
         if (f->is(Kind::nullptr_) && t->is(Kind::pointer)) return 0;
@@ -3790,10 +3812,19 @@ private:
                 return result;
             }
         }
+        if (!fs::exists(path, ec) && !program_.generated_dir.empty() && !program_.project_root.empty()) {
+            // A file the build generates (a compiled shader) is found at the path its source has
+            // in the project, under the build's generated files (g.output_path).
+            fs::path in_project = fs::weakly_canonical(path, ec).lexically_relative(program_.project_root);
+            if (!in_project.empty() && !in_project.generic_string().starts_with("..")) {
+                fs::path made = fs::path(program_.generated_dir) / in_project;
+                if (fs::exists(made, ec)) path = made;
+            }
+        }
         std::ifstream   in(path, std::ios::binary);
         if (!in) {
             note(error(DiagCode::E4201, c.args[0]->span, std::format("cannot read '{}'", path.lexically_normal().string()), "no such file"),
-                 "the path is relative to the directory of the source file");
+                 "the path is relative to the directory of the source file; a file the build generates (g.output_path) is looked for in the build's generated files too");
             return result;
         }
         std::string bytes = read_rest(in);
@@ -3874,7 +3905,7 @@ private:
             if (a.type) lower(*a.type);
         }
         const Type* t = name == "size_of" || name == "align_of"   ? tc_.builtin("usize")
-                      : name == "type_name"                       ? tc_.static_str()
+                      : name == "type_name" || name == "meta::template_name" ? tc_.static_str()
                       : name == "meta::result_of"                 ? tc_.type_value()
                       : name == "meta::fields"                    ? list_of(tc_.meta_field())
                       : name == "meta::parameters_of"             ? list_of(tc_.meta_parameter())
@@ -5041,11 +5072,27 @@ private:
         if (marked) arg.type = value.type;
     }
 
+    // Whether the code being checked is build.ed (or a module it imports, not std): evaluated for
+    // the build, or checked as the `build` module of a program of the project.
+    bool in_build_script() const {
+        return module_ && module_->project != "std" && (program_.build_graph || module_->name == "build");
+    }
+
     void check_compile_time_call(const Symbol* callee, Span span) {
         if (!fn_.is_compile_time || !callee) return;
         const FunctionDecl* f = callee->function();
         if (!f || f->is_compile_time) return;
         if (callee->name == "$check") return;   // a distinct type's check: an entry check, folded with its cast
+        if (in_build_script()) {   // build.ed reads files with std::filesystem; a step writes them
+            ct::BuildFileAccess access = ct::build_file_access(callee);
+            if (access == ct::BuildFileAccess::read || ct::build_text_method(callee)) return;
+            if (access == ct::BuildFileAccess::write) {
+                Diagnostic& d = error(DiagCode::E4120, span, std::format("build.ed can read files but not change them: '{}' writes", callee->name),
+                                      "writes a file");
+                note(d, "a step writes files: g.add_step with its outputs declared (g.add_output)");
+                return;
+            }
+        }
         // The settings of a build mode are read at compile time (spec 24).
         if (callee->parent && callee->parent->module && callee->parent->module->name == "std::build::mode") return;
         for (const Symbol* c = callee->parent; c && c->kind == SymbolKind::class_; c = c->base_class()) {

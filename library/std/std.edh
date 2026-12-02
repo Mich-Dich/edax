@@ -639,16 +639,22 @@ namespace std {
         template<type F>
         std::result<std::plugin_library::function<F>, plugin_error> function(std::str name);
 
-        // Whether the plugin's @std::plugin_entry class implements I (nothing is made).
+        // Whether the plugin's @std::plugin_entry class implements I, directly or through an
+        // interface that extends I (nothing is made).
         template<type I>
         bool provides();
+
+        // Whether `address` (a function's, a constant's) is in this plugin's code or data: what
+        // must be let go before the plugin is unloaded (std::ecs::world::forget_code).
+        bool owns_code(std::raw_ptr<u8> address);
 
         ~plugin_library();
     }
 
     // A Edax plugin loaded at run time (dynamic libraries): the object of its
-    // `@std::plugin_entry` class, used through the interface `I` both sides import. Making it
-    // checks that the plugin implements this `I` (the same compiled interface) and was built by
+    // `@std::plugin_entry` class, used through the interface `I` both sides import: the one the
+    // class implements, or one that interface extends (a `renderer : module` plugin loads as either).
+    // Making it checks that the plugin implements this `I` (the same compiled interface) and was built by
     // the same edaxc. Destroying it destroys the object and unloads the library. Several threads may
     // use it at once when I requires std::shareable (`interface I : std::shareable`): then the
     // plugin's entry class was checked to be shareable when the plugin was built.
@@ -675,6 +681,9 @@ namespace std {
         // The plugin's object, through its interface: a reference into the plugin.
         I& operator*();
         mut I& operator*() mut;
+
+        // Whether `address` is in the plugin's code or data (std::plugin_library::owns_code).
+        bool owns_code(std::raw_ptr<u8> address);
 
         ~plugin();
     }

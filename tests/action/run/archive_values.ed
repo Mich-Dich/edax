@@ -1,0 +1,47 @@
+// RUN: edaxc run %s
+// std::archive: structs field by field with name hashes (an added field keeps its default, a skipped
+// one too, a renamed one is found), enums with payloads, options, darrays, arrays, UTF-8 text;
+// truncated bytes are an error.
+import std;
+
+enum shape : u8 { none, circle(f32), named(std::string) }
+
+struct inner { u32 a = 7; std::darray<i16> list = default; }
+
+struct v1 {
+    f32 volume = 1.0;
+    std::string name = default;
+    shape s = shape::none;
+    std::option<inner> sub = std::none;
+    std::array<u8, 3> rgb = [1, 2, 3];
+    @std::archive::skip u64 cache = 99;
+    bool on = false;
+}
+
+struct v2 {
+    @std::archive::renamed{ .from = "volume" } f32 loudness = 0.5;
+    std::string name = default;
+    u64 added = 42;
+    shape s = shape::none;
+}
+
+i32 main() {
+    mut v1 a = v1{ .volume = 0.25, .name = std::string::from("päng"), .s = shape::named(std::string::from("x")), .cache = 5, .on = true };
+    a.sub = std::some(inner{ .a = 3, .list = std::darray<i16>::from([-1, 2]) });
+    std::darray<u8> bytes = std::archive::save(a);
+    std::println(f"{bytes.length()} bytes");
+    mut v1 b = v1{};
+    match (std::archive::load(bytes.as_span(), mut b)) {
+        std::ok(_) => {},
+        std::error(e) => { std::println(f"error {e}"); },
+    }
+    std::println(f"{b.volume} {b.name.as_str()} cache={b.cache} on={b.on} rgb={b.rgb[2]}");
+    match (b.s) { shape::named(n) => std::println(f"named {n.as_str()}"), _ => std::println("?"), }
+    match (b.sub) { std::some(i) => std::println(f"sub {i.a} {i.list.length()} {i.list[0]}"), std::none => std::println("no sub"), }
+    mut v2 c = v2{};
+    _ = std::archive::load(bytes.as_span(), mut c);
+    std::println(f"v2: {c.loudness} {c.name.as_str()} {c.added}");
+    mut v1 d = v1{};
+    std::println(f"truncated: {std::archive::load(bytes.as_span().slice(0, 20), mut d).is_error()}");
+    return 0;
+}

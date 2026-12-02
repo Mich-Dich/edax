@@ -1,0 +1,28 @@
+import std;
+namespace layout = std::graphics::layout;
+namespace spirv = std::graphics::spirv;
+
+struct point {
+    std::math::vec2 position = default;
+    @layout::as{ .format = layout::format::of(layout::component::unorm8, 4) }
+    u32 color = 0;
+}
+
+struct instance {
+    std::math::vec2 offset = default;
+    std::math::mat2 transform = default;
+}
+
+// The SPIR-V the build made from ../shaders/points.vert, checked against the vertex streams.
+compile_time spirv::reflection points_vs = spirv::reflect(std::embed("../shaders/points.vert.spv"));
+compile_time spirv::reflection points_fs = spirv::reflect(std::embed("../shaders/points.frag.spv"));
+compile_time bool streams_ok = spirv::check_vertex_input<point, instance>(points_vs);
+
+i32 main() {
+    std::println(f"vertex shader '{points_vs.entry}': {points_vs.input_count} inputs, streams fit: {streams_ok}");
+    for (u32 i : 0..points_fs.output_count) {
+        spirv::variable v = points_fs.outputs[cast<usize>(i)];
+        std::println(f"fragment output {v.location}: {v.name}, {spirv::number_name(v.type.kind)} x {v.type.components}");
+    }
+    return 0;
+}

@@ -1,0 +1,9 @@
+exit: 0
+--- stdout
+199 bytes
+0.25 päng cache=99 on=true rgb=3
+named x
+sub 3 2 -1
+v2: 0.25 päng 42
+truncated: true
+--- stderr

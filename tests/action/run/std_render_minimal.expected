@@ -1,8 +1,0 @@
-exit: 0
---- stdout
-options: 320x200, decorated false, vsync true
-error: no_window(example)
-resized: 2x2, corner white true, corner alpha below full true, inside true
-grown: 16x4
-drawn: true
---- stderr

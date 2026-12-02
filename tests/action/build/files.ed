@@ -1,0 +1,3 @@
+// RUN: edaxc run --root=%S/files_project --out-dir=%t app
+// build.ed reads files and folders with std::filesystem (read_text, info, list, walk, path
+// methods), relative to the project's folder, and passes what it found to the program as settings.

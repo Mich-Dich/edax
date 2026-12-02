@@ -540,6 +540,8 @@ namespace std::graphics::vulkan {
             wanted.base.features.multiDrawIndirect = supported.base.features.multiDrawIndirect;
             wanted.base.features.fillModeNonSolid = supported.base.features.fillModeNonSolid;
             wanted.base.features.depthClamp = supported.base.features.depthClamp;
+            wanted.base.features.largePoints = supported.base.features.largePoints;
+            wanted.base.features.wideLines = supported.base.features.wideLines;
             link_features(mut wanted);
 
             mut std::darray<std::raw_ptr<u8>> device_extensions = default;

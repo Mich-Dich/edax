@@ -1,0 +1,187 @@
+// The Edax standard library: module std::graphics::spirv, what a compiled shader reads and writes,
+// and checks that it agrees with the program's structs (std::graphics::layout).
+//
+//     namespace spirv = std::graphics::spirv;
+//     compile_time spirv::reflection points_vs = spirv::reflect(std::embed("../shaders/points.vert.spv"));
+//     compile_time bool streams_ok = spirv::check_vertex_input<point, instance>(points_vs);
+//     compile_time bool push_ok = spirv::check_push_constants<draw_push>(points_vs);
+//     compile_time bool splats_ok = spirv::check_block<splat>(splat_cs, 0, 1);
+//
+//     // at run time (a shader compiled by std::graphics::shaders, or loaded):
+//     spirv::module vs = spirv::module::read(bytes)?;
+//     vs.verify_vertex_input<point, instance>()?;
+//
+// The checks are compile errors that name the struct's field and the shader's variable: a field at
+// another offset, a vec3 the shader reads as a vec4 block member, an int the shader reads as a
+// float, a location no field gives. They work for any shader stage and any kind of renderer:
+// vertex streams, storage buffers of splats or voxels, uniform blocks, push constants.
+//
+// Loaded when a program names std::graphics::spirv (or std::graphics::layout).
+
+namespace std::graphics::spirv {
+    // The stage of a shader's entry point.
+    enum stage : u8 {
+        vertex,
+        tessellation_control,
+        tessellation_evaluation,
+        geometry,
+        fragment,
+        compute,
+        task,
+        mesh,
+        ray_generation,
+        intersection,
+        any_hit,
+        closest_hit,
+        miss,
+        callable,
+        other,
+    }
+
+    // What the components of a shader value are.
+    enum number : u8 {
+        floating,
+        signed_integer,
+        unsigned_integer,
+        boolean,
+        // A struct, an image, a sampler, ...
+        other,
+    }
+
+    // A value's type as the shader declares it.
+    struct value_type {
+        std::graphics::spirv::number kind = std::graphics::spirv::number::other;
+        // Bits per component.
+        u32 width = 0;
+        // 1 for a scalar, 2 to 4 for a vector (of each column, for a matrix).
+        u32 components = 1;
+        u32 columns = 1;
+        // The elements of an array: 0 when it isn't one, u32::max for a runtime-sized one.
+        u32 array = 0;
+        u32 array_stride = 0;
+        u32 matrix_stride = 0;
+        bool row_major = false;
+        bool is_struct = false;
+    }
+
+    // A shader input or output with a location.
+    struct variable {
+        // At compile time (reflect); a module read at run time has "" here and the name's place in
+        // its words in `name_word` (module.text_at). 0: no name.
+        std::static_str name = "";
+        u32 name_word = 0;
+        u32 location = 0;
+        std::graphics::spirv::value_type type = default;
+    }
+
+    // A member of a block, nested structs flattened ("light.color"; array elements "lights[1].color").
+    struct member {
+        // The flattened name at compile time; at run time the member's own name (`color`) is at
+        // `name_word`.
+        std::static_str name = "";
+        u32 name_word = 0;
+        // Bytes from the start of the block (of the element, for the members of a runtime array's element).
+        u32 offset = 0;
+        std::graphics::spirv::value_type type = default;
+    }
+
+    enum block_kind : u8 {
+        uniform,
+        storage,
+        push_constant,
+    }
+
+    // A uniform or storage buffer, or the push constants.
+    struct block {
+        // The block's type name (`Camera`, `Push`), or its variable's name when the type has none.
+        std::static_str name = "";
+        u32 name_word = 0;
+        std::graphics::spirv::block_kind kind = std::graphics::spirv::block_kind::uniform;
+        u32 set = 0;
+        u32 binding = 0;
+        // The bytes of its fixed part.
+        u32 size = 0;
+        std::array<std::graphics::spirv::member, 48> members = default;
+        u32 member_count = 0;
+        // A block ending in a runtime-sized array of structs (`Splat splats[];`): the members from
+        // `first_element` on are the element's, at offsets within it, `element_stride` bytes apart,
+        // the first one `element_offset` bytes into the block. u32::max when there is none.
+        u32 first_element = u32::max;
+        u32 element_offset = 0;
+        u32 element_stride = 0;
+    }
+
+    // What a shader module's (first) entry point reads and writes.
+    struct reflection {
+        std::graphics::spirv::stage stage = std::graphics::spirv::stage::other;
+        std::static_str entry = "";
+        u32 entry_word = 0;
+        std::array<std::graphics::spirv::variable, 32> inputs = default;
+        u32 input_count = 0;
+        std::array<std::graphics::spirv::variable, 32> outputs = default;
+        u32 output_count = 0;
+        std::array<std::graphics::spirv::block, 16> blocks = default;
+        u32 block_count = 0;
+    }
+
+    // The reflection of SPIR-V bytes (std::embed of a .spv), at compile time. Bytes that aren't
+    // SPIR-V are a compile error. For SPIR-V the program gets at run time (compiled by
+    // std::graphics::shaders, loaded from a file), see `module`.
+    compile_time reflection reflect(std::span<u8> code);
+
+    // SPIR-V the program has at run time, with its reflection, and the checks of `check_*` as
+    // results: a shader compiled while the game runs, or loaded from a pack, can be checked against
+    // the program's structs before a pipeline is made from it.
+    class module : unsafe std::sendable, unsafe std::shareable {
+    public:
+        // A copy of `code`; an error when it isn't SPIR-V.
+        static std::result<module, std::string> read(std::span<u8> code);
+        // Takes `code`.
+        static std::result<module, std::string> from(std::darray<u8> code);
+
+        // The SPIR-V, for std::graphics::vulkan::shader::make.
+        std::span<u8> bytes();
+        // What it reads and writes; names are in `text_at(name_word)`.
+        reflection& info();
+        // The text that starts at word `word` (a name of the reflection); "" for 0.
+        std::str text_at(u32 word);
+
+        // `check_vertex_input`, `check_block` and `check_push_constants` at run time: the same
+        // rules, the message as the error.
+        template<type T, type U = void, type V = void>
+        std::result<void, std::string> verify_vertex_input();
+        template<type T>
+        std::result<void, std::string> verify_block(u32 set, u32 binding);
+        template<type T>
+        std::result<void, std::string> verify_push_constants();
+    }
+
+    // Whether the vertex shader `m` reads its inputs from the vertex streams `T` (and `U`, `V`:
+    // `check_vertex_input<point, instance>(vs)`), in the order add_stream adds them: every input location is given by a field of the same kind of
+    // number (float, signed or unsigned integer; normalized formats are floats). A location no
+    // field gives, or a field of another kind, is a compile error; a field the shader doesn't read
+    // is a warning.
+    @std::diagnostic_frame{ .hide = true }
+    template<type T, type U = void, type V = void>
+    compile_time bool check_vertex_input(reflection m);
+
+    // Whether the uniform or storage block at `set`/`binding` of `m` has `T`'s layout: the same
+    // members at the same offsets, with the same kinds of numbers, vector sizes, matrix columns,
+    // array lengths and strides. For a block that ends in a runtime array of structs (a storage
+    // buffer of particles), `T` is the element. A difference is a compile error naming both sides.
+    @std::diagnostic_frame{ .hide = true }
+    template<type T>
+    compile_time bool check_block(reflection m, u32 set, u32 binding);
+
+    // The same for the push constants of `m`.
+    @std::diagnostic_frame{ .hide = true }
+    template<type T>
+    compile_time bool check_push_constants(reflection m);
+
+    // "float", "int", "uint", "bool" or "other".
+    compile_time run_time std::static_str number_name(number n);
+
+    // The warning for a vertex stream field the vertex shader doesn't read
+    // (`--warn=std::graphics::spirv::unread_attribute=off` turns it off).
+    compile_time std::diagnostic unread_attribute = default;
+}

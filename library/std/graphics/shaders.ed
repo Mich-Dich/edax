@@ -1,0 +1,310 @@
+// The Edax standard library: module std::graphics::shaders (see shaders.edh). libshaderc's C API,
+// loaded with std::c_library.
+
+namespace std::graphics::shaders {
+    // shaderc_include_result: what the include resolver hands to libshaderc.
+    private struct include_result {
+        std::raw_ptr<u8> source_name = default;
+        usize source_name_length = 0;
+        std::raw_ptr<u8> content = default;
+        usize content_length = 0;
+        std::raw_ptr<mut u8> user_data = default;
+    }
+
+    // An include_result with the text it points to: allocated by the resolver, freed by the releaser.
+    private struct include_holder {
+        include_result c = default;
+        std::string name = default;
+        std::string content = default;
+    }
+
+    // What the resolver reads with, for one compile.
+    private view struct include_context {
+        std::filesystem::table table;
+        std::span<std::filesystem::path> dirs;
+    }
+
+    // libshaderc's functions this module uses.
+    private struct functions {
+        std::fn_ptr<std::raw_ptr<mut u8>()> compiler_initialize;
+        std::fn_ptr<void(std::raw_ptr<mut u8>)> compiler_release;
+        std::fn_ptr<std::raw_ptr<mut u8>()> options_initialize;
+        std::fn_ptr<void(std::raw_ptr<mut u8>)> options_release;
+        std::fn_ptr<void(std::raw_ptr<mut u8>, std::raw_ptr<u8>, usize, std::raw_ptr<u8>, usize)> add_macro;
+        std::fn_ptr<void(std::raw_ptr<mut u8>, i32)> set_language;
+        std::fn_ptr<void(std::raw_ptr<mut u8>)> set_debug_info;
+        std::fn_ptr<void(std::raw_ptr<mut u8>, i32)> set_optimization;
+        std::fn_ptr<void(std::raw_ptr<mut u8>, i32, u32)> set_target_env;
+        std::fn_ptr<void(std::raw_ptr<mut u8>,
+                         std::fn_ptr<std::raw_ptr<mut u8>(std::raw_ptr<mut u8>, std::raw_ptr<u8>, i32, std::raw_ptr<u8>, usize)>,
+                         std::fn_ptr<void(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>)>, std::raw_ptr<mut u8>)> set_include_callbacks;
+        std::fn_ptr<std::raw_ptr<mut u8>(std::raw_ptr<mut u8>, std::raw_ptr<u8>, usize, i32, std::raw_ptr<u8>, std::raw_ptr<u8>, std::raw_ptr<mut u8>)> compile_into_spv;
+        std::fn_ptr<void(std::raw_ptr<mut u8>)> result_release;
+        std::fn_ptr<usize(std::raw_ptr<mut u8>)> result_length;
+        std::fn_ptr<std::raw_ptr<u8>(std::raw_ptr<mut u8>)> result_bytes;
+        std::fn_ptr<i32(std::raw_ptr<mut u8>)> result_status;
+        std::fn_ptr<std::raw_ptr<u8>(std::raw_ptr<mut u8>)> result_error_message;
+        std::fn_ptr<usize(std::raw_ptr<mut u8>)> result_warnings;
+    }
+
+    private template<type F>
+    std::result<F, std::string> need(std::c_library& lib, std::raw_ptr<u8> name, std::static_str shown) {
+        return lib.function<F>(name).map_error([shown](std::c_library_error e) { return std::format(f"libshaderc has no {shown}"); });
+    }
+
+    // A copy of the NUL-terminated text at `text`.
+    private std::string c_text(std::raw_ptr<u8> text) {
+        if (!text) {
+            return std::string{};
+        }
+        mut usize length = 0;
+        unsafe {
+            while (*text.offset(length) != 0) {
+                length += 1;
+            }
+            return std::string::from(std::raw::str_from(text, length));
+        }
+    }
+
+    // The include resolver: `requested` from the file `requesting`, next to it first for "file"
+    // (kind 0), then in the include folders.
+    private std::raw_ptr<mut u8> resolve(std::raw_ptr<mut u8> user_data, std::raw_ptr<u8> requested, i32 kind, std::raw_ptr<u8> requesting) {
+        include_context& context = unsafe { *cast::reinterpret<std::raw_ptr<include_context>>(user_data) };
+        std::string wanted = c_text(requested);
+        mut std::darray<std::filesystem::path> candidates = default;
+        if (kind == 0) {
+            candidates.push(std::filesystem::path::from(c_text(requesting).as_str()).parent() / wanted.as_str());
+        }
+        for (std::filesystem::path& dir : context.dirs) {
+            candidates.push(dir / wanted.as_str());
+        }
+        mut include_holder holder = include_holder{};
+        mut bool found = false;
+        for (std::filesystem::path& candidate : candidates) {
+            if (found) {
+                break;
+            }
+            match (context.table.read_text(candidate)) {
+                std::ok(text) => {
+                    holder.name = std::string::from(candidate.as_str());
+                    holder.content = move text;
+                    found = true;
+                },
+                std::error(e) => {},
+            }
+        }
+        if (!found) {
+            holder.content = if (kind == 0) { std::format(f"cannot find '{wanted}' next to the including file or in the include folders") }
+                             else { std::format(f"cannot find '{wanted}' in the include folders (add_include_dir)") };
+        }
+        unsafe {
+            std::raw_ptr<mut include_holder> block = std::raw::allocate<include_holder>(1);
+            std::raw::write(block, move holder);
+            mut include_holder& h = *block;
+            h.c.source_name = h.name.as_str().as_ptr();
+            h.c.source_name_length = h.name.length();
+            h.c.content = h.content.as_str().as_ptr();
+            h.c.content_length = h.content.length();
+            return cast::reinterpret<std::raw_ptr<mut u8>>(block);
+        }
+    }
+
+    private std::fn_ptr<std::raw_ptr<mut u8>(std::raw_ptr<mut u8>, std::raw_ptr<u8>, i32, std::raw_ptr<u8>, usize)> resolver() {
+        return [](std::raw_ptr<mut u8> user_data, std::raw_ptr<u8> requested, i32 kind, std::raw_ptr<u8> requesting, usize depth) -> std::raw_ptr<mut u8> {
+            return std::graphics::shaders::resolve(user_data, requested, kind, requesting);
+        };
+    }
+
+    private std::fn_ptr<void(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>)> releaser() {
+        return [](std::raw_ptr<mut u8> user_data, std::raw_ptr<mut u8> result) -> void {
+            unsafe {
+                std::raw_ptr<mut std::graphics::shaders::include_holder> block = cast::reinterpret<std::raw_ptr<mut std::graphics::shaders::include_holder>>(result);
+                std::graphics::shaders::include_holder done = std::raw::read(block);
+                std::raw::free(block);
+            }
+        };
+    }
+
+    // libshaderc's shader kind for a stage.
+    private i32 kind_of(stage s) {
+        return match (s) {
+            stage::vertex => 0,
+            stage::fragment => 1,
+            stage::compute => 2,
+            stage::geometry => 3,
+            stage::tessellation_control => 4,
+            stage::tessellation_evaluation => 5,
+            stage::from_source => 6,
+            stage::ray_generation => 14,
+            stage::any_hit => 15,
+            stage::closest_hit => 16,
+            stage::miss => 17,
+            stage::intersection => 18,
+            stage::callable => 19,
+            stage::task => 26,
+            stage::mesh => 27,
+        };
+    }
+
+    std::option<stage> stage_of(std::str extension) {
+        if (extension == "vert") { return std::some(stage::vertex); }
+        if (extension == "frag") { return std::some(stage::fragment); }
+        if (extension == "comp") { return std::some(stage::compute); }
+        if (extension == "geom") { return std::some(stage::geometry); }
+        if (extension == "tesc") { return std::some(stage::tessellation_control); }
+        if (extension == "tese") { return std::some(stage::tessellation_evaluation); }
+        if (extension == "task") { return std::some(stage::task); }
+        if (extension == "mesh") { return std::some(stage::mesh); }
+        if (extension == "rgen") { return std::some(stage::ray_generation); }
+        if (extension == "rahit") { return std::some(stage::any_hit); }
+        if (extension == "rchit") { return std::some(stage::closest_hit); }
+        if (extension == "rmiss") { return std::some(stage::miss); }
+        if (extension == "rint") { return std::some(stage::intersection); }
+        if (extension == "rcall") { return std::some(stage::callable); }
+        return std::none;
+    }
+
+    class compiler {
+    public:
+        static std::result<compiler, std::string> make() {
+            mut std::option<std::c_library> found = std::none;
+            std::array<std::static_str, 4> names = ["libshaderc_shared.so.1", "libshaderc.so.1", "libshaderc_shared.so", "libshaderc.so"];
+            for (std::static_str name : names) {
+                if (found.is_none()) {
+                    match (std::c_library::load(name)) {
+                        std::ok(lib) => { found = std::some(move lib); },
+                        std::error(e) => {},
+                    }
+                }
+            }
+            std::c_library lib = match (move found) {
+                std::some(l) => move l,
+                std::none => return std::error(std::string::from("libshaderc isn't installed (libshaderc_shared.so.1, from the Vulkan SDK or the shaderc package)")),
+            };
+            functions f = functions{
+                .compiler_initialize = need<std::fn_ptr<std::raw_ptr<mut u8>()>>(lib, c"shaderc_compiler_initialize", "shaderc_compiler_initialize")?,
+                .compiler_release = need<std::fn_ptr<void(std::raw_ptr<mut u8>)>>(lib, c"shaderc_compiler_release", "shaderc_compiler_release")?,
+                .options_initialize = need<std::fn_ptr<std::raw_ptr<mut u8>()>>(lib, c"shaderc_compile_options_initialize", "shaderc_compile_options_initialize")?,
+                .options_release = need<std::fn_ptr<void(std::raw_ptr<mut u8>)>>(lib, c"shaderc_compile_options_release", "shaderc_compile_options_release")?,
+                .add_macro = need<std::fn_ptr<void(std::raw_ptr<mut u8>, std::raw_ptr<u8>, usize, std::raw_ptr<u8>, usize)>>(lib, c"shaderc_compile_options_add_macro_definition", "shaderc_compile_options_add_macro_definition")?,
+                .set_language = need<std::fn_ptr<void(std::raw_ptr<mut u8>, i32)>>(lib, c"shaderc_compile_options_set_source_language", "shaderc_compile_options_set_source_language")?,
+                .set_debug_info = need<std::fn_ptr<void(std::raw_ptr<mut u8>)>>(lib, c"shaderc_compile_options_set_generate_debug_info", "shaderc_compile_options_set_generate_debug_info")?,
+                .set_optimization = need<std::fn_ptr<void(std::raw_ptr<mut u8>, i32)>>(lib, c"shaderc_compile_options_set_optimization_level", "shaderc_compile_options_set_optimization_level")?,
+                .set_target_env = need<std::fn_ptr<void(std::raw_ptr<mut u8>, i32, u32)>>(lib, c"shaderc_compile_options_set_target_env", "shaderc_compile_options_set_target_env")?,
+                .set_include_callbacks = need<std::fn_ptr<void(std::raw_ptr<mut u8>,
+                                                                std::fn_ptr<std::raw_ptr<mut u8>(std::raw_ptr<mut u8>, std::raw_ptr<u8>, i32, std::raw_ptr<u8>, usize)>,
+                                                                std::fn_ptr<void(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>)>, std::raw_ptr<mut u8>)>>(
+                    lib, c"shaderc_compile_options_set_include_callbacks", "shaderc_compile_options_set_include_callbacks")?,
+                .compile_into_spv = need<std::fn_ptr<std::raw_ptr<mut u8>(std::raw_ptr<mut u8>, std::raw_ptr<u8>, usize, i32, std::raw_ptr<u8>, std::raw_ptr<u8>, std::raw_ptr<mut u8>)>>(
+                    lib, c"shaderc_compile_into_spv", "shaderc_compile_into_spv")?,
+                .result_release = need<std::fn_ptr<void(std::raw_ptr<mut u8>)>>(lib, c"shaderc_result_release", "shaderc_result_release")?,
+                .result_length = need<std::fn_ptr<usize(std::raw_ptr<mut u8>)>>(lib, c"shaderc_result_get_length", "shaderc_result_get_length")?,
+                .result_bytes = need<std::fn_ptr<std::raw_ptr<u8>(std::raw_ptr<mut u8>)>>(lib, c"shaderc_result_get_bytes", "shaderc_result_get_bytes")?,
+                .result_status = need<std::fn_ptr<i32(std::raw_ptr<mut u8>)>>(lib, c"shaderc_result_get_compilation_status", "shaderc_result_get_compilation_status")?,
+                .result_error_message = need<std::fn_ptr<std::raw_ptr<u8>(std::raw_ptr<mut u8>)>>(lib, c"shaderc_result_get_error_message", "shaderc_result_get_error_message")?,
+                .result_warnings = need<std::fn_ptr<usize(std::raw_ptr<mut u8>)>>(lib, c"shaderc_result_get_num_warnings", "shaderc_result_get_num_warnings")?,
+            };
+            std::raw_ptr<mut u8> shaderc = unsafe { f.compiler_initialize() };
+            if (!shaderc) {
+                return std::error(std::string::from("libshaderc couldn't make a compiler"));
+            }
+            return std::ok(compiler{ .lib = move lib, .fns = f, .shaderc = shaderc });
+        }
+
+        void add_include_dir(std::filesystem::path dir) mut {
+            dirs.push(move dir);
+        }
+
+        void define(std::str name, std::str value) mut {
+            define_names.push(std::string::from(name));
+            define_values.push(std::string::from(value));
+        }
+
+        std::result<std::graphics::spirv::module, std::string> compile(std::str source, std::str name, options o, implicit compile_time std::call_site where) mut {
+            std::filesystem::table table = match (std::filesystem::table_at(where)) {
+                std::ok(t) => t,
+                std::error(e) => return std::error(std::format(f"std::graphics::shaders: the calling file's file table isn't there ({e})")),
+            };
+            return run(source, name, o, table);
+        }
+
+        std::result<std::graphics::spirv::module, std::string> compile_file(std::filesystem::path& file, options o, implicit compile_time std::call_site where) mut {
+            std::filesystem::table table = match (std::filesystem::table_at(where)) {
+                std::ok(t) => t,
+                std::error(e) => return std::error(std::format(f"std::graphics::shaders: the calling file's file table isn't there ({e})")),
+            };
+            std::string source = match (table.read_text(file)) {
+                std::ok(text) => move text,
+                std::error(e) => return std::error(std::format(f"{file.as_str()}: can't be read ({e})")),
+            };
+            mut options chosen = o;
+            if (chosen.stage == stage::from_source) {
+                match (stage_of(file.extension())) {
+                    std::some(s) => { chosen.stage = s; },
+                    std::none => {},
+                }
+            }
+            return run(source.as_str(), file.as_str(), chosen, table);
+        }
+
+        std::str warnings() {
+            return last_warnings.as_str();
+        }
+
+        ~compiler() {
+            if (shaderc) {
+                unsafe { fns.compiler_release(shaderc); }
+            }
+        }
+
+    private:
+        std::c_library lib;
+        functions fns;
+        std::raw_ptr<mut u8> shaderc;
+        std::darray<std::filesystem::path> dirs = default;
+        std::darray<std::string> define_names = default;
+        std::darray<std::string> define_values = default;
+        std::string last_warnings = default;
+
+        std::result<std::graphics::spirv::module, std::string> run(std::str source, std::str name, options o, std::filesystem::table table) mut {
+            last_warnings = std::string{};
+            std::string name_c = std::format(f"{name}\0");
+            std::string entry_c = std::format(f"{o.entry}\0");
+            include_context context = include_context{ .table = table, .dirs = dirs.as_span() };
+            mut std::darray<u8> spirv = default;
+            mut std::string failure = default;
+            unsafe {
+                std::raw_ptr<mut u8> options_c = fns.options_initialize();
+                for (usize i : 0..define_names.length()) {
+                    fns.add_macro(options_c, define_names[i].as_str().as_ptr(), define_names[i].length(), define_values[i].as_str().as_ptr(), define_values[i].length());
+                }
+                fns.set_language(options_c, if (o.language == language::hlsl) { 1 } else { 0 });
+                if (o.debug_info) {
+                    fns.set_debug_info(options_c);
+                }
+                fns.set_optimization(options_c, match (o.optimization) { optimization::none => 0, optimization::size => 1, optimization::speed => 2, });
+                fns.set_target_env(options_c, 0, (1u32 << 22) | (o.vulkan_minor << 12));
+                fns.set_include_callbacks(options_c, resolver(), releaser(), cast::reinterpret<std::raw_ptr<mut u8>>(&context));
+                std::raw_ptr<mut u8> result = fns.compile_into_spv(shaderc, source.as_ptr(), source.length(), kind_of(o.stage),
+                                                                   name_c.as_str().as_ptr(), entry_c.as_str().as_ptr(), options_c);
+                i32 status = fns.result_status(result);
+                std::string message = c_text(fns.result_error_message(result));
+                if (status == 0) {
+                    std::span<u8> bytes = std::span<u8>::from_raw(fns.result_bytes(result), fns.result_length(result));
+                    spirv = std::darray<u8>::from(bytes);
+                    if (fns.result_warnings(result) > 0) {
+                        last_warnings = move message;
+                    }
+                } else {
+                    failure = if (message.is_empty()) { std::format(f"{name}: libshaderc failed (status {status})") } else { move message };
+                }
+                fns.result_release(result);
+                fns.options_release(options_c);
+            }
+            if (!failure.is_empty()) {
+                return std::error(move failure);
+            }
+            return std::graphics::spirv::module::from(move spirv);
+        }
+    }
+}

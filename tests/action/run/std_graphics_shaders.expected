@@ -1,0 +1,11 @@
+exit: 0
+--- stdout
+points.vert: vertex true, 2 inputs, SPIR-V true
+point fits: true
+wrong_point: 'wrong_point.color' (u32 x 1) gives location 1, but the shader reads it as float ('color')
+broken.frag:
+tests/action/run/shader_sources/broken.frag:2: error: '#include' : cannot find 'missing.glsl' in the include folders (add_include_dir) for header name: missing.glsl
+tests/action/run/shader_sources/broken.frag:4: error: 'nope' : undeclared identifier
+inline.frag: fragment true, 1 output
+shade.hlsl: entry 'shade', 1 output
+--- stderr

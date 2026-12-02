@@ -1,0 +1,45 @@
+// RUN: edaxc run %s
+// std::graphics::spirv: the reflection of a compute shader (vulkan_shaders/splats.comp): a storage
+// buffer ending in a runtime array of structs, a std140 uniform block and push constants, each
+// checked against the program's struct; and the stage and inputs of a vertex shader.
+import std;
+namespace layout = std::graphics::layout;
+namespace spirv = std::graphics::spirv;
+
+struct splat {
+    std::math::vec3 position = default;
+    f32             opacity = 0.0;
+    std::math::quat rotation = default;
+    std::math::vec3 scale = default;
+    @layout::as{ .format = layout::format::of(layout::component::unorm8, 4) }
+    u32             color = 0;
+}
+struct camera {
+    std::math::mat4 view = default;
+    std::math::mat4 projection = default;
+    std::math::vec4 position = default;
+    std::array<std::math::vec4, 2> planes = default;
+}
+struct push {
+    u32             count = 0;
+    f32             time = 0.0;
+    std::math::vec2 viewport = default;
+}
+compile_time spirv::reflection cs = spirv::reflect(std::embed("vulkan_shaders/splats.comp.spv"));
+compile_time bool splats_fit = spirv::check_block<splat>(cs, 0, 1);
+compile_time bool camera_fits = spirv::check_block<camera>(cs, 0, 0);
+compile_time bool push_fits = spirv::check_push_constants<push>(cs);
+compile_time spirv::reflection vs = spirv::reflect(std::embed("vulkan_shaders/points.vert.spv"));
+
+i32 main() {
+    std::println(f"splats.comp: entry '{cs.entry}', compute {cs.stage == spirv::stage::compute}; points.vert: vertex {vs.stage == spirv::stage::vertex}, {vs.input_count} inputs");
+    for (u32 i : 0..cs.block_count) {
+        spirv::block bl = cs.blocks[cast<usize>(i)];
+        std::println(f"{bl.name} set {bl.set} binding {bl.binding} size {bl.size} members {bl.member_count} first element {bl.first_element} stride {bl.element_stride}");
+        for (u32 j : 0..bl.member_count) {
+            spirv::member m = bl.members[cast<usize>(j)];
+            std::println(f"   {m.name} @{m.offset} {spirv::number_name(m.type.kind)} x{m.type.components} cols {m.type.columns} arr {m.type.array}/{m.type.array_stride} ms {m.type.matrix_stride}");
+        }
+    }
+    return 0;
+}

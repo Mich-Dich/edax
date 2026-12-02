@@ -127,6 +127,9 @@ for (std::filesystem::walk_problem& p : w.problems()) { std::log::warn(f"can't r
 ### Errors
 `io_error`: `not_found`, `permission_denied`, `already_exists`, `is_directory`, `not_directory`, `invalid_data`, `read_only`, `not_supported`, `not_mounted`, `other`.
 
+### In `build.ed`
+`build.ed` reads files and folders with these functions too: `exists`, `is_file`, `is_directory`, `is_link`, `info`, `list`, `walk`, `walk_all`, `read_text`, `read_bytes` and the methods of `path`. Relative paths start in the project's folder, everything read is recorded as an input of the build, and the functions that write are an error there (see [Edax as a Build System](../../build/build-system.md), "Reading files and folders").
+
 ### Archives
 - `edaxc pack <folder> <archive> [--exclude=GLOB]...` packs a folder. In `build.ed`, `g.add_archive(std::build::archive_spec{ .name = "game.pak", .from = "content", .exclude = ["**/*.psd"] })` is a step that packs again whenever a file changes; `g.depends_on(game, step)` builds it with the game. `.output_dir` places it like a target (`g.output_dir` patterns; `{name}` is the archive's name without its extension).
 - Format (little-endian): a 32-byte header (`EDAXPAK1`, `u32` version 1, `u32` count, `u64` index offset, `u64` index size); the files, each at a multiple of 16; the index, sorted by hash then path: per file `u64` FNV-1a 64 hash of the path, `u64` offset, `u64` size, `u32` path length, `u32` flags (0: stored as is), the path padded to a multiple of 8. A lookup is a binary search by hash.

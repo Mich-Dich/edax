@@ -1,0 +1,69 @@
+// RUN: edaxc check %s
+// std::graphics::spirv: shaders checked against the program's structs. Each mismatch is an error
+// in the program's code that names the field and the shader's variable or member; a field the
+// vertex shader doesn't read is a warning. The shaders are in ../run/vulkan_shaders.
+import std;
+namespace layout = std::graphics::layout;
+namespace spirv = std::graphics::spirv;
+
+compile_time spirv::reflection points_vs = spirv::reflect(std::embed("../run/vulkan_shaders/points.vert.spv"));
+compile_time spirv::reflection splats_cs = spirv::reflect(std::embed("../run/vulkan_shaders/splats.comp.spv"));
+
+// The colour without @layout::as: a uint, where the shader reads a vec4 of floats.
+struct raw_point {
+    std::math::vec2 position = default;
+    u32             color = 0;
+}
+struct instance {
+    std::math::vec2 offset = default;
+    std::math::mat2 transform = default;
+}
+compile_time bool raw_colour = spirv::check_vertex_input<raw_point, instance>(points_vs);
+
+// Without the instance stream, locations 2 to 4 have no field.
+struct point {
+    std::math::vec2 position = default;
+    @layout::as{ .format = layout::format::of(layout::component::unorm8, 4) }
+    u32             color = 0;
+}
+compile_time bool one_stream = spirv::check_vertex_input<point>(points_vs);
+
+// A third stream the shader doesn't read: a warning.
+struct extra {
+    f32 weight = 0.0;
+}
+compile_time bool unread = spirv::check_vertex_input<point, instance, extra>(points_vs);
+
+// The push constants with a vec3 where the shader has a vec2.
+struct push {
+    u32             count = 0;
+    f32             time = 0.0;
+    std::math::vec3 viewport = default;
+}
+compile_time bool push_ok = spirv::check_push_constants<push>(splats_cs);
+
+// A splat whose colour is a float.
+struct splat {
+    std::math::vec3 position = default;
+    f32             opacity = 0.0;
+    std::math::quat rotation = default;
+    std::math::vec3 scale = default;
+    f32             color = 0.0;
+}
+compile_time bool splats_ok = spirv::check_block<splat>(splats_cs, 0, 1);
+
+// A camera without its planes, and a block that isn't there.
+struct camera {
+    std::math::mat4 view = default;
+    std::math::mat4 projection = default;
+    std::math::vec4 position = default;
+}
+compile_time bool camera_ok = spirv::check_block<camera>(splats_cs, 0, 0);
+compile_time bool missing = spirv::check_block<camera>(splats_cs, 1, 0);
+
+// The compute shader isn't a vertex shader.
+compile_time bool wrong_stage = spirv::check_vertex_input<point>(splats_cs);
+
+i32 main() {
+    return 0;
+}

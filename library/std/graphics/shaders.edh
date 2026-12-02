@@ -1,0 +1,99 @@
+// The Edax standard library: module std::graphics::shaders, GLSL and HLSL compiled to SPIR-V while
+// the program runs.
+//
+//     namespace shaders = std::graphics::shaders;
+//     mut shaders::compiler c = shaders::compiler::make()?;          // libshaderc, loaded now
+//     c.add_include_dir(std::filesystem::path::relative("shaders/include"));
+//     c.define("MAX_LIGHTS", "64");
+//     std::graphics::spirv::module vs = c.compile_file(std::filesystem::path::relative("shaders/mesh.vert"), shaders::options{})?;
+//     vs.verify_vertex_input<vertex, instance>()?;                     // against the program's structs
+//     vk::shader<vk13> module = vk::shader<vk13>::make(gpu, vs.bytes())?;
+//
+// What a shader goes through: its source becomes SPIR-V (here, or in a build step:
+// std::build::shaders), and the driver turns SPIR-V into the GPU's own code when a pipeline is made
+// (std::graphics::vulkan's pipeline_cache keeps that between runs). Compiling the source at run
+// time is for shaders that change while the program runs (hot reload while developing, mods,
+// generated variants) and for shipping sources instead of SPIR-V.
+//
+// The compiler is libshaderc (glslang inside), loaded when `make` runs: a program that never makes
+// one doesn't need it installed. Sources and #includes are read through the file table of the
+// calling file (std::filesystem), so they can come from the project's folders while developing and
+// from an archive in a shipped game.
+//
+// Loaded when a program names std::graphics::shaders.
+
+namespace std::graphics::shaders {
+    // The language of a source.
+    enum language : u8 {
+        glsl,
+        hlsl,
+    }
+
+    // The stage of a shader. `from_source` reads `#pragma shader_stage(vertex)` in the source;
+    // compile_file takes it from the file's extension (.vert .frag .comp .geom .tesc .tese .task
+    // .mesh .rgen .rahit .rchit .rmiss .rint .rcall) when it has one.
+    enum stage : u8 {
+        vertex,
+        fragment,
+        compute,
+        geometry,
+        tessellation_control,
+        tessellation_evaluation,
+        task,
+        mesh,
+        ray_generation,
+        any_hit,
+        closest_hit,
+        miss,
+        intersection,
+        callable,
+        from_source,
+    }
+
+    enum optimization : u8 {
+        none,
+        size,
+        speed,
+    }
+
+    struct options {
+        std::graphics::shaders::stage stage = std::graphics::shaders::stage::from_source;
+        std::graphics::shaders::language language = std::graphics::shaders::language::glsl;
+        // The entry point (HLSL's functions have names; GLSL's is "main").
+        std::static_str entry = "main";
+        std::graphics::shaders::optimization optimization = std::graphics::shaders::optimization::none;
+        // Source lines and names for debuggers (RenderDoc, Nsight).
+        bool debug_info = false;
+        // The Vulkan version the SPIR-V is for: 1.0 to 1.3 (minor version).
+        u32 vulkan_minor = 3;
+    }
+
+    // A shader compiler. Each thread compiling at the same time needs its own.
+    class compiler : unsafe std::sendable {
+    public:
+        // Loads libshaderc; the error says when it isn't installed.
+        static std::result<compiler, std::string> make();
+
+        // A folder #include looks in: `"file"` first next to the including file, then here;
+        // `<file>` only here, in the order they were added. Read through the file table of the file
+        // that calls compile.
+        void add_include_dir(std::filesystem::path dir) mut;
+        // A macro for every compile: `#define name value`.
+        void define(std::str name, std::str value) mut;
+
+        // Compiles `source`; `name` is the file name in messages and where "file" includes start.
+        // The error is the compiler's messages ("mesh.vert:12: error: ...").
+        std::result<std::graphics::spirv::module, std::string> compile(std::str source, std::str name, options o, implicit compile_time std::call_site where) mut;
+        // Reads `file` (through the calling file's table) and compiles it; the stage comes from its
+        // extension unless `o` says it.
+        std::result<std::graphics::spirv::module, std::string> compile_file(std::filesystem::path& file, options o, implicit compile_time std::call_site where) mut;
+
+        // The warnings of the last compile ("" when there were none).
+        std::str warnings();
+
+        ~compiler();
+    }
+
+    // The stage a file extension (without its dot) stands for: "vert" is vertex; none for others.
+    std::option<stage> stage_of(std::str extension);
+}

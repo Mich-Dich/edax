@@ -49,7 +49,7 @@ std::static_str d = "config.toml";                 // OK: can be stored in a str
 | `byte(i)` | `u8`: byte `i` of the UTF-8 text; panics when out of bounds |
 | `==`, `<=>` | Byte-wise comparison |
 
-`length`, `is_empty`, `starts_with`, `ends_with`, `contains`, `slice` and `find` also work at compile time (see [Compile-Time Evaluation](../../language/compile-time/compile-time.md)).
+`length`, `is_empty`, `starts_with`, `ends_with`, `contains`, `slice`, `find` and `byte` also work at compile time (see [Compile-Time Evaluation](../../language/compile-time/compile-time.md)).
 
 | On `std::string` | Result |
 |---|---|

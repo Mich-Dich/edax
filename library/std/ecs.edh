@@ -38,6 +38,68 @@ namespace std::ecs {
     annotation(std::meta::target::type)
     struct tracked { }
 
+    // On a component type: the name its values are saved under (world.save_entities), hashed with
+    // std::archive::name_hash. Without it the type's full name is used; give one so saved data
+    // survives renaming or moving the type: `@std::ecs::persist{ .name = "glt.transform" }`.
+    annotation(std::meta::target::type)
+    struct persist {
+        std::static_str name = "";
+    }
+
+    // On a component type: its values are never saved (caches, GPU handles, values derived from
+    // others). Entities are saved without it.
+    annotation(std::meta::target::type)
+    struct transient { }
+
+    // Component data the world holds without its type: read from saved entities whose type the
+    // world doesn't know (yet), or kept when the code of a type was unloaded (world.forget_code).
+    // Saved again unchanged, and turned back into components when the type is registered again
+    // (world.register_component).
+    struct stored_component {
+        u64 name_hash = 0;
+        std::darray<u8> bytes = default;
+    }
+
+    // The stored component data of one entity (a component like any other).
+    struct stored_components {
+        std::darray<std::ecs::stored_component> list = default;
+    }
+
+    // What world.save_entities wrote.
+    struct save_report {
+        usize entities = 0;
+        usize components = 0;
+        // Component types it left out: they aren't @std::ecs::transient, but std::archive can't
+        // save them (std::archive::supports). Each type once.
+        std::darray<std::static_str> skipped = default;
+    }
+
+    // An entity and the entity it became in another world (world.merge, world.load_entities).
+    struct moved_entity {
+        std::ecs::entity from = default;
+        std::ecs::entity to = default;
+    }
+
+    // What world.load_entities made.
+    struct load_report {
+        // Per saved entity, its handle when it was saved (`from`) and the new entity (`to`).
+        std::darray<std::ecs::moved_entity> entities = default;
+        // Components of types the world doesn't know, kept as std::ecs::stored_components.
+        usize stored = 0;
+    }
+
+    // What world.forget_code did.
+    struct forget_report {
+        // Component types, resources, event types and systems whose code was forgotten.
+        usize types = 0;
+        usize resources = 0;
+        usize systems = 0;
+        // Component values turned into stored data, and values dropped (types std::archive can't
+        // save, and @std::ecs::transient ones).
+        usize stored = 0;
+        usize dropped = 0;
+    }
+
     // The parent of an entity (`world.set_parent`). Kept by the world together with `children`.
     struct parent {
         std::ecs::entity value = default;
@@ -237,6 +299,41 @@ namespace std::ecs {
         std::span<std::ecs::entity> removed();
         // Ends a frame: a new tick, events older than one frame dropped, `removed` lists emptied.
         void update() mut;
+
+        // ---- saving, loading and moving entities ----
+        // Writes the entities with every component that can be saved: per component its persist
+        // name's hash and its bytes (std::archive), so the data can be read by later builds, by a
+        // program that doesn't know some of the types, and in any order. Handles to other entities
+        // inside components (std::ecs::entity fields, also in darrays, arrays, options and nested
+        // structs) are written as they are and fixed up by load_entities; handles to entities
+        // that weren't saved become null, and a parent that wasn't saved is dropped.
+        std::ecs::save_report save_entities(std::span<std::ecs::entity> list, mut std::archive::writer& out) mut;
+        // Makes new entities from what save_entities wrote, each straight into its table (one
+        // move per entity). Components of unknown types become std::ecs::stored_components.
+        std::result<std::ecs::load_report, std::archive::error> load_entities(mut std::archive::reader& in) mut;
+        // Moves every entity of `other` into this world with all its components (no copies, no
+        // saving): what a region built on another thread becomes in the main world. Handles inside
+        // components are fixed up like in load_entities. `other`'s resources, events and systems
+        // are dropped with it.
+        std::darray<std::ecs::moved_entity> merge(std::ecs::world other) mut;
+        // Destroys these entities (dead handles are skipped); their children lose their parent.
+        void destroy_all(std::span<std::ecs::entity> list) mut;
+
+        // ---- component types and code ----
+        // Registers `C` with the code of the binary that calls it, and turns stored data of `C`
+        // (std::ecs::stored_components) back into components. A type is registered by its first
+        // use anyway (which revives its stored data too); a plugin calls this for the types it
+        // brings when it is activated, so its data is back before anything asks for it, and
+        // load_entities knows the types (it only knows registered ones).
+        template<type C>
+        void register_component() mut;
+        // Before a library is unloaded: everything of the world whose code `owns` (called with
+        // code addresses, `bool(std::raw_ptr<u8>)`; std::plugin<I>::owns_code) says belongs to it.
+        // Values of its component types become stored data (those std::archive can save) or are
+        // dropped, its resources and events are dropped, its systems removed; all while its code
+        // is still loaded. A type used again later is registered with the code of its new user.
+        template<type F>
+        std::ecs::forget_report forget_code(F owns) mut;
 
         // ---- commands ----
         // Carries out the recorded commands in order and empties `c`. A command for an entity that

@@ -17,7 +17,12 @@ namespace api {
         std::span<std::str>         dependencies;
     }
 
-    interface renderer {
+    // What every plugin's entry class is; subsystem interfaces extend it.
+    interface module {
+        std::string name();
+    }
+
+    interface renderer : api::module {
         std::string draw(u32 sprites) mut;
     }
 

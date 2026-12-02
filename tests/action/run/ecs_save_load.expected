@@ -1,0 +1,13 @@
+exit: 0
+--- stdout
+saved 3 entities, 6 components, skipped 1: handle
+loaded 3, stored 0, total 4
+a2 x=1.0 name=alpha cache=false
+b2 follows a2: true, also[0]==a2 true, also[1] null true
+parent of b2 is a2: true, children of a2: 1
+blind: stored 4
+blind after register: alpha, still stored on it: true
+blind saves b with its stored data: 3 components
+merged 2; follows target right: true; total 6
+added positions: 3
+--- stderr

@@ -1,0 +1,412 @@
+// The Edax standard library: module std::archive. Its interface is documented in the header.
+
+namespace std::archive {
+
+    compile_time run_time u64 name_hash(std::str name) {
+        mut u64 h = 0xcbf29ce484222325;
+        for (usize i : 0..name.length()) {
+            h = (h ^ cast<u64>(name.byte(i))) *% 0x100000001b3;
+        }
+        return h;
+    }
+
+    class writer {
+    public:
+        static std::archive::writer make() { return std::archive::writer{}; }
+
+        template<type T>
+        void write(T& value) mut { std::archive::write_value(mut this, value); }
+
+        void write_u8(u8 value) mut { this.data.push(value); }
+
+        void write_u32(u32 value) mut {
+            for (u32 i : 0..4) { this.data.push(cast::truncate<u8>(value >> (i * 8))); }
+        }
+
+        void write_u64(u64 value) mut {
+            for (u64 i : 0..8) { this.data.push(cast::truncate<u8>(value >> (i * 8))); }
+        }
+
+        void write_bytes(std::span<u8> raw) mut {
+            this.data.reserve(this.data.length() + raw.length());
+            for (u8 b : raw) { this.data.push(b); }
+        }
+
+        void write_text(std::str text) mut {
+            this.write_u64(cast<u64>(text.length()));
+            this.data.reserve(this.data.length() + text.length());
+            for (usize i : 0..text.length()) { this.data.push(text.byte(i)); }
+        }
+
+        usize begin_section() mut {
+            usize at = this.data.length();
+            this.write_u64(0);
+            return at;
+        }
+
+        void end_section(usize at) mut {
+            u64 size = cast<u64>(this.data.length() - at - 8);
+            for (usize i : 0..8) { this.data[at + i] = cast::truncate<u8>(size >> cast<u64>(i * 8)); }
+        }
+
+        void patch_u32(usize at, u32 value) mut {
+            for (u32 i : 0..4) { this.data[at + cast<usize>(i)] = cast::truncate<u8>(value >> (i * 8)); }
+        }
+
+        usize length() { return this.data.length(); }
+
+        std::span<u8> bytes() { return this.data.as_span(); }
+
+        std::darray<u8> finish() move { return std::take(mut this.data); }
+
+    private:
+        std::darray<u8> data = default;
+    }
+
+    view class reader {
+    public:
+        static std::archive::reader of(std::span<u8> bytes) { return std::archive::reader{ .data = bytes }; }
+
+        template<type T>
+        std::result<void, std::archive::error> read(mut T& into) mut { return std::archive::read_value(mut this, mut into); }
+
+        std::result<u8, std::archive::error> read_u8() mut {
+            if (this.remaining() < 1) { return std::error(std::archive::error::truncated); }
+            u8 value = this.data[this.at];
+            this.at += 1;
+            return std::ok(value);
+        }
+
+        std::result<u32, std::archive::error> read_u32() mut {
+            if (this.remaining() < 4) { return std::error(std::archive::error::truncated); }
+            mut u32 value = 0;
+            for (u32 i : 0..4) { value = value | (cast<u32>(this.data[this.at + cast<usize>(i)]) << (i * 8)); }
+            this.at += 4;
+            return std::ok(value);
+        }
+
+        std::result<u64, std::archive::error> read_u64() mut {
+            if (this.remaining() < 8) { return std::error(std::archive::error::truncated); }
+            mut u64 value = 0;
+            for (usize i : 0..8) { value = value | (cast<u64>(this.data[this.at + i]) << cast<u64>(i * 8)); }
+            this.at += 8;
+            return std::ok(value);
+        }
+
+        std::result<std::span<u8>, std::archive::error> read_bytes(usize count) mut {
+            if (this.remaining() < count) { return std::error(std::archive::error::truncated); }
+            std::span<u8> part = this.data.slice(this.at, this.at + count);
+            this.at += count;
+            return std::ok(part);
+        }
+
+        std::result<std::str, std::archive::error> read_text() mut {
+            u64 length = this.read_u64()?;
+            if (cast<u64>(this.remaining()) < length) { return std::error(std::archive::error::truncated); }
+            std::span<u8> bytes = this.read_bytes(cast::truncate<usize>(length))?;
+            if (!std::archive::valid_utf8(bytes)) { return std::error(std::archive::error::malformed); }
+            if (bytes.is_empty()) {
+                std::str nothing = "";
+                return std::ok(nothing);
+            }
+            return std::ok(unsafe { std::raw::str_from(bytes.as_ptr(), bytes.length()) });
+        }
+
+        std::result<std::archive::reader, std::archive::error> read_section() mut {
+            u64 length = this.read_u64()?;
+            if (cast<u64>(this.remaining()) < length) { return std::error(std::archive::error::truncated); }
+            std::span<u8> bytes = this.read_bytes(cast::truncate<usize>(length))?;
+            return std::ok(std::archive::reader::of(bytes));
+        }
+
+        usize remaining() { return this.data.length() - this.at; }
+
+        bool at_end() { return this.at >= this.data.length(); }
+
+    private:
+        std::span<u8> data;
+        usize at = 0;
+    }
+
+    template<type T>
+    std::darray<u8> save(T& value) {
+        mut std::archive::writer out = std::archive::writer::make();
+        out.write(value);
+        return out.finish();
+    }
+
+    template<type T>
+    std::result<void, std::archive::error> load(std::span<u8> bytes, mut T& into) {
+        mut std::archive::reader in = std::archive::reader::of(bytes);
+        return in.read(mut into);
+    }
+
+    // Whether `bytes` are UTF-8 (no overlong forms, no surrogates, nothing above U+10FFFF).
+    private bool valid_utf8(std::span<u8> bytes) {
+        mut usize i = 0;
+        usize n = bytes.length();
+        while (i < n) {
+            u8 b = bytes[i];
+            usize extra = if (b < 0x80) { 0 } else if (b >= 0xc2 && b <= 0xdf) { 1 } else if (b >= 0xe0 && b <= 0xef) { 2 } else if (b >= 0xf0 && b <= 0xf4) { 3 } else { 9 };
+            if (extra == 9 || (extra > 0 && i + extra >= n)) { return false; }
+            for (usize k : 1..extra + 1) {
+                if ((bytes[i + k] & 0xc0) != 0x80) { return false; }
+            }
+            if (extra == 2) {
+                u8 c = bytes[i + 1];
+                if ((b == 0xe0 && c < 0xa0) || (b == 0xed && c >= 0xa0)) { return false; }
+            }
+            if (extra == 3) {
+                u8 c = bytes[i + 1];
+                if ((b == 0xf0 && c < 0x90) || (b == 0xf4 && c >= 0x90)) { return false; }
+            }
+            i += extra + 1;
+        }
+        return true;
+    }
+
+    template<type T>
+    compile_time bool supports() {
+        compile_time std::static_str kind = std::meta::template_name<T>();
+        if compile_time (std::implements<T, std::archive::archivable>()) {
+            return true;
+        } else if compile_time (std::is_same<T, bool>() || std::is_integer<T>() || std::is_float<T>() || std::is_same<T, char>() || std::is_same<T, std::string>()) {
+            return true;
+        } else if compile_time (kind == "std::option" || kind == "std::darray" || kind == "std::array" || kind == "std::shared_ptr" || kind == "std::unique_ptr") {
+            compile_time type E = std::meta::template_args<T>()[0];
+            return std::archive::supports<E>();
+        } else if compile_time (kind == "std::hash_map" || kind == "std::tree_map") {
+            compile_time type K = std::meta::template_args<T>()[0];
+            compile_time type V = std::meta::template_args<T>()[1];
+            return std::archive::supports<K>() && std::archive::supports<V>();
+        } else if compile_time (kind == "std::result") {
+            return false;
+        } else if compile_time (std::meta::is_enum<T>()) {
+            mut bool all = true;
+            for compile_time (std::meta::alternative a : std::meta::alternatives<T>()) {
+                if compile_time (a.has_payload) {
+                    compile_time type P = a.payload;
+                    all = all && std::archive::supports<P>();
+                }
+            }
+            return all;
+        } else if compile_time (std::meta::is_struct<T>()) {
+            mut bool all = true;
+            for compile_time (std::meta::field f : std::meta::fields<T>()) {
+                if compile_time (!f.has<std::archive::skip>()) {
+                    compile_time type ft = f.type;
+                    all = all && std::archive::supports<ft>();
+                }
+            }
+            return all;
+        } else {
+            return false;
+        }
+    }
+
+    template<type T>
+    T fresh() {
+        compile_time std::static_str kind = std::meta::template_name<T>();
+        if compile_time (kind == "std::shared_ptr") {
+            compile_time type E = std::meta::template_args<T>()[0];
+            return std::shared_ptr<E>::make(std::archive::fresh<E>());
+        } else if compile_time (kind == "std::unique_ptr") {
+            compile_time type E = std::meta::template_args<T>()[0];
+            return std::unique_ptr<E>::make(std::archive::fresh<E>());
+        } else if compile_time (kind == "std::option") {
+            return std::none;
+        } else {
+            return default;
+        }
+    }
+
+    // One value of any type the module can save, chosen at compile time.
+    private template<type T>
+    void write_value(mut std::archive::writer& out, T& value) {
+        compile_time std::static_str kind = std::meta::template_name<T>();
+        if compile_time (std::implements<T, std::archive::archivable>()) {
+            value.save(mut out);
+        } else if compile_time (std::is_same<T, bool>()) {
+            out.write_u8(if (value) { 1 } else { 0 });
+        } else if compile_time (std::is_integer<T>() || std::is_float<T>() || std::is_same<T, char>()) {
+            unsafe { out.write_bytes(std::span<u8>::from_raw(cast::reinterpret<std::raw_ptr<u8>>(&value), std::size_of<T>())); }
+        } else if compile_time (std::is_same<T, std::string>()) {
+            out.write_text(value.as_str());
+        } else if compile_time (std::is_same<T, std::str>() || std::is_same<T, std::static_str>()) {
+            out.write_text(value);
+        } else if compile_time (std::meta::is_enum<T>() && kind != "std::option" && kind != "std::result") {
+            for compile_time (std::meta::alternative a : std::meta::alternatives<T>()) {
+                if (a.is(value)) {
+                    compile_time u64 id = std::archive::name_hash(a.name);
+                    out.write_u64(id);
+                    if compile_time (a.has_payload) {
+                        match (a.get(value)) {
+                            std::some(payload) => { std::archive::write_value(mut out, payload); },
+                            std::none => { },
+                        }
+                    }
+                }
+            }
+        } else if compile_time (kind == "std::option") {
+            match (value) {
+                std::some(inner) => {
+                    out.write_u8(1);
+                    std::archive::write_value(mut out, inner);
+                },
+                std::none => { out.write_u8(0); },
+            }
+        } else if compile_time (kind == "std::darray" || kind == "std::array" || kind == "std::span") {
+            compile_time type E = std::meta::template_args<T>()[0];
+            out.write_u64(cast<u64>(value.length()));
+            for (E& item : value.as_span()) { std::archive::write_value(mut out, item); }
+        } else if compile_time (kind == "std::shared_ptr" || kind == "std::unique_ptr") {
+            std::archive::write_value(mut out, *value);
+        } else if compile_time (kind == "std::hash_map" || kind == "std::tree_map") {
+            compile_time type K = std::meta::template_args<T>()[0];
+            compile_time type V = std::meta::template_args<T>()[1];
+            out.write_u64(cast<u64>(value.length()));
+            for (std::map_entry<K, V> entry : value.entries()) {
+                std::archive::write_value(mut out, entry.key);
+                std::archive::write_value(mut out, entry.value);
+            }
+        } else if compile_time (std::meta::is_struct<T>()) {
+            usize count_at = out.length();
+            out.write_u32(0);
+            mut u32 count = 0;
+            for compile_time (std::meta::field f : std::meta::fields<T>()) {
+                if compile_time (!f.has<std::archive::skip>()) {
+                    compile_time type ft = f.type;
+                    if compile_time (!std::archive::supports<ft>()) {
+                        std::compile_error(f"std::archive can't save the field '{f.name}' of '{std::type_name<T>()}': '{std::type_name<ft>()}' has no bytes of its own (views, references, raw pointers, classes without std::archive::archivable); mark the field @std::archive::skip, or give its type std::archive::archivable");
+                    } else {
+                        compile_time u64 id = std::archive::name_hash(f.name);
+                        out.write_u64(id);
+                        usize at = out.begin_section();
+                        std::archive::write_value(mut out, f.get(value));
+                        out.end_section(at);
+                        count += 1;
+                    }
+                }
+            }
+            out.patch_u32(count_at, count);
+        } else {
+            std::compile_error(f"std::archive can't save a '{std::type_name<T>()}': give it std::archive::archivable, or mark the field @std::archive::skip (views, references and raw pointers are never saved; classes implement archivable)");
+        }
+    }
+
+    // One value read into `into`, the counterpart of write_value.
+    private template<type T>
+    std::result<void, std::archive::error> read_value(mut std::archive::reader& in, mut T& into) {
+        compile_time std::static_str kind = std::meta::template_name<T>();
+        if compile_time (std::implements<T, std::archive::archivable>()) {
+            return into.load(mut in);
+        } else if compile_time (std::is_same<T, bool>()) {
+            into = in.read_u8()? != 0;
+            return std::ok();
+        } else if compile_time (std::is_integer<T>() || std::is_float<T>() || std::is_same<T, char>()) {
+            std::span<u8> bytes = in.read_bytes(std::size_of<T>())?;
+            unsafe { std::raw::copy(cast::reinterpret<std::raw_ptr<mut u8>>(mut &into), bytes.as_ptr(), std::size_of<T>()); }
+            return std::ok();
+        } else if compile_time (std::is_same<T, std::string>()) {
+            std::str text = in.read_text()?;
+            into = std::string::from(text);
+            return std::ok();
+        } else if compile_time (std::meta::is_enum<T>() && kind != "std::option" && kind != "std::result") {
+            u64 stored = in.read_u64()?;
+            for compile_time (std::meta::alternative a : std::meta::alternatives<T>()) {
+                compile_time u64 id = std::archive::name_hash(a.name);
+                if (stored == id) {
+                    if compile_time (a.has_payload) {
+                        compile_time type P = a.payload;
+                        mut P payload = std::archive::fresh<P>();
+                        std::archive::read_value(mut in, mut payload)?;
+                        into = a.make(move payload);
+                    } else {
+                        into = a.make();
+                    }
+                    return std::ok();
+                }
+            }
+            return std::error(std::archive::error::malformed);
+        } else if compile_time (kind == "std::option") {
+            compile_time type E = std::meta::template_args<T>()[0];
+            if (in.read_u8()? == 0) {
+                into = std::none;
+                return std::ok();
+            }
+            mut E inner = std::archive::fresh<E>();
+            std::archive::read_value(mut in, mut inner)?;
+            into = std::some(move inner);
+            return std::ok();
+        } else if compile_time (kind == "std::darray") {
+            compile_time type E = std::meta::template_args<T>()[0];
+            u64 count = in.read_u64()?;
+            into.clear();
+            for (u64 i : 0..count) {
+                mut E item = std::archive::fresh<E>();
+                std::archive::read_value(mut in, mut item)?;
+                into.push(move item);
+            }
+            return std::ok();
+        } else if compile_time (kind == "std::array") {
+            compile_time type E = std::meta::template_args<T>()[0];
+            u64 count = in.read_u64()?;
+            for (u64 i : 0..count) {
+                if (cast::truncate<usize>(i) < into.length()) {
+                    std::archive::read_value(mut in, mut into[cast::truncate<usize>(i)])?;
+                } else {   // stored with more elements than the array has now: read and dropped
+                    mut E extra = std::archive::fresh<E>();
+                    std::archive::read_value(mut in, mut extra)?;
+                }
+            }
+            return std::ok();
+        } else if compile_time (kind == "std::shared_ptr") {
+            compile_time type E = std::meta::template_args<T>()[0];
+            mut E inner = std::archive::fresh<E>();
+            std::archive::read_value(mut in, mut inner)?;
+            into = std::shared_ptr<E>::make(move inner);
+            return std::ok();
+        } else if compile_time (kind == "std::unique_ptr") {
+            compile_time type E = std::meta::template_args<T>()[0];
+            mut E inner = std::archive::fresh<E>();
+            std::archive::read_value(mut in, mut inner)?;
+            into = std::unique_ptr<E>::make(move inner);
+            return std::ok();
+        } else if compile_time (kind == "std::hash_map" || kind == "std::tree_map") {
+            compile_time type K = std::meta::template_args<T>()[0];
+            compile_time type V = std::meta::template_args<T>()[1];
+            u64 count = in.read_u64()?;
+            for (u64 i : 0..count) {
+                mut K key = std::archive::fresh<K>();
+                mut V item = std::archive::fresh<V>();
+                std::archive::read_value(mut in, mut key)?;
+                std::archive::read_value(mut in, mut item)?;
+                _ = into.insert(move key, move item);
+            }
+            return std::ok();
+        } else if compile_time (std::meta::is_struct<T>()) {
+            u32 count = in.read_u32()?;
+            for (u32 i : 0..count) {
+                u64 stored = in.read_u64()?;
+                mut std::archive::reader field_in = in.read_section()?;
+                for compile_time (std::meta::field f : std::meta::fields<T>()) {
+                    if compile_time (!f.has<std::archive::skip>()) {
+                        compile_time type ft = f.type;
+                        if compile_time (!std::archive::supports<ft>()) {
+                            std::compile_error(f"std::archive can't load the field '{f.name}' of '{std::type_name<T>()}': '{std::type_name<ft>()}' has no bytes of its own (views, references, raw pointers, classes without std::archive::archivable); mark the field @std::archive::skip, or give its type std::archive::archivable");
+                        } else {
+                            compile_time u64 id = std::archive::name_hash(f.name);
+                            compile_time u64 old_id = if (f.has<std::archive::renamed>()) { std::archive::name_hash(f.annotation<std::archive::renamed>().expect("renamed").from) } else { id };
+                            if (stored == id || stored == old_id) {
+                                std::archive::read_value(mut field_in, mut f.get(mut into))?;
+                            }
+                        }
+                    }
+                }
+            }
+            return std::ok();
+        } else {
+            std::compile_error(f"std::archive can't load a '{std::type_name<T>()}': give it std::archive::archivable, or mark the field @std::archive::skip (views, references and raw pointers are never loaded; classes implement archivable)");
+        }
+    }
+}

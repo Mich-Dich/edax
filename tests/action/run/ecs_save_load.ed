@@ -1,0 +1,76 @@
+// RUN: edaxc run %s
+// std::ecs saving and moving entities: save_entities writes what std::archive can save (by persist
+// name), skips transient components and reports types it can't save; load_entities makes the entities
+// straight into their tables with handles fixed up (unsaved targets become null); a world that
+// doesn't know a type keeps it as stored data, saves it again and revives it on registration; merge
+// moves a whole world in; loaded and merged components count as added.
+import std;
+namespace ecs = std::ecs;
+
+@std::ecs::tracked
+@ecs::persist{ .name = "demo.position" }
+struct position { f32 x = 0.0; f32 y = 0.0; }
+
+struct name_tag { std::string text = default; }
+
+struct follows { ecs::entity target = default; std::darray<ecs::entity> also = default; }
+
+@ecs::transient
+struct cache { u64 value = 0; }
+
+struct handle { std::raw_ptr<u8> p = nullptr; }
+
+i32 main() {
+    mut ecs::world w = ecs::world::make();
+    ecs::entity a = w.spawn(position{ .x = 1.0 }, name_tag{ .text = std::string::from("alpha") }, cache{ .value = 5 });
+    ecs::entity b = w.spawn(position{ .x = 2.0 }, follows{ .target = a });
+    ecs::entity outsider = w.spawn(name_tag{ .text = std::string::from("not saved") });
+    w.add(b, follows{ .target = a, .also = std::darray<ecs::entity>::from([a, outsider]) });
+    ecs::entity c = w.spawn(handle{});
+    w.set_parent(b, a);
+
+    mut std::archive::writer out = std::archive::writer::make();
+    std::array<ecs::entity, 3> list = [a, b, c];
+    ecs::save_report rep = w.save_entities(list.as_span(), mut out);
+    std::println(f"saved {rep.entities} entities, {rep.components} components, skipped {rep.skipped.length()}: {rep.skipped[0]}");
+    std::darray<u8> bytes = out.finish();
+
+    mut ecs::world fresh = ecs::world::make();
+    _ = fresh.spawn(name_tag{});   // so handles differ
+    fresh.register_component<position>();
+    fresh.register_component<follows>();
+    mut std::archive::reader in = std::archive::reader::of(bytes.as_span());
+    ecs::load_report loaded = fresh.load_entities(mut in).expect("load");
+    std::println(f"loaded {loaded.entities.length()}, stored {loaded.stored}, total {fresh.count()}");
+    ecs::entity a2 = loaded.entities[0].to;
+    ecs::entity b2 = loaded.entities[1].to;
+    std::println(f"a2 x={fresh.get<position>(a2).x} name={fresh.get<name_tag>(a2).text.as_str()} cache={fresh.has<cache>(a2)}");
+    follows& f = fresh.get<follows>(b2);
+    std::println(f"b2 follows a2: {f.target == a2}, also[0]==a2 {f.also[0] == a2}, also[1] null {f.also[1].is_null()}");
+    std::println(f"parent of b2 is a2: {fresh.parent_of(b2).value_or(ecs::entity::null()) == a2}, children of a2: {fresh.children_of(a2).length()}");
+
+    // a world that doesn't know name_tag: kept as stored data, saved again, revived on register
+    mut ecs::world blind = ecs::world::make();
+    mut std::archive::reader in2 = std::archive::reader::of(bytes.as_span());
+    ecs::load_report l2 = blind.load_entities(mut in2).expect("load 2");
+    std::println(f"blind: stored {l2.stored}");
+    blind.register_component<name_tag>();
+    std::println(f"blind after register: {blind.get<name_tag>(l2.entities[0].to).text.as_str()}, still stored on it: {blind.has<ecs::stored_components>(l2.entities[0].to)}");
+    mut std::archive::writer again = std::archive::writer::make();
+    std::array<ecs::entity, 1> one = [l2.entities[1].to];
+    ecs::save_report r2 = blind.save_entities(one.as_span(), mut again);
+    std::println(f"blind saves b with its stored data: {r2.components} components");
+
+    // merge
+    mut ecs::world side = ecs::world::make();
+    ecs::entity s1 = side.spawn(position{ .x = 7.0 });
+    _ = side.spawn(follows{ .target = s1 });
+    std::darray<ecs::moved_entity> moved = fresh.merge(move side);
+    std::println(f"merged {moved.length()}; follows target right: {fresh.get<follows>(moved[1].to).target == moved[0].to}; total {fresh.count()}");
+
+    // added filter sees loaded entities
+    mut usize added = 0;
+    fresh.each(ecs::filter::make().added<position>(), [mut &added](position& p) { added += 1; });
+    std::println(f"added positions: {added}");
+    return 0;
+}

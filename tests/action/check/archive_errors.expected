@@ -1,0 +1,23 @@
+exit: 1
+--- stdout
+--- stderr
+error[E4210]: std::archive can't save the field 'p' of 'has_ptr': 'std::raw_ptr<u8>' has no bytes of its own (views, references, raw pointers, classes without std::archive::archivable); mark the field @std::archive::skip, or give its type std::archive::archivable
+   --> <std>/archive.ed:<n>
+    |
+<n> |                         std::compile_error(f"std::archive can't save the field '{f.name}' of '{std::type_name<T>()}': '{std::type_name<ft>()}' has no bytes of its own (views, references, raw pointers, classes without std::archive::archivable); mark the field @std::archive::skip, or give its type std::archive::archivable");
+    |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ check failed
+    |
+ <n> |         void write(T& value) mut { std::archive::write_value(mut this, value); }
+    |                                    ------------------------------------------
+    = note: in the instance 'write_value<has_ptr>', asked for here
+    |
+<n> |         out.write(value);
+    |         ----------------
+    = note: in the instance 'write<has_ptr>', asked for here
+   ::: tests/action/check/archive_errors.ed:12:25
+    |
+ 12 |     std::darray<u8> b = std::archive::save(x);
+    |                         ---------------------
+    = note: in the instance 'save<has_ptr>', asked for here
+
+1 error, 0 warnings

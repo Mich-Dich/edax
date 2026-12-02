@@ -1,0 +1,40 @@
+// RUN: edaxc run %s
+// std::archive: hash maps, shared pointers, chars, f64, a class with std::archive::archivable;
+// bytes that aren't UTF-8 are malformed.
+import std;
+
+class counter : std::archive::archivable {
+public:
+    static counter make(u32 n) { return counter{ .n = n }; }
+    u32 get() { return n; }
+    void save(mut std::archive::writer& out) override { out.write_u32(n); }
+    std::result<void, std::archive::error> load(mut std::archive::reader& in) mut override { n = in.read_u32()?; return std::ok(); }
+private:
+    u32 n = 0;
+}
+
+struct holder {
+    std::hash_map<std::string, i32> map = std::hash_map<std::string, i32>::with_capacity(4);
+    std::option<std::shared_ptr<std::string>> shared = std::none;
+    counter c = counter::make(0);
+    char letter = 'a';
+    f64 big = 0.0;
+}
+
+i32 main() {
+    mut holder h = holder{ .c = counter::make(9), .letter = 'ß', .big = 1.5e300 };
+    _ = h.map.insert(std::string::from("one"), 1);
+    _ = h.map.insert(std::string::from("two"), 2);
+    h.shared = std::some(std::shared_ptr<std::string>::make(std::string::from("shared")));
+    std::darray<u8> bytes = std::archive::save(h);
+    mut holder back = holder{};
+    std::println(f"ok {std::archive::load(bytes.as_span(), mut back).is_ok()}");
+    std::println(f"{back.map.length()} {back.map[std::string::from("two")]} {back.c.get()} {back.letter} {back.big}");
+    match (back.shared) { std::some(s) => std::println((*s).as_str()), std::none => std::println("none"), }
+    mut std::string bad = std::string{};
+    mut std::archive::writer w = std::archive::writer::make();
+    w.write_u64(3); w.write_u8(0xff); w.write_u8(0xfe); w.write_u8(0x41);
+    std::darray<u8> b2 = w.finish();
+    std::println(f"bad utf8 error: {std::archive::load(b2.as_span(), mut bad).is_error()}");
+    return 0;
+}

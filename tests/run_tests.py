@@ -22,6 +22,11 @@ Three suites:
            stdout, stderr and the exit code are compared with the golden file
            <name>.expected next to the test. `--update` (re)writes the golden files.
 
+An action test may contain `// REQUIRES: <program> ...`: when one of the programs isn't on the
+PATH (glslangValidator for the shader build steps), the test is reported as SKIP, not run.
+`lib:<name>` asks for a shared library instead (`lib:shaderc` finds libshaderc.so), and `a|b`
+is satisfied by either.
+
 Any test file may contain `// XFAIL: <reason>` - it is expected to fail (a feature that is
 specified but not implemented yet). If it passes, that is reported as XPASS and counts as a
 failure, so the marker gets removed.
@@ -33,11 +38,13 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import ctypes.util
 import difflib
 import os
 import re
 import resource
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -86,6 +93,7 @@ def normalize_std_lines(text: str) -> str:
 
 
 RUN_LINE = re.compile(r"^\s*//\s*RUN:\s*(?P<cmd>.+?)\s*$")
+REQUIRES_LINE = re.compile(r"^\s*//\s*REQUIRES:\s*(?P<programs>.+?)\s*$", re.MULTILINE)
 XFAIL_LINE = re.compile(r"^\s*//\s*XFAIL:\s*(?P<reason>.*)$", re.MULTILINE)
 STOP_AFTER_LINE = re.compile(r"^\s*//\s*STOP-AFTER:\s*(?P<phase>lex|parse|resolve|types|ownership)\b", re.MULTILINE)
 
@@ -114,7 +122,7 @@ class Result:
 
     @property
     def ok(self) -> bool:
-        return self.status in ("PASS", "XFAIL", "NEW", "UPDATED")
+        return self.status in ("PASS", "XFAIL", "NEW", "UPDATED", "SKIP")
 
 
 def rel(path: Path) -> str:
@@ -292,12 +300,26 @@ def format_golden(exit_code: int, stdout: str, stderr: str) -> str:
     return f"exit: {exit_code}\n" + section("stdout", stdout) + section("stderr", stderr)
 
 
+def available(requirement: str) -> bool:
+    """Whether a REQUIRES entry is met: a program on the PATH, `lib:<name>` a shared library, `a|b` either."""
+    for choice in requirement.split("|"):
+        if choice.startswith("lib:"):
+            if ctypes.util.find_library(choice[4:]) is not None:
+                return True
+        elif shutil.which(choice) is not None:
+            return True
+    return False
+
+
 def run_action(path: Path, edaxc: Path, update: bool) -> Result:
     name = rel(path)
     text = path.read_text(encoding="utf-8", errors="replace")
     run_lines = [m.group("cmd") for line in text.splitlines()[:20] if (m := RUN_LINE.match(line))]
     if len(run_lines) != 1:
         return Result("action", name, "FAIL", ["need exactly one '// RUN: edaxc ...' line in the first 20 lines"])
+    missing = [p for m in REQUIRES_LINE.finditer(text) for p in m.group("programs").split() if not available(p)]
+    if missing:
+        return Result("action", name, "SKIP", [f"needs {', '.join(missing)} on the PATH"])
 
     with tempfile.TemporaryDirectory(prefix="edax-action-") as tmp:
         argv = shlex.split(run_lines[0].replace("%s", name).replace("%S", rel(path.parent)).replace("%t", tmp))
@@ -383,9 +405,9 @@ def main() -> int:
         results += [j.result() for j in jobs]
 
     colors = {"PASS": style.green, "XFAIL": style.yellow, "NEW": style.yellow, "UPDATED": style.yellow,
-              "FAIL": style.red, "XPASS": style.red}
+              "FAIL": style.red, "XPASS": style.red, "SKIP": style.yellow}
     for r in results:
-        if r.ok and not args.verbose and r.status not in ("NEW", "UPDATED"):
+        if r.ok and not args.verbose and r.status not in ("NEW", "UPDATED", "SKIP"):
             continue
         print(f"{colors[r.status](f'{r.status:<7}')} {r.suite:<8} {r.name}")
         if not r.ok or r.status in ("NEW", "UPDATED") or (args.verbose and r.details):
@@ -398,11 +420,11 @@ def main() -> int:
         if suite not in suites:
             continue
         mine = [r for r in results if r.suite == suite]
-        counts = {s: sum(1 for r in mine if r.status == s) for s in ("PASS", "FAIL", "XFAIL", "XPASS", "NEW", "UPDATED")}
+        counts = {s: sum(1 for r in mine if r.status == s) for s in ("PASS", "FAIL", "XFAIL", "XPASS", "NEW", "UPDATED", "SKIP")}
         failed = counts["FAIL"] + counts["XPASS"]
         any_failed |= failed > 0
-        extra = "".join(f", {counts[s]} {s.lower()}" for s in ("XFAIL", "XPASS", "NEW", "UPDATED") if counts[s])
-        line = f"{suite:<8} {counts['PASS'] + counts['XFAIL'] + counts['NEW'] + counts['UPDATED']}/{len(mine)} ok{extra}"
+        extra = "".join(f", {counts[s]} {s.lower()}" for s in ("XFAIL", "XPASS", "NEW", "UPDATED", "SKIP") if counts[s])
+        line = f"{suite:<8} {counts['PASS'] + counts['XFAIL'] + counts['NEW'] + counts['UPDATED']}/{len(mine) - counts['SKIP']} ok{extra}"
         print(style.red(line) if failed else style.green(line))
     print(style.red("FAILED") if any_failed else style.green("ALL TESTS PASSED"))
     return 1 if any_failed else 0

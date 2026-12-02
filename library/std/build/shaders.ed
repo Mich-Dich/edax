@@ -1,0 +1,71 @@
+// The Edax standard library: module std::build::shaders (see shaders.edh).
+
+namespace std::build::shaders {
+    // The compiler `o` asks for, or the one `automatic` picks for `source`.
+    private compile_time compiler chosen(mut std::build::graph& g, std::build::path source, options o) {
+        if (o.compiler != compiler::automatic) {
+            return o.compiler;
+        }
+        if (source.extension() == ".slang") {
+            return compiler::slangc;
+        }
+        if (!g.has_program("glslangValidator") && g.has_program("glslc")) {
+            return compiler::glslc;
+        }
+        return compiler::glslang;
+    }
+
+    compile_time std::build::path compile(mut std::build::graph& g, std::build::target t, std::static_str source, options o) {
+        std::build::path input = std::build::path{ .text = source };
+        std::build::path output = g.output_path(input.with_suffix(".spv"));
+        compiler c = chosen(mut g, input, o);
+        std::static_str tool = match (c) {
+            compiler::glslc => "glslc",
+            compiler::slangc => "slangc",
+            _ => "glslangValidator",
+        };
+        std::build::step s = g.add_step(std::build::step_spec{ .name = source, .program = g.find_program(tool) });
+        if (c == compiler::slangc) {
+            g.add_argument(s, input);
+            g.add_arguments(s, ["-target", "spirv"]);
+            if (!o.entry.is_empty()) {
+                g.add_arguments(s, ["-entry", o.entry]);
+            }
+            if (!o.stage.is_empty()) {
+                g.add_arguments(s, ["-stage", o.stage]);
+            }
+        } else if (c == compiler::glslc) {
+            g.add_argument(s, input);
+            g.add_arguments(s, ["--target-env", o.vulkan]);
+        } else {
+            g.add_arguments(s, ["-V", "--target-env", o.vulkan]);
+            g.add_argument(s, input);
+        }
+        if (o.debug_info) {
+            g.add_argument(s, "-g");
+        }
+        g.add_argument(s, "-o");
+        g.add_argument(s, output);
+        g.add_input(s, input);
+        g.add_output(s, output);
+        g.depends_on(t, s);
+        return output;
+    }
+
+    compile_time std::build::path compile(mut std::build::graph& g, std::build::target t, std::static_str source) {
+        return compile(mut g, t, source, options{});
+    }
+
+    compile_time usize compile_all(mut std::build::graph& g, std::build::target t, std::static_str pattern, options o) {
+        mut usize n = 0;
+        for (std::build::path p : g.glob(pattern)) {
+            compile(mut g, t, p.text, o);
+            n += 1;
+        }
+        return n;
+    }
+
+    compile_time usize compile_all(mut std::build::graph& g, std::build::target t, std::static_str pattern) {
+        return compile_all(mut g, t, pattern, options{});
+    }
+}

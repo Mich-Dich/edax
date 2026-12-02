@@ -53,12 +53,27 @@ namespace std::graphics::vulkan {
         additive,
     }
 
-    // One vertex attribute read from the vertex buffer of binding 0.
+    // One vertex attribute: read from the buffer bound at `binding`, `offset` bytes into each of its
+    // elements.
     struct vertex_attribute {
         u32 location = 0;
         // VkFormat (VK_FORMAT_R32G32B32_SFLOAT for a vec3).
         i32 format = 0;
         u32 offset = 0;
+        u32 binding = 0;
+    }
+
+    // Whether a vertex buffer advances once per vertex or once per instance.
+    enum input_rate : u8 {
+        per_vertex,
+        per_instance,
+    }
+
+    // A vertex buffer binding: its elements are `stride` bytes apart.
+    struct vertex_binding {
+        u32        binding = 0;
+        u32        stride = 0;
+        input_rate rate = input_rate::per_vertex;
     }
 
     struct graphics_pipeline_desc {
@@ -85,13 +100,26 @@ namespace std::graphics::vulkan {
         i32 depth_format = 0;
         i32 stencil_format = 0;
         u32 samples = 1;
-        // Vertex input: none (vertex pulling from buffers) unless a stride is given.
+        // Vertex input: none unless bindings are added (shaders that pull their data from storage
+        // buffers, or make it from the vertex index, need none). `vertex_stride` alone is binding 0,
+        // per vertex.
         u32 vertex_stride = 0;
-        std::array<vertex_attribute, 8> attributes = default;
+        std::array<vertex_binding, 8> bindings = default;
+        u32 binding_count = 0;
+        std::array<vertex_attribute, 16> attributes = default;
         u32 attribute_count = 0;
 
         void add_color(i32 format) mut;
         void add_attribute(vertex_attribute a) mut;
+        void add_binding(vertex_binding b) mut;
+        // A buffer of `T`s at `binding`: one attribute per field of T (std::graphics::layout::of<T>:
+        // matrices and arrays take one location per column and element), at the locations after the
+        // ones added so far. `d.add_stream<vertex>(0, vk::input_rate::per_vertex);` then
+        // `d.add_stream<instance>(1, vk::input_rate::per_instance);`.
+        template<type T>
+        void add_stream(u32 binding, input_rate rate) mut;
+        // The first location no attribute uses yet.
+        u32 next_location();
     }
 
     template<std::graphics::api A>

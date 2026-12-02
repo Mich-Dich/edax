@@ -2,10 +2,7 @@
 
 [![CI](https://github.com/Mich-Dich/edax/actions/workflows/ci.yml/badge.svg)](https://github.com/Mich-Dich/edax/actions/workflows/ci.yml)
 
-**Edax** (Latin for "devouring") is a systems programming language that looks like C++ on purpose,
-but is explicitly simpler, safer and more consistent: immutable by default, no uninitialized values,
-checked arithmetic, ownership and borrow checks, data races as compile errors, errors as values,
-and compile-time code instead of macros. `edaxc` compiles it to native code through LLVM.
+**Edax** (Latin for "devouring") is a systems programming language that looks like C++ on purpose, but is explicitly simpler, safer and more consistent: immutable by default, no uninitialized values, checked arithmetic, ownership and borrow checks, data races as compile errors, errors as values, and compile-time code instead of macros. `edaxc` compiles it to native code through LLVM.
 
 ```edax
 import std;
@@ -54,40 +51,24 @@ sum = 49
 | Set up the editor and debugger | [VS Code extension](editors/vscode/README.md) |
 | Recipes, FAQ, troubleshooting, roadmap | [The wiki](https://github.com/Mich-Dich/edax/wiki) |
 
-`docs/design/` is the single source of truth for the language and the library. The wiki doesn't copy
-it: it holds what isn't design (setup, tooling, recipes, FAQ, status) and links into `docs/design/`
-for the rules.
+`docs/design/` is the single source of truth for the language and the library. The wiki doesn't copy it: it holds what isn't design (setup, tooling, recipes, FAQ, status) and links into `docs/design/` for the rules.
 
 ## Status
 
-**v0.8.0**, Linux only (x86-64, AArch64, RISC-V 64; windowing on X11). Windows is planned, macOS is not.
-Everything in `docs/design/` is implemented unless its page marks it **Planned**;
-[`docs/compiler/spec-34-status.md`](docs/compiler/spec-34-status.md) lists what's still open.
+**v0.8.0**, Linux only (x86-64, AArch64, RISC-V 64; windowing on X11). Windows is planned, macOS is not. Everything in `docs/design/` is implemented unless its page marks it **Planned**; [`docs/compiler/spec-34-status.md`](docs/compiler/spec-34-status.md) lists what's still open.
 
 ### The language
 
-- **Safe by default:** overflow, out-of-bounds access and bad shifts panic; unsafe operations live in
-  a visible `unsafe { }` block; ownership, moves and second-class references checked at compile time;
-  the compiler derives `std::sendable` / `std::shareable`, so **data races are compile errors**.
-- **Types:** structs, classes with destructors, inheritance (`open`, `virtual`/`override`),
-  interfaces with default methods, enums with payloads and `match`, tuples, list literals,
-  `distinct type`, singletons, integers up to 128 bits, 8-bit floats, SIMD vector types (`f32x8`, masks, blocks).
-- **Generic and compile-time code:** templates with constraints, default arguments and parameter packs;
-  `compile_time` functions, parameters and values; `if`/`for compile_time`; reflection (`std::meta`);
-  registries; annotations that generate members or wrap bodies; checks (custom compile errors and
-  warnings with ids).
-- **Functions:** lambdas with named captures, `std::function`, `std::inline_function`, `std::fn_ptr`,
-  `implicit` parameters, `std::call_site`.
-- **Interop:** raw pointers, `extern(std::build::language::c)`, C headers turned into modules,
-  C++ classes wrapped through generated C wrappers.
-- **Performance:** the safety rules double as optimizer facts (no aliasing `mut` references, no
-  exceptions); `edaxc explain-checks` shows which run-time checks the optimizer removes;
-  `edaxc simd-report` shows what vector code becomes; SIMD multiversioning; `must_vectorize`.
+- **Safe by default:** overflow, out-of-bounds access and bad shifts panic; unsafe operations live in a visible `unsafe { }` block; ownership, moves and second-class references checked at compile time; the compiler derives `std::sendable` / `std::shareable`, so **data races are compile errors**.
+- **Types:** structs, classes with destructors, inheritance (`open`, `virtual`/`override`), interfaces with default methods, enums with payloads and `match`, tuples, list literals, `distinct type`, singletons, integers up to 128 bits, 8-bit floats, SIMD vector types (`f32x8`, masks, blocks).
+- **Generic and compile-time code:** templates with constraints, default arguments and parameter packs; `compile_time` functions, parameters and values; `if`/`for compile_time`; reflection (`std::meta`); registries; annotations that generate members or wrap bodies; checks (custom compile errors and warnings with ids).
+- **Functions:** lambdas with named captures, `std::function`, `std::inline_function`, `std::fn_ptr`, `implicit` parameters, `std::call_site`.
+- **Interop:** raw pointers, `extern(std::build::language::c)`, C headers turned into modules, C++ classes wrapped through generated C wrappers.
+- **Performance:** the safety rules double as optimizer facts (no aliasing `mut` references, no exceptions); `edaxc explain-checks` shows which run-time checks the optimizer removes; `edaxc simd-report` shows what vector code becomes; SIMD multiversioning; `must_vectorize`.
 
 ### The standard library
 
-Written in Edax on the `std::raw` intrinsics, and built for speed (within ~1.3x of the fastest C++
-container on every [benchmark](bench/README.md), ahead on several):
+Written in Edax on the `std::raw` intrinsics, and built for speed (within ~1.3x of the fastest C++ container on every [benchmark](bench/README.md), ahead on several):
 
 | Area | What's there |
 |---|---|
@@ -105,16 +86,9 @@ container on every [benchmark](bench/README.md), ahead on several):
 
 ### Tools
 
-- **`edaxc`**: `build`, `run`, `test`, `check`, `emit-llvm`, `explain`, `insights`, `expand`,
-  `explain-checks`, `simd-report`, `package`, `pack`, `registry`, and `complete`/`definition` for editors.
-  `edaxc --help` lists them all.
-- **`build.ed` projects:** a build script written in Edax. Targets (Edax programs, libraries, plugins
-  and tests, C/C++ libraries, system libraries), build modes as classes, settings and options, custom
-  steps that are verified after they run, module roots (`.modules`, `g.mount`, `g.export_modules`,
-  `g.import_modules`) for projects that share code, and packages (git, archives, local folders,
-  CMake projects) pinned in `build.lock`.
-- **VS Code** ([`editors/vscode`](editors/vscode/README.md)): highlighting, suggestions, go to
-  definition, code insights, F5 builds and debugs with LLDB and formatters for the std types.
+- **`edaxc`**: `build`, `run`, `test`, `check`, `emit-llvm`, `explain`, `insights`, `expand`, `explain-checks`, `simd-report`, `package`, `pack`, `registry`, and `complete`/`definition` for editors. `edaxc --help` lists them all.
+- **`build.ed` projects:** a build script written in Edax. Targets (Edax programs, libraries, plugins and tests, C/C++ libraries, system libraries), build modes as classes, settings and options, custom steps that are verified after they run, module roots (`.modules`, `g.mount`, `g.export_modules`, `g.import_modules`) for projects that share code, and packages (git, archives, local folders, CMake projects) pinned in `build.lock`.
+- **VS Code** ([`editors/vscode`](editors/vscode/README.md)): highlighting, suggestions, go to definition, code insights, F5 builds and debugs with LLDB and formatters for the std types.
 
 ## Building
 
@@ -122,35 +96,30 @@ Requires:
 
 - CMake ≥ 3.25 and Ninja (recommended) or Make
 - Clang 18+ or GCC 14+, with `-std=c++2c` support
-- LLVM 18, 19, 20 or 21 development files (e.g. `llvm-20-dev`, plus `libzstd-dev` for its CMake
-  exports). CMake takes the first of 18, 20, 21, 19 it finds; `-DEDAX_LLVM_VERSION=21` or
-  `-DLLVM_DIR=...` picks one
+- LLVM 18, 19, 20 or 21 development files (e.g. `llvm-20-dev`, plus `libzstd-dev` for its CMake exports). CMake takes the first of 18, 20, 21, 19 it finds; `-DEDAX_LLVM_VERSION=21` or `-DLLVM_DIR=...` picks one
 - Python 3.10+ (tests and the course checker)
 - To link Edax programs: `cc` (GCC or Clang), or set `EDAX_CC` / `--cc=`
-- Optional, for the graphics examples and tests: an X server, `libvulkan1` and a Vulkan driver
-  (`mesa-vulkan-drivers` gives lavapipe), `vulkan-validationlayers`
+- Optional, for the graphics examples and tests: an X server, `libvulkan1` and a Vulkan driver (`mesa-vulkan-drivers` gives lavapipe), `vulkan-validationlayers`
 
 ```bash
 cmake -S . -B build -G Ninja && cmake --build build -j10      # -> build/compiler/edaxc
-cmake --install build --prefix ~/.local                          # optional: edaxc on PATH
+cmake --install build --prefix ~/.local                       # optional: edaxc on PATH
 ```
 
-The install puts `edaxc` in `<prefix>/bin` and the standard library's source (for debuggers and go to
-definition; the library itself is compiled into `edaxc`) plus the LLDB formatters in
-`<prefix>/share/edax`. Run it again after each build; `xargs rm < build/install_manifest.txt` removes it.
+The install puts `edaxc` in `<prefix>/bin` and the standard library's source (for debuggers and go to definition; the library itself is compiled into `edaxc`) plus the LLDB formatters in `<prefix>/share/edax`. Run it again after each build; `xargs rm < build/install_manifest.txt` removes it.
 
 ```bash
-edaxc run example/hello.ed                    # build in a temporary directory and run
-edaxc build example/hello.ed                  # -> example/build/debug/hello
-edaxc build --mode=release example/hello.ed   # -> example/build/release/hello
-edaxc check example/zoo.ed                    # silent, exit 0 when clean
-edaxc explain E1003                           # what a diagnostic code means
+edaxc run example/hello.ed                                    # build in a temporary directory and run
+edaxc build example/hello.ed                                  # -> example/build/debug/hello
+edaxc build --mode=release example/hello.ed                   # -> example/build/release/hello
+edaxc check example/zoo.ed                                    # silent, exit 0 when clean
+edaxc explain E1003                                           # what a diagnostic code means
 
 # in a folder with a build.ed:
-edaxc build                                   # every program, in debug
-edaxc run app --mode=release                  # build and run one target
-edaxc test                                    # build and run the tests
-edaxc build --list                            # targets, modes and options
+edaxc build                                                   # every program, in debug
+edaxc run app --mode=release                                  # build and run one target
+edaxc test                                                    # build and run the tests
+edaxc build --list                                            # targets, modes and options
 ```
 
 The example programs: `cmake --build build --target examples` builds them into `build/example/bin`.
@@ -172,9 +141,7 @@ python3 course/check.py --examples  # every course example does what its lesson 
 | feature | good/bad `.ed` files per rule, with inline `//~ error[E1009]` annotations | `tests/feature/<chapter>/` |
 | action | real `edaxc` runs; stdout, stderr and exit code compared with golden files (`tests/action/run/` runs compiled programs) | `tests/action/**/*.ed` + `.expected` |
 
-Formats and the `XFAIL` workflow: [`docs/testing.md`](docs/testing.md). CTest runs the same suites
-(`ctest --test-dir build --output-on-failure`). `EDAX_TEST_TIMEOUT` (seconds, default 20) raises the
-per-test limit for slow machines and debug builds; CI uses 120.
+Formats and the `XFAIL` workflow: [`docs/testing.md`](docs/testing.md). CTest runs the same suites (`ctest --test-dir build --output-on-failure`). `EDAX_TEST_TIMEOUT` (seconds, default 20) raises the per-test limit for slow machines and debug builds; CI uses 120.
 
 ## Layout
 
@@ -196,6 +163,3 @@ per-test limit for slow machines and debug builds; CI uses 120.
 ## License
 
 [MIT](LICENSE)
-
-# NOTES:
-- Why can class members be declared without mut?

@@ -48,7 +48,7 @@ Everything in `std::` is ordinary Edax code, except for the few things the compi
 | Images | `std::image::rgba8`, `decode`, `decode_png`, `decode_qoi`, `decode_jpeg`, `encode_png`, `encode_qoi`, `inflate_zlib` | [Images](image/image.md) |
 | Fonts | `std::text::font`, `distance_field`, `line_metrics`, `outline` | [Fonts](text/fonts.md) |
 | User interfaces | `std::ui::theme`, `palette`, `controls_style`, `skin`, `painter`, `paint::*`, `text_style`, `fonts`, `draw_list`, `texture`; `std::ui::opengl::renderer<A>` | [User interface core](ui/core.md) |
-| UIs on the screen | `std::ui::display::screen` (`open`, `window`, `upload`, `release`, `draw`, `draw_and_capture`): a window showing std::ui's draw lists; `presenter`: the same into a window made elsewhere; `window_options`, `error` | [Display](ui/display.md) |
+| UIs on the screen | `std::ui::display::screen` (`open`, `window`, `upload`, `release`, `draw`, `draw_and_capture`): a window showing std::ui's draw lists; `presenter`: the same into a window made elsewhere; `window_options`, `error`; `std::ui::vulkan::renderer<A>` (`draw`, `upload`, `add_view`, `release`), `target`, `presenter<A>`, `presenter_options`: the same with Vulkan | [Display](ui/display.md) |
 | UIs from types | `@ui::range`, `label`, `unit`, `group`, ... (annotations), `ui::form<T>`, `ui::edit`, `ui::rules`; `scope.inspect`, `field` | [UIs from types](ui/forms.md) |
 | Immediate-mode UI | `std::ui::immediate::context`, `frame`, `scope` (windows, sections, cards, rows, buttons, checkboxes, toggles, sliders, progress, own widgets); `std::ui::input_of` | [Immediate-mode widgets](ui/immediate.md) |
 | Docking | `std::ui::dock::layout` (splits, tab stacks, the central area, floating stacks, closed windows; text), `workspace` (named layouts, saving), `f.dockspace`, `space.window`/`document`, `w.split_x`/`split_y`, `window_menu` | [Docking](ui/docking.md) |
@@ -76,7 +76,7 @@ The library is Edax code built on `std::raw` (see [Raw Memory: `std::raw`](memor
 - the compile-time functions (`std::size_of`, `std::meta::...`, the diagnostic functions),
 - `std::graphics::opengl` and `std::graphics::vulkan`, which edaxc writes from the Khronos registries it embeds (see [Graphics APIs](graphics/graphics.md)).
 
-Binary files of the library (the fonts of `std::text::font`, the shaders of `std::ui::opengl`) are built into edaxc too: `std::embed` and `std::embed_text` in a std module read them from edaxc, not from the disk.
+Binary files of the library (the fonts of `std::text::font`, the shaders of `std::ui::opengl` and the SPIR-V of `std::ui::vulkan`) are built into edaxc too: `std::embed` and `std::embed_text` in a std module read them from edaxc, not from the disk.
 
 ### Performance
 The standard library is meant to be the fast option, not a baseline that needs a third-party replacement. Each container uses the design the fastest C++ libraries converged on, and its layout is part of its page. None of this weakens safety: every public operation stays bounds- and state-checked; the `unsafe` code is inside the library, behind the same API. Edax functions have no exceptions, so the optimizer can inline and specialize across the whole program.

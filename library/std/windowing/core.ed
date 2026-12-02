@@ -17,6 +17,7 @@ namespace std::windowing {
         bool mouse_released(mouse_button b) { return (this.buttons_up & button_bit(b)) != 0; }
 
         position cursor() { return this.at; }
+        position desktop_cursor() { return this.on_desktop; }
         position cursor_delta() { return this.delta; }
         position scroll() { return this.scrolled; }
         std::str text() { return this.typed.as_str(); }
@@ -56,6 +57,7 @@ namespace std::windowing {
         }
 
         void record_cursor(position p) mut { this.at = p; }
+        void record_desktop_cursor(position p) mut { this.on_desktop = p; }
 
         void record_scroll(position step) mut {
             this.pending_scroll.x += step.x;
@@ -111,6 +113,7 @@ namespace std::windowing {
         u8 pending_buttons_down = 0;
         u8 pending_buttons_up = 0;
         position at = default;
+        position on_desktop = default;
         position frame_start = default;
         position delta = default;
         position scrolled = default;

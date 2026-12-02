@@ -1,0 +1,107 @@
+// RUN: edaxc run %s
+// std::ui::vulkan on a real device (lavapipe in CI), offscreen: a box, an image and text drawn into
+// an image of the test, read back; textures released and their entries reused; a list drawn into a
+// second slot; no validation messages. The presenter is compiled (it needs a window to run).
+import std;
+namespace ui = std::ui;
+namespace vk = std::graphics::vulkan;
+compile_time std::graphics::api vk13 = std::graphics::api{ .name = std::graphics::api_name::vulkan, .version = std::version{ .major = 1, .minor = 3 } };
+
+compile_time u32 size = 64;
+
+u32 pixel_at(std::darray<u8>& px, u32 x, u32 y) {
+    usize i = (cast<usize>(y) * cast<usize>(size) + cast<usize>(x)) * 4;
+    return cast<u32>(px[i]) | (cast<u32>(px[i + 1]) << 8) | (cast<u32>(px[i + 2]) << 16);
+}
+
+// "r g b" of a pixel.
+std::string rgb(std::darray<u8>& px, u32 x, u32 y) {
+    u32 p = pixel_at(px, x, y);
+    return std::format(f"{p & 0xFF} {(p >> 8) & 0xFF} {(p >> 16) & 0xFF}");
+}
+
+// One frame: clears the target, draws `list`, copies the target to `readback`.
+void render(vk::device<vk13>& gpu, mut vk::frames<vk13>& frames, vk::gpu_image<vk13>& target, vk::buffer<vk13>& readback,
+            mut ui::vulkan::renderer<vk13>& lists, ui::draw_list& list, ui::fonts& fonts) {
+    vk::frame f = frames.begin();
+    vk::VkImageSubresourceRange all = vk::VkImageSubresourceRange{ .aspectMask = vk::VK_IMAGE_ASPECT_COLOR_BIT, .levelCount = 1, .layerCount = 1 };
+    vk::image_barrier(gpu.vk(), f.commands, target.handle(), all, vk::VK_IMAGE_LAYOUT_UNDEFINED, vk::VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                      vk::VK_PIPELINE_STAGE_2_COPY_BIT, vk::VK_ACCESS_2_TRANSFER_READ_BIT,
+                      vk::VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, vk::VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+    vk::VkRenderingAttachmentInfo color = vk::VkRenderingAttachmentInfo{
+        .imageView = target.view(), .imageLayout = vk::VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        .loadOp = vk::VK_ATTACHMENT_LOAD_OP_CLEAR, .storeOp = vk::VK_ATTACHMENT_STORE_OP_STORE };
+    mut vk::VkRenderingInfo rendering = vk::VkRenderingInfo{
+        .renderArea = vk::VkRect2D{ .extent = vk::VkExtent2D{ .width = size, .height = size } }, .layerCount = 1, .colorAttachmentCount = 1 };
+    unsafe {
+        rendering.pColorAttachments = &color;
+        gpu.vk().vkCmdBeginRendering(f.commands, &rendering);
+    }
+    lists.draw(f.commands, ui::vulkan::target{ .format = vk::VK_FORMAT_R8G8B8A8_UNORM, .width = size, .height = size, .slot = f.slot }, list, fonts)
+        .expect("draw");
+    unsafe { gpu.vk().vkCmdEndRendering(f.commands); }
+    vk::image_barrier(gpu.vk(), f.commands, target.handle(), all, vk::VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, vk::VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                      vk::VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, vk::VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                      vk::VK_PIPELINE_STAGE_2_COPY_BIT, vk::VK_ACCESS_2_TRANSFER_READ_BIT);
+    vk::VkBufferImageCopy region = vk::VkBufferImageCopy{
+        .imageSubresource = vk::VkImageSubresourceLayers{ .aspectMask = vk::VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1 },
+        .imageExtent = vk::VkExtent3D{ .width = size, .height = size, .depth = 1 } };
+    unsafe { gpu.vk().vkCmdCopyImageToBuffer(f.commands, target.handle(), vk::VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.handle(), 1, &region); }
+    _ = frames.end(f).expect("submit");
+    frames.wait_all();
+}
+
+std::exit_code main() {
+    vk::device<vk13> gpu = vk::device<vk13>::make(vk::device_options{ .validation = true, .prefer = vk::gpu_preference::software }).expect("device");
+    mut ui::vulkan::renderer<vk13> lists = ui::vulkan::renderer<vk13>::make(gpu, 2).expect("renderer");
+    vk::gpu_image<vk13> target = vk::gpu_image<vk13>::make(gpu, vk::image_desc{
+        .format = vk::VK_FORMAT_R8G8B8A8_UNORM, .width = size, .height = size,
+        .usage = vk::VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | vk::VK_IMAGE_USAGE_TRANSFER_SRC_BIT, .name = "ui target" }).expect("target");
+    vk::buffer<vk13> readback = vk::buffer<vk13>::make(gpu, vk::buffer_desc{
+        .size = cast<u64>(size * size * 4), .usage = vk::VK_BUFFER_USAGE_TRANSFER_DST_BIT, .memory = vk::memory_usage::readback, .name = "readback" }).expect("readback");
+    mut vk::frames<vk13> frames = vk::frames<vk13>::make(gpu, 2).expect("frames");
+
+    ui::texture red = lists.upload(std::image::rgba8::filled(4, 4, 255, 0, 0, 255)).expect("upload");
+    mut ui::fonts fonts = ui::fonts::make();
+    mut ui::draw_list list = default;
+    list.begin(ui::vec2{ .x = 64.0, .y = 64.0 });
+    list.fill(ui::rect{ .x = 0.0, .y = 0.0, .width = 32.0, .height = 32.0 }, ui::color::hex(0x00FF00), 0.0);
+    list.image(red, ui::rect{ .x = 32.0, .y = 0.0, .width = 32.0, .height = 32.0 }, ui::rect{ .width = 1.0, .height = 1.0 }, ui::color::white(), 0.0);
+    _ = list.text(mut fonts, ui::vec2{ .x = 2.0, .y = 34.0 }, "Hi", ui::text_style{ .size = 24.0, .color = ui::color::white() });
+    // clipped away: a box outside its clip rectangle
+    list.push_clip(ui::rect{ .x = 0.0, .y = 0.0, .width = 1.0, .height = 1.0 });
+    list.fill(ui::rect{ .x = 40.0, .y = 40.0, .width = 20.0, .height = 20.0 }, ui::color::hex(0x0000FF), 0.0);
+    list.pop_clip();
+
+    render(gpu, mut frames, target, readback, mut lists, list, fonts);
+    std::darray<u8> px = readback.read<u8>(0, cast<usize>(size * size * 4));
+    mut u32 lit = 0;
+    for (u32 y : 34..64) {
+        for (u32 x : 0..32) {
+            if ((pixel_at(px, x, y) & 0xFF) > 128) { lit += 1; }
+        }
+    }
+    std::println(f"box {rgb(px, 16, 16)}, image {rgb(px, 48, 16)}, clipped {rgb(px, 50, 50)}, text pixels {lit > 20}");
+
+    // a released texture draws white, and its entry is handed out again once the GPU is done
+    lists.release(red);
+    render(gpu, mut frames, target, readback, mut lists, list, fonts);
+    std::darray<u8> after = readback.read<u8>(0, cast<usize>(size * size * 4));
+    std::println(f"released image {rgb(after, 48, 16)}");
+    gpu.wait_idle();
+    ui::texture blue = lists.upload(std::image::rgba8::filled(2, 2, 0, 0, 255, 255)).expect("upload");
+    std::println(f"entry reused {blue.id == red.id}");
+    mut ui::draw_list second = default;
+    second.begin(ui::vec2{ .x = 64.0, .y = 64.0 });
+    second.image(blue, ui::rect{ .x = 0.0, .y = 0.0, .width = 64.0, .height = 64.0 }, ui::rect{ .width = 1.0, .height = 1.0 }, ui::color::white(), 0.0);
+    render(gpu, mut frames, target, readback, mut lists, second, fonts);
+    std::darray<u8> third = readback.read<u8>(0, cast<usize>(size * size * 4));
+    std::println(f"new image {rgb(third, 10, 50)}");
+
+    // the presenter, for windows
+    ui::vulkan::presenter_options options = ui::vulkan::presenter_options{ .capture = true };
+    std::println(f"presenter: vsync {options.vsync}, capture {options.capture}");
+    gpu.wait_idle();
+    std::println(f"validation {gpu.validation_messages()}");
+    return std::exit_code::success;
+}

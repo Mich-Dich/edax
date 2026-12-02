@@ -223,6 +223,10 @@ namespace std::windowing {
 
         // Where the cursor is, in window coordinates.
         position cursor();
+        // Where it is on the desktop, from the same event: desktop_cursor() - cursor() is where the
+        // window was when the cursor last moved (a window being moved by the program is there before
+        // its own position says so).
+        position desktop_cursor();
         // How far the cursor moved this frame.
         position cursor_delta();
         // The scrolling of this frame (see std::windowing::event::scrolled).
@@ -241,6 +245,7 @@ namespace std::windowing {
         void record_key(key k, key_action action) mut;
         void record_button(mouse_button b, button_action action) mut;
         void record_cursor(position p) mut;
+        void record_desktop_cursor(position p) mut;
         void record_scroll(position step) mut;
         void record_text(char c) mut;
         void record_hover(bool is_inside) mut;

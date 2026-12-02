@@ -1,0 +1,224 @@
+// RUN: edaxc run %s
+// std::ui::dock's floating stacks resized by their edges, and stacks leaving the program's window:
+// moved or dropped outside it (once the window's place is known), shown in a frame of their own
+// with outside_dockspace, moved by its bar onto a target or back inside, resized by its edges,
+// docked back by its button, closed and reopened, and saved. Made-up input,
+// no window.
+import std;
+namespace ui = std::ui;
+namespace im = std::ui::immediate;
+namespace dock = std::ui::dock;
+
+std::array<std::static_str, 3> all_windows() {
+    return ["Content", "Viewport", "Settings"];
+}
+
+u32 frame_of(mut im::context& ctx, mut dock::workspace& ws, ui::input in) {
+    mut u32 shown = 0;
+    {
+        mut im::frame f = ctx.begin_frame(move in, ui::vec2{ .x = 1200.0, .y = 800.0 });
+        {
+            mut dock::space space = f.dockspace("main", mut ws);
+            std::array<std::static_str, 3> names = all_windows();
+            for (usize i : 0..3) {
+                mut im::scope w = space.window(names[i]);
+                if (w.open()) {
+                    shown += 1;
+                    w.text(f"{names[i]}");
+                }
+            }
+        }
+        f.finish();
+    }
+    return shown;
+}
+
+// A frame of the outside stack `key` in a context of its own; the windows it shows, by name.
+std::string outside_frame(mut im::context& ctx, mut dock::workspace& ws, u64 key, ui::input in) {
+    mut std::string shown = default;
+    {
+        mut im::frame f = ctx.begin_frame(move in, ui::vec2{ .x = 400.0, .y = 300.0 });
+        {
+            // the window is where the workspace asked it to be (a window system that keeps up)
+            std::darray<dock::outside_stack> all = ws.outside();
+            mut ui::vec2 found = ui::vec2{};
+            for (dock::outside_stack& o : all) { if (o.key == key) { found = o.bounds.origin(); } }
+            mut dock::space space = f.outside_dockspace(mut ws, key, found);
+            std::array<std::static_str, 3> names = all_windows();
+            for (usize i : 0..3) {
+                mut im::scope w = space.window(names[i]);
+                if (w.open()) {
+                    shown.push_str(names[i]);
+                    shown.push_str(" ");
+                    w.text(f"{names[i]}");
+                }
+            }
+        }
+        f.finish();
+    }
+    return shown;
+}
+
+ui::input at(ui::vec2 p) { return ui::input{ .cursor = p, .dt = 0.016 }; }
+
+void drag(mut im::context& ctx, mut dock::workspace& ws, ui::vec2 from, ui::vec2 to) {
+    _ = frame_of(mut ctx, mut ws, at(from));
+    _ = frame_of(mut ctx, mut ws, ui::input{ .cursor = from, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
+    _ = frame_of(mut ctx, mut ws, ui::input{ .cursor = from + ui::vec2{ .x = 20.0, .y = 20.0 }, .mouse_down = true, .dt = 0.016 });
+    _ = frame_of(mut ctx, mut ws, ui::input{ .cursor = to, .mouse_down = true, .dt = 0.016 });
+    _ = frame_of(mut ctx, mut ws, ui::input{ .cursor = to, .mouse_released = true, .dt = 0.016 });
+    _ = frame_of(mut ctx, mut ws, at(ui::vec2{ .x = 5.0, .y = 5.0 }));
+}
+
+ui::rect bounds_of(mut dock::workspace& ws, std::str name) {
+    dock::layout& l = ws.current();
+    return match (l.find(name)) {
+        std::some(p) => if (p.floating) { l.floating[p.node].bounds } else { ui::rect{} },
+        std::none => ui::rect{},
+    };
+}
+
+// The middle of the content of the stack showing `name`, from the last main frame.
+ui::vec2 content_center(mut dock::workspace& ws, std::str name) {
+    ui::vec2 tab = ws.tab_of(name).value_or(ui::rect{}).center();
+    for (dock::stack_area a : ws.areas) {
+        if (a.bar.contains(tab)) {
+            return a.content.center();
+        }
+    }
+    return ui::vec2{};
+}
+
+bool same_stack(mut dock::workspace& ws, std::str a, std::str b) {
+    std::option<dock::place> pa = ws.current().find(a);
+    std::option<dock::place> pb = ws.current().find(b);
+    return match (pa) {
+        std::some(x) => match (pb) {
+            std::some(y) => x.floating == y.floating && x.node == y.node,
+            std::none => false,
+        },
+        std::none => false,
+    };
+}
+
+bool floating(mut dock::workspace& ws, std::str name) {
+    return match (ws.current().find(name)) {
+        std::some(p) => p.floating,
+        std::none => false,
+    };
+}
+
+void main() {
+    mut im::context ctx = im::context::create(ui::theme::dark());
+    mut im::context other = im::context::create(ui::theme::dark());
+    mut dock::workspace ws = dock::workspace::make(dock::split_x(0.3, dock::tabs(["Content"]), dock::tabs(["Viewport"])));
+    ws.edit().float_window("Settings", ui::rect{ .x = 300.0, .y = 200.0, .width = 400.0, .height = 300.0 });
+    std::println(f"shown {frame_of(mut ctx, mut ws, at(ui::vec2{}))}");
+
+    // resized by the right edge, then by the bottom-left corner (the left edge moves, the right stays)
+    drag(mut ctx, mut ws, ui::vec2{ .x = 701.0, .y = 350.0 }, ui::vec2{ .x = 801.0, .y = 350.0 });
+    ui::rect wider = bounds_of(mut ws, "Settings");
+    std::println(f"right edge: x {wider.x} width {wider.width} height {wider.height}");
+    drag(mut ctx, mut ws, ui::vec2{ .x = 299.0, .y = 501.0 }, ui::vec2{ .x = 259.0, .y = 541.0 });
+    ui::rect corner = bounds_of(mut ws, "Settings");
+    std::println(f"corner: x {corner.x} y {corner.y} width {corner.width} height {corner.height}");
+    drag(mut ctx, mut ws, ui::vec2{ .x = 801.0, .y = 350.0 }, ui::vec2{ .x = 300.0, .y = 350.0 });
+    ui::rect smallest = bounds_of(mut ws, "Settings");
+    std::println(f"not smaller than {smallest.width} x {smallest.height}");
+
+    // moved by its bar past the window's edge: without the window's place it stays inside
+    drag(mut ctx, mut ws, ui::vec2{ .x = 400.0, .y = 212.0 }, ui::vec2{ .x = 1300.0, .y = 300.0 });
+    std::println(f"no origin: floating {floating(mut ws, "Settings")}, outside {ws.outside().length()}");
+    ui::rect inside = bounds_of(mut ws, "Settings");
+
+    // with it, it leaves
+    ws.set_window_origin(ui::vec2{ .x = 100.0, .y = 50.0 });
+    mut ui::vec2 bar = ui::vec2{ .x = inside.x + 100.0, .y = inside.y + 12.0 };
+    if (bar.x > 1150.0) {
+        drag(mut ctx, mut ws, bar, ui::vec2{ .x = 600.0, .y = 300.0 });
+        bar = ui::vec2{ .x = bounds_of(mut ws, "Settings").x + 100.0, .y = bounds_of(mut ws, "Settings").y + 12.0 };
+    }
+    drag(mut ctx, mut ws, bar, ui::vec2{ .x = 1300.0, .y = 300.0 });
+    std::darray<dock::outside_stack> out = ws.outside();
+    std::println(f"outside {out.length()}");
+    u64 key = out[0].key;
+    std::println(f"  windows {out[0].windows.length()} [{out[0].windows[0].as_str()}] in [{out[0].space.as_str()}], on the desktop right of the window {out[0].bounds.x > 1200.0}");
+    std::println(f"main frame shows {frame_of(mut ctx, mut ws, at(ui::vec2{}))}");
+    std::println(f"its frame shows [{outside_frame(mut other, mut ws, key, at(ui::vec2{})).as_str()}]");
+    std::string text = ws.to_text();
+    std::println(f"saved as outside {text.as_str().contains("outside ")}");
+    match (dock::workspace::from_text(text.as_str())) {
+        std::some(back) => {
+            mut dock::workspace read = move back;
+            std::println(f"read back outside {read.outside().length()}");
+        },
+        std::none => std::println("not read back"),
+    }
+
+    // its window moved on the desktop
+    ws.set_outside_bounds(key, ui::rect{ .x = 1500.0, .y = 90.0, .width = 420.0, .height = 310.0 });
+    ui::rect moved = ws.outside()[0].bounds;
+    std::println(f"moved: {moved.x} {moved.y} {moved.width} {moved.height}");
+
+    // moved by its bar onto the centre target of the Viewport's stack: docked there
+    _ = frame_of(mut ctx, mut ws, at(ui::vec2{}));
+    ui::vec2 target = content_center(mut ws, "Viewport");
+    ui::vec2 grab = ui::vec2{ .x = 300.0, .y = 12.0 };
+    _ = outside_frame(mut other, mut ws, key, at(grab));
+    _ = outside_frame(mut other, mut ws, key, ui::input{ .cursor = grab, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
+    ui::vec2 global = ws.outside()[0].bounds.origin() + grab;
+    ui::vec2 wanted = ui::vec2{ .x = 100.0, .y = 50.0 } + target;
+    _ = outside_frame(mut other, mut ws, key, ui::input{ .cursor = grab + (wanted - global), .mouse_down = true, .dt = 0.016 });
+    std::println(f"driven while moving {ws.outside_driven(key)}");
+    _ = frame_of(mut ctx, mut ws, at(ui::vec2{ .x = -1.0, .y = -1.0 }));
+    std::println(f"targets shown for it {ws.outside_marks.length() > 0}");
+    _ = outside_frame(mut other, mut ws, key, ui::input{ .cursor = grab, .mouse_released = true, .dt = 0.016 });
+    _ = frame_of(mut ctx, mut ws, at(ui::vec2{ .x = -1.0, .y = -1.0 }));
+    std::println(f"dropped on Viewport's stack: outside {ws.outside().length()}, floating {floating(mut ws, "Settings")}, with Viewport {same_stack(mut ws, "Settings", "Viewport")}");
+
+    // out again, then moved so that its window is wholly inside the main one: floating there
+    _ = frame_of(mut ctx, mut ws, at(ui::vec2{ .x = 5.0, .y = 5.0 }));
+    drag(mut ctx, mut ws, ws.tab_of("Settings").value_or(ui::rect{}).center(), ui::vec2{ .x = 1300.0, .y = 300.0 });
+    u64 key2 = ws.outside()[0].key;
+    ui::rect before = ws.outside()[0].bounds;
+    _ = outside_frame(mut other, mut ws, key2, at(grab));
+    _ = outside_frame(mut other, mut ws, key2, ui::input{ .cursor = grab, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
+    ui::vec2 into = ui::vec2{ .x = 100.0 + 640.0, .y = 50.0 + 120.0 } - before.origin();
+    _ = outside_frame(mut other, mut ws, key2, ui::input{ .cursor = grab + into, .mouse_down = true, .dt = 0.016 });
+    _ = frame_of(mut ctx, mut ws, at(ui::vec2{ .x = -1.0, .y = -1.0 }));
+    std::println(f"inside: preview {ws.outside_fit.is_some()}");
+    _ = outside_frame(mut other, mut ws, key2, ui::input{ .cursor = grab, .mouse_released = true, .dt = 0.016 });
+    _ = frame_of(mut ctx, mut ws, at(ui::vec2{ .x = -1.0, .y = -1.0 }));
+    ui::rect back_in = bounds_of(mut ws, "Settings");
+    std::println(f"let go inside: outside {ws.outside().length()}, floating {floating(mut ws, "Settings")} at {back_in.x} {back_in.y}");
+
+    // resized by its own window's right edge (desktop coordinates)
+    _ = frame_of(mut ctx, mut ws, at(ui::vec2{ .x = 5.0, .y = 5.0 }));
+    drag(mut ctx, mut ws, ui::vec2{ .x = back_in.x + 100.0, .y = back_in.y + 12.0 }, ui::vec2{ .x = 1300.0, .y = 300.0 });
+    u64 key3 = ws.outside()[0].key;
+    f32 width_before = ws.outside()[0].bounds.width;
+    ui::vec2 edge = ui::vec2{ .x = 398.0, .y = 150.0 };
+    _ = outside_frame(mut other, mut ws, key3, at(edge));
+    _ = outside_frame(mut other, mut ws, key3, ui::input{ .cursor = edge, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
+    _ = outside_frame(mut other, mut ws, key3, ui::input{ .cursor = edge + ui::vec2{ .x = 60.0 }, .mouse_down = true, .dt = 0.016 });
+    _ = outside_frame(mut other, mut ws, key3, ui::input{ .cursor = edge + ui::vec2{ .x = 60.0 }, .mouse_released = true, .dt = 0.016 });
+    std::println(f"its window resized: {ws.outside()[0].bounds.width - width_before} wider");
+
+    // the button at the right of its bar docks it back
+    ui::vec2 back_button = ui::vec2{ .x = 388.0, .y = 12.0 };
+    _ = outside_frame(mut other, mut ws, key3, at(back_button));
+    _ = outside_frame(mut other, mut ws, key3, ui::input{ .cursor = back_button, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
+    _ = outside_frame(mut other, mut ws, key3, ui::input{ .cursor = back_button, .mouse_released = true, .dt = 0.016 });
+    std::println(f"docked back: outside {ws.outside().length()}, floating {floating(mut ws, "Settings")}, shown {frame_of(mut ctx, mut ws, at(ui::vec2{}))}");
+
+    // a tab dropped outside the window: a window of its own; closed there, it comes back inside
+    ui::vec2 tab = ws.tab_of("Content").value_or(ui::rect{}).center();
+    drag(mut ctx, mut ws, tab, ui::vec2{ .x = -150.0, .y = 400.0 });
+    std::darray<dock::outside_stack> again = ws.outside();
+    std::println(f"tab dropped outside: outside {again.length()} [{again[0].windows[0].as_str()}], left of the window {again[0].bounds.x < 100.0}");
+    ws.close_outside(again[0].key);
+    std::println(f"closed: outside {ws.outside().length()}, closed windows {ws.closed_windows().length()}");
+    ws.reopen("Content");
+    ui::rect reopened = bounds_of(mut ws, "Content");
+    std::println(f"reopened floating {floating(mut ws, "Content")} at {reopened.x} {reopened.y}");
+}

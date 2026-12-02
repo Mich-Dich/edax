@@ -911,6 +911,18 @@ namespace std::ecs {
 
         usize count() { return this.live; }
 
+        std::darray<std::string> component_names(std::ecs::entity e) {
+            mut std::darray<std::string> names = default;
+            if (!this.alive(e)) { return names; }
+            table& t = this.tables[cast<usize>(this.records[cast<usize>(e.index)].table)];
+            for (u32 c : t.components) {
+                component_info& info = this.components[cast<usize>(c)];
+                if (info.forgotten) { names.push(std::format(f"unloaded type {info.persist_hash}")); }
+                else { names.push(std::string::from(info.name)); }
+            }
+            return names;
+        }
+
         template<type C>
         usize count_with() {
             match (this.lookup_option(std::meta::type_id<C>())) {

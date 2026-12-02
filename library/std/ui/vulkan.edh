@@ -1,0 +1,120 @@
+// The Edax standard library: module std::ui::vulkan, drawing std::ui's draw lists with Vulkan.
+//
+// The renderer records a draw list into a command buffer, inside rendering the program began
+// (dynamic rendering), over what the attachment already holds: a UI over a game's frame, or the
+// whole window of a tool.
+//
+//     compile_time std::graphics::api vk_13 = std::graphics::api{
+//         .name = std::graphics::api_name::vulkan, .version = std::version{ .major = 1, .minor = 3 } };
+//     namespace vk = std::graphics::vulkan;
+//
+//     mut ui::vulkan::renderer<vk_13> lists = ui::vulkan::renderer<vk_13>::make(gpu, 2)?;
+//     ...
+//     vk::frame f = ...;                                  // a swapchain's or frames' frame
+//     ctx.begin_rendering();                              // the program's own pass
+//     draw_game(f.commands);
+//     lists.draw(f.commands, ui::vulkan::target{ .format = f.format, .width = f.width, .height = f.height,
+//                                                .window = window.size(), .slot = f.slot }, list, fonts)?;
+//     ctx.end_rendering();
+//
+// The presenter is the whole of it for a window that shows only UI (a launcher, an editor): its
+// own device, swapchain and renderer on a window someone else made.
+//
+//     mut ui::vulkan::presenter<vk_13> p = unsafe { ui::vulkan::presenter<vk_13>::make_for_surface(ui::vulkan::presenter_options{}, native) }?;
+//     _ = p.draw(list, fonts, theme.colors.background, window_size, framebuffer_size)?;
+//
+// The same vertex format and the same shader as std::ui::opengl (shader.vk.vert and shader.vk.frag,
+// embedded as SPIR-V): one pipeline per colour format, one draw per command (clip rectangle and
+// texture), one descriptor set per texture. Images the program made itself (a scene rendered
+// offscreen) are shown through add_view(). Loaded for programs that name std::ui::vulkan (or
+// ui::vulkan:: after `namespace ui = std::ui;`); it brings std::windowing and the Vulkan helpers.
+import std;
+
+namespace std::ui::vulkan {
+    // Where a draw goes: the colour attachment of the rendering the program began.
+    struct target {
+        // VkFormat of the colour attachment: the pipeline is made for it.
+        i32 format = 0;
+        // The attachment's size in pixels.
+        u32 width = 0;
+        u32 height = 0;
+        // The size the list was laid out for (window units); a framebuffer with more pixels
+        // (HiDPI) is scaled to it. 0 x 0: the attachment's size.
+        std::windowing::size window = default;
+        // The frame-in-flight slot (std::graphics::vulkan::frame.slot): each slot has its own
+        // vertex and index buffers, so a slot must not be drawn again before its last frame has
+        // finished on the GPU (frames and swapchain wait for that).
+        u32 slot = 0;
+    }
+
+    // The Vulkan objects of the UI: pipelines, per-slot buffers, the font atlas, a white texture,
+    // the uploaded images and their descriptor sets.
+    template<std::graphics::api A>
+    class renderer : unsafe std::sendable {
+    public:
+        // Loads the shaders and makes the white texture, for `frames_in_flight` slots (at least 1).
+        static std::result<renderer<A>, std::string> make(std::graphics::vulkan::device<A>& gpu, u32 frames_in_flight);
+
+        // Records `list` into `commands`, which must be inside rendering to `to`. Uploads the atlas
+        // of `f` first (a submission of its own, ahead of the frame's) when glyphs were added to
+        // it since the last draw.
+        std::result<void, std::string> draw(u64 commands, std::ui::vulkan::target to, std::ui::draw_list& list, std::ui::fonts& f) mut;
+
+        // An image as a texture for draw_list.image(); linear filtering, clamped edges.
+        std::result<std::ui::texture, std::string> upload(std::image::rgba8& picture) mut;
+        // An image view of the program (a render target) as a texture. The image must be in
+        // VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL whenever a frame that draws it runs, and stay
+        // alive until the texture is released and the frames that drew it have finished.
+        std::ui::texture add_view(u64 view, u32 width, u32 height) mut;
+        // Frees a texture made by upload() or add_view() once the frames that may use it are done.
+        void release(std::ui::texture t) mut;
+    }
+
+    // How a presenter starts.
+    struct presenter_options {
+        std::static_str application = "edax ui";
+        // Wait for the display's refresh.
+        bool vsync = true;
+        // The validation layer, when it is installed (std::graphics::vulkan::device_options).
+        bool validation = false;
+        // Lets draw_and_capture() read frames back (the swapchain's images can be copied from).
+        bool capture = false;
+    }
+
+    // A device, a swapchain and a renderer: std::ui on a window someone else made (an engine's
+    // window system), drawn with Vulkan. The window must outlive the presenter.
+    template<std::graphics::api A>
+    class presenter : unsafe std::sendable {
+    public:
+        // A device that presents to the window `window` names (std::windowing::window.native(),
+        // or one an engine hands out). The window must stay open until the presenter is gone,
+        // which the compiler can't check: hence `unsafe`.
+        // The presenter owns the surface, so any window works (one made for OpenGL too, as long as
+        // nothing else presents to it).
+        static unsafe std::result<presenter<A>, std::string> make_for_surface(std::ui::vulkan::presenter_options options, std::windowing::native_handle window);
+
+        // The device, for the program's own Vulkan work in the same frames (scene images to show
+        // with add_view()).
+        std::graphics::vulkan::device<A>& device();
+
+        // An image as a texture for draw_list.image(); linear filtering, clamped edges.
+        std::result<std::ui::texture, std::string> upload(std::image::rgba8& picture) mut;
+        // An image view of the program as a texture (see renderer.add_view).
+        std::ui::texture add_view(u64 view, u32 width, u32 height) mut;
+        // Frees a texture made by upload() or add_view().
+        void release(std::ui::texture t) mut;
+
+        // One frame: clears to `background`, draws `list` with the glyphs of `fonts`, presents.
+        // `window` is the size the list was laid out for, `pixels` the framebuffer's. False while
+        // the window is minimized (nothing drawn).
+        std::result<bool, std::string> draw(std::ui::draw_list& list, std::ui::fonts& fonts, std::ui::color background,
+                                            std::windowing::size window, std::windowing::size pixels) mut;
+        // The same, and what the frame showed, top row first (screenshots, tests). Needs
+        // presenter_options.capture; waits until the GPU has finished the frame. None while the
+        // window is minimized.
+        std::result<std::option<std::image::rgba8>, std::string> draw_and_capture(std::ui::draw_list& list, std::ui::fonts& fonts, std::ui::color background,
+                                                                                  std::windowing::size window, std::windowing::size pixels) mut;
+
+        ~presenter();
+    }
+}

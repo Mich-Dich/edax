@@ -1,0 +1,9 @@
+exit: 0
+--- stdout
+box 0 255 0, image 255 0 0, clipped 0 0 0, text pixels true
+released image 255 255 255
+entry reused true
+new image 0 0 255
+presenter: vsync true, capture true
+validation 0
+--- stderr

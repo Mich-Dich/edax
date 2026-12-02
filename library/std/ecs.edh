@@ -215,6 +215,10 @@ namespace std::ecs {
         bool alive(std::ecs::entity e);
         // The number of entities.
         usize count();
+        // The type names of the components `e` has (`GLT::render::transform`), in no particular order; empty when `e`
+        // isn't alive. Copies, so a name stays readable after the code of its type was unloaded (forget_code; such a
+        // type shows as "unloaded type <persist hash>"). For tools: editors, debug views
+        std::darray<std::string> component_names(std::ecs::entity e);
         // The number of entities with `C`.
         template<type C>
         usize count_with();

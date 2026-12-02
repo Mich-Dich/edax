@@ -29,9 +29,11 @@ A dockspace arranges a program's windows in splits and tab stacks around a centr
   - five on the stack under the cursor: centre (join the stack), left, right, top and bottom (split it in half);
   - one on a floating stack (join it);
   - four on the dockspace's edges (a column or row of a quarter, beside everything).
+  - The dockspace is the front-most one under the cursor that the window's rule allows: over a nested dockspace that forbids the window, the targets are those of the dockspace around it (the host's stack and its edges).
 - **The hovered target shows a preview** of where the window will go.
 - **Dropping on a target** moves the window.
 - **Dropping elsewhere** makes it a floating window at the cursor. A floating window that is alone in its stack just moves there.
+- **Dropping outside the program's window** (once `ws.set_window_origin` told the workspace where the window is) makes it a stack outside: see *Stacks outside the window*.
 - **Dropping a window on its own stack, where it is the only window, changes nothing.**
 - The tab rectangles of the last frame are kept (`ws.tab_of(name)`), so scripted input and tests can drag them.
 
@@ -82,6 +84,57 @@ end
   - `dock::workspace::from_text(text)` reads them; none means the text is not a workspace.
   - `ws.changed()` says whether anything changed since it was made, read or last marked saved; `ws.mark_saved()` resets it after the program wrote it.
 - **Hot reload:** a workspace kept in a plugin's state marked `@std::hot_reload_state` keeps its layout over a reload.
+
+### Dockspaces inside windows
+An editor window can hold a dockspace of its own, the way an asset editor has its own tool panels. Its windows are docked there, and they can be kept from leaving it.
+
+```edax
+mut dock::workspace ws = dock::workspace::make(dock::split_x(0.25, dock::tabs(["Content"]), dock::tabs(["Viewport", "Mesh editor"])));
+ws.nest("mesh", "Mesh editor", dock::split_x(0.6, dock::tabs(["Mesh view"]), dock::tabs(["Mesh details"])));
+ws.restrict("Mesh view", "mesh");          // docks only in the mesh editor (it can still float)
+ws.restrict("Mesh details", "mesh");
+// every frame, as before: one dockspace call, then every window by name
+mut dock::space space = f.dockspace_in("main", mut ws, area);
+{ mut im::scope w = space.window("Mesh view"); if (w.open()) { ... } }
+```
+
+- **Nesting:** `ws.nest(name, host, start)` declares a dockspace inside the window `host`. The dockspace call that shows `host` lays the nested dockspace out over the host's content, above it. A nested dockspace may hold others.
+  - `start` is the first layout. A workspace read with `from_text` keeps the nested layout it had.
+  - The nested dockspace is shown only while its host is. Its floating stacks hide with it.
+- **One call, every window:** `space.window(name)` finds the window in whichever dockspace it is, so the program doesn't need to know where the user put it. `ws.space_of(name)` names that dockspace.
+- **Rules:** `ws.restrict(window, space)` lets the window dock only in that dockspace (by name: the main one's or a nested one's). `""` lifts the rule.
+  - While such a window is dragged, other dockspaces offer no drop targets.
+  - Released elsewhere, it floats in its own dockspace.
+  - Seen for the first time, it is added to its dockspace.
+  - Rules are not saved: a program states them at start.
+- **Windows without a rule** may go into any dockspace, except one inside themselves: a host can't be dropped into the dockspace it holds.
+- **Drop targets:** while a tab is dragged, the targets are those of the dockspace under the cursor (the innermost one, or the one of the front-most stack). They are its stacks' five and its own four edges.
+
+### Maximizing, and windows that open floating
+- **`ws.toggle_maximized(window)`** makes the window's stack fill its dockspace. The other stacks are hidden until it is called again.
+  - A double-click on a docked tab does the same.
+  - `ws.maximized_in(space)` names the window filling a dockspace. It is saved with the layout.
+- **`ws.set_open_floating(true)`** makes windows seen for the first time, and reopened ones, float in the middle of their dockspace instead of being docked. The default is false. It is not saved.
+- **`ws.focused_window()`** is the window shown in the stack last pressed in: for a "maximize the focused window" key.
+- **Closing and reopening across dockspaces:** `ws.close`, `ws.reopen` and `ws.closed_windows()` work in every dockspace. Named layouts (`save_as`, `switch_to`) keep the main dockspace only.
+
+### Floating stacks: moving and resizing
+- **The bar's empty part moves a floating stack.** Let go with the cursor outside the program's window, it goes outside (below).
+- **Its edges and corners resize it**, 5 px into and out of it: thin layers above its content, so they are found before what is under them. A stack is at least 180 × 120. The edge lights up in the primary colour while the mouse is on it.
+- Every floating stack is brought to the front by a press on it, its edges included.
+
+### Stacks outside the window
+A stack can leave the program's window and live in a window of its own on the desktop; the program makes that window, the workspace keeps the stack.
+- **`ws.set_window_origin(origin)`**, every frame: where the dockspaces' window is on the desktop. Without it, stacks never leave.
+- **A floating stack moved, or a tab dropped, with the cursor outside the window** becomes an *outside* stack (`floating_stack.outside`): `bounds` is then on the desktop. It stays in the layout of its dockspace, so its windows keep their rules, and it is saved as an `outside x y w h ...` line (an older edaxc can't read such a layout and starts from the program's own).
+- **`ws.outside()`** lists them: a key, the desktop bounds, the windows, the one shown and the dockspace. Keys name stacks while the program runs; they are given on demand and not saved.
+- **`frame.outside_dockspace(mut ws, key, window_at)`**, in the frame of the stack's own window (its own `immediate::context`), lays the stack out over the whole frame: its tab bar, a button at the bar's right end that docks it back, and its windows' content. `window_at` is where that window is on the desktop, taken from the cursor (`std::windowing::input_state`: `desktop_cursor() - cursor()`), which is exact even while the window is moved. `space.window(name)` then gives a scope for the stack's windows only; the others are closed there. Call it after the main window's frame. Tabs only switch in an outside stack.
+- **The bar moves the stack** (a tab or its empty part, like a floating stack's bar), so the window needs no title bar of its own. While it moves, the main window shows the drop targets under the cursor (and the outside window draws them too, where it covers them):
+  - let go on a target and the stack's shown window docks there (the others join it);
+  - let go with the stack wholly inside the main window and off the targets, and it is a floating stack again, where it is; an outline in the primary colour shows that while moving;
+  - anywhere else, it stays outside, where it was let go.
+- **Its edges and corners resize it**, like a floating stack's.
+- **`ws.outside_driven(key)`**: whether the workspace moves or resizes that stack right now. The program then sets its window's place and size from `ws.outside()`, and otherwise reports them with **`ws.set_outside_bounds(key, rect)`** (the window moved by the system). **`ws.dock_back(key)`** puts the windows back into their dockspace (docked, or floating when windows open floating); **`ws.close_outside(key)`** closes them. Reopened, they come back floating inside the window.
 
 ### Splits inside a window
 - **`w.split_x(name, ratio, height)` and `split_y`** give two panes with a divider the mouse drags; a double-click resets it. They use the same divider painter as the dockspace.
@@ -165,9 +218,9 @@ while (running) {
 - A menu bar (M7). For now, `window_menu` lives in a docked window.
 - Shift to drop floating (today a drop on no target floats the window).
 - Tab overflow menus, pinned tabs, closing with the middle button, and reordering tabs within a stack.
-- Resizing floating stacks.
 - Compile-time layouts (`compile_time dock::layout`). They need compile-time values as static data; layouts are built at run time, which costs a few small allocations once.
-- Docking across operating-system windows (M9).
+- Dragging a single tab out of an outside stack (today the bar moves the whole stack).
+- Rules with several allowed dockspaces, or "anywhere but".
 
 ## Rationale
 - **Names as ids.** A saved layout has to find its windows again in the next run, and call sites change with every edit of the code. A name is what the user sees on the tab anyway. This decides open question 1 for docked windows; other widgets keep call-site ids.

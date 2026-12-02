@@ -1310,6 +1310,7 @@ namespace std::windowing {
         if (kind == x11::button_press || kind == x11::button_release) {
             u32 state = x11::event_u32(e, 80);
             u32 button = x11::event_u32(e, 84);
+            (*s).input.record_desktop_cursor(position_of(x11::event_i32(e, 72), x11::event_i32(e, 76)));
             position at = position_of(x11::event_i32(e, 64), x11::event_i32(e, 68));
             std::windowing::modifiers mods = modifiers_of(state);
             if (kind == x11::button_press && button >= 4 && button <= 7) {
@@ -1353,6 +1354,7 @@ namespace std::windowing {
                 return;
             }
             (*s).input.record_cursor(at);
+            (*s).input.record_desktop_cursor(position_of(x11::event_i32(e, 72), x11::event_i32(e, 76)));
             push_event(s, std::windowing::event::cursor_moved(at));
             return;
         }

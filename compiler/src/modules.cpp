@@ -222,6 +222,8 @@ private:
         // std::ui on the screen (a window that shows draw lists), for programs that name it, also
         // through `namespace ui = std::ui;`.
         if (name == "std::ui::display") return {"std::ui::display", "ui::display::"};
+        // std::ui drawn with Vulkan, for programs that name it, also through `namespace ui = std::ui;`.
+        if (name == "std::ui::vulkan") return {"std::ui::vulkan", "ui::vulkan::"};
         // The node editor, for programs that name it.
         if (name == "std::ui::nodes") return {"std::ui::nodes"};
         if (name == "std::math" || name == "std::image" || name == "std::text::font") return {name, "std::ui"};
@@ -267,21 +269,35 @@ private:
         return program_names({"std::ui::opengl", "std::ui::display", "ui::display::"}) || (program_names({"std::ui"}) && program_names({"opengl"}));
     }
 
+    // std::ui::vulkan (the Vulkan renderer and presenter) brings std::windowing, std::graphics and
+    // the Vulkan helpers, which it uses.
+    bool ui_vulkan_named() const {
+        return program_names({"std::ui::vulkan", "ui::vulkan::"});
+    }
+
     bool wanted(std::string_view name) const {
         if (hot_reload_ && (name == "std::hot_reload" || name == "std::process")) return true;
         bool ui_gl = ui_opengl_named();
+        bool ui_vk = ui_vulkan_named();
         if (name == "std::ui::opengl") return ui_gl;
         // std::ui::platform (input from a window) for programs that use std::ui with windows.
-        if (name == "std::ui::platform") return program_names({"std::ui"}) && (ui_gl || program_names({"std::windowing"}));
+        if (name == "std::ui::platform") return program_names({"std::ui"}) && (ui_gl || ui_vk || program_names({"std::windowing"}));
         // std::ui::routing (the immediate context as an input layer) when both are used.
         if (name == "std::ui::routing") {
-            return program_names({"std::ui::immediate", "std::ui::plot", "std::ui::debug", "std::ui::dock", "std::ui::nodes", "std::ui::styled"}) && (ui_gl || program_names({"std::windowing"}));
+            return program_names({"std::ui::immediate", "std::ui::plot", "std::ui::debug", "std::ui::dock", "std::ui::nodes", "std::ui::styled"}) && (ui_gl || ui_vk || program_names({"std::windowing"}));
         }
         if (name == "std::graphics::graph::vulkan") return program_names({"std::graphics::graph"}) && program_names({"std::graphics::vulkan"});
         // std::windowing's file dialogs run programs, so std::process comes with the windows.
         if (ui_gl && (name == "std::windowing" || name.starts_with("std::windowing::") || name == "std::graphics" ||
                       name == "std::graphics::opengl" || name == "std::process")) {
             return true;
+        }
+        // std::ui::vulkan names the Vulkan helpers for the program: what naming std::graphics::vulkan brings.
+        if (ui_vk) {
+            if (name == "std::graphics") return true;
+            for (std::string_view t : on_demand_triggers(name)) {
+                if (t == "std::graphics::vulkan") return true;
+            }
         }
         return program_names(on_demand_triggers(name));
     }

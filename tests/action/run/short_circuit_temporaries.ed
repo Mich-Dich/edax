@@ -1,0 +1,32 @@
+// RUN: edaxc run %s
+// Temporaries made in the right operand of `&&` and `||` are destroyed only when that operand ran:
+// in a loop where the right side runs in some rounds and not in others, and in the first round
+// where it doesn't run at all.
+import std;
+
+std::string make(std::str t) {
+    mut std::string s = std::string::from("a string long enough to live on the heap: ");
+    s.push_str(t);
+    return s;
+}
+
+struct entry {
+    std::string title = default;
+    std::string note = default;
+}
+
+void main() {
+    mut std::darray<entry> all = default;
+    all.push(entry{ .title = make("glow"), .note = make("x") });
+    all.push(entry{ .title = make("accent"), .note = make("glow") });
+    all.push(entry{ .title = make("density"), .note = make("y") });
+    for (u32 round : 0..3) {
+        mut std::darray<entry> found = default;
+        for (entry& e : all) {
+            bool hit = make(e.title.as_str()).as_str().contains("glow") || make(e.note.as_str()).as_str().contains("glow");
+            if (hit) { found.push(e.clone()); }
+        }
+        bool both = make("a").as_str().contains("z") && make("b").as_str().contains("b");
+        std::println(f"round {round}: {found.length()} found, both {both}");
+    }
+}

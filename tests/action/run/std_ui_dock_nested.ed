@@ -1,0 +1,181 @@
+// RUN: edaxc run %s
+// std::ui::dock with a dockspace inside a window (an asset editor's own panels): windows restricted to
+// it, windows that may go anywhere, a window kept out of the dockspace it holds, maximizing (by call
+// and by double-click), windows that open floating, reopening, and the workspace's text with the
+// nested dockspace in it. Made-up input, no window.
+import std;
+namespace ui = std::ui;
+namespace im = std::ui::immediate;
+namespace dock = std::ui::dock;
+
+std::array<std::static_str, 6> all_windows() {
+    return ["Content", "Viewport", "Mesh editor", "Mesh view", "Mesh details", "Profiler"];
+}
+
+dock::workspace make_workspace() {
+    mut dock::workspace ws = dock::workspace::make(dock::split_x(0.25, dock::tabs(["Content"]), dock::tabs(["Viewport", "Mesh editor"])));
+    ws.nest("mesh", "Mesh editor", dock::split_x(0.6, dock::tabs(["Mesh view"]), dock::tabs(["Mesh details"])));
+    ws.restrict("Mesh view", "mesh");
+    ws.restrict("Mesh details", "mesh");
+    ws.edit().activate("Mesh editor");
+    return ws;
+}
+
+u32 frame_of(mut im::context& ctx, mut dock::workspace& ws, ui::input in, bool with_profiler) {
+    mut u32 shown = 0;
+    {
+        mut im::frame f = ctx.begin_frame(move in, ui::vec2{ .x = 1200.0, .y = 800.0 });
+        {
+            mut dock::space space = f.dockspace("main", mut ws);
+            std::array<std::static_str, 6> names = all_windows();
+            usize count = if (with_profiler) { 6 } else { 5 };
+            for (usize i : 0..count) {
+                mut im::scope w = space.window(names[i]);
+                if (w.open()) {
+                    shown += 1;
+                    w.text(f"{names[i]}");
+                }
+            }
+        }
+        f.finish();
+    }
+    return shown;
+}
+
+ui::input at(ui::vec2 p) { return ui::input{ .cursor = p, .dt = 0.016 }; }
+
+void drag(mut im::context& ctx, mut dock::workspace& ws, ui::vec2 from, ui::vec2 to) {
+    _ = frame_of(mut ctx, mut ws, at(from), false);
+    _ = frame_of(mut ctx, mut ws, ui::input{ .cursor = from, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 }, false);
+    _ = frame_of(mut ctx, mut ws, ui::input{ .cursor = from + ui::vec2{ .x = 30.0, .y = 30.0 }, .mouse_down = true, .dt = 0.016 }, false);
+    _ = frame_of(mut ctx, mut ws, ui::input{ .cursor = to, .mouse_down = true, .dt = 0.016 }, false);
+    _ = frame_of(mut ctx, mut ws, ui::input{ .cursor = to, .mouse_released = true, .dt = 0.016 }, false);
+    _ = frame_of(mut ctx, mut ws, at(ui::vec2{ .x = -1.0, .y = -1.0 }), false);
+}
+
+void click(mut im::context& ctx, mut dock::workspace& ws, ui::vec2 p) {
+    _ = frame_of(mut ctx, mut ws, ui::input{ .cursor = p, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 }, false);
+    _ = frame_of(mut ctx, mut ws, ui::input{ .cursor = p, .mouse_released = true, .dt = 0.016 }, false);
+}
+
+// The middle of a tab, and the middle of the content of the stack showing a window.
+ui::vec2 tab_center(dock::workspace& ws, std::str name) {
+    return ws.tab_of(name).value_or(ui::rect{}).center();
+}
+
+ui::vec2 content_center(dock::workspace& ws, std::str name) {
+    ui::vec2 tab = tab_center(ws, name);
+    for (dock::stack_area a : ws.areas) {
+        if (a.bar.contains(tab)) {
+            return a.content.center();
+        }
+    }
+    return ui::vec2{};
+}
+
+bool is_floating(dock::workspace& ws, std::str name) {
+    std::str space = ws.space_of(name).as_str();
+    _ = space;
+    return match (ws.current().find(name)) {
+        std::some(p) => p.floating,
+        std::none => {
+            for (dock::nested_space& n : ws.nested) {
+                match (n.layout.find(name)) {
+                    std::some(p) => return p.floating,
+                    std::none => {},
+                }
+            }
+            false
+        },
+    };
+}
+
+std::exit_code main() {
+    mut im::context ctx = im::context::create(ui::theme::dark());
+    mut dock::workspace ws = make_workspace();
+
+    u32 shown = frame_of(mut ctx, mut ws, at(ui::vec2{}), false);
+    mut usize nested_areas = 0;
+    for (dock::stack_area a : ws.areas) {
+        if (a.space == 1) { nested_areas += 1; }
+    }
+    std::println(f"shown {shown}, dockspaces {ws.spaces.length()}, nested stacks {nested_areas}");
+    std::println(f"Mesh view in [{ws.space_of("Mesh view").as_str()}], Content in [{ws.space_of("Content").as_str()}]");
+
+    // A restricted window dropped on the main dockspace: no target there, so it floats in its own.
+    drag(mut ctx, mut ws, tab_center(ws, "Mesh details"), content_center(ws, "Content"));
+    std::println(f"Mesh details after a drop on Content: in [{ws.space_of("Mesh details").as_str()}], floating {is_floating(ws, "Mesh details")}");
+
+    // A window without a rule goes into the nested dockspace.
+    drag(mut ctx, mut ws, tab_center(ws, "Content"), content_center(ws, "Mesh view"));
+    std::println(f"Content after a drop on Mesh view: in [{ws.space_of("Content").as_str()}]");
+
+    // The host can't go into the dockspace it holds: the targets over it are the main dockspace's,
+    // and a drop on its own stack's centre leaves it there.
+    drag(mut ctx, mut ws, tab_center(ws, "Mesh editor"), content_center(ws, "Mesh view"));
+    std::println(f"Mesh editor after a drop on Mesh view: in [{ws.space_of("Mesh editor").as_str()}], floating {is_floating(ws, "Mesh editor")}");
+
+    // A window kept to the main dockspace, dropped over the nested one: the main dockspace's
+    // targets show there, so it joins the stack holding the nested dockspace (whose centre target
+    // lies over Mesh view).
+    ws = make_workspace();
+    ws.restrict("Content", "main");
+    _ = frame_of(mut ctx, mut ws, at(ui::vec2{}), false);
+    drag(mut ctx, mut ws, tab_center(ws, "Content"), content_center(ws, "Mesh editor"));
+    mut bool beside_host = false;
+    for (dock::stack_area a : ws.areas) {
+        if (a.bar.contains(tab_center(ws, "Content")) && a.bar.contains(tab_center(ws, "Viewport"))) { beside_host = true; }
+    }
+    std::println(f"main-only Content after a drop on Mesh view: in [{ws.space_of("Content").as_str()}], floating {is_floating(ws, "Content")}, beside Viewport {beside_host}");
+
+    // Maximizing: by call, and by a double-click on a tab.
+    ws = make_workspace();
+    _ = frame_of(mut ctx, mut ws, at(ui::vec2{}), false);
+    std::println(f"maximize Content: {ws.toggle_maximized("Content")}, main shows [{ws.maximized_in("main").as_str()}]");
+    _ = frame_of(mut ctx, mut ws, at(ui::vec2{}), false);
+    mut usize main_areas = 0;
+    for (dock::stack_area a : ws.areas) {
+        if (a.space == 0 && !a.floating) { main_areas += 1; }
+    }
+    std::println(f"main stacks while maximized {main_areas}, Content's stack fills it {content_center(ws, "Content").x == 600.0}");
+    _ = ws.toggle_maximized("Content");
+    _ = frame_of(mut ctx, mut ws, at(ui::vec2{}), false);
+    ui::vec2 tab = tab_center(ws, "Mesh view");
+    click(mut ctx, mut ws, tab);
+    click(mut ctx, mut ws, tab);
+    std::println(f"double-click on Mesh view: mesh shows [{ws.maximized_in("mesh").as_str()}]");
+    click(mut ctx, mut ws, tab_center(ws, "Mesh view"));
+    click(mut ctx, mut ws, tab_center(ws, "Mesh view"));
+    std::println(f"again: mesh shows [{ws.maximized_in("mesh").as_str()}]");
+
+    // The text keeps the nested dockspace.
+    std::string text = ws.to_text();
+    match (dock::workspace::from_text(text.as_str())) {
+        std::some(back) => std::println(f"read back: same text {back.to_text() == text}, nested {back.nested.length()}"),
+        std::none => std::println(f"read back: failed"),
+    }
+
+    // Windows that open floating: a new one, and one reopened.
+    ws.set_open_floating(true);
+    _ = frame_of(mut ctx, mut ws, at(ui::vec2{}), true);
+    std::println(f"Profiler opened: in [{ws.space_of("Profiler").as_str()}], floating {is_floating(ws, "Profiler")}");
+    ws.close("Viewport");
+    ws.close("Mesh details");
+    std::println(f"closed: {ws.closed_windows().length()}");
+    ws.reopen("Viewport");
+    ws.reopen("Mesh details");
+    std::println(f"reopened: Viewport floating {is_floating(ws, "Viewport")}, Mesh details in [{ws.space_of("Mesh details").as_str()}] floating {is_floating(ws, "Mesh details")}");
+    ws.set_open_floating(false);
+
+    // A restricted window seen for the first time joins its dockspace.
+    mut dock::workspace fresh = dock::workspace::make(dock::tabs(["Content", "Mesh editor"]));
+    fresh.nest("mesh", "Mesh editor", dock::central());
+    fresh.restrict("Mesh view", "mesh");
+    fresh.restrict("Mesh details", "mesh");
+    fresh.edit().activate("Mesh editor");
+    _ = frame_of(mut ctx, mut fresh, at(ui::vec2{}), false);
+    fresh.edit().activate("Mesh editor");                    // Viewport, seen first, was added and shown
+    u32 again = frame_of(mut ctx, mut fresh, at(ui::vec2{}), false);
+    std::println(f"fresh: Mesh view in [{fresh.space_of("Mesh view").as_str()}], Mesh details in [{fresh.space_of("Mesh details").as_str()}], shown {again}");
+    return std::exit_code::success;
+}

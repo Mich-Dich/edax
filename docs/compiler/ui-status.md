@@ -105,6 +105,7 @@ The design is [draft 35](../design/drafts/35-ui.md); the plan is its [roadmap](.
 | `std::text::font`: TrueType (`glyf`, cmap 4/12, composite glyphs, `kern`), outlines, distance fields; DM Sans 400/600 and DejaVu Sans Mono built in | done | `text/font.ed*`, `text/fonts/` |
 | `std::ui` core: themes (tokens, `from_accent`, `mix`), `fonts` (distance-field atlas, measuring, wrapping), `draw_list` (SDF boxes, borders, shadows, gradients, circles, lines, images, text, clipping) | done | `ui.ed*` |
 | `std::ui::opengl::renderer<A>`: one shader, one draw call per command, HiDPI scaling, `upload`, `read_pixels` | done | `ui/opengl.ed*`, `ui/shader.{vert,frag}` |
+| `std::ui::vulkan::renderer<A>` and `presenter<A>`: the same shader as SPIR-V, a pipeline per colour format, per-slot buffers, a descriptor set per texture, `add_view` for the program's images, capture | done | `ui/vulkan.ed*`, `ui/shader.vk.{vert,frag}{,.spv}`; `action/run/std_ui_vulkan` |
 | `std::span<T>::as_ptr()`, `std::str::byte(i)` | done | `std.ed*` |
 | Windowing: clipboard text, IME area | planned | |
 | `std::format_into(mut std::string&, std::format_args)` | planned (needs a backend change: formatting writes into a runtime buffer) | |
@@ -172,7 +173,7 @@ The design is [draft 35](../design/drafts/35-ui.md); the plan is its [roadmap](.
 | `view` and `check` are contextual keywords (before `class`/`struct`, after `compile_time`/`run_time`), so they name variables and functions: `mut im::scope view = bar.menu("View");` | `token_kinds.def`, `parser.cpp` (`is_word`) | `action/run/contextual_keywords`, `unit/test_lexer` |
 | Destructuring assignment to places that exist: `(r.lo, r.hi) = split(x);`, `(a, b) = (b, a);`, `(_, r.hi) = split(x);` (was E4025) | `parser.cpp` (a hidden `auto (...)` declaration, then one assignment per place) | `action/run/destructuring_assignment` |
 | A lambda without '->' in a template body (a method of a template struct, a function template) had a `void` result during the generic check, so `retain`/`sort_by` were instantiated with it ("'void' does not convert to bool"); a lambda's result now comes from its first `return` there too | `check.cpp` (`check_return`, `FunctionState::lambda`) | `action/run/template_lambda_result` |
-| On-demand loading of `std::math`, `std::image`, `std::text::font`, `std::ui` (when a program names `std::ui` or the module) and `std::ui::opengl` (`std::ui` and "opengl"; brings windowing and the GL module) | `modules.cpp` `on_demand_triggers`, `ui_opengl_named`, `wanted` | the std tests and examples |
+| On-demand loading of `std::math`, `std::image`, `std::text::font`, `std::ui` (when a program names `std::ui` or the module), `std::ui::opengl` (`std::ui` and "opengl"; brings windowing and the GL module) and `std::ui::vulkan` (brings windowing and what naming `std::graphics::vulkan` brings) | `modules.cpp` `on_demand_triggers`, `ui_opengl_named`, `ui_vulkan_named`, `wanted` | the std tests and examples |
 
 ## Open items found so far
 | Item | Kind | For |

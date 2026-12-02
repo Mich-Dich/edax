@@ -2307,6 +2307,16 @@ private:
         return tmp.CreateAlloca(t, nullptr, name);
     }
 
+    // A drop flag that is false from the function's entry on (the store sits beside the alloca).
+    llvm::AllocaInst* entry_flag(const std::string& name) {
+        llvm::Function*   in    = b_.GetInsertBlock() ? b_.GetInsertBlock()->getParent() : cur_fn_;
+        llvm::BasicBlock& entry = in->getEntryBlock();
+        llvm::IRBuilder<> tmp(&entry, entry.begin());
+        llvm::AllocaInst* flag = tmp.CreateAlloca(llvm::Type::getInt1Ty(ctx_), nullptr, name);
+        tmp.CreateStore(llvm::ConstantInt::getFalse(ctx_), flag);
+        return flag;
+    }
+
     bool terminated() const { return b_.GetInsertBlock()->getTerminator() != nullptr; }
 
     // A setting of the build mode (spec 24), "" without the standard library.
@@ -5391,7 +5401,9 @@ private:
         // A temporary that owns something lives until the end of the enclosing block.
         const types::Type* t = types::strip_ref(e.type);
         if (needs_drop(t) && !scopes_.empty() && !owned_path(e)) {
-            llvm::AllocaInst* flag = entry_alloca(llvm::Type::getInt1Ty(ctx_), "df_temporary");
+            // False from the function's start: a temporary made in the right operand of `&&` or
+            // `||` (or another branch) may not exist when its block ends.
+            llvm::AllocaInst* flag = entry_flag("df_temporary");
             b_.CreateStore(llvm::ConstantInt::getTrue(ctx_), flag);
             scopes_.back().locals.push_back(OwnedLocal{slot, flag, drop_function(t)});
             temporaries_[slot] = flag;
@@ -7680,6 +7692,8 @@ private:
         b_.CreateCondBr(b_.CreateLoad(llvm::Type::getInt1Ty(ctx_), flag), yes, no);
         b_.SetInsertPoint(yes);
         b_.CreateCall(drop, {addr});
+        // Dropped: a loop's next round (or a branch that doesn't make the value again) must not drop it twice.
+        b_.CreateStore(llvm::ConstantInt::getFalse(ctx_), flag);
         b_.CreateBr(no);
         b_.SetInsertPoint(no);
     }

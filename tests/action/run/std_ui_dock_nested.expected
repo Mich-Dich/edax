@@ -1,0 +1,18 @@
+exit: 0
+--- stdout
+shown 4, dockspaces 2, nested stacks 2
+Mesh view in [mesh], Content in [main]
+Mesh details after a drop on Content: in [mesh], floating true
+Content after a drop on Mesh view: in [mesh]
+Mesh editor after a drop on Mesh view: in [main], floating false
+main-only Content after a drop on Mesh view: in [main], floating false, beside Viewport true
+maximize Content: true, main shows [Content]
+main stacks while maximized 1, Content's stack fills it true
+double-click on Mesh view: mesh shows [Mesh view]
+again: mesh shows []
+read back: same text true, nested 1
+Profiler opened: in [main], floating true
+closed: 2
+reopened: Viewport floating true, Mesh details in [mesh] floating true
+fresh: Mesh view in [mesh], Mesh details in [mesh], shown 2
+--- stderr

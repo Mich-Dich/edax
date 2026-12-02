@@ -1,0 +1,25 @@
+exit: 0
+--- stdout
+shown 3
+right edge: x 300.0 width 500.0 height 300.0
+corner: x 260.0 y 200.0 width 540.0 height 340.0
+not smaller than 180.0 x 340.0
+no origin: floating true, outside 0
+outside 1
+  windows 1 [Settings] in [main], on the desktop right of the window true
+main frame shows 2
+its frame shows [Settings ]
+saved as outside true
+read back outside 1
+moved: 1500.0 90.0 420.0 310.0
+driven while moving true
+targets shown for it true
+dropped on Viewport's stack: outside 0, floating false, with Viewport true
+inside: preview true
+let go inside: outside 0, floating true at 640.0 120.0
+its window resized: 60.0 wider
+docked back: outside 0, floating false, shown 2
+tab dropped outside: outside 1 [Content], left of the window true
+closed: outside 0, closed windows 1
+reopened floating true at 48.0 48.0
+--- stderr

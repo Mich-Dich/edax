@@ -1,0 +1,10 @@
+exit: 0
+--- stdout
+a: game::health
+a: game::position
+a: std::ecs::children
+b: game::position
+b: std::ecs::parent
+c destroyed: 0 names
+entities walked: 2 of 2
+--- stderr

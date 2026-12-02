@@ -1,0 +1,32 @@
+// RUN: edaxc run %s
+// world.component_names: the type names of an entity's components, for tools; and a walk over every entity
+// with a query that takes only the entity.
+import std;
+
+namespace game {
+    struct position { f32 x = 0.0; f32 y = 0.0; }
+    struct health { i32 points = 100; }
+}
+
+std::exit_code main() {
+    mut std::ecs::world w = std::ecs::world::make();
+    std::ecs::entity a = w.spawn(game::position{ .x = 1.0 }, game::health{});
+    std::ecs::entity b = w.spawn(game::position{});
+    std::ecs::entity c = w.spawn(game::health{ .points = 5 });
+    w.set_parent(b, a);
+
+    mut std::darray<std::string> names = w.component_names(a);
+    names.sort();
+    for (std::string& n : names) { std::println(f"a: {n}"); }
+    mut std::darray<std::string> b_names = w.component_names(b);
+    b_names.sort();
+    for (std::string& n : b_names) { std::println(f"b: {n}"); }
+
+    w.destroy(c);
+    std::println(f"c destroyed: {w.component_names(c).length()} names");
+
+    mut usize seen = 0;
+    w.each([mut &seen](std::ecs::entity e) { seen += 1; });
+    std::println(f"entities walked: {seen} of {w.count()}");
+    return std::exit_code::success;
+}

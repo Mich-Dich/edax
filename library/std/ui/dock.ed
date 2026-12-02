@@ -193,7 +193,7 @@ namespace std::ui::dock {
             }
             for (usize i : 0..this.floating.length()) {
                 floating_stack& f = this.floating[i];
-                out.floating.push(floating_stack{ .bounds = f.bounds, .windows = f.windows.clone(), .active = f.active, .order = f.order });
+                out.floating.push(floating_stack{ .bounds = f.bounds, .windows = f.windows.clone(), .active = f.active, .order = f.order, .outside = f.outside, .key = f.key });
             }
             for (usize i : 0..this.closed.length()) {
                 closed_window& c = this.closed[i];
@@ -379,6 +379,10 @@ namespace std::ui::dock {
                     if (p.floating) {
                         record.was_floating = true;
                         record.bounds = this.floating[p.node].bounds;
+                        if (this.floating[p.node].outside) {
+                            // reopened inside the window: its place on the desktop means nothing there
+                            record.bounds = std::ui::rect{ .x = 48.0, .y = 48.0, .width = record.bounds.width, .height = record.bounds.height };
+                        }
                     } else if (this.nodes[p.node].windows.length() > 1 || this.nodes[p.node].kind == part::central) {
                         for (usize k : 0..this.nodes[p.node].windows.length()) {
                             if (k != p.index) {
@@ -475,7 +479,8 @@ namespace std::ui::dock {
             write_node(this, this.root, 0, mut out);
             for (usize i : 0..this.floating.length()) {
                 floating_stack& f = this.floating[i];
-                out.push_str(std::format(f"floating {f.bounds.x} {f.bounds.y} {f.bounds.width} {f.bounds.height} {f.active} {f.windows.length()}").as_str());
+                std::str kind = if (f.outside) { "outside" } else { "floating" };
+                out.push_str(std::format(f"{kind} {f.bounds.x} {f.bounds.y} {f.bounds.width} {f.bounds.height} {f.active} {f.windows.length()}").as_str());
                 write_names(f.windows, mut out);
                 out.push_str("\n");
             }
@@ -741,8 +746,8 @@ namespace std::ui::dock {
             if (word.as_str() == "end") {
                 return std::some(move l);
             }
-            if (word.as_str() == "floating") {
-                mut floating_stack f = default;
+            if (word.as_str() == "floating" || word.as_str() == "outside") {
+                mut floating_stack f = floating_stack{ .outside = word.as_str() == "outside" };
                 f.bounds = std::ui::rect{ .x = next_number(mut r), .y = next_number(mut r), .width = next_number(mut r), .height = next_number(mut r) };
                 usize active = next_count(mut r);
                 usize count = next_count(mut r);
@@ -797,6 +802,16 @@ namespace std::ui::dock {
                         std::some(l) => { ws.now = move l; },
                         std::none => { return std::none; },
                     }
+                } else if (word.as_str() == "maximized") {
+                    ws.main_maximized = next_name(mut r);
+                } else if (word.as_str() == "nested") {
+                    std::string name = next_name(mut r);
+                    std::string host = next_name(mut r);
+                    std::string maximized = next_name(mut r);
+                    match (read_layout(mut r)) {
+                        std::some(l) => { ws.nested.push(nested_space{ .name = move name, .host = move host, .layout = move l, .maximized = move maximized }); },
+                        std::none => { return std::none; },
+                    }
                 } else if (word.as_str() == "kept") {
                     std::string name = next_name(mut r);
                     match (read_layout(mut r)) {
@@ -818,6 +833,21 @@ namespace std::ui::dock {
             write_quoted(this.active.as_str(), mut text);
             text.push_str("\ncurrent\n");
             text.push_str(this.now.to_text().as_str());
+            if (!this.main_maximized.is_empty()) {
+                text.push_str("maximized ");
+                write_quoted(this.main_maximized.as_str(), mut text);
+                text.push_str("\n");
+            }
+            for (usize i : 0..this.nested.length()) {
+                text.push_str("nested ");
+                write_quoted(this.nested[i].name.as_str(), mut text);
+                text.push_str(" ");
+                write_quoted(this.nested[i].host.as_str(), mut text);
+                text.push_str(" ");
+                write_quoted(this.nested[i].maximized.as_str(), mut text);
+                text.push_str("\n");
+                text.push_str(this.nested[i].layout.to_text().as_str());
+            }
             for (usize i : 0..this.kept.length()) {
                 text.push_str("kept ");
                 write_quoted(this.kept[i].name.as_str(), mut text);
@@ -842,6 +872,8 @@ namespace std::ui::dock {
 
         void reset(dock::layout l) mut {
             this.now = move l;
+            this.main_maximized = std::string{};
+            this.tab_clicked = std::string{};
             this.dirty = true;
         }
 
@@ -893,13 +925,214 @@ namespace std::ui::dock {
         }
 
         void close(std::str name) mut {
-            this.now.close(name);
+            match (space_index(this, name)) {
+                std::some(k) => {
+                    if (k == 0) { this.now.close(name); } else { this.nested[k - 1].layout.close(name); }
+                },
+                std::none => {},
+            }
             this.dirty = true;
         }
 
         void reopen(std::str name) mut {
-            this.now.reopen(name);
+            mut usize k = 0;
+            mut bool found = false;
+            for (usize i : 0..this.nested.length() + 1) {
+                if (!found && layout_of(this, i).is_closed(name)) {
+                    k = i;
+                    found = true;
+                }
+            }
+            if (!found) {
+                // Not closed: shown in its stack, in whichever dockspace it is.
+                match (space_index(this, name)) {
+                    std::some(at) => {
+                        if (at == 0) { this.now.activate(name); } else { this.nested[at - 1].layout.activate(name); }
+                        this.dirty = true;
+                    },
+                    std::none => {},
+                }
+                return;
+            }
+            bool float_it = this.open_floating && !was_floating(layout_of(this, k), name);
+            std::ui::rect middle = middle_of(this, k);
+            if (k == 0) {
+                if (float_it) {
+                    forget_closed(mut this.now, name);
+                    this.now.float_window(name, middle);
+                } else {
+                    this.now.reopen(name);
+                }
+            } else {
+                if (float_it) {
+                    forget_closed(mut this.nested[k - 1].layout, name);
+                    this.nested[k - 1].layout.float_window(name, middle);
+                } else {
+                    this.nested[k - 1].layout.reopen(name);
+                }
+            }
             this.dirty = true;
+        }
+
+        void nest(std::str name, std::str host, dock::layout start) mut {
+            for (usize i : 0..this.nested.length()) {
+                if (this.nested[i].name.as_str() == name) {
+                    this.nested[i].host = std::string::from(host);
+                    return;
+                }
+            }
+            this.nested.push(nested_space{ .name = std::string::from(name), .host = std::string::from(host), .layout = move start });
+            this.dirty = true;
+        }
+
+        void restrict(std::str window, std::str space) mut {
+            for (usize i : 0..this.rules.length()) {
+                if (this.rules[i].window.as_str() == window) {
+                    if (space.is_empty()) {
+                        _ = this.rules.remove(i);
+                    } else {
+                        this.rules[i].space = std::string::from(space);
+                    }
+                    return;
+                }
+            }
+            if (!space.is_empty()) {
+                this.rules.push(dock_rule{ .window = std::string::from(window), .space = std::string::from(space) });
+            }
+        }
+
+        void set_open_floating(bool floating) mut { this.open_floating = floating; }
+
+        bool opens_floating() { return this.open_floating; }
+
+        void set_window_origin(std::ui::vec2 origin) mut {
+            this.window_origin = origin;
+            this.origin_known = true;
+        }
+
+        std::darray<outside_stack> outside() mut {
+            give_keys(mut this);
+            mut std::darray<outside_stack> found = default;
+            for (usize k : 0..this.nested.length() + 1) {
+                dock::layout& l = layout_of(this, k);
+                for (usize i : 0..l.floating.length()) {
+                    if (l.floating[i].outside && !l.floating[i].windows.is_empty()) {
+                        found.push(outside_stack{ .key = l.floating[i].key, .bounds = l.floating[i].bounds, .windows = l.floating[i].windows.clone(),
+                                                  .active = l.floating[i].active, .space = space_name(this, k) });
+                    }
+                }
+            }
+            return found;
+        }
+
+        void set_outside_bounds(u64 key, std::ui::rect desktop) mut {
+            match (find_key(this, key)) {
+                std::some(at) => {
+                    switch_space(mut this, at.space);
+                    if (!(this.now.floating[at.index].bounds == desktop)) {
+                        this.now.floating[at.index].bounds = desktop;
+                        this.dirty = true;
+                    }
+                    switch_space(mut this, 0);
+                },
+                std::none => {},
+            }
+        }
+
+        void dock_back(u64 key) mut {
+            match (find_key(this, key)) {
+                std::some(at) => {
+                    std::ui::rect middle = middle_of(this, at.space);
+                    switch_space(mut this, at.space);
+                    std::darray<std::string> held = this.now.floating[at.index].windows.clone();
+                    usize shown = this.now.floating[at.index].active;
+                    f32 w = this.now.floating[at.index].bounds.width;
+                    f32 h = this.now.floating[at.index].bounds.height;
+                    _ = this.now.floating.remove(at.index);
+                    for (usize i : 0..held.length()) {
+                        if (this.open_floating) {
+                            this.now.float_window(held[i].as_str(), std::ui::rect{ .x = (middle.x + middle.width * 0.5 - w * 0.5).round(),
+                                                                                    .y = (middle.y + middle.height * 0.5 - h * 0.5).round(), .width = w, .height = h });
+                        } else {
+                            this.now.add(held[i].as_str());
+                        }
+                    }
+                    if (shown < held.length()) {
+                        this.now.activate(held[shown].as_str());
+                    }
+                    switch_space(mut this, 0);
+                    this.dirty = true;
+                },
+                std::none => {},
+            }
+        }
+
+        void close_outside(u64 key) mut {
+            match (find_key(this, key)) {
+                std::some(at) => {
+                    switch_space(mut this, at.space);
+                    std::darray<std::string> held = this.now.floating[at.index].windows.clone();
+                    for (usize i : 0..held.length()) {
+                        this.now.close(held[i].as_str());
+                    }
+                    switch_space(mut this, 0);
+                    this.dirty = true;
+                },
+                std::none => {},
+            }
+        }
+
+        bool outside_driven(u64 key) {
+            return (this.outside_moving == key && !this.outside_dropping) || this.outside_resizing == key;
+        }
+
+        bool toggle_maximized(std::str window) mut {
+            usize k = match (space_index(this, window)) {
+                std::some(found) => found,
+                std::none => { return false; },
+            };
+            bool docked = match (layout_of(this, k).find(window)) {
+                std::some(p) => !p.floating,
+                std::none => false,
+            };
+            if (!docked) {
+                return false;
+            }
+            std::string now_max = maximized_of(this, k);
+            std::string next = if (now_max.as_str() == window) { std::string{} } else { std::string::from(window) };
+            if (k == 0) { this.main_maximized = move next; } else { this.nested[k - 1].maximized = move next; }
+            this.dirty = true;
+            return true;
+        }
+
+        std::string maximized_in(std::str space) {
+            return match (space_named(this, space)) {
+                std::some(k) => maximized_of(this, k),
+                std::none => std::string{},
+            };
+        }
+
+        std::string space_of(std::str window) {
+            return match (space_index(this, window)) {
+                std::some(k) => space_name(this, k),
+                std::none => std::string{},
+            };
+        }
+
+        std::string focused_window() {
+            if (this.focus == 0) {
+                return std::string{};
+            }
+            dock::layout& l = layout_of(this, this.focus_space);
+            usize i = this.focus - 1;
+            if (this.focus_floating) {
+                if (i < l.floating.length() && l.floating[i].active < l.floating[i].windows.length()) {
+                    return l.floating[i].windows[l.floating[i].active].clone();
+                }
+            } else if (i < l.nodes.length() && l.nodes[i].active < l.nodes[i].windows.length()) {
+                return l.nodes[i].windows[l.nodes[i].active].clone();
+            }
+            return std::string{};
         }
 
         void set_icon(std::str name, std::ui::icon symbol) mut {
@@ -925,11 +1158,179 @@ namespace std::ui::dock {
 
         std::darray<std::string> closed_windows() {
             mut std::darray<std::string> out = default;
-            for (usize i : 0..this.now.closed.length()) {
-                out.push(this.now.closed[i].name.clone());
+            for (usize k : 0..this.nested.length() + 1) {
+                dock::layout& l = layout_of(this, k);
+                for (usize i : 0..l.closed.length()) {
+                    out.push(l.closed[i].name.clone());
+                }
             }
             return out;
         }
+    }
+
+    // ---- several dockspaces -------------------------------------------------------------------------------
+
+    // The layout of dockspace `space` (0: the main one, k: the k-th nested one) while the layout of
+    // ws.current_space is in ws.now and the main one parked in its place.
+    private dock::layout& layout_of(workspace& ws, usize space) {
+        if (space == ws.current_space) {
+            return ws.now;
+        }
+        if (space == 0) {
+            return ws.nested[ws.current_space - 1].layout;
+        }
+        return ws.nested[space - 1].layout;
+    }
+
+    // Puts the layout of `space` into ws.now (the main one is parked in its place).
+    private void switch_space(mut workspace& ws, usize space) {
+        if (space == ws.current_space) {
+            return;
+        }
+        if (ws.current_space != 0) {
+            usize i = ws.current_space - 1;
+            dock::layout parked = std::take(mut ws.now);
+            ws.now = std::take(mut ws.nested[i].layout);
+            ws.nested[i].layout = move parked;
+            ws.current_space = 0;
+        }
+        if (space != 0 && space <= ws.nested.length()) {
+            usize i = space - 1;
+            dock::layout parked = std::take(mut ws.now);
+            ws.now = std::take(mut ws.nested[i].layout);
+            ws.nested[i].layout = move parked;
+            ws.current_space = space;
+        }
+    }
+
+    // The dockspace that holds `window` (docked, floating or closed).
+    private std::option<usize> space_index(workspace& ws, std::str window) {
+        for (usize k : 0..ws.nested.length() + 1) {
+            dock::layout& l = layout_of(ws, k);
+            if (l.contains(window) || l.is_closed(window)) {
+                return std::some(k);
+            }
+        }
+        return std::none;
+    }
+
+    private std::option<usize> space_named(workspace& ws, std::str name) {
+        if (name == ws.main_name.as_str()) {
+            return std::some(0);
+        }
+        for (usize i : 0..ws.nested.length()) {
+            if (ws.nested[i].name.as_str() == name) {
+                return std::some(i + 1);
+            }
+        }
+        return std::none;
+    }
+
+    private std::string space_name(workspace& ws, usize space) {
+        if (space == 0 || space > ws.nested.length()) {
+            return ws.main_name.clone();
+        }
+        return ws.nested[space - 1].name.clone();
+    }
+
+    private std::string maximized_of(workspace& ws, usize space) {
+        if (space == 0 || space > ws.nested.length()) {
+            return ws.main_maximized.clone();
+        }
+        return ws.nested[space - 1].maximized.clone();
+    }
+
+    private void set_maximized(mut workspace& ws, usize space, std::str window) {
+        if (space == 0 || space > ws.nested.length()) {
+            ws.main_maximized = std::string::from(window);
+        } else {
+            ws.nested[space - 1].maximized = std::string::from(window);
+        }
+    }
+
+    // The dockspace a window's rule names (the main one without a rule or for an unknown name).
+    private usize home_of(workspace& ws, std::str window) {
+        for (usize i : 0..ws.rules.length()) {
+            if (ws.rules[i].window.as_str() == window) {
+                return match (space_named(ws, ws.rules[i].space.as_str())) {
+                    std::some(k) => k,
+                    std::none => 0,
+                };
+            }
+        }
+        return 0;
+    }
+
+    private bool has_rule(workspace& ws, std::str window) {
+        for (usize i : 0..ws.rules.length()) {
+            if (ws.rules[i].window.as_str() == window) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Whether `window` may be docked in `space`: its rule allows it, and the dockspace isn't inside
+    // the window itself (or inside a window inside it).
+    private bool may_dock(workspace& ws, std::str window, usize space) {
+        if (has_rule(ws, window) && home_of(ws, window) != space) {
+            return false;
+        }
+        mut usize at = space;
+        mut u32 guard = 0;
+        while (at != 0 && at <= ws.nested.length() && guard < 32) {
+            std::string host = ws.nested[at - 1].host.clone();
+            if (host.as_str() == window) {
+                return false;
+            }
+            at = match (space_index(ws, host.as_str())) {
+                std::some(k) => k,
+                std::none => 0,
+            };
+            guard += 1;
+        }
+        return true;
+    }
+
+    private bool was_floating(dock::layout& l, std::str window) {
+        for (usize i : 0..l.closed.length()) {
+            if (l.closed[i].name.as_str() == window) {
+                return l.closed[i].was_floating;
+            }
+        }
+        return false;
+    }
+
+    // A floating place in the middle of `space` as it was last laid out.
+    private std::ui::rect middle_of(workspace& ws, usize space) {
+        for (usize i : 0..ws.last_spaces.length()) {
+            if (ws.last_spaces[i].space == space) {
+                std::ui::rect b = ws.last_spaces[i].bounds;
+                f32 w = (b.width * 0.5).clamp(280.0, 720.0).min(b.width);
+                f32 h = (b.height * 0.6).clamp(200.0, 560.0).min(b.height);
+                return std::ui::rect{ .x = (b.x + (b.width - w) * 0.5).round(), .y = (b.y + (b.height - h) * 0.5).round(), .width = w.round(), .height = h.round() };
+            }
+        }
+        return std::ui::rect{ .x = 120.0, .y = 120.0, .width = 480.0, .height = 360.0 };
+    }
+
+    // The stack area showing `window` as its active tab this frame.
+    private std::option<stack_area> shown_area(workspace& ws, std::str window) {
+        usize k = match (space_index(ws, window)) {
+            std::some(found) => found,
+            std::none => { return std::none; },
+        };
+        place p = match (layout_of(ws, k).find(window)) {
+            std::some(found) => found,
+            std::none => { return std::none; },
+        };
+        for (usize i : 0..ws.areas.length()) {
+            stack_area a = ws.areas[i];
+            if (a.space == k && a.floating == p.floating && a.node == p.node && stack_active(ws, a) == p.index) {
+                return std::some(a);
+            }
+        }
+        return std::none;
     }
 
     // ---- the dockspace ----------------------------------------------------------------------------------
@@ -953,7 +1354,7 @@ namespace std::ui::dock {
     }
 
     // Lays out the docked part: stacks into ws.areas, dividers handled and drawn.
-    private void lay_out(mut std::ui::immediate::context& ctx, mut workspace& ws, u64 space_id, usize chrome, usize at, std::ui::rect r) {
+    private void lay_out(mut std::ui::immediate::context& ctx, mut workspace& ws, u64 space_id, usize chrome, usize at, std::ui::rect r, u64 order) {
         if (at >= ws.now.nodes.length()) {
             return;
         }
@@ -962,10 +1363,11 @@ namespace std::ui::dock {
         if (!is_split(kind)) {
             f32 bar = bar_height(t);
             ws.areas.push(stack_area{
+                .space = ws.current_space,
                 .node = at,
                 .bar = std::ui::rect{ .x = r.x, .y = r.y, .width = r.width, .height = bar },
                 .content = std::ui::rect{ .x = r.x, .y = r.y + bar, .width = r.width, .height = (r.height - bar).max(0.0) },
-                .order = docked_order,
+                .order = order,
             });
             return;
         }
@@ -1020,20 +1422,22 @@ namespace std::ui::dock {
         }
         usize a = ws.now.nodes[at].first;
         usize b = ws.now.nodes[at].second;
-        lay_out(mut ctx, mut ws, space_id, chrome, a, one);
-        lay_out(mut ctx, mut ws, space_id, chrome, b, two);
+        lay_out(mut ctx, mut ws, space_id, chrome, a, one, order);
+        lay_out(mut ctx, mut ws, space_id, chrome, b, two, order);
     }
 
     // The windows of a stack area (docked or floating).
     private std::darray<std::string> stack_windows(workspace& ws, stack_area& s) {
+        dock::layout& l = layout_of(ws, s.space);
         if (s.floating) {
-            return ws.now.floating[s.node].windows.clone();
+            return l.floating[s.node].windows.clone();
         }
-        return ws.now.nodes[s.node].windows.clone();
+        return l.nodes[s.node].windows.clone();
     }
 
     private usize stack_active(workspace& ws, stack_area& s) {
-        return if (s.floating) { ws.now.floating[s.node].active } else { ws.now.nodes[s.node].active };
+        dock::layout& l = layout_of(ws, s.space);
+        return if (s.floating) { l.floating[s.node].active } else { l.nodes[s.node].active };
     }
 
     // Draws a stack's tab bar into `layer` and handles its tabs: press activates and may start a
@@ -1044,7 +1448,7 @@ namespace std::ui::dock {
         std::ui::theme t = ctx.look;
         std::darray<std::string> names = stack_windows(ws, s);
         usize active = stack_active(ws, s);
-        bool focused = ws.focus == s.node + 1 && ws.focus_floating == s.floating;
+        bool focused = ws.focus == s.node + 1 && ws.focus_floating == s.floating && ws.focus_space == s.space;
         {
             mut std::ui::painter p = std::ui::painter{ .list = ctx.layers[layer_index].list, .faces = ctx.faces, .tokens = ctx.look };
             if (!s.floating) {
@@ -1090,7 +1494,26 @@ namespace std::ui::dock {
                 ws.drag_from = std::ui::rect{ .x = s.bar.x, .y = s.bar.y, .width = s.bar.width, .height = s.bar.height + s.content.height };
                 ws.focus = s.node + 1;
                 ws.focus_floating = s.floating;
+                ws.focus_space = s.space;
                 ws.dirty = true;
+                // A double-click on a docked tab: the stack fills its dockspace, or is put back.
+                if (ws.tab_clicked.as_str() == name && ctx.clock - ws.tab_click_at < 0.35) {
+                    ws.tab_clicked = std::string{};
+                    ws.tab_click_at = ctx.clock;          // the frame's second pass sees the same press: not a first click
+                    if (!s.floating && !changed) {
+                        std::string now_max = maximized_of(ws, s.space);
+                        if (now_max.as_str() == name) {
+                            set_maximized(mut ws, s.space, "");
+                        } else {
+                            set_maximized(mut ws, s.space, name);
+                        }
+                        ws.dragging.clear();
+                        changed = true;
+                    }
+                } else if (ws.tab_click_at != ctx.clock) {
+                    ws.tab_clicked = std::string::from(name);
+                    ws.tab_click_at = ctx.clock;
+                }
             }
             bool is_active = i == active;
             bool dragged_away = ws.drag_started && ws.dragging.as_str() == name;
@@ -1109,10 +1532,11 @@ namespace std::ui::dock {
     // Where a dragged tab would go: the target buttons of the stack under the cursor and of the
     // dockspace's edges, drawn in the overlay; the one hovered and the preview of the result.
     private struct drop {
-        // 0: none; 1: a stack's side; 2: an edge of the dockspace.
+        // 0: none; 1: a stack's side; 2: an edge of the dockspace `space`.
         u8 kind = 0;
         usize area = 0;
         side towards = side::center;
+        usize space = 0;
     }
 
     private std::ui::rect target_box(std::ui::vec2 center, f32 size) {
@@ -1139,19 +1563,76 @@ namespace std::ui::dock {
         };
     }
 
-    private drop drop_targets(mut std::ui::immediate::context& ctx, mut workspace& ws, std::ui::rect area) {
+    // `cursor` is where the dragged thing is in the frame; `with_tab`: a tab follows it (a dragged
+    // tab), else an outside stack's window does, and the targets are kept for it to draw too.
+    private drop drop_targets(mut std::ui::immediate::context& ctx, mut workspace& ws, std::ui::vec2 cursor, bool with_tab) {
         std::ui::theme t = ctx.look;
-        std::ui::vec2 cursor = ctx.in.cursor;
+        ws.outside_marks.clear();
         f32 size = (34.0 * t.density).round();
         f32 step = size + 6.0;
         mut drop found = default;
-        // The stack under the cursor: floating ones first (the front-most), then docked ones.
-        mut std::option<usize> under = std::none;
+        // The dockspace the cursor is in: the one of the front-most stack under it, else the
+        // innermost dockspace around it. When the dragged window's rule forbids that one, the
+        // front-most dockspace under the cursor that allows it, so a nested dockspace never hides
+        // the targets of the one around it.
+        mut std::option<usize> target = std::none;
         mut u64 best = 0;
+        mut std::option<usize> open = std::none;
+        mut u64 open_best = 0;
         for (usize i : 0..ws.areas.length()) {
             stack_area s = ws.areas[i];
             std::ui::rect whole = std::ui::rect{ .x = s.bar.x, .y = s.bar.y, .width = s.bar.width, .height = s.bar.height + s.content.height };
-            if (whole.contains(cursor) && (under.is_none() || s.order > best)) {
+            if (whole.contains(cursor)) {
+                if (target.is_none() || s.order > best) {
+                    target = std::some(s.space);
+                    best = s.order;
+                }
+                if (may_dock(ws, ws.dragging.as_str(), s.space) && (open.is_none() || s.order > open_best)) {
+                    open = std::some(s.space);
+                    open_best = s.order;
+                }
+            }
+        }
+        bool on_stack = target.is_some();
+        bool on_open_stack = open.is_some();
+        for (usize i : 0..ws.spaces.length()) {
+            space_area sa = ws.spaces[i];
+            if (sa.bounds.contains(cursor)) {
+                if (!on_stack && (target.is_none() || sa.order > best)) {
+                    target = std::some(sa.space);
+                    best = sa.order;
+                }
+                if (!on_open_stack && may_dock(ws, ws.dragging.as_str(), sa.space) && (open.is_none() || sa.order > open_best)) {
+                    open = std::some(sa.space);
+                    open_best = sa.order;
+                }
+            }
+        }
+        mut usize space = 0;
+        mut bool allowed = false;
+        match (open) {
+            std::some(k) => {
+                space = k;
+                allowed = true;
+            },
+            std::none => match (target) {
+                std::some(k) => { space = k; },
+                std::none => {},
+            },
+        }
+        mut std::ui::rect area = default;
+        for (usize i : 0..ws.spaces.length()) {
+            if (ws.spaces[i].space == space) {
+                area = ws.spaces[i].bounds;
+            }
+        }
+        // The stack under the cursor in that dockspace: floating ones first (the front-most).
+        mut std::option<usize> under = std::none;
+        best = 0;
+        for (usize i : 0..ws.areas.length()) {
+            stack_area s = ws.areas[i];
+            std::ui::rect whole = std::ui::rect{ .x = s.bar.x, .y = s.bar.y, .width = s.bar.width, .height = s.bar.height + s.content.height };
+            if (allowed && s.space == space && whole.contains(cursor) && (under.is_none() || s.order > best)) {
                 under = std::some(i);
                 best = s.order;
             }
@@ -1177,16 +1658,19 @@ namespace std::ui::dock {
                     std::ui::rect box = target_box(c + offset, size);
                     bool hovered = box.contains(cursor);
                     if (hovered) {
-                        found = drop{ .kind = 1, .area = i, .towards = sd };
+                        found = drop{ .kind = 1, .area = i, .towards = sd, .space = space };
                     }
-                    ctx.painters.drop_target(mut p, std::ui::drop_target_part{ .bounds = box, .side = side_code(sd), .hovered = hovered, .preview = side_part(whole, sd, 0.5) });
+                    std::ui::drop_target_part part = std::ui::drop_target_part{ .bounds = box, .side = side_code(sd), .hovered = hovered, .preview = side_part(whole, sd, 0.5) };
+                    ctx.painters.drop_target(mut p, part);
+                    if (!with_tab) { ws.outside_marks.push(part); }
                 }
             },
             std::none => {},
         }
         // The dockspace's edges: a column or row beside everything.
         std::array<side, 4> edges = [side::left, side::right, side::top, side::bottom];
-        for (usize k : 0..4) {
+        usize edge_count = if (allowed) { 4 } else { 0 };
+        for (usize k : 0..edge_count) {
             side sd = edges[k];
             std::ui::vec2 at = match (sd) {
                 side::left => std::ui::vec2{ .x = area.x + size * 0.5 + 10.0, .y = area.center().y },
@@ -1198,9 +1682,14 @@ namespace std::ui::dock {
             std::ui::rect box = target_box(at, size);
             bool hovered = box.contains(cursor);
             if (hovered) {
-                found = drop{ .kind = 2, .towards = sd };
+                found = drop{ .kind = 2, .towards = sd, .space = space };
             }
-            ctx.painters.drop_target(mut p, std::ui::drop_target_part{ .bounds = box, .side = side_code(sd), .hovered = hovered, .preview = side_part(area, sd, 0.25) });
+            std::ui::drop_target_part part = std::ui::drop_target_part{ .bounds = box, .side = side_code(sd), .hovered = hovered, .preview = side_part(area, sd, 0.25) };
+            ctx.painters.drop_target(mut p, part);
+            if (!with_tab) { ws.outside_marks.push(part); }
+        }
+        if (!with_tab) {
+            return found;
         }
         // The dragged tab follows the cursor.
         std::ui::text_style style = t.style(std::ui::text_role::label, t.colors.text);
@@ -1226,8 +1715,12 @@ namespace std::ui::dock {
                 return names[i].clone();
             }
         }
-        if (!s.floating && ws.now.nodes[s.node].kind == part::central) {
+        dock::layout& l = layout_of(ws, s.space);
+        if (!s.floating && l.nodes[s.node].kind == part::central) {
             return std::string::from("@central");
+        }
+        if (!s.floating && s.node == l.root && names.is_empty()) {
+            return std::string::from("@root");
         }
         return default;
     }
@@ -1236,29 +1729,43 @@ namespace std::ui::dock {
     private void apply_drop(mut std::ui::immediate::context& ctx, mut workspace& ws, drop d) {
         std::string name = ws.dragging.clone();
         std::str n = name.as_str();
+        usize from = match (space_index(ws, n)) {
+            std::some(k) => k,
+            std::none => { return; },
+        };
         if (d.kind == 1) {
             stack_area s = ws.areas[d.area];
             std::string anchor = anchor_of(ws, s, n);
             if (anchor.is_empty()) {
                 return;   // onto its own stack, alone in it: nothing changes
             }
+            switch_space(mut ws, from);
             ws.now.remove(n);
+            switch_space(mut ws, s.space);
             if (!ws.now.dock_next_to(n, anchor.as_str(), d.towards, 0.5)) {
                 ws.now.add(n);
             }
             ws.now.activate(n);
         } else if (d.kind == 2) {
+            switch_space(mut ws, from);
             ws.now.remove(n);
+            switch_space(mut ws, d.space);
             ws.now.dock_at_edge(n, d.towards, 0.25);
         } else {
-            // Dropped on no target: a floating window of its own at the cursor.
-            std::ui::vec2 at = ctx.in.cursor - std::ui::vec2{ .x = 24.0, .y = 12.0 };
+            // Dropped on no target: a floating window of its own at the cursor, in its dockspace; let
+            // go outside the program's window, a window of its own on the desktop.
+            switch_space(mut ws, from);
+            bool leaves = ws.origin_known && cursor_outside(ctx);
+            std::ui::vec2 shift = if (leaves) { ws.window_origin } else { std::ui::vec2{} };
+            std::ui::vec2 at = ctx.in.cursor - std::ui::vec2{ .x = 24.0, .y = 12.0 } + shift;
             f32 w = ws.drag_from.width.clamp(280.0, 560.0);
             f32 h = ws.drag_from.height.clamp(200.0, 480.0);
             match (ws.now.find(n)) {
                 std::some(p) => {
                     if (p.floating && ws.now.floating[p.node].windows.length() == 1) {
-                        ws.now.floating[p.node].bounds = std::ui::rect{ .x = at.x, .y = at.y, .width = ws.now.floating[p.node].bounds.width, .height = ws.now.floating[p.node].bounds.height };
+                        ws.now.floating[p.node].bounds = std::ui::rect{ .x = at.x.round(), .y = at.y.round(), .width = ws.now.floating[p.node].bounds.width, .height = ws.now.floating[p.node].bounds.height };
+                        ws.now.floating[p.node].outside = leaves;
+                        switch_space(mut ws, 0);
                         ws.dirty = true;
                         return;
                     }
@@ -1266,50 +1773,96 @@ namespace std::ui::dock {
                 std::none => {},
             }
             ws.now.remove(n);
-            ws.now.float_window(n, std::ui::rect{ .x = at.x, .y = at.y, .width = w, .height = h });
-            ctx.next_order += 2;
+            ws.now.float_window(n, std::ui::rect{ .x = at.x.round(), .y = at.y.round(), .width = w, .height = h });
+            ctx.next_order += 4;
             usize last = ws.now.floating.length() - 1;
-            ws.now.floating[last].order = ctx.next_order - 1;
+            ws.now.floating[last].order = ctx.next_order - 3;
+            ws.now.floating[last].outside = leaves;
         }
+        switch_space(mut ws, 0);
         ws.dirty = true;
     }
 
-    // Floating stacks: their bars (move, tabs) and frames; their content goes into panels later.
+    // Whether the cursor is outside the frame (the program's window).
+    private bool cursor_outside(std::ui::immediate::context& ctx) {
+        std::ui::vec2 c = ctx.in.cursor;
+        return c.x < 0.0 || c.y < 0.0 || c.x >= ctx.frame_size.x || c.y >= ctx.frame_size.y;
+    }
+
+    // The smallest a floating stack is resized to.
+    private compile_time f32 min_float_width = 180.0;
+    private compile_time f32 min_float_height = 120.0;
+    // How far into and out of a floating stack its edges can be grabbed.
+    private compile_time f32 grip = 5.0;
+
+    // Floating stacks: their bars (move, tabs), edges (resize) and frames; their content goes into
+    // panels later. Stacks outside the window are left to outside_dockspace.
     private bool floating_stacks(mut std::ui::immediate::context& ctx, mut workspace& ws, u64 space_id) {
         std::ui::theme t = ctx.look;
         f32 bar = bar_height(t);
         for (usize i : 0..ws.now.floating.length()) {
             if (ws.now.floating[i].order < 16) {
-                ctx.next_order += 2;
-                ws.now.floating[i].order = ctx.next_order - 1;
+                ctx.next_order += 4;
+                ws.now.floating[i].order = ctx.next_order - 3;
             }
         }
+        bool here_moving = ws.moving > 0 && ws.moving <= ws.now.floating.length() && ws.moving_space == ws.current_space;
+        bool here_resizing = ws.resizing > 0 && ws.resizing <= ws.now.floating.length() && ws.resizing_space == ws.current_space;
         // Moving a floating stack by its bar.
-        if (ws.moving > 0 && ws.moving <= ws.now.floating.length() && ctx.in.mouse_down) {
+        if (here_moving && ctx.in.mouse_down) {
             mut floating_stack& f = ws.now.floating[ws.moving - 1];
             std::ui::vec2 at = ctx.in.cursor - ws.move_offset;
             f.bounds = std::ui::rect{ .x = at.x.round(), .y = at.y.round(), .width = f.bounds.width, .height = f.bounds.height };
             ws.dirty = true;
         }
+        // Resizing one by its edges.
+        if (here_resizing && ctx.in.mouse_down) {
+            std::ui::vec2 d = ctx.in.cursor - ws.resize_press;
+            std::ui::rect r = ws.resize_from;
+            mut f32 x0 = r.x;
+            mut f32 y0 = r.y;
+            mut f32 x1 = r.right();
+            mut f32 y1 = r.bottom();
+            if ((ws.resize_edges & 1) != 0) { x0 = (x0 + d.x).min(x1 - min_float_width); }
+            if ((ws.resize_edges & 2) != 0) { x1 = (x1 + d.x).max(x0 + min_float_width); }
+            if ((ws.resize_edges & 4) != 0) { y0 = (y0 + d.y).min(y1 - min_float_height); }
+            if ((ws.resize_edges & 8) != 0) { y1 = (y1 + d.y).max(y0 + min_float_height); }
+            ws.now.floating[ws.resizing - 1].bounds = std::ui::rect{ .x = x0.round(), .y = y0.round(), .width = (x1 - x0).round(), .height = (y1 - y0).round() };
+            ws.dirty = true;
+        }
         if (!ctx.in.mouse_down) {
-            ws.moving = 0;
+            // Let go outside the window: the stack goes into a window of its own.
+            if (here_moving && ws.origin_known && cursor_outside(ctx)) {
+                mut floating_stack& f = ws.now.floating[ws.moving - 1];
+                f.outside = true;
+                f.bounds = std::ui::rect{ .x = (f.bounds.x + ws.window_origin.x).round(), .y = (f.bounds.y + ws.window_origin.y).round(),
+                                          .width = f.bounds.width, .height = f.bounds.height };
+                ws.dirty = true;
+            }
+            if (here_moving) { ws.moving = 0; }
+            if (here_resizing) { ws.resizing = 0; }
         }
         for (usize i : 0..ws.now.floating.length()) {
+            if (ws.now.floating[i].outside) {
+                continue;
+            }
             floating_stack f = floating_stack{ .bounds = ws.now.floating[i].bounds, .order = ws.now.floating[i].order };
             u64 chrome_id = std::hash_combine(std::hash_combine(space_id, 0x666c6f), cast<u64>(i));
+            u64 edge_id = std::hash_combine(chrome_id, 3);
             std::ui::rect b = f.bounds;
             std::ui::rect bar_rect = std::ui::rect{ .x = b.x, .y = b.y, .width = b.width, .height = bar };
             // A press anywhere on it brings it to the front.
-            if (ctx.in.mouse_pressed && (ctx.hover_window == chrome_id || ctx.hover_window == std::hash_combine(chrome_id, 1)) && f.order + 1 < ctx.next_order) {
-                ctx.next_order += 2;
-                ws.now.floating[i].order = ctx.next_order - 1;
+            if (ctx.in.mouse_pressed && (ctx.hover_window == chrome_id || ctx.hover_window == std::hash_combine(chrome_id, 1) || ctx.hover_window == edge_id)
+                && f.order + 3 < ctx.next_order) {
+                ctx.next_order += 4;
+                ws.now.floating[i].order = ctx.next_order - 3;
             }
             u64 order = ws.now.floating[i].order;
             usize index = ctx.layers.length();
             ctx.layers.push(std::ui::immediate::layer{ .window = chrome_id, .order = order, .bounds = bar_rect });
             ctx.layers[index].list.begin(ctx.frame_size);
             {
-                bool focused = ws.focus == i + 1 && ws.focus_floating;
+                bool focused = ws.focus == i + 1 && ws.focus_floating && ws.focus_space == ws.current_space;
                 mut std::ui::painter p = std::ui::painter{ .list = ctx.layers[index].list, .faces = ctx.faces, .tokens = ctx.look };
                 ctx.painters.dock_stack(mut p, std::ui::dock_stack_part{
                     .bounds = b, .bar = bar_rect,
@@ -1317,9 +1870,42 @@ namespace std::ui::dock {
                     .focused = focused, .floating = true,
                 });
             }
+            // The edges: four thin layers above the content, so that they are found before it.
+            std::ui::rect outer = b.expanded(grip);
+            std::array<std::ui::rect, 4> strips = [
+                std::ui::rect{ .x = outer.x, .y = outer.y, .width = grip * 2.0, .height = outer.height },
+                std::ui::rect{ .x = b.right() - grip, .y = outer.y, .width = grip * 2.0, .height = outer.height },
+                std::ui::rect{ .x = outer.x, .y = outer.y, .width = outer.width, .height = grip * 2.0 },
+                std::ui::rect{ .x = outer.x, .y = b.bottom() - grip, .width = outer.width, .height = grip * 2.0 },
+            ];
+            mut bool edge_hot = false;
+            for (usize k : 0..4) {
+                usize strip_layer = ctx.layers.length();
+                ctx.layers.push(std::ui::immediate::layer{ .window = edge_id, .order = order + 2, .bounds = strips[k] });
+                ctx.layers[strip_layer].list.begin(ctx.frame_size);
+                std::ui::immediate::response edge = ctx.respond(std::hash_combine(edge_id, cast<u64>(k)), strips[k], edge_id, strips[k], false);
+                if (edge.state.hovered) { edge_hot = true; }
+                if (edge.state.hovered && ctx.in.mouse_pressed && ws.dragging.is_empty() && ws.moving == 0 && ws.resizing == 0) {
+                    std::ui::vec2 c = ctx.in.cursor;
+                    mut u8 edges = 0;
+                    if (c.x < b.x + grip * 2.0) { edges |= 1; } else if (c.x > b.right() - grip * 2.0) { edges |= 2; }
+                    if (c.y < b.y + grip * 2.0) { edges |= 4; } else if (c.y > b.bottom() - grip * 2.0) { edges |= 8; }
+                    if (edges != 0) {
+                        ws.resizing = i + 1;
+                        ws.resizing_space = ws.current_space;
+                        ws.resize_edges = edges;
+                        ws.resize_from = b;
+                        ws.resize_press = c;
+                    }
+                }
+            }
+            if (edge_hot || (here_resizing && ws.resizing == i + 1)) {
+                mut std::ui::painter p = std::ui::painter{ .list = ctx.layers[index].list, .faces = ctx.faces, .tokens = ctx.look };
+                p.list.stroke(b, t.colors.primary.with_alpha(0.7), t.radius.medium, 1.0);
+            }
             usize area_index = ws.areas.length();
             ws.areas.push(stack_area{
-                .floating = true, .node = i, .bar = bar_rect,
+                .space = ws.current_space, .floating = true, .node = i, .bar = bar_rect,
                 .content = std::ui::rect{ .x = b.x + 1.0, .y = b.y + bar, .width = b.width - 2.0, .height = (b.height - bar - 1.0).max(0.0) },
                 .order = order + 1,
             });
@@ -1328,12 +1914,129 @@ namespace std::ui::dock {
             if (tab_bar(mut ctx, mut ws, space_id, index, chrome_id, area_index)) {
                 return true;
             }
-            if (move_resp.state.hovered && ctx.in.mouse_pressed && ws.dragging.is_empty()) {
+            if (move_resp.state.hovered && ctx.in.mouse_pressed && ws.dragging.is_empty() && ws.resizing == 0) {
                 ws.moving = i + 1;
+                ws.moving_space = ws.current_space;
                 ws.move_offset = ctx.in.cursor - b.origin();
             }
         }
         return false;
+    }
+
+    // Gives every floating stack without a key one.
+    private void give_keys(mut workspace& ws) {
+        switch_space(mut ws, 0);
+        for (usize i : 0..ws.now.floating.length()) {
+            if (ws.now.floating[i].key == 0) {
+                ws.last_key += 1;
+                ws.now.floating[i].key = ws.last_key;
+            }
+        }
+        for (usize k : 0..ws.nested.length()) {
+            for (usize i : 0..ws.nested[k].layout.floating.length()) {
+                if (ws.nested[k].layout.floating[i].key == 0) {
+                    ws.last_key += 1;
+                    ws.nested[k].layout.floating[i].key = ws.last_key;
+                }
+            }
+        }
+    }
+
+    // Where the floating stack `key` is: its dockspace and index.
+    private struct key_place {
+        usize space = 0;
+        usize index = 0;
+    }
+
+    private std::option<key_place> find_key(workspace& ws, u64 key) {
+        for (usize k : 0..ws.nested.length() + 1) {
+            dock::layout& l = layout_of(ws, k);
+            for (usize i : 0..l.floating.length()) {
+                if (l.floating[i].key == key) {
+                    return std::some(key_place{ .space = k, .index = i });
+                }
+            }
+        }
+        return std::none;
+    }
+
+    // The main frame's part of moving an outside stack (see dockspace_in).
+    private void outside_drop(mut std::ui::immediate::context& ctx, mut workspace& ws) {
+        key_place at = match (find_key(ws, ws.outside_moving)) {
+            std::some(found) => found,
+            std::none => {
+                ws.outside_moving = 0;
+                ws.outside_dropping = false;
+                ws.outside_marks.clear();
+                ws.outside_fit = std::none;
+                return;
+            },
+        };
+        std::darray<std::string> held = layout_of(ws, at.space).floating[at.index].windows.clone();
+        usize shown = layout_of(ws, at.space).floating[at.index].active.min(held.length() - 1);
+        std::ui::rect desktop = layout_of(ws, at.space).floating[at.index].bounds;
+        std::ui::vec2 cursor = ws.outside_cursor - ws.window_origin;
+        ws.dragging = held[shown].clone();
+        drop d = drop_targets(mut ctx, mut ws, cursor, false);
+        ws.dragging.clear();
+        std::ui::rect inside = std::ui::rect{ .x = desktop.x - ws.window_origin.x, .y = desktop.y - ws.window_origin.y, .width = desktop.width, .height = desktop.height };
+        bool fits = d.kind == 0 && inside.x >= 0.0 && inside.y >= 0.0 && inside.right() <= ctx.frame_size.x && inside.bottom() <= ctx.frame_size.y;
+        ws.outside_fit = if (fits) { std::some(inside) } else { std::none };
+        if (fits) {
+            usize oi = ctx.overlay_layer();
+            std::ui::theme t = ctx.look;
+            ctx.layers[oi].list.fill(inside, t.colors.primary.with_alpha(0.10), t.radius.medium);
+            ctx.layers[oi].list.stroke(inside, t.colors.primary.with_alpha(0.8), t.radius.medium, 1.5);
+        }
+        if (!ws.outside_dropping) {
+            return;
+        }
+        ws.outside_moving = 0;
+        ws.outside_dropping = false;
+        ws.outside_marks.clear();
+        ws.outside_fit = std::none;
+        if (d.kind != 0) {
+            // the shown window onto the target, the others into its new stack
+            std::string first = held[shown].clone();
+            ws.dragging = first.clone();
+            apply_drop(mut ctx, mut ws, d);
+            ws.dragging.clear();
+            for (usize i : 0..held.length()) {
+                if (i == shown) { continue; }
+                std::str n = held[i].as_str();
+                match (space_index(ws, n)) {
+                    std::some(k) => {
+                        switch_space(mut ws, k);
+                        ws.now.remove(n);
+                    },
+                    std::none => {},
+                }
+                match (space_index(ws, first.as_str())) {
+                    std::some(k) => {
+                        switch_space(mut ws, k);
+                        if (!ws.now.dock_next_to(n, first.as_str(), side::center, 0.5)) { ws.now.add(n); }
+                    },
+                    std::none => {},
+                }
+                switch_space(mut ws, 0);
+            }
+            match (space_index(ws, first.as_str())) {
+                std::some(k) => {
+                    switch_space(mut ws, k);
+                    ws.now.activate(first.as_str());
+                    switch_space(mut ws, 0);
+                },
+                std::none => {},
+            }
+        } else if (fits) {
+            switch_space(mut ws, at.space);
+            ws.now.floating[at.index].outside = false;
+            ws.now.floating[at.index].bounds = inside;
+            ctx.next_order += 4;
+            ws.now.floating[at.index].order = ctx.next_order - 3;
+            switch_space(mut ws, 0);
+        }
+        ws.dirty = true;
     }
 
     implement frame_docking for std::ui::immediate::frame {
@@ -1345,6 +2048,9 @@ namespace std::ui::dock {
         space dockspace_in(std::str name, mut workspace& ws, std::ui::rect area) mut override {
         u64 id = std::hash_combine(std::hash(name), 0x646f636b);
         this.ctx.touch(id);
+        give_keys(mut ws);
+        switch_space(mut ws, 0);
+        ws.main_name = std::string::from(name);
         usize chrome = this.ctx.layers.length();
         this.ctx.layers.push(std::ui::immediate::layer{ .window = id, .order = chrome_order, .bounds = area });
         this.ctx.layers[chrome].list.begin(this.ctx.frame_size);
@@ -1357,18 +2063,12 @@ namespace std::ui::dock {
         for (u32 pass : 0..2) {
             ws.areas.clear();
             ws.tabs.clear();
-            usize root = ws.now.root;
-            lay_out(mut this.ctx, mut ws, id, chrome, root, area);
-            mut bool changed = false;
-            usize docked = ws.areas.length();
-            for (usize i : 0..docked) {
-                if (!changed && tab_bar(mut this.ctx, mut ws, id, chrome, id, i)) {
-                    changed = true;
-                }
-            }
+            ws.spaces.clear();
+            mut bool changed = lay_out_space(mut this.ctx, mut ws, id, chrome, 0, area, docked_order);
             if (!changed) {
-                changed = floating_stacks(mut this.ctx, mut ws, id);
+                changed = nested_spaces(mut this.ctx, mut ws);
             }
+            switch_space(mut ws, 0);
             if (!changed || pass == 1) {
                 break;
             }
@@ -1377,6 +2077,7 @@ namespace std::ui::dock {
             this.ctx.layers[chrome].list.fill(area, t.colors.background, 0.0);
             this.ctx.layers.truncate(chrome + 1);
         }
+        ws.last_spaces = ws.spaces.clone();
         if (!this.ctx.in.mouse_down) {
             ws.divider = 0;
         }
@@ -1384,9 +2085,10 @@ namespace std::ui::dock {
         if (!ws.dragging.is_empty()) {
             if (!ws.drag_started && std::math::length(this.ctx.in.cursor - ws.press_at) > 6.0 && this.ctx.in.mouse_down) {
                 ws.drag_started = true;
+                ws.tab_clicked = std::string{};      // a drag is no first click of a double-click
             }
             if (ws.drag_started) {
-                drop d = drop_targets(mut this.ctx, mut ws, area);
+                drop d = drop_targets(mut this.ctx, mut ws, this.ctx.in.cursor, true);
                 if (!this.ctx.in.mouse_down) {
                     apply_drop(mut this.ctx, mut ws, d);
                 }
@@ -1396,22 +2098,252 @@ namespace std::ui::dock {
                 ws.drag_started = false;
             }
         }
+        // An outside stack moved by its own window's bar: the targets here follow its cursor, and
+        // when it is let go it docks onto the one under the cursor, or comes back in floating when
+        // its window is wholly inside this one.
+        if (ws.outside_moving != 0) {
+            outside_drop(mut this.ctx, mut ws);
+        } else {
+            ws.outside_marks.clear();
+            ws.outside_fit = std::none;
+        }
         return space{ .frame = this, .ws = ws, .id = id, .area = area, .chrome = chrome };
         }
+
+        space outside_dockspace(mut workspace& ws, u64 key, std::ui::vec2 window_at) mut override {
+            u64 id = std::hash_combine(key, 0x6f757473);
+            this.ctx.touch(id);
+            give_keys(mut ws);
+            std::ui::rect area = std::ui::rect{ .width = this.ctx.frame_size.x, .height = this.ctx.frame_size.y };
+            usize chrome = this.ctx.layers.length();
+            this.ctx.layers.push(std::ui::immediate::layer{ .window = id, .order = chrome_order, .bounds = area });
+            this.ctx.layers[chrome].list.begin(this.ctx.frame_size);
+            std::ui::theme t = this.ctx.look;
+            this.ctx.layers[chrome].list.fill(area, t.colors.background, 0.0);
+            ws.areas.clear();
+            ws.tabs.clear();
+            match (find_key(ws, key)) {
+                std::some(at) => {
+                    switch_space(mut ws, at.space);
+                    std::ui::vec2 c = this.ctx.in.cursor;
+                    std::ui::rect desk = ws.now.floating[at.index].bounds;
+                    // where the cursor is on the desktop: from where the window is, not where it was asked to go
+                    std::ui::vec2 global = window_at + c;
+                    // Moving the window by its bar: it follows the cursor on the desktop.
+                    if (ws.outside_moving == key && !ws.outside_dropping) {
+                        ws.outside_cursor = global;
+                        if (this.ctx.in.mouse_down) {
+                            std::ui::vec2 to = global - ws.outside_press;
+                            ws.now.floating[at.index].bounds = std::ui::rect{ .x = to.x.round(), .y = to.y.round(), .width = desk.width, .height = desk.height };
+                        } else {
+                            ws.outside_dropping = true;          // the main dockspace decides in its next frame
+                        }
+                        ws.dirty = true;
+                    }
+                    // Resizing it by its edges.
+                    if (ws.outside_resizing == key) {
+                        if (this.ctx.in.mouse_down) {
+                            std::ui::vec2 d = global - ws.outside_resize_press;
+                            std::ui::rect r = ws.outside_from;
+                            mut f32 x0 = r.x;
+                            mut f32 y0 = r.y;
+                            mut f32 x1 = r.right();
+                            mut f32 y1 = r.bottom();
+                            if ((ws.outside_edges & 1) != 0) { x0 = (x0 + d.x).min(x1 - min_float_width); }
+                            if ((ws.outside_edges & 2) != 0) { x1 = (x1 + d.x).max(x0 + min_float_width); }
+                            if ((ws.outside_edges & 4) != 0) { y0 = (y0 + d.y).min(y1 - min_float_height); }
+                            if ((ws.outside_edges & 8) != 0) { y1 = (y1 + d.y).max(y0 + min_float_height); }
+                            ws.now.floating[at.index].bounds = std::ui::rect{ .x = x0.round(), .y = y0.round(), .width = (x1 - x0).round(), .height = (y1 - y0).round() };
+                            ws.dirty = true;
+                        } else {
+                            ws.outside_resizing = 0;
+                        }
+                    }
+                    f32 bar = bar_height(t);
+                    f32 button = bar;
+                    std::ui::rect bar_rect = std::ui::rect{ .width = (area.width - button).max(0.0), .height = bar };
+                    std::ui::rect back = std::ui::rect{ .x = area.width - button, .width = button, .height = bar };
+                    ws.areas.push(stack_area{
+                        .space = at.space, .floating = true, .node = at.index, .bar = bar_rect,
+                        .content = std::ui::rect{ .y = bar, .width = area.width, .height = (area.height - bar).max(0.0) },
+                        .order = docked_order,
+                    });
+                    {
+                        mut std::ui::painter p = std::ui::painter{ .list = this.ctx.layers[chrome].list, .faces = this.ctx.faces, .tokens = this.ctx.look };
+                        this.ctx.painters.dock_stack(mut p, std::ui::dock_stack_part{
+                            .bounds = area, .bar = std::ui::rect{ .width = area.width, .height = bar }, .content = ws.areas[0].content, .focused = true });
+                    }
+                    // The edges, above the content (like a floating stack's).
+                    u64 edge_id = std::hash_combine(id, 0x65646765);
+                    std::array<std::ui::rect, 4> strips = [
+                        std::ui::rect{ .width = grip, .height = area.height },
+                        std::ui::rect{ .x = area.width - grip, .width = grip, .height = area.height },
+                        std::ui::rect{ .width = area.width, .height = grip * 0.8 },
+                        std::ui::rect{ .y = area.height - grip, .width = area.width, .height = grip },
+                    ];
+                    for (usize k : 0..4) {
+                        usize strip_layer = this.ctx.layers.length();
+                        this.ctx.layers.push(std::ui::immediate::layer{ .window = edge_id, .order = 0xffffff, .bounds = strips[k] });
+                        this.ctx.layers[strip_layer].list.begin(this.ctx.frame_size);
+                        std::ui::immediate::response edge = this.ctx.respond(std::hash_combine(edge_id, cast<u64>(k)), strips[k], edge_id, strips[k], false);
+                        if (edge.state.hovered && this.ctx.in.mouse_pressed && ws.outside_moving == 0 && ws.outside_resizing == 0) {
+                            mut u8 edges = 0;
+                            if (c.x < grip * 2.0) { edges |= 1; } else if (c.x > area.width - grip * 2.0) { edges |= 2; }
+                            if (c.y < grip) { edges |= 4; } else if (c.y > area.height - grip * 2.0) { edges |= 8; }
+                            if (edges != 0) {
+                                ws.outside_resizing = key;
+                                ws.outside_edges = edges;
+                                ws.outside_from = ws.now.floating[at.index].bounds;
+                                ws.outside_resize_press = global;
+                            }
+                        }
+                        if (edge.state.hover > 0.0) {
+                            this.ctx.layers[chrome].list.stroke(area, t.colors.primary.with_alpha(0.7 * edge.state.hover), 0.0, 1.0);
+                        }
+                    }
+                    std::ui::immediate::response bar_resp = this.ctx.respond(std::hash_combine(id, 0x626172), bar_rect, id, bar_rect, false);
+                    bool changed = tab_bar(mut this.ctx, mut ws, id, chrome, id, 0);
+                    // A press on a tab (not its close button) or on the bar's empty part moves the window.
+                    bool tab_pressed = !ws.dragging.is_empty();
+                    mut bool on_tab = false;
+                    for (tab_place& tp : ws.tabs) { if (tp.bounds.contains(c)) { on_tab = true; } }
+                    ws.dragging.clear();
+                    ws.drag_started = false;
+                    if (!changed && this.ctx.in.mouse_pressed && bar_resp.state.hovered && (tab_pressed || !on_tab)
+                        && ws.outside_moving == 0 && ws.outside_resizing == 0) {
+                        ws.outside_moving = key;
+                        ws.outside_press = c;
+                        ws.outside_cursor = global;
+                        ws.outside_dropping = false;
+                    }
+                    std::ui::immediate::response back_resp = this.ctx.respond(std::hash_combine(id, 0x6261636b), back, id, back, false);
+                    {
+                        mut std::ui::painter p = std::ui::painter{ .list = this.ctx.layers[chrome].list, .faces = this.ctx.faces, .tokens = this.ctx.look };
+                        std::ui::rect r = back.shrunk((bar * 0.2).round());
+                        if (back_resp.state.hover > 0.0) {
+                            p.list.fill(r, t.colors.text.with_alpha(0.08 * back_resp.state.hover), t.radius.small);
+                        }
+                        f32 icon = (14.0 * t.density).round();
+                        p.list.draw_icon(std::ui::icon::layout, std::ui::rect{ .x = r.x + ((r.width - icon) * 0.5).round(), .y = r.y + ((r.height - icon) * 0.5).round(), .width = icon, .height = icon },
+                                         t.colors.text.mix(t.colors.background, 0.3 - 0.3 * back_resp.state.hover));
+                    }
+                    // While it moves over the main window it covers the targets there: they are drawn here too.
+                    if (ws.outside_moving == key) {
+                        std::ui::vec2 shift = ws.window_origin - ws.now.floating[at.index].bounds.origin();
+                        usize oi = this.ctx.overlay_layer();
+                        mut std::ui::painter p = std::ui::painter{ .list = this.ctx.layers[oi].list, .faces = this.ctx.faces, .tokens = this.ctx.look };
+                        match (ws.outside_fit) {
+                            std::some(fit) => {
+                                std::ui::rect r = fit.translated(shift);
+                                p.list.fill(r, t.colors.primary.with_alpha(0.10), t.radius.medium);
+                                p.list.stroke(r.shrunk(1.0), t.colors.primary.with_alpha(0.8), t.radius.medium, 2.0);
+                            },
+                            std::none => {},
+                        }
+                        for (std::ui::drop_target_part& m : ws.outside_marks) {
+                            this.ctx.painters.drop_target(mut p, std::ui::drop_target_part{
+                                .bounds = m.bounds.translated(shift), .side = m.side, .hovered = m.hovered, .preview = m.preview.translated(shift) });
+                        }
+                    }
+                    switch_space(mut ws, 0);
+                    if (back_resp.clicked && !changed) {
+                        ws.dock_back(key);
+                    }
+                },
+                std::none => {},
+            }
+            return space{ .frame = this, .ws = ws, .id = id, .area = area, .chrome = chrome };
+        }
+    }
+
+    // Lays out the dockspace `space` at `area` into the layer `chrome`: its stacks (the maximized
+    // window's stack alone, filling the area, when it has one), their tab bars and its floating
+    // stacks. Its docked windows get the stacking order `order`. True when a tab bar changed the
+    // layout (the areas are no longer valid).
+    private bool lay_out_space(mut std::ui::immediate::context& ctx, mut workspace& ws, u64 space_id, usize chrome, usize space, std::ui::rect area, u64 order) {
+        switch_space(mut ws, space);
+        ws.spaces.push(space_area{ .space = space, .bounds = area, .order = order });
+        if (ws.now.nodes.is_empty()) {
+            ws.now = central();
+        }
+        mut usize root = ws.now.root;
+        std::string maximized = maximized_of(ws, space);
+        if (!maximized.is_empty()) {
+            match (ws.now.find(maximized.as_str())) {
+                std::some(p) => {
+                    if (!p.floating) { root = p.node; }
+                },
+                std::none => set_maximized(mut ws, space, ""),
+            }
+        }
+        usize first = ws.areas.length();
+        lay_out(mut ctx, mut ws, space_id, chrome, root, area, order);
+        usize docked = ws.areas.length();
+        for (usize i : first..docked) {
+            if (tab_bar(mut ctx, mut ws, space_id, chrome, space_id, i)) {
+                return true;
+            }
+        }
+        return floating_stacks(mut ctx, mut ws, space_id);
+    }
+
+    // Lays out the nested dockspaces whose host window is shown this frame, each over its host's
+    // content and above it. Dockspaces nested in nested ones follow their hosts.
+    private bool nested_spaces(mut std::ui::immediate::context& ctx, mut workspace& ws) {
+        mut std::darray<bool> done = default;
+        for (usize i : 0..ws.nested.length()) {
+            done.push(false);
+        }
+        mut bool progress = true;
+        while (progress) {
+            progress = false;
+            for (usize i : 0..ws.nested.length()) {
+                if (done[i]) {
+                    continue;
+                }
+                std::string host = ws.nested[i].host.clone();
+                match (shown_area(ws, host.as_str())) {
+                    std::some(a) => {
+                        done[i] = true;
+                        progress = true;
+                        u64 sid = std::hash_combine(std::hash(ws.nested[i].name.as_str()), 0x646f636b);
+                        ctx.touch(sid);
+                        usize chrome = ctx.layers.length();
+                        ctx.layers.push(std::ui::immediate::layer{ .window = sid, .order = a.order + 1, .bounds = a.content });
+                        ctx.layers[chrome].list.begin(ctx.frame_size);
+                        ctx.layers[chrome].list.fill(a.content, ctx.look.colors.background, 0.0);
+                        if (lay_out_space(mut ctx, mut ws, sid, chrome, i + 1, a.content, a.order + 2)) {
+                            return true;
+                        }
+                    },
+                    std::none => {},
+                }
+            }
+        }
+        return false;
     }
 
     view class space {
     public:
         std::ui::immediate::scope window(std::str name) mut {
-            if (!this.ws.now.contains(name) && !this.ws.now.is_closed(name)) {
-                this.ws.now.add(name);
+            if (space_index(this.ws, name).is_none()) {
+                // Seen for the first time: into its rule's dockspace, docked or floating.
+                usize home = home_of(this.ws, name);
+                std::ui::rect middle = middle_of(this.ws, home);
+                switch_space(mut this.ws, home);
+                if (this.ws.open_floating) {
+                    this.ws.now.float_window(name, middle);
+                } else {
+                    this.ws.now.add(name);
+                }
+                switch_space(mut this.ws, 0);
                 this.ws.dirty = true;
             }
             return this.content_of(name);
         }
 
         std::ui::immediate::scope document(std::str name) mut {
-            if (!this.ws.now.contains(name) && !this.ws.now.is_closed(name)) {
+            if (space_index(this.ws, name).is_none()) {
                 this.ws.now.add_document(name);
                 this.ws.dirty = true;
             }
@@ -1432,11 +2364,15 @@ namespace std::ui::dock {
     private:
         // The window's panel when its tab is the one shown in a stack laid out this frame.
         std::ui::immediate::scope content_of(std::str name) mut {
-            match (this.ws.now.find(name)) {
+            usize k = match (space_index(this.ws, name)) {
+                std::some(found) => found,
+                std::none => 0,
+            };
+            match (layout_of(this.ws, k).find(name)) {
                 std::some(p) => {
                     for (usize i : 0..this.ws.areas.length()) {
                         stack_area s = this.ws.areas[i];
-                        if (s.floating != p.floating || s.node != p.node) {
+                        if (s.space != k || s.floating != p.floating || s.node != p.node) {
                             continue;
                         }
                         usize active = stack_active(this.ws, s);
@@ -1447,6 +2383,7 @@ namespace std::ui::dock {
                         if (this.frame.ctx.in.mouse_pressed && this.frame.ctx.hover_window == pid) {
                             this.ws.focus = s.node + 1;
                             this.ws.focus_floating = s.floating;
+                            this.ws.focus_space = s.space;
                         }
                         // The stack's painter drew the background (dock_stack).
                         std::ui::theme t = this.frame.ctx.look;

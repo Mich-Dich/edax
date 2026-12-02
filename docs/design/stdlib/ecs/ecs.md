@@ -36,6 +36,7 @@ w.each([](mut position& p, velocity& v, frame_time& t) {   // reads velocity, ch
 | `w.has<C>(e)`, `w.get<C>(e)`, `w.get_mut<C>(e)` | Asks, reads, changes; `get` panics when the component is missing |
 | `w.find<C>(e)`, `w.find_mut<C>(e)` | `std::option<C&>` / `std::option<mut C&>` |
 | `w.destroy(e)`, `w.alive(e)`, `w.count()`, `w.count_with<C>()` | |
+| `w.component_names(e)` | The type names of `e`'s components, as copies: for tools such as an editor's inspector ("unloaded type …" for a type whose code `forget_code` dropped) |
 
 - An `ecs::entity` is an index and a generation. A destroyed entity's slot is reused with the next generation, so an old handle is never mistaken for the new entity: `w.alive(old)` is false, `w.get` on it panics.
 - **Components are plain values** of any type. They are moved in and out of the world as bytes (Edax moves are bitwise), so they may own memory (`std::string`, `std::darray`).

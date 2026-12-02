@@ -63,7 +63,8 @@ OpenGL objects (textures, buffers, programs) live in a context; contexts in the 
 
 ### Input
 - **Events** are plain data (`wnd::event`): `close_requested`, `key`, `text`, `mouse_button`, `cursor_moved`, `cursor_entered`, `scrolled`, `resized`, `framebuffer_resized`, `moved`, `focus_changed`, `minimized`, `redraw_requested`. `window.drain_events(out)` moves a window's events into a darray the program owns and starts a new input frame.
-- **Input state** (`window.input()`) is the keyboard and mouse as they are now: `key_down`, `key_pressed`, `key_released`, `mouse_down`, ..., `cursor`, `cursor_delta`, `scroll`, `text`, `modifiers`. "This frame" is between two `drain_events`.
+- **Input state** (`window.input()`) is the keyboard and mouse as they are now: `key_down`, `key_pressed`, `key_released`, `mouse_down`, ..., `cursor`, `desktop_cursor`, `cursor_delta`, `scroll`, `text`, `modifiers`. "This frame" is between two `drain_events`.
+- **`desktop_cursor()`** is the cursor on the desktop, taken from the same event as `cursor()`, so `desktop_cursor() - cursor()` is where the window is, right even while the program moves it (its `position()` lags behind until the window manager reports the move). On X11 it comes from the events' root coordinates.
 - Keys are named by their place on a US layout (`wnd::key::w` is left of `e` on any layout); the character typed comes as `event::text`.
 - `set_cursor_mode(captured)` hides the cursor and holds it in the window while `cursor_delta()` keeps counting: mouse look.
 - **Bindings:** `wnd::bindings<A>` binds the program's actions (an enum) to keys and buttons. The defaults are written on the enum with `@wnd::default_key{ ... }` and `@wnd::default_button{ ... }`; two actions on the same default chord are a compile error. Bindings change at run time (`bind`, `unbind`, `reset`), are looked up per event (`action_for(e)`) or per state (`is_down`), and save as text (`to_text`, `from_text`).

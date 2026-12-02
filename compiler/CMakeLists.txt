@@ -38,7 +38,8 @@ set(EDAX_STD_MODULES std filesystem env build build/mode build/shaders thread ti
     math math/ease math/noise math/pack image text/font ui ui/opengl ui/immediate ui/platform ui/routing ui/plot ui/debug ui/dock ui/nodes ui/styled ui/display
     args archive ecs event process hot_reload
     graphics/vulkan/memory graphics/vulkan/device graphics/vulkan/resources graphics/vulkan/frames
-    graphics/vulkan/descriptors graphics/vulkan/pipelines graphics/graph graphics/graph/vulkan graphics/layout graphics/spirv graphics/shaders)
+    graphics/vulkan/descriptors graphics/vulkan/pipelines graphics/graph graphics/graph/vulkan graphics/layout graphics/spirv graphics/shaders
+    ui/vulkan)
 set(EDAX_STD_ENTRIES "")
 set(EDAX_STD_TEXTS "")
 # A text becomes a function that joins pieces of at most 60000 characters at startup: C++ only
@@ -87,7 +88,7 @@ endforeach()
 # Binary files of the library (fonts), embedded as byte arrays: std::embed in a std module reads
 # them from edaxc (check.cpp, std_resource).
 set(EDAX_STD_RESOURCES text/fonts/DMSans-Regular.ttf text/fonts/DMSans-SemiBold.ttf text/fonts/DejaVuSansMono.ttf
-    ui/shader.vert ui/shader.frag)
+    ui/shader.vert ui/shader.frag ui/shader.vk.vert.spv ui/shader.vk.frag.spv)
 set(EDAX_STD_RESOURCE_DATA "")
 set(EDAX_STD_RESOURCE_LOOKUP "")
 set(edax_resource_index 0)

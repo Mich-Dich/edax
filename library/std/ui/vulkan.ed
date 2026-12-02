@@ -1,0 +1,498 @@
+// The Edax standard library: module std::ui::vulkan (see ui/vulkan.edh).
+import std;
+
+namespace std::ui::vulkan {
+    namespace vk = std::graphics::vulkan;
+    namespace wnd = std::windowing;
+
+    private compile_time u32 white_id = 0;
+
+    // The push constants of shader.vk.vert: the size the list was laid out for.
+    private struct constants {
+        f32 width = 1.0;
+        f32 height = 1.0;
+        f32 pad0 = 0.0;
+        f32 pad1 = 0.0;
+    }
+
+    // A texture of the renderer: its descriptor set and, for images it uploaded, the image.
+    // Free entries wait in `released` until the GPU has finished the frames that may use them.
+    private template<std::graphics::api A>
+    struct texture_entry {
+        u64                                  set = 0;
+        std::option<vk::gpu_image<A>>        image = std::none;
+        u32                                  width = 0;
+        u32                                  height = 0;
+        bool                                 live = false;
+    }
+
+    // An entry given back: reusable once the device's timeline reaches `after`, which is stamped
+    // at the next draw (every frame that may have used it has been submitted by then).
+    private struct released_entry {
+        u32  index = 0;
+        u64  after = 0;
+        bool stamped = false;
+    }
+
+    private struct format_pipeline {
+        i32  format = 0;
+        usize index = 0;
+    }
+
+    // A byte count rounded up to a power of two, at least 64 KiB: buffers grow rarely.
+    private u64 grown(u64 bytes) {
+        mut u64 size = 65536;
+        while (size < bytes) {
+            size *= 2;
+        }
+        return size;
+    }
+
+    private u32 float_bits(f32 x) {
+        return unsafe { cast::reinterpret<u32>(x) };
+    }
+
+    template<std::graphics::api A>
+    class renderer {
+    public:
+        static std::result<renderer<A>, std::string> make(std::graphics::vulkan::device<A>& gpu, u32 frames_in_flight) {
+            vk::shader<A> vertex = vk::shader<A>::make(gpu, std::embed("shader.vk.vert.spv"))?;
+            vk::shader<A> fragment = vk::shader<A>::make(gpu, std::embed("shader.vk.frag.spv"))?;
+            std::array<vk::set_binding, 1> bindings = [vk::set_binding{
+                .binding = 0, .kind = vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .stages = vk::VK_SHADER_STAGE_FRAGMENT_BIT }];
+            vk::set_layout<A> textures_layout = vk::set_layout<A>::make(gpu, bindings.as_span())?;
+            std::array<u64, 1> set_layouts = [textures_layout.handle()];
+            vk::pipeline_layout<A> made_layout = vk::pipeline_layout<A>::make(gpu, set_layouts.as_span(), 16)?;
+            vk::sampler<A> linear = vk::sampler<A>::make(gpu, vk::sampler_desc{
+                .linear = true, .mipmaps = false, .address = vk::VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE })?;
+            vk::descriptor_arena<A> made_sets = vk::descriptor_arena<A>::make(gpu)?;
+            vk::uploader<A> up = vk::uploader<A>::make(gpu)?;
+            u32 slots = frames_in_flight.max(1);
+            mut renderer<A> r = renderer<A>{
+                .gpu = gpu.clone(),
+                .vertex_shader = move vertex,
+                .fragment_shader = move fragment,
+                .textures_layout = move textures_layout,
+                .pipe_layout = move made_layout,
+                .linear = move linear,
+                .sets = move made_sets,
+                .up = move up,
+            };
+            for (u32 i : 0..slots) {
+                r.vertex_buffers.push(std::none);
+                r.index_buffers.push(std::none);
+            }
+            // White, for shapes without an image: entry 0.
+            std::image::rgba8 white = std::image::rgba8::filled(1, 1, 255, 255, 255, 255);
+            _ = r.upload(white)?;                     // entry 0: white_id
+            return std::ok(move r);
+        }
+
+        std::result<void, std::string> draw(u64 commands, std::ui::vulkan::target to, std::ui::draw_list& list, std::ui::fonts& f) mut {
+            stamp_released();
+            if (f.version() != atlas_version || atlas_index == u32::max) {
+                upload_atlas(f)?;
+            }
+            if (list.indices.is_empty() || list.vertices.is_empty() || to.width == 0 || to.height == 0) {
+                return std::ok();
+            }
+            usize slot = cast<usize>(to.slot) % vertex_buffers.length();
+            fill_buffers(slot, list)?;
+            usize p = pipeline_for(to.format)?;
+
+            // The list is in window units; the attachment may have more pixels (HiDPI).
+            f32 units_w = if (to.window.width == 0) { cast::round<f32>(cast<f64>(to.width)) } else { cast::round<f32>(cast<f64>(to.window.width)) };
+            f32 units_h = if (to.window.height == 0) { cast::round<f32>(cast<f64>(to.height)) } else { cast::round<f32>(cast<f64>(to.window.height)) };
+            f32 pixels_w = cast::round<f32>(cast<f64>(to.width));
+            f32 pixels_h = cast::round<f32>(cast<f64>(to.height));
+            f32 scale_x = pixels_w / units_w.max(1.0);
+            f32 scale_y = pixels_h / units_h.max(1.0);
+            i32 limit_x = cast::saturate<i32>(to.width);
+            i32 limit_y = cast::saturate<i32>(to.height);
+
+            vk::functions<A>& fns = gpu.vk();
+            pipelines[p].bind(commands);
+            std::ui::vulkan::constants c = std::ui::vulkan::constants{ .width = units_w.max(1.0), .height = units_h.max(1.0) };
+            pipe_layout.push(commands, c);
+            mut u64 bound_set = 0;
+            unsafe {
+                vk::VkViewport viewport = vk::VkViewport{ .width = pixels_w, .height = pixels_h, .maxDepth = 1.0 };
+                fns.vkCmdSetViewport(commands, 0, 1, &viewport);
+                match (vertex_buffers[slot]) {
+                    std::some(vb) => {
+                        u64 handle = vb.handle();
+                        u64 offset = 0;
+                        fns.vkCmdBindVertexBuffers(commands, 0, 1, &handle, &offset);
+                    },
+                    std::none => { },
+                }
+                match (index_buffers[slot]) {
+                    std::some(ib) => { fns.vkCmdBindIndexBuffer(commands, ib.handle(), 0, vk::VK_INDEX_TYPE_UINT32); },
+                    std::none => { },
+                }
+            }
+            for (std::ui::draw_command cmd : list.commands) {
+                if (cmd.index_count == 0) {
+                    continue;
+                }
+                std::ui::rect clip = cmd.clip;
+                i32 x0 = cast::saturate<i32>((clip.left() * scale_x).floor()).clamp(0, limit_x);
+                i32 y0 = cast::saturate<i32>((clip.top() * scale_y).floor()).clamp(0, limit_y);
+                i32 x1 = cast::saturate<i32>((clip.right() * scale_x).ceil()).clamp(0, limit_x);
+                i32 y1 = cast::saturate<i32>((clip.bottom() * scale_y).ceil()).clamp(0, limit_y);
+                if (x1 <= x0 || y1 <= y0) {
+                    continue;
+                }
+                u64 set = set_of(cmd.image);
+                unsafe {
+                    vk::VkRect2D scissor = vk::VkRect2D{
+                        .offset = vk::VkOffset2D{ .x = x0, .y = y0 },
+                        .extent = vk::VkExtent2D{ .width = cast::truncate<u32>(x1 - x0), .height = cast::truncate<u32>(y1 - y0) } };
+                    fns.vkCmdSetScissor(commands, 0, 1, &scissor);
+                    if (set != bound_set) {
+                        fns.vkCmdBindDescriptorSets(commands, vk::VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout.handle(), 0, 1, &set, 0, nullptr);
+                        bound_set = set;
+                    }
+                    fns.vkCmdDrawIndexed(commands, cmd.index_count, 1, cmd.first_index, 0, 0);
+                }
+            }
+            return std::ok();
+        }
+
+        std::result<std::ui::texture, std::string> upload(std::image::rgba8& picture) mut {
+            vk::gpu_image<A> img = upload_image(vk::VK_FORMAT_R8G8B8A8_UNORM, picture.width, picture.height, picture.pixels.as_span(), "std::ui image")?;
+            u64 view = img.view();
+            u32 index = new_entry(view);
+            entries[cast<usize>(index)].image = std::some(move img);
+            entries[cast<usize>(index)].width = picture.width;
+            entries[cast<usize>(index)].height = picture.height;
+            return std::ok(std::ui::texture{ .id = index, .width = picture.width, .height = picture.height });
+        }
+
+        std::ui::texture add_view(u64 view, u32 width, u32 height) mut {
+            u32 index = new_entry(view);
+            entries[cast<usize>(index)].width = width;
+            entries[cast<usize>(index)].height = height;
+            return std::ui::texture{ .id = index, .width = width, .height = height };
+        }
+
+        void release(std::ui::texture t) mut {
+            if (t.id == white_id || t == std::ui::texture::font_atlas() || t.id == atlas_index) {
+                return;
+            }
+            free_entry(t.id);
+        }
+
+    private:
+        vk::device<A>                                   gpu;
+        vk::shader<A>                                   vertex_shader;
+        vk::shader<A>                                   fragment_shader;
+        vk::set_layout<A>                               textures_layout;
+        vk::pipeline_layout<A>                          pipe_layout;
+        vk::sampler<A>                                  linear;
+        vk::descriptor_arena<A>                         sets;
+        vk::uploader<A>                                 up;
+        std::darray<std::ui::vulkan::format_pipeline>   formats = default;
+        std::darray<vk::pipeline<A>>                    pipelines = default;
+        std::darray<std::option<vk::buffer<A>>>         vertex_buffers = default;
+        std::darray<std::option<vk::buffer<A>>>         index_buffers = default;
+        std::darray<std::ui::vulkan::texture_entry<A>>  entries = default;
+        std::darray<std::ui::vulkan::released_entry>    released = default;
+        u32                                             atlas_index = u32::max;
+        u64                                             atlas_version = 0;
+
+        // An image of `format` filled with `bytes` (tightly packed rows), in SHADER_READ_ONLY_OPTIMAL
+        // once the upload's submission has run (it goes ahead of the frame's).
+        std::result<vk::gpu_image<A>, std::string> upload_image(i32 format, u32 width, u32 height, std::span<u8> bytes, std::static_str name) mut {
+            vk::gpu_image<A> img = vk::gpu_image<A>::make(gpu, vk::image_desc{
+                .format = format, .width = width.max(1), .height = height.max(1),
+                .usage = vk::VK_IMAGE_USAGE_SAMPLED_BIT | vk::VK_IMAGE_USAGE_TRANSFER_DST_BIT, .name = name })?;
+            up.copy_to_image(img, bytes, 0, 0);
+            _ = up.submit()?;
+            return std::ok(move img);
+        }
+
+        // A live entry for `view`: a released one the GPU is done with, or a new one.
+        u32 new_entry(u64 view) mut {
+            u64 reached = gpu.completed();
+            mut std::option<usize> reuse = std::none;
+            for (usize i : 0..released.length()) {
+                if (released[i].stamped && released[i].after <= reached) {
+                    reuse = std::some(i);
+                    break;
+                }
+            }
+            mut u32 index = 0;
+            match (reuse) {
+                std::some(i) => {
+                    index = released[i].index;
+                    _ = released.remove(i);
+                },
+                std::none => {
+                    index = cast::truncate<u32>(entries.length());
+                    entries.push(std::ui::vulkan::texture_entry<A>{ .set = sets.allocate(textures_layout.handle()) });
+                },
+            }
+            usize at = cast<usize>(index);
+            sets.write_image(entries[at].set, 0, vk::VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, view, linear.handle(),
+                              vk::VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            entries[at].live = true;
+            entries[at].image = std::none;
+            return index;
+        }
+
+        void free_entry(u32 index) mut {
+            usize at = cast<usize>(index);
+            if (at >= entries.length() || !entries[at].live) {
+                return;
+            }
+            entries[at].live = false;
+            entries[at].image = std::none;          // retired through the device: it goes when the GPU is done
+            released.push(std::ui::vulkan::released_entry{ .index = index });
+        }
+
+        // Entries released since the last draw: every frame that may have drawn them is submitted now.
+        void stamp_released() mut {
+            u64 now = gpu.submitted();
+            for (usize i : 0..released.length()) {
+                if (!released[i].stamped) {
+                    released[i].after = now;
+                    released[i].stamped = true;
+                }
+            }
+        }
+
+        // A new atlas image whenever glyphs were added: frames in flight keep sampling the old one.
+        std::result<void, std::string> upload_atlas(std::ui::fonts& f) mut {
+            std::darray<u8>& pixels = f.atlas_pixels();
+            if (pixels.is_empty()) {
+                atlas_version = f.version();
+                return std::ok();
+            }
+            vk::gpu_image<A> img = upload_image(vk::VK_FORMAT_R8_UNORM, f.atlas_width(), f.atlas_height(), pixels.as_span(), "std::ui font atlas")?;
+            u32 index = new_entry(img.view());
+            usize at = cast<usize>(index);
+            entries[at].width = f.atlas_width();
+            entries[at].height = f.atlas_height();
+            entries[at].image = std::some(move img);
+            if (atlas_index != u32::max) {
+                free_entry(atlas_index);
+            }
+            atlas_index = index;
+            atlas_version = f.version();
+            return std::ok();
+        }
+
+        // The descriptor set a command samples: unknown and released textures draw as white.
+        u64 set_of(std::ui::texture t) {
+            mut u32 index = t.id;
+            if (t == std::ui::texture::font_atlas()) {
+                index = atlas_index;
+            }
+            usize at = cast<usize>(index);
+            if (index == u32::max || at >= entries.length() || !entries[at].live) {
+                return entries[cast<usize>(white_id)].set;
+            }
+            return entries[at].set;
+        }
+
+        // Copies the list into the slot's buffers, growing them when they are too small.
+        std::result<void, std::string> fill_buffers(usize slot, std::ui::draw_list& list) mut {
+            u64 vertex_bytes = cast<u64>(list.vertices.length() * std::size_of<std::ui::vertex>());
+            u64 index_bytes = cast<u64>(list.indices.length() * 4);
+            mut bool vertex_fits = false;
+            if (vertex_buffers[slot] is std::some(vb)) { vertex_fits = vb.size() >= vertex_bytes; }
+            if (!vertex_fits) {
+                vertex_buffers[slot] = std::some(vk::buffer<A>::make(gpu, vk::buffer_desc{
+                    .size = grown(vertex_bytes), .usage = vk::VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                    .memory = vk::memory_usage::gpu_upload, .name = "std::ui vertices" })?);
+            }
+            mut bool index_fits = false;
+            if (index_buffers[slot] is std::some(ib)) { index_fits = ib.size() >= index_bytes; }
+            if (!index_fits) {
+                index_buffers[slot] = std::some(vk::buffer<A>::make(gpu, vk::buffer_desc{
+                    .size = grown(index_bytes), .usage = vk::VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+                    .memory = vk::memory_usage::gpu_upload, .name = "std::ui indices" })?);
+            }
+            match (mut vertex_buffers[slot]) {
+                std::some(vb) => { vb.write(0, list.vertices.as_span()); },
+                std::none => { },
+            }
+            match (mut index_buffers[slot]) {
+                std::some(ib) => { ib.write(0, list.indices.as_span()); },
+                std::none => { },
+            }
+            return std::ok();
+        }
+
+        // The pipeline for colour attachments of `format`, made the first time it is drawn to.
+        std::result<usize, std::string> pipeline_for(i32 format) mut {
+            for (std::ui::vulkan::format_pipeline fp : formats) {
+                if (fp.format == format) {
+                    return std::ok(fp.index);
+                }
+            }
+            u32 stride = cast::truncate<u32>(std::size_of<std::ui::vertex>());
+            mut vk::graphics_pipeline_desc d = vk::graphics_pipeline_desc{
+                .layout = pipe_layout.handle(), .vertex = vertex_shader.handle(), .fragment = fragment_shader.handle(),
+                .topology = vk::VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, .blend = vk::blend_mode::premultiplied };
+            d.add_color(format);
+            d.add_binding(vk::vertex_binding{ .binding = 0, .stride = stride });
+            d.add_attribute(vk::vertex_attribute{ .location = 0, .format = vk::VK_FORMAT_R32G32_SFLOAT, .offset = 0 });
+            d.add_attribute(vk::vertex_attribute{ .location = 1, .format = vk::VK_FORMAT_R32G32_SFLOAT, .offset = 8 });
+            d.add_attribute(vk::vertex_attribute{ .location = 2, .format = vk::VK_FORMAT_R8G8B8A8_UNORM, .offset = 16 });
+            d.add_attribute(vk::vertex_attribute{ .location = 3, .format = vk::VK_FORMAT_R32G32B32A32_SFLOAT, .offset = 20 });
+            d.add_attribute(vk::vertex_attribute{ .location = 4, .format = vk::VK_FORMAT_R32G32B32A32_SFLOAT, .offset = 36 });
+            vk::pipeline<A> made = vk::pipeline<A>::make_graphics(gpu, d, 0)?;
+            pipelines.push(move made);
+            formats.push(std::ui::vulkan::format_pipeline{ .format = format, .index = pipelines.length() - 1 });
+            return std::ok(pipelines.length() - 1);
+        }
+    }
+
+    // ---- presenter ----------------------------------------------------------------------------
+
+    private vk::VkClearValue clear_color(std::ui::color c) {
+        std::array<u32, 4> words = [float_bits(c.r), float_bits(c.g), float_bits(c.b), float_bits(1.0)];
+        mut vk::VkClearValue v = default;
+        unsafe { std::raw::copy(cast::reinterpret<std::raw_ptr<mut u32>>(mut &v.data), &words[0], 4); }
+        return v;
+    }
+
+    private vk::VkImageSubresourceRange whole_color() {
+        return vk::VkImageSubresourceRange{ .aspectMask = vk::VK_IMAGE_ASPECT_COLOR_BIT, .levelCount = 1, .layerCount = 1 };
+    }
+
+    template<std::graphics::api A>
+    class presenter {
+    public:
+        static unsafe std::result<presenter<A>, std::string> make_for_surface(std::ui::vulkan::presenter_options options, std::windowing::native_handle window) {
+            vk::device<A> made = unsafe {
+                vk::device<A>::make_for_surface(vk::device_options{ .application = options.application, .validation = options.validation }, window)
+            }?;
+            return presenter<A>::with_device(options, move made);
+        }
+
+        std::graphics::vulkan::device<A>& device() { return gpu; }
+
+        std::result<std::ui::texture, std::string> upload(std::image::rgba8& picture) mut { return lists.upload(picture); }
+
+        std::ui::texture add_view(u64 view, u32 width, u32 height) mut { return lists.add_view(view, width, height); }
+
+        void release(std::ui::texture t) mut { lists.release(t); }
+
+        std::result<bool, std::string> draw(std::ui::draw_list& list, std::ui::fonts& fonts, std::ui::color background,
+                                            std::windowing::size window, std::windowing::size pixels) mut {
+            return match (frame(list, fonts, background, window, pixels, false)?) {
+                std::some(f) => std::ok(true),
+                std::none => std::ok(false),
+            };
+        }
+
+        std::result<std::option<std::image::rgba8>, std::string> draw_and_capture(std::ui::draw_list& list, std::ui::fonts& fonts, std::ui::color background,
+                                                                                  std::windowing::size window, std::windowing::size pixels) mut {
+            if (!settings.capture) {
+                return std::error(std::string::from("std::ui::vulkan: draw_and_capture needs presenter_options.capture"));
+            }
+            vk::frame f = match (frame(list, fonts, background, window, pixels, true)?) {
+                std::some(drawn) => drawn,
+                std::none => return std::ok(std::none),
+            };
+            gpu.wait_idle();
+            usize count = cast<usize>(f.width) * cast<usize>(f.height) * 4;
+            mut std::darray<u8> pixels_read = match (readback) {
+                std::some(b) => b.read<u8>(0, count),
+                std::none => return std::ok(std::none),
+            };
+            bool bgra = f.format == vk::VK_FORMAT_B8G8R8A8_UNORM || f.format == vk::VK_FORMAT_B8G8R8A8_SRGB;
+            mut usize i = 0;
+            while (i < count) {
+                if (bgra) {
+                    u8 blue = pixels_read[i];
+                    pixels_read[i] = pixels_read[i + 2];
+                    pixels_read[i + 2] = blue;
+                }
+                pixels_read[i + 3] = 255;
+                i += 4;
+            }
+            return std::ok(std::some(std::image::rgba8{ .width = f.width, .height = f.height, .pixels = move pixels_read }));
+        }
+
+        ~presenter() {
+            gpu.wait_idle();
+        }
+
+    private:
+        // Field order: the renderer and the swapchain go before the device handle (they keep handles of their own).
+        vk::device<A>                                   gpu;
+        std::ui::vulkan::presenter_options              settings;
+        vk::swapchain<A>                                chain;
+        std::ui::vulkan::renderer<A>                    lists;
+        std::option<vk::buffer<A>>                      readback = std::none;
+
+        static std::result<presenter<A>, std::string> with_device(std::ui::vulkan::presenter_options options, vk::device<A> made) {
+            vk::swapchain<A> chain = vk::swapchain<A>::make(made, vk::swapchain_options{
+                .vsync = options.vsync, .frames_in_flight = 2,
+                .extra_usage = if (options.capture) { vk::VK_IMAGE_USAGE_TRANSFER_SRC_BIT } else { 0 } })?;
+            std::ui::vulkan::renderer<A> lists = std::ui::vulkan::renderer<A>::make(made, 2)?;
+            return std::ok(presenter<A>{ .gpu = move made, .settings = options, .chain = move chain, .lists = move lists });
+        }
+
+        // Records and presents one frame; with `capture`, copies the image to `readback` first.
+        // None while minimized.
+        std::result<std::option<vk::frame>, std::string> frame(std::ui::draw_list& list, std::ui::fonts& fonts, std::ui::color background,
+                                                              std::windowing::size window, std::windowing::size pixels, bool capture) mut {
+            vk::frame f = match (chain.begin_frame(pixels.width, pixels.height)) {
+                std::some(next) => next,
+                std::none => return std::ok(std::none),
+            };
+            vk::functions<A>& fns = gpu.vk();
+            vk::image_barrier(fns, f.commands, f.image, whole_color(), vk::VK_IMAGE_LAYOUT_UNDEFINED, vk::VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                              vk::VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
+                              vk::VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, vk::VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | vk::VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT);
+            vk::VkRenderingAttachmentInfo color = vk::VkRenderingAttachmentInfo{
+                .imageView = f.view, .imageLayout = vk::VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                .loadOp = vk::VK_ATTACHMENT_LOAD_OP_CLEAR, .storeOp = vk::VK_ATTACHMENT_STORE_OP_STORE, .clearValue = clear_color(background) };
+            mut vk::VkRenderingInfo rendering = vk::VkRenderingInfo{
+                .renderArea = vk::VkRect2D{ .extent = vk::VkExtent2D{ .width = f.width, .height = f.height } },
+                .layerCount = 1, .colorAttachmentCount = 1 };
+            unsafe {
+                rendering.pColorAttachments = &color;
+                fns.vkCmdBeginRendering(f.commands, &rendering);
+            }
+            std::result<void, std::string> drawn = lists.draw(f.commands, std::ui::vulkan::target{
+                .format = f.format, .width = f.width, .height = f.height, .window = window, .slot = f.slot }, list, fonts);
+            unsafe { fns.vkCmdEndRendering(f.commands); }
+            if (capture) {
+                u64 bytes = cast<u64>(f.width) * cast<u64>(f.height) * 4;
+                mut bool fits = false;
+                if (readback is std::some(b)) { fits = b.size() >= bytes; }
+                if (!fits) {
+                    readback = std::some(vk::buffer<A>::make(gpu, vk::buffer_desc{
+                        .size = bytes, .usage = vk::VK_BUFFER_USAGE_TRANSFER_DST_BIT, .memory = vk::memory_usage::readback, .name = "std::ui capture" })?);
+                }
+                vk::image_barrier(fns, f.commands, f.image, whole_color(), vk::VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, vk::VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                  vk::VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, vk::VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                                  vk::VK_PIPELINE_STAGE_2_COPY_BIT, vk::VK_ACCESS_2_TRANSFER_READ_BIT);
+                vk::VkBufferImageCopy region = vk::VkBufferImageCopy{
+                    .imageSubresource = vk::VkImageSubresourceLayers{ .aspectMask = vk::VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1 },
+                    .imageExtent = vk::VkExtent3D{ .width = f.width, .height = f.height, .depth = 1 } };
+                match (readback) {
+                    std::some(b) => {
+                        unsafe { fns.vkCmdCopyImageToBuffer(f.commands, f.image, vk::VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, b.handle(), 1, &region); }
+                    },
+                    std::none => { },
+                }
+                vk::image_barrier(fns, f.commands, f.image, whole_color(), vk::VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, vk::VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                                  vk::VK_PIPELINE_STAGE_2_COPY_BIT, vk::VK_ACCESS_2_TRANSFER_READ_BIT, vk::VK_PIPELINE_STAGE_2_NONE, 0);
+            } else {
+                vk::image_barrier(fns, f.commands, f.image, whole_color(), vk::VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, vk::VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                                  vk::VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, vk::VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, vk::VK_PIPELINE_STAGE_2_NONE, 0);
+            }
+            // the frame is submitted even when the list failed, so the swapchain's image goes back
+            chain.end_frame(f)?;
+            (move drawn)?;
+            return std::ok(std::some(f));
+        }
+    }
+}

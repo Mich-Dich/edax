@@ -1,0 +1,6 @@
+exit: 0
+--- stdout
+round 0: 2 found, both false
+round 1: 2 found, both false
+round 2: 2 found, both false
+--- stderr

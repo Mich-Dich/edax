@@ -766,6 +766,9 @@ namespace std::ui {
         rect        close;
         bool        closable;
         f32         close_hover;
+        // The tab is in the bar that leaves room at its start (workspace::set_tab_inset): the
+        // main dockspace's top-left bar, next to what the program draws there.
+        bool        inset = false;
     }
 
     // A stack of docked windows: its whole rectangle, its tab bar and its content; the stack has

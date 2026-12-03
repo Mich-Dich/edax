@@ -1,0 +1,40 @@
+// RUN: edaxc run %s
+// `std::array<T, N> = default` makes every element's default: each element is built on its own
+// (a field that allocates gets its own copy), nested arrays included, and a large array of
+// structs that hold arrays compiles quickly (it is a loop, not N copies of the code).
+import std;
+
+struct member {
+    std::static_str name = "unnamed";
+    u32 offset = 7;
+    std::string note = std::string::from("a note long enough to live on the heap, one per element");
+}
+
+struct block {
+    u32 size = 16;
+    std::array<member, 48> members = default;
+    u32 member_count = 0;
+}
+
+struct reflection {
+    std::array<block, 16> blocks = default;
+    std::array<u32, 4> plain = default;
+}
+
+i32 main() {
+    mut reflection r = default;
+    r.blocks[3].members[5].note.push_str(" (changed)");
+    mut usize long_notes = 0;
+    mut u64 offsets = 0;
+    for (auto b : r.blocks) {
+        for (auto m : b.members) {
+            offsets += cast<u64>(m.offset);
+            if (m.note.length() > 60) { long_notes += 1; }
+        }
+    }
+    std::println(f"{r.blocks.length()} blocks, {r.blocks[15].members.length()} members, size {r.blocks[0].size}");
+    std::println(f"offsets {offsets}, changed notes {long_notes}, plain {r.plain[3]}");
+    std::println(f"{r.blocks[3].members[5].note}");
+    std::println(f"{r.blocks[3].members[6].note}");
+    return 0;
+}

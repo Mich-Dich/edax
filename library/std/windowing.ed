@@ -213,6 +213,34 @@ namespace std::windowing {
         return (*p).x.XInternAtom((*p).display, name, 0);
     }
 
+    // Hands the pointer to the window manager to move (direction 8) or resize (0 to 7, an edge) the window, as
+    // _NET_WM_MOVERESIZE says, from where the cursor is now.
+    private unsafe void send_moveresize(std::raw_ptr<mut window_state> s, i64 direction) {
+        std::raw_ptr<mut platform_state> p = (*s).platform;
+        position at = (*s).input.cursor();
+        mut i32 x = 0;
+        mut i32 y = 0;
+        mut u64 child = 0;
+        _ = (*p).x.XTranslateCoordinates((*p).display, (*s).handle, (*p).root, cast::saturate<i32>(at.x), cast::saturate<i32>(at.y),
+                                         mut &x, mut &y, mut &child);
+        // The press that started the drag grabbed the pointer for this window: give it to the window manager.
+        _ = (*p).x.XUngrabPointer((*p).display, 0);
+        mut x11::x_event e = default;
+        x11::set_event_i32(mut e, 0, x11::client_message);
+        x11::set_event_i32(mut e, 16, 1);                        // send_event
+        x11::set_event_u64(mut e, 32, (*s).handle);              // window
+        x11::set_event_u64(mut e, 40, (*p).atom.net_wm_moveresize);
+        x11::set_event_i32(mut e, 48, 32);                       // format
+        x11::set_event_i64(mut e, 56, cast<i64>(x));
+        x11::set_event_i64(mut e, 64, cast<i64>(y));
+        x11::set_event_i64(mut e, 72, direction);
+        x11::set_event_i64(mut e, 80, 1);                        // the left button
+        x11::set_event_i64(mut e, 88, 1);                        // source: an application
+        _ = (*p).x.XSendEvent((*p).display, (*p).root, 0, x11::substructure_notify_mask | x11::substructure_redirect_mask, mut &e);
+        _ = (*p).x.XFlush((*p).display);
+    }
+
+
     // Xft.dpi from the X resources (what desktop environments set for HiDPI), else 96.
     private unsafe scale read_content_scale(std::raw_ptr<mut platform_state> p) {
         std::raw_ptr<u8> resources = (*p).x.XResourceManagerString((*p).display);
@@ -795,30 +823,20 @@ namespace std::windowing {
         bool is_maximized() { unsafe { return (*this.state).maximized; } }
 
         void begin_move() mut {
+            unsafe { send_moveresize(this.state, 8); }                 // _NET_WM_MOVERESIZE_MOVE
+        }
+
+        void begin_resize(resize_edge edge) mut {
+            unsafe { send_moveresize(this.state, cast<i64>(cast<u8>(edge))); }   // _NET_WM_MOVERESIZE_SIZE_TOPLEFT (0) to _LEFT (7)
+        }
+
+        void set_decorated(bool decorated) mut {
             unsafe {
-                std::raw_ptr<mut window_state> s = this.state;
-                std::raw_ptr<mut platform_state> p = (*s).platform;
-                // Where the cursor is on the screen: the window manager moves from there.
-                position at = (*s).input.cursor();
-                mut i32 x = 0;
-                mut i32 y = 0;
-                mut u64 child = 0;
-                _ = (*p).x.XTranslateCoordinates((*p).display, (*s).handle, (*p).root, cast::saturate<i32>(at.x), cast::saturate<i32>(at.y),
-                                                 mut &x, mut &y, mut &child);
-                // The press that started the drag grabbed the pointer for this window: give it to the window manager.
-                _ = (*p).x.XUngrabPointer((*p).display, 0);
-                mut x11::x_event e = default;
-                x11::set_event_i32(mut e, 0, x11::client_message);
-                x11::set_event_i32(mut e, 16, 1);                        // send_event
-                x11::set_event_u64(mut e, 32, (*s).handle);              // window
-                x11::set_event_u64(mut e, 40, (*p).atom.net_wm_moveresize);
-                x11::set_event_i32(mut e, 48, 32);                       // format
-                x11::set_event_i64(mut e, 56, cast<i64>(x));
-                x11::set_event_i64(mut e, 64, cast<i64>(y));
-                x11::set_event_i64(mut e, 72, 8);                        // _NET_WM_MOVERESIZE_MOVE
-                x11::set_event_i64(mut e, 80, 1);                        // the left button
-                x11::set_event_i64(mut e, 88, 1);                        // source: an application
-                _ = (*p).x.XSendEvent((*p).display, (*p).root, 0, x11::substructure_notify_mask | x11::substructure_redirect_mask, mut &e);
+                std::raw_ptr<mut platform_state> p = (*this.state).platform;
+                // _MOTIF_WM_HINTS: flags = decorations, decorations = all or none.
+                std::array<i64, 5> motif = [2, 0, if (decorated) { 1 } else { 0 }, 0, 0];
+                _ = (*p).x.XChangeProperty((*p).display, (*this.state).handle, (*p).atom.motif_wm_hints, (*p).atom.motif_wm_hints, 32, 0,
+                                           cast::reinterpret<std::raw_ptr<u8>>(&motif), 5);
                 _ = (*p).x.XFlush((*p).display);
             }
         }

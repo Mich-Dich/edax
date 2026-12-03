@@ -1,0 +1,11 @@
+import std;
+namespace lib {
+    struct holder {
+        template<type T>
+        void add(std::str name, std::span<T> elements) mut {
+            std::log::validate(items.is_empty() || cast<usize>(items[0]) == elements.length(),
+                f"add: [{name}] has [{elements.length()}] elements") else { return; }
+            items.push(cast::truncate<u32>(elements.length()));
+        }
+    }
+}

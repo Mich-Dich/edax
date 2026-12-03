@@ -1,0 +1,25 @@
+// RUN: edaxc run %s
+// A struct holding shared pointers to a class without clone() can be cloned: the pointers are cloned (one more
+// owner each), never what they point to.
+import std;
+
+class counter {
+public:
+    static counter make(i32 start) { return counter{ .value = start }; }
+    i32 get() { return value; }
+private:
+    i32 value = 0;
+}
+
+struct holder {
+    std::shared_ptr<counter> one;
+    std::option<std::shared_ptr<counter>> maybe = std::none;
+}
+
+std::exit_code main() {
+    std::shared_ptr<counter> c = std::shared_ptr<counter>::make(counter::make(7));
+    holder h = holder{ .one = c.clone(), .maybe = std::some(c.clone()) };
+    holder copy = h.clone();
+    std::println(f"{(*copy.one).get()} {(*h.one).get()}");
+    return std::exit_code::success;
+}

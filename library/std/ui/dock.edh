@@ -287,6 +287,9 @@ namespace std::ui::dock {
         // The icon shown in the tab of `name` (not saved with the layout).
         void set_icon(std::str name, std::ui::icon symbol) mut;
         std::ui::icon icon_of(std::str name);
+        // Room kept free at the left of the tab bars that start at the main dockspace's top-left
+        // corner (a logo the program draws over it). Not saved.
+        void set_tab_inset(f32 left) mut;
 
         // ---- used by dockspaces ----
         // The layout of the dockspace being laid out (`current_space`; the main one between frames).
@@ -297,6 +300,7 @@ namespace std::ui::dock {
         bool open_floating = false;
         std::string main_name = default;
         std::string main_maximized = default;
+        f32 tab_inset = 0.0;
         usize current_space = 0;
         // This frame's dockspaces, and the last frame's (for placing windows that open floating).
         std::darray<space_area> spaces = default;

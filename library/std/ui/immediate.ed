@@ -546,6 +546,9 @@ namespace std::ui::immediate {
         }
 
         std::ui::rect allocate(std::ui::vec2 size) mut {
+            if (!this.visible) {
+                return std::ui::rect{};
+            }
             return this.ctx.place(size.x, size.y);
         }
 
@@ -761,6 +764,50 @@ namespace std::ui::immediate {
                 .cursor_x = box.x + pad, .cursor_y = top, .bottom = top, .right = box.x + pad, .gap = 0.0,
             });
             return scope{ .ctx = this.ctx, .id_base = wid, .visible = true, .kind = 10, .layer_index = oi, .window = overlay_window, .owner = body, .inset = pad };
+        }
+
+        scope popup_at(std::str name, std::ui::rect anchor, f32 wide, bool flip, implicit compile_time std::call_site where) mut {
+            u64 wid = this.make_id(name, where);
+            if (!this.visible) {
+                return scope{ .ctx = this.ctx, .id_base = wid, .visible = false, .kind = 0, .layer_index = this.layer_index, .window = this.window };
+            }
+            ui::theme t = this.ctx.look;
+            if (flip) {
+                this.ctx.open_popup = if (this.ctx.open_popup == wid) { 0 } else { wid };
+                this.ctx.popup_is_menu = false;
+            }
+            u64 body = std::hash_combine(wid, 0x706f7075);
+            widget_state last = this.ctx.state_of(body);
+            ui::rect box = ui::rect{ .x = (anchor.right() - wide).round(), .y = anchor.bottom() + 4.0, .width = wide.round(), .height = last.size.y };
+            if (this.ctx.open_popup == wid && !flip) {
+                bool elsewhere = this.ctx.in.mouse_pressed && !box.contains(this.ctx.in.cursor) && !anchor.contains(this.ctx.in.cursor);
+                if (elsewhere || this.ctx.in.pressed(ui::key::escape)) {
+                    this.ctx.open_popup = 0;
+                }
+            }
+            if (this.ctx.open_popup != wid) {
+                return scope{ .ctx = this.ctx, .id_base = wid, .visible = false, .kind = 0, .layer_index = this.layer_index, .window = this.window };
+            }
+            usize oi = this.ctx.overlay_layer();
+            ui::rect seen = this.ctx.layers[oi].bounds;
+            this.ctx.layers[oi].bounds = if (seen.width <= 0.0) { box } else { seen.united(box) };
+            if (box.height > 0.0) {
+                mut ui::painter p = ui::painter{ .list = this.ctx.layers[oi].list, .faces = this.ctx.faces, .tokens = this.ctx.look };
+                this.ctx.painters.popup(mut p, ui::popup_part{ .bounds = box });
+            }
+            f32 pad = t.space.m;
+            this.ctx.layers[oi].list.push_clip(box);
+            this.ctx.state_of(body).natural_width = 0.0;
+            f32 top = box.y + pad;
+            this.ctx.layouts.push(flow{
+                .left = box.x + pad, .top = top, .width = (box.width - 2.0 * pad).max(0.0),
+                .cursor_x = box.x + pad, .cursor_y = top, .bottom = top, .right = box.x + pad, .gap = t.space.s,
+            });
+            return scope{ .ctx = this.ctx, .id_base = wid, .visible = true, .kind = 10, .layer_index = oi, .window = overlay_window, .owner = body, .inset = pad };
+        }
+
+        void close_popup() mut {
+            this.ctx.open_popup = 0;
         }
 
         bool menu_item(std::ui::icon symbol, std::str label, std::str shortcut, implicit compile_time std::call_site where) mut {
@@ -2096,7 +2143,8 @@ namespace std::ui::immediate {
 
     private void finish_scroll(mut context& c, u64 owner, std::ui::rect area, f32 content, usize layer_index, u64 window) {
         mut f32 offset = c.state_of(owner).scroll;
-        f32 most = (content - area.height).max(0.0);
+        // Less than a pixel over (rounding) doesn't make a scroll bar.
+        f32 most = if (content - area.height < 1.0) { 0.0 } else { content - area.height };
         if (!c.scroll_used && c.in.scroll != 0.0 && c.hover_window == window && area.contains(c.in.cursor)) {
             offset -= c.in.scroll * 48.0;
             c.scroll_used = true;

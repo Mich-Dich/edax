@@ -1,0 +1,7 @@
+exit: 0
+--- stdout
+16 blocks, 48 members, size 16
+offsets 5376, changed notes 1, plain 0
+a note long enough to live on the heap, one per element (changed)
+a note long enough to live on the heap, one per element
+--- stderr

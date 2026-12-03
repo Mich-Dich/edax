@@ -25,7 +25,7 @@ The immediate-mode front-end of [`std::ui`](core.md) ([draft 35](../../drafts/35
 - `f.window(title, start)` is a window that is dragged by its title bar, brought to the front by a press anywhere on it and **resized by the grip** in its bottom-right corner; `start` places it the first time. With height 0 it is as high as its content; with a height given (or once resized) it keeps its height and its content **scrolls** (wheel, or the bar on its right). Each window draws into its own list; `finish` stacks them, front window last.
 - A container returns an `im::scope`, a view that borrows its parent mutably; widgets are its methods and it ends at its `}`. `section(label, open_at_first)` (collapsible, animated chevron), `tree(label, open_at_first)` (a smaller node with a guide line along its children), `card()` (a raised box), `row()` (side by side), `id(key)` (ids include `key`, for loops).
 - `grid(columns)` places its widgets in equal columns, left to right, then down; `available_width()` in it is a cell.
-- `scroll(height)` is a part `height` pixels high whose content scrolls: the wheel over it (the innermost area under the cursor takes it), or dragging the bar's thumb. The offset stays in range when the content shrinks.
+- `scroll(height)` is a part `height` pixels high whose content scrolls: the wheel over it (the innermost area under the cursor takes it), or dragging the bar's thumb. The offset stays in range when the content shrinks. Content less than a pixel taller than the part (rounding) doesn't make a bar.
 - **`styled(theme)`** draws its widgets with another theme (denser, other colours, square corners, checkboxes for bools) and gives the parent's theme back at its `}`: a style change can't be left pushed (draft 35 §3.3).
   ```edax
   {
@@ -72,6 +72,8 @@ The immediate-mode front-end of [`std::ui`](core.md) ([draft 35](../../drafts/35
 | `placeholder(text)` | A faint text in the next text field while it is empty |
 | `spacer()`, `bar_separator()` | In a row: take the room left (push what follows to the end), a thin line between groups |
 | `menu(label)` → scope with `menu_item(icon, label, shortcut)`, `menu_check(label, mut on)` | A flat button that opens a popup; hovering another menu while one is open switches |
+| `popup_at(name, anchor, wide, flip)` → scope | A popup `wide` pixels wide under a button the program drew at `anchor`, its right edge at the anchor's; `flip` (the button's click) opens and closes it, a press elsewhere or Escape closes it. Any widgets go in the scope (a view-settings popup with a slider) |
+| `close_popup()` | Closes the open popup, menu or combo list: after a choice made in a `popup_at` scope |
 | `available_height()` | The height left below the next widget in a panel or region (tables and log panels given 0 fill it) |
 
 Every widget draws through the skin: the button is `skin.button(painter, button_part)`, the slider `slider_track` and `slider_knob`, and so on, so a replaced painter changes the widget everywhere.

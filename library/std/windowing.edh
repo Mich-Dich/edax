@@ -82,6 +82,18 @@ namespace std::windowing {
         not_allowed,
     }
 
+    // An edge or corner of a window, for begin_resize.
+    enum resize_edge : u8 {
+        top_left = 0,
+        top,
+        top_right,
+        right,
+        bottom_right,
+        bottom,
+        bottom_left,
+        left,
+    }
+
     // Whether a window covers a monitor.
     enum window_mode : u8 {
         windowed,
@@ -286,6 +298,12 @@ namespace std::windowing {
         // button goes down on a title bar the program draws itself (undecorated windows). The move ends
         // when the button is released; the window's `moved` events follow.
         void begin_move() mut;
+        // The same for resizing by `edge`: call it when the left button goes down on an edge of an
+        // undecorated window. The window's `resized` events follow.
+        void begin_resize(resize_edge edge) mut;
+        // Shows or hides the window manager's title bar and borders (a program that draws its own
+        // title bar hides them).
+        void set_decorated(bool decorated) mut;
         // Asks for the keyboard focus (the window manager may refuse).
         void focus() mut;
 

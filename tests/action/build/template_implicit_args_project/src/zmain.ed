@@ -1,0 +1,9 @@
+import std;
+import lib;
+i32 main() {
+    mut lib::holder h = default;
+    std::array<f32, 3> xs = [1.0, 2.0, 3.0];
+    h.add<f32>("xs", xs.as_span());
+    std::println(f"{h.items.length()}");
+    return 0;
+}

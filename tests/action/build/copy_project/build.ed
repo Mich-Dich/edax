@@ -1,0 +1,10 @@
+import std;
+
+namespace build {
+
+    compile_time void build(mut std::build::graph& g) {
+        std::build::target app = g.add_executable(std::build::edax_target{ .name = "app", .root = "app/main.ed" });
+        // the assets next to the program, as `data`, without the sources of the pictures
+        _ = g.add_copy(std::build::copy_spec{ .from = "assets", .next_to = app, .to = "data", .exclude = ["*.psd"] });
+    }
+}

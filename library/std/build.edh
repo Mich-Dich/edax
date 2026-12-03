@@ -169,6 +169,20 @@ namespace std::build {
         std::static_str output_dir = "";
     }
 
+    // `g.add_copy`: a folder of the project copied next to a target's output, for the files it
+    // reads at run time (an editor's icons, a game's default settings).
+    view struct copy_spec {
+        // The folder copied, relative to the project: "asset".
+        std::static_str from = "";
+        // The target whose output folder it goes to; that target is built after the copy.
+        std::build::target next_to = std::build::target{};
+        // The folder it becomes there: "editor" puts the files of `from` in `<output folder>/editor`;
+        // "" keeps the name of `from`.
+        std::static_str to = "";
+        // Files left out, relative to `from`, as for an archive.
+        std::span<std::static_str> exclude = [];
+    }
+
     // A library installed on the system: linked as `-l<name>`, from `<root>/lib` when given.
     struct system_library {
         std::static_str name = "";
@@ -435,6 +449,9 @@ namespace std::build {
         // A step that packs a folder into an archive; it runs again when a file of the folder
         // changes. `g.depends_on(game, pak)` makes it part of building `game`.
         compile_time std::build::step add_archive(std::build::archive_spec spec) mut;
+        // A step that copies a folder next to a target's output; it copies again when a file of the
+        // folder changes, and the target is built after it.
+        compile_time std::build::step add_copy(std::build::copy_spec spec) mut;
         compile_time void add_argument(std::build::step s, std::static_str argument) mut;
         compile_time void add_argument(std::build::step s, std::build::path argument) mut;
         // A file the step reads: the step runs again when it changes.

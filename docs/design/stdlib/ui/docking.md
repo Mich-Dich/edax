@@ -149,6 +149,7 @@ A stack can leave the program's window and live in a window of its own on the de
   - `drop_target` (`ui::drop_target_part`, with the preview of the result)
 
 - **Tab icons:** `ws.set_icon(name, icon)` shows an icon before a window's title; `ws.icon_of(name)` reads it. Icons aren't saved with the layout.
+- **Room before the tabs:** `ws.set_tab_inset(left)` keeps `left` pixels free at the start of the tab bars that begin at the main dockspace's top-left corner, for something the program draws over that corner (a logo that spans its title bar and the tab row). It isn't saved. Tabs in that bar get `dock_tab_part.inset = true`, so a painter can draw them differently (the editor leaves out their outline).
 - **Sizes from the theme:** the tab bar is `controls.window.tab_height` high and the parts of a split are `controls.window.dock_gap` apart.
 
 ### Own windows and panes: what docking uses

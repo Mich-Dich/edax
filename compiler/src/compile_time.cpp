@@ -2860,6 +2860,28 @@ struct Evaluator::Impl {
             g->steps.push_back(std::move(st));
             return handle(g->steps.size());
         }
+        if (n == "add_copy") {   // g.add_copy(spec): the driver copies the folder next to the target's output
+            const Value& spec = args.at(0);
+            BuildStep::Copy copy;
+            copy.from = static_text(field(spec, "from"));
+            copy.to   = static_text(field(spec, "to"));
+            for (const Value& e : field(spec, "exclude").elements) copy.exclude.push_back(e.kind == Value::Kind::string ? e.string : static_text(e));
+            const Value& target = field(spec, "next_to");
+            i128 id = target.elements.empty() ? 0 : static_cast<i128>(target.elements[0].integer);
+            if (copy.from.empty()) failed(c.args[0]->span, "a copy needs a '.from' (the folder it copies)", "no folder");
+            if (id <= 0 || id > static_cast<i128>(g->targets.size())) {
+                failed(c.args[0]->span, "a copy needs a '.next_to' (the target whose output folder it goes to)", "no target");
+            }
+            copy.next_to = static_cast<std::size_t>(id - 1);
+            BuildStep st;
+            st.name    = "copy " + copy.from;
+            st.program = "edaxc";
+            st.span    = c.span;
+            st.copy    = std::move(copy);
+            g->steps.push_back(std::move(st));
+            g->targets[g->steps.back().copy->next_to].steps.push_back(g->steps.size() - 1);
+            return handle(g->steps.size());
+        }
         if (n == "add_argument") {
             step_of(0).arguments.push_back(path_text(1));
             return Value{};

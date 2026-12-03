@@ -1,0 +1,3 @@
+// RUN: edaxc run --root=%S/copy_project --out-dir=%t app
+// g.add_copy: a folder of the project copied next to a program (left-out files stay behind), before the
+// program is built.

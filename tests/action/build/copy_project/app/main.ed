@@ -1,0 +1,9 @@
+import std;
+
+i32 main() {
+    std::filesystem::absolute_path data = std::filesystem::executable_dir() / "data";
+    std::println(f"{std::filesystem::read_text(data / "greeting.txt").expect("greeting").as_str().trim()}");
+    std::println(f"{std::filesystem::read_text(data / "icons" / "folder.txt").expect("icon").as_str().trim()}");
+    std::println(f"psd copied: {std::filesystem::exists(data / "icons" / "source.psd")}");
+    return 0;
+}

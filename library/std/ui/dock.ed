@@ -1139,6 +1139,10 @@ namespace std::ui::dock {
             _ = this.icons.insert(std::hash(name), symbol);
         }
 
+        void set_tab_inset(f32 left) mut {
+            this.tab_inset = left.max(0.0);
+        }
+
         std::ui::icon icon_of(std::str name) {
             u64 key = std::hash(name);
             return match (this.icons.get(key)) {
@@ -1443,6 +1447,20 @@ namespace std::ui::dock {
     // Draws a stack's tab bar into `layer` and handles its tabs: press activates and may start a
     // drag, the close button closes. Returns true when the layout changed so that the stack areas
     // are no longer valid.
+    // The room left free before the tabs of `s`: ws.tab_inset when its bar starts at the main dockspace's top-left
+    // corner, else none.
+    private f32 corner_inset(workspace& ws, stack_area s) {
+        if (ws.tab_inset <= 0.0 || s.floating || s.space != 0) {
+            return 0.0;
+        }
+        for (space_area a : ws.spaces) {
+            if (a.space == 0 && (s.bar.x - a.bounds.x).abs() < 1.0 && (s.bar.y - a.bounds.y).abs() < 1.0) {
+                return ws.tab_inset;
+            }
+        }
+        return 0.0;
+    }
+
     private bool tab_bar(mut std::ui::immediate::context& ctx, mut workspace& ws, u64 space_id, usize layer_index, u64 window, usize area_index) {
         stack_area s = ws.areas[area_index];
         std::ui::theme t = ctx.look;
@@ -1461,7 +1479,8 @@ namespace std::ui::dock {
         std::ui::text_style style = t.style(std::ui::text_role::label, t.colors.text);
         f32 pad = (12.0 * t.density).round();
         f32 close_size = (16.0 * t.density).round();
-        mut f32 x = s.bar.x + 4.0;
+        f32 inset = corner_inset(ws, s);
+        mut f32 x = s.bar.x + 4.0 + inset;
         mut bool changed = false;
         for (usize i : 0..names.length()) {
             std::str name = names[i].as_str();
@@ -1522,6 +1541,7 @@ namespace std::ui::dock {
                 ctx.painters.dock_tab(mut p, std::ui::dock_tab_part{
                     .bounds = tab, .title = name, .symbol = symbol, .active = is_active, .stack_focused = focused, .state = resp.state,
                     .close = close, .closable = is_active || resp.state.hovered || on_close, .close_hover = close_resp.state.hover,
+                    .inset = inset > 0.0,
                 });
             }
         }

@@ -336,7 +336,8 @@ namespace std::ui::immediate {
         u64 make_id(std::str key, std::call_site where);
         // The width the next widget can take.
         f32 available_width() mut;
-        // Reserves `size` in the flow and returns where it is.
+        // Reserves `size` in the flow and returns where it is; an empty rectangle in a scope that
+        // isn't shown (a closed popup, a collapsed section), which takes no room.
         std::ui::rect allocate(std::ui::vec2 size) mut;
         // Hover, press and click of the widget `widget` at `r`.
         response interact(u64 widget, std::ui::rect r) mut;
@@ -398,6 +399,17 @@ namespace std::ui::immediate {
         bool menu_item(std::ui::icon symbol, std::str label, std::str shortcut, implicit compile_time std::call_site where) mut;
         // An item with a check mark while `on`; a click flips `on` (the menu stays open).
         bool menu_check(std::str label, mut bool& on, implicit compile_time std::call_site where) mut;
+        // A popup `wide` pixels wide under `anchor` (a button the program drew), its right edge at the
+        // anchor's (for buttons at the right end of a toolbar; it opens towards the left).
+        // `flip` (the button's click) opens and closes it; a press elsewhere or Escape closes it.
+        // The scope holds its content (any widgets) and is open while the popup is; `name` is its id.
+        //
+        //     bool clicked = my_button(...);
+        //     { mut im::scope view = s.popup_at("view options", button, 220.0, clicked); _ = view.slider("Size", mut size, 32.0, 128.0); }
+        @std::must_use
+        scope popup_at(std::str name, std::ui::rect anchor, f32 wide, bool flip, implicit compile_time std::call_site where) mut;
+        // Closes the open popup, menu or combo list: after a choice made in a popup_at scope.
+        void close_popup() mut;
 
         // A line of text, in the body style; `muted` in text_muted; `heading` in the title style.
         void text(std::format_args message) mut;

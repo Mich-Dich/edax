@@ -2139,6 +2139,17 @@ bool run_step(const std::filesystem::path& project_root, const ct::BuildStep& st
     }
     if (!stale) return true;
     for (const std::string& o : st.outputs) fs::create_directories(at(o).parent_path(), ec);
+    if (st.copy) {   // g.add_copy: copied here
+        for (std::size_t i = 0; i < st.inputs.size() && i < st.outputs.size(); ++i) {
+            fs::copy_file(at(st.inputs[i]), at(st.outputs[i]), fs::copy_options::overwrite_existing, ec);
+            if (ec) {
+                s.err << std::format("edaxc: error: step '{}': can't copy '{}': {}\n", st.name, st.inputs[i], ec.message());
+                return false;
+            }
+        }
+        s.out << std::format("ran step '{}'\n", st.name);
+        return true;
+    }
     if (st.pack) {   // g.add_archive: packed here, as `edaxc pack` would
         std::string problem = write_archive(at(st.pack->from), archive_files(at(st.pack->from), st.pack->exclude), at(st.outputs.at(0)));
         if (!problem.empty()) {
@@ -2978,6 +2989,7 @@ ExitCode run_project(const Options& opts, DriverStreams& s) {
         std::size_t step_offset = graph.steps.size();
         for (ct::BuildStep st : dep.graph.steps) {
             if (st.dir.empty()) st.dir = fs::weakly_canonical(dep_root, ec).string();
+            if (st.copy) st.copy->next_to += offset;
             graph.steps.push_back(std::move(st));
         }
         // Its own packages and dependencies join this build's list, after the ones it has so far,
@@ -3133,6 +3145,27 @@ ExitCode run_project(const Options& opts, DriverStreams& s) {
         st.outputs = {(folder(st.pack->dir, values) / st.pack->name).string()};
         st.inputs.clear();
         for (const std::string& f : archive_files(from, st.pack->exclude)) st.inputs.push_back((from / f).string());
+    }
+    // g.add_copy: the folder's files go into a folder next to the target's output; they are its inputs, so they are
+    // copied again when one changes.
+    for (ct::BuildStep& st : graph.steps) {
+        if (!st.copy) continue;
+        fs::path base = st.dir.empty() ? project_root : fs::path(st.dir);
+        fs::path from = fs::path(st.copy->from).is_absolute() ? fs::path(st.copy->from) : base / st.copy->from;
+        if (!fs::is_directory(from, ec)) {
+            s.err << std::format("edaxc: error: step '{}': its folder '{}' does not exist\n", st.name, st.copy->from);
+            return ExitCode::compile_error;
+        }
+        fs::path to = fs::absolute(fs::path(graph.targets[st.copy->next_to].output_path), ec) /
+                      (st.copy->to.empty() ? from.lexically_normal().filename() : fs::path(st.copy->to));
+        st.copy->from = from.string();
+        st.copy->to   = to.lexically_normal().string();
+        st.inputs.clear();
+        st.outputs.clear();
+        for (const std::string& f : archive_files(from, st.copy->exclude)) {
+            st.inputs.push_back((from / f).string());
+            st.outputs.push_back((fs::path(st.copy->to) / f).string());
+        }
     }
     std::string project_name = fs::weakly_canonical(root, ec).filename().string();
 

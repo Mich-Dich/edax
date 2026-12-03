@@ -270,6 +270,9 @@ struct CallExpr : Expr {
     // `@std::dispatch_hint<T> call` (performance §8): the class the call is expected to reach.
     TypePtr   dispatch_hint;
     SymbolRef hint_symbol = nullptr;   // that class (the checker)
+    // How many of the last `args` the checker supplied for `implicit` parameters (spec 31). A
+    // template's body is cloned without them: its instance supplies its own.
+    std::size_t supplied = 0;
     CallExpr(Span s, ExprPtr c) : Expr(ExprKind::call, s), callee(std::move(c)) {}
 };
 

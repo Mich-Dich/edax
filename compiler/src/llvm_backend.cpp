@@ -5250,11 +5250,31 @@ private:
                 return llvm::ConstantArray::get(llvm::cast<llvm::ArrayType>(lower_type(t)),
                                                 std::vector<llvm::Constant*>(tc_.array_count(t), c));
             }
-            llvm::Value* v = llvm::UndefValue::get(lower_type(t));
-            for (std::uint64_t i = 0; i < tc_.array_count(t); ++i) {
-                v = b_.CreateInsertValue(v, i == 0 ? element : default_value(t->inner, where), {static_cast<unsigned>(i)});
+            // A loop that makes each element's default in place: unrolled, an array of N structs
+            // (which hold arrays themselves) grew to N copies of the code and N copies of the whole
+            // array, and LLVM's SROA took a minute over one such initializer.
+            llvm::Type*       array_type = lower_type(t);
+            llvm::Type*       index_type = llvm::Type::getInt64Ty(ctx_);
+            std::uint64_t     count = tc_.array_count(t);
+            llvm::AllocaInst* slot = entry_alloca(array_type, "defaults");
+            b_.CreateStore(element, b_.CreateGEP(array_type, slot, {llvm::ConstantInt::get(index_type, 0), llvm::ConstantInt::get(index_type, 0)}));
+            if (count > 1) {
+                llvm::Function*   fn = b_.GetInsertBlock()->getParent();
+                llvm::BasicBlock* before = b_.GetInsertBlock();
+                llvm::BasicBlock* loop = llvm::BasicBlock::Create(ctx_, "default.each", fn);
+                llvm::BasicBlock* done = llvm::BasicBlock::Create(ctx_, "default.done", fn);
+                b_.CreateBr(loop);
+                b_.SetInsertPoint(loop);
+                llvm::PHINode* index = b_.CreatePHI(index_type, 2, "default.index");
+                index->addIncoming(llvm::ConstantInt::get(index_type, 1), before);
+                llvm::Value* next_element = default_value(t->inner, where);
+                b_.CreateStore(next_element, b_.CreateGEP(array_type, slot, {llvm::ConstantInt::get(index_type, 0), index}));
+                llvm::Value* next = b_.CreateAdd(index, llvm::ConstantInt::get(index_type, 1));
+                index->addIncoming(next, b_.GetInsertBlock());
+                b_.CreateCondBr(b_.CreateICmpULT(next, llvm::ConstantInt::get(index_type, count)), loop, done);
+                b_.SetInsertPoint(done);
             }
-            return v;
+            return b_.CreateLoad(array_type, slot);
         }
         if (t && (t->is_integer() || t->is_float() || t->is(Kind::bool_) || t->is(Kind::char_) || t->is(Kind::pointer) ||
                   t->is(Kind::vector) || t->is(Kind::mask))) {
@@ -9989,14 +10009,15 @@ bool build_module(std::unique_ptr<llvm::Module> mod, const std::string& out_path
     }
     bool pgo = !codegen.profile_generate.empty() || !codegen.profile_use.empty();
 
-    // Unoptimized programs go through the object cache; shared libraries (plugins) don't yet:
-    // their thread-locals can't be reached across objects the way an executable's can.
+    // Unoptimized programs and plugins go through the object cache. Units reach each other's
+    // symbols as hidden, and a plugin's thread-locals are local-dynamic, so a shared object can be
+    // linked from units like an executable.
     // Optimized programs stay one module: compiled in units (with the small callees copied in)
     // bench/ ran 1.1-3.5x slower (string_build 3.5x, text_parse 1.4x, hash_int 1.3x), because
     // whole-program inlining, argument promotion and dead-function removal stop at units.
     std::vector<std::string> objects;
     bool                     temporary = true;
-    std::string              cache_dir = !own_code_optimized && !codegen.shared && !pgo ? object_cache_dir() : std::string();
+    std::string              cache_dir = !own_code_optimized && !pgo ? object_cache_dir() : std::string();
     std::string thin_dir;
     {
         // `basic` (the development mode): through the cache. `speed` stays one module unless

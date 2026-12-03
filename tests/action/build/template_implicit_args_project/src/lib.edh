@@ -1,0 +1,8 @@
+import std;
+namespace lib {
+    struct holder {
+        std::darray<u32> items = default;
+        template<type T>
+        void add(std::str name, std::span<T> elements) mut;
+    }
+}

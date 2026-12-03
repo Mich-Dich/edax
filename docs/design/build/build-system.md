@@ -139,6 +139,8 @@ g.output_dir(terrain, "../bin/{mode}/plugins");   // one target differs: next to
 - The build's log and timings are in the `.edax/` of the program the build is for (the last program built, so the launcher rather than what it depends on; without a program, the first output). `g.output(std::build::output{ .log_dir = "..." })` chooses another folder.
 - `--bin-dir=DIR` puts every output in one folder, whatever `build.ed` says.
 
+- **Run-time files next to a program:** `g.add_copy(std::build::copy_spec{ .from = "asset", .next_to = editor, .to = "editor", .exclude = ["*.psd"] })` copies the files of a folder of the project into a folder next to the target's output (`<output folder>/editor/...`; `.to` empty keeps the folder's name). The target is built after the copy, and the files are copied again when one changes. `.exclude` takes the same patterns as an archive's (`*` within a name, `**` across folders).
+
 ### Reading files and folders
 `build.ed` reads files and folders with `std::filesystem`, the same functions a program uses:
 ```edax

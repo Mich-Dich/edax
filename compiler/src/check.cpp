@@ -4626,7 +4626,10 @@ private:
 
     // The call takes over the arguments supplied for its `implicit` parameters (spec 31).
     static void adopt_implicit(CallExpr& c, const Candidate& chosen) {
-        for (ExprPtr& s : const_cast<Candidate&>(chosen).synth) c.args.push_back(std::move(s));
+        for (ExprPtr& s : const_cast<Candidate&>(chosen).synth) {
+            c.args.push_back(std::move(s));
+            ++c.supplied;
+        }
     }
 
     // The path of the file `span` is in, as the compiler was given it.

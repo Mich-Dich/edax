@@ -1,0 +1,5 @@
+// RUN: edaxc run --root=%S/template_implicit_args_project --out-dir=%t app
+// A method template whose body calls a function with an `implicit` parameter (std::log::validate),
+// instantiated from a module checked after the template's own: the instance supplies its own
+// call site instead of reusing the one supplied in the template's body (that made the call pick
+// the overload with one more parameter).

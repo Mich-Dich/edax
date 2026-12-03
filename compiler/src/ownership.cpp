@@ -314,6 +314,8 @@ private:
         const Symbol* s = t->symbol;
         if (s->kind == SymbolKind::class_) {
             if (!s->members.count("clone")) return std::format("class {} has no 'clone()' method", quoted(t));
+            // Shared pointers clone the pointer (one more owner), never what they point to.
+            if (std::string k = s->key(); k == "std::shared_ptr" || k == "std::weak_ptr") return "";
             for (const Type* a : s->template_args) {   // `std::darray<T>` clones its elements
                 std::string why = clone_blocker(a, depth + 1);
                 if (!why.empty()) return why;

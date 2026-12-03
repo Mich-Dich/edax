@@ -164,6 +164,15 @@ struct BuildStep {
     std::vector<std::string> outputs;
     Span                     span;
     std::optional<Pack>      pack;
+    // `g.add_copy(spec)`: the files of the folder `from` copied into `to` (after the build graph is
+    // read: next to the output of the target `next_to`); the driver copies them itself.
+    struct Copy {
+        std::string              from;
+        std::string              to;
+        std::size_t              next_to = 0;   // the target's index
+        std::vector<std::string> exclude;
+    };
+    std::optional<Copy>      copy;
     // The folder it runs in and its relative paths start from: "" for the project's, else the
     // folder of the dependency whose build.ed added it.
     std::string              dir;

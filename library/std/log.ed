@@ -76,6 +76,112 @@ namespace std::log {
 
     private extern(std::build::language::c) {
         i32 raise(i32 signal);
+        std::raw_ptr<u8> getenv(std::raw_ptr<u8> name);
+        i32 setenv(std::raw_ptr<u8> name, std::raw_ptr<u8> value, i32 overwrite);
+        i32 getpid();
+        u64 getauxval(u64 entry);
+        std::raw_ptr<mut u8> calloc(usize count, usize size);
+    }
+
+    // --- the hub: how the copies of std in plugins reach the program's session ------------------
+    //
+    // A plugin has a copy of std of its own, with its own `active`, which no session ever sets. The
+    // program's `start` announces its session in a hub (malloc'd, never freed, found through
+    // EDAX_LOG_HUB = "<pid>:<image stamp>:<address>"); a copy without a session of its own sends
+    // there. `users` counts those sends, so the session's end waits for them as for its own.
+
+    private compile_time u64 log_hub_magic = 0x3142554847474f4c;   // "LOGGHUB1"
+
+    // Its layout is fixed (every copy reads it): plain fields, changed with std::raw atomics.
+    private struct log_hub {
+        u64 magic = 0;
+        // The running session's `shared` (0: none).
+        u64 state = 0;
+        // Sends of other copies right now.
+        u64 users = 0;
+    }
+
+    // The hub this copy found or made (0: none yet).
+    private static std::atomic<usize> hub_address = default;
+
+    // 8 bytes the kernel made up for this process image (AT_RANDOM): a hub announced before an
+    // exec is not taken for this image's.
+    private u64 image_stamp() {
+        unsafe {
+            u64 at = getauxval(25);
+            if (at == 0) { return 0; }
+            return std::raw::read(cast::reinterpret<std::raw_ptr<u64>>(at));
+        }
+    }
+
+    // The hub of this process image, from EDAX_LOG_HUB; made and announced when `make` and there is
+    // none. 0 when there is none (or no memory).
+    private usize find_hub(bool make) {
+        usize known = hub_address.load(std::memory_order::acquire);
+        if (known != 0) { return known; }
+        mut usize found = 0;
+        unsafe {
+            std::raw_ptr<u8> value = getenv(c"EDAX_LOG_HUB");
+            if (value) {
+                mut usize length = 0;
+                while (*value.offset(length) != 0 && length < 64) { length += 1; }
+                std::darray<std::str> parts = std::raw::str_from(value, length).split(':');
+                if (parts.length() == 3) {
+                    std::option<i64> pid = parts[0].parse<i64>();
+                    std::option<u64> stamp = parts[1].parse<u64>();
+                    std::option<u64> address = parts[2].parse<u64>();
+                    bool same_pid = pid.value_or(0) == cast<i64>(getpid());
+                    bool same_image = stamp.is_some() && stamp.value_or(0) == std::log::image_stamp();
+                    if (same_pid && same_image) {
+                        usize at = cast::truncate<usize>(address.value_or(0));
+                        if (at != 0 && (*cast::reinterpret<std::raw_ptr<log_hub>>(at)).magic == log_hub_magic) { found = at; }
+                    }
+                }
+            }
+            if (found == 0 && make) {
+                std::raw_ptr<mut log_hub> hub = cast::reinterpret<std::raw_ptr<mut log_hub>>(calloc(1, std::size_of<log_hub>()));
+                if (!hub) { return 0; }
+                std::raw::write(hub, log_hub{ .magic = log_hub_magic });
+                found = cast::reinterpret<usize>(hub);
+                mut std::string text = std::format(f"{getpid()}:{std::log::image_stamp()}:{found}");
+                text.push('\0');
+                std::str announced = text;
+                _ = setenv(c"EDAX_LOG_HUB", announced.as_ptr(), 1);
+            }
+        }
+        if (found == 0) { return 0; }
+        return match (hub_address.compare_exchange(0, found, std::memory_order::acquire_release, std::memory_order::acquire)) {
+            std::ok(_) => found,
+            std::error(first) => first,
+        };
+    }
+
+    // Sends `e` to the session another copy of std announced; gives it back when there is none.
+    private std::option<std::log::entry> send_to_hub(std::log::entry e) {
+        usize at = std::log::find_hub(false);
+        if (at == 0) { return std::some(move e); }
+        unsafe {
+            std::raw_ptr<mut log_hub> hub = cast::reinterpret<std::raw_ptr<mut log_hub>>(at);
+            _ = std::raw::atomic_fetch_add(&(*hub).users, 1, std::memory_order::sequentially_consistent);
+            u64 state = std::raw::atomic_load(&(*hub).state, std::memory_order::sequentially_consistent);
+            if (state == 0) {
+                _ = std::raw::atomic_fetch_sub(&(*hub).users, 1, std::memory_order::sequentially_consistent);
+                return std::some(move e);
+            }
+            std::raw_ptr<mut std::log::shared> s = cast::reinterpret<std::raw_ptr<mut std::log::shared>>(cast::truncate<usize>(state));
+            // what this copy kept before it found the session goes first
+            std::log::lock_early();
+            if (early) {
+                for (std::log::entry& kept : *early) {
+                    std::log::send(s, kept.clone());
+                }
+                (*early).clear();
+            }
+            std::log::unlock_early();
+            std::log::send(s, move e);
+            _ = std::raw::atomic_fetch_sub(&(*hub).users, 1, std::memory_order::sequentially_consistent);
+        }
+        return std::none;
     }
 
     private compile_time usize early_capacity = 256;
@@ -272,7 +378,11 @@ namespace std::log {
                 _ = (*s).users.fetch_wrapping_sub(1, std::memory_order::sequentially_consistent);
             }
         }
-        std::log::keep_early(move e);
+        // a plugin's copy of std: the program's session
+        match (std::log::send_to_hub(move e)) {
+            std::some(back) => std::log::keep_early(move back),
+            std::none => {},
+        }
     }
 
     private unsafe void send(std::raw_ptr<mut std::log::shared> s, std::log::entry e) {
@@ -1327,6 +1437,12 @@ namespace std::log {
         std::log::flush_all();
     }
 
+    void write_queued() {
+        if (active.load(std::memory_order::sequentially_consistent)) {
+            std::log::flush_all();
+        }
+    }
+
     // Writes everything queued and flushes every sink, waiting for the log thread; without a
     // session, prints the early entries on stderr.
     // Writes every queued message and flushes every sink, then returns (on the log thread itself:
@@ -1414,6 +1530,14 @@ namespace std::log {
         }
         active.store(state, std::memory_order::sequentially_consistent);
         std::log::unlock_early();
+        // the plugins' copies of std send here too
+        usize hub_at = std::log::find_hub(true);
+        if (hub_at != 0) {
+            unsafe {
+                std::raw::atomic_store(&(*cast::reinterpret<std::raw_ptr<mut log_hub>>(hub_at)).state,
+                    cast<u64>(cast::reinterpret<usize>(state)), std::memory_order::sequentially_consistent);
+            }
+        }
         std::log::set_panic_hook();
         minimum.store(0, std::memory_order::relaxed);   // the log thread keeps them until there is a sink
         return std::log::session{
@@ -1473,7 +1597,15 @@ namespace std::log {
 
         ~session() {
             active.store(nullptr, std::memory_order::sequentially_consistent);
+            usize hub_at = hub_address.load(std::memory_order::acquire);
             unsafe {
+                if (hub_at != 0) {
+                    std::raw_ptr<mut log_hub> hub = cast::reinterpret<std::raw_ptr<mut log_hub>>(hub_at);
+                    std::raw::atomic_store(&(*hub).state, 0, std::memory_order::sequentially_consistent);
+                    while (std::raw::atomic_load(&(*hub).users, std::memory_order::sequentially_consistent) != 0) {
+                        std::thread::spin_hint();
+                    }
+                }
                 while ((*this.state).users.load(std::memory_order::sequentially_consistent) != 0) {
                     std::thread::spin_hint();
                 }

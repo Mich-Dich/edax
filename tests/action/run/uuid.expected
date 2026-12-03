@@ -1,0 +1,19 @@
+exit: 0
+--- stdout
+6ba7b810-9dad-11d1-80b4-00c04fd430c8
+2ed6657d-e927-568b-95e1-2665a8aea6a2
+fcde3c85-2270-590f-9e7c-ee003d65e0e2
+56596f37-716c-57a9-a735-2561f8608390 4ebd0208-8328-5d69-8c44-ec50939c0967
+random: version 4, variant 2, 36 chars, differ true
+time ordered: version 7, variant 2, not before true
+braced true, upper 6BA7B810-9DAD-11D1-80B4-00C04FD430C8
+urn true
+round trip true
+short true, bad dash true, bad digit true
+nil true 00000000-0000-0000-0000-000000000000 version 0
+bytes 107 200 back true
+too few true
+order true true
+map 2 3
+archive true true crate
+--- stderr

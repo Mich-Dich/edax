@@ -1,0 +1,409 @@
+// The Edax standard library: module std::asset, assets as files of the program's content (asset.md).
+//
+// An asset is a value of an Edax type kept in a file of its own under a content root: a mesh, a
+// texture, a material, a sound, a level. The type says what kind of asset it is:
+//
+//     @std::asset::kind{ .name = "game.weapon", .extension = "gweapon", .version = 1 }
+//     struct weapon { f32 damage = 10.0; std::asset::ref<sound> shot = default; }
+//
+// A registry knows the kinds, loads and saves their files and hands out references:
+//
+//     mut std::asset::registry assets = std::asset::registry::make(std::filesystem::path::from("content"))?;
+//     assets.register_kind<weapon>();                                   // saved field by field (std::archive)
+//     std::asset::ref<weapon> rifle = assets.load<weapon>("weapons/rifle.gweapon")?;
+//     f32 damage = assets.get(rifle).expect("loaded").damage;
+//
+// Every asset file has the same container: a header (its id, kind, name, where it was imported
+// from, its dependencies) and named chunks the kind's handler writes and reads. Only these files
+// are assets: a picture or a model in another format is turned into one by a factory (import).
+//
+// A kind has one handler: `register_kind<T>()` uses the default one (the value in one chunk,
+// saved with std::archive, so data written by older code still loads), `register_kind_with<T>(h)`
+// takes one of the program's (vertex data as raw bytes, a texture's pixels, ...). A handler is a
+// value with two methods:
+//
+//     std::result<T, std::asset::failure> load(mut std::asset::reader& in, mut std::asset::load_context& ctx) mut;
+//     std::result<void, std::asset::failure> save(T& value, mut std::asset::writer& out) mut;
+//
+// Kinds, handlers and factories are registered at run time, by the program or a plugin; the code
+// they run belongs to whoever registered them, and `forget_code` drops a plugin's before it is
+// unloaded (as std::ecs::world::forget_code does): its assets go, references to them stay and
+// load again once the kind is registered again.
+//
+// A reference keeps its asset loaded; `update()` unloads assets nothing references, unless they
+// are kept in a group (`keep`, `release_group`: a level's assets at once) or edited and unsaved.
+// `update()` also reloads files changed on disk, and the assets that depend on them.
+//
+// A registry is used from one thread.
+
+namespace std::asset {
+
+    // ---- kinds --------------------------------------------------------------------------------
+
+    // On a type: it is an asset kind. `name` is its key in files (hashed with
+    // std::archive::name_hash: give one that stays, "game.weapon"), `extension` the extension of
+    // its files (without the dot), `version` the version of its data, written into every file.
+    annotation(std::meta::target::type)
+    struct kind {
+        std::static_str name = "";
+        std::static_str extension = "";
+        u32 version = 1;
+    }
+
+    // A kind as the registry knows it.
+    struct kind_info {
+        u64 key = 0;
+        std::string name = default;
+        std::string extension = default;
+        u32 version = 0;
+    }
+
+    // The key of the kind T (its annotation's name, hashed); a compile error without the annotation.
+    template<type T>
+    compile_time u64 key_of();
+
+    // The id of the resident asset named `path` (registry::provide): a name-based UUID.
+    std::uuid resident_id(std::str path);
+
+    // ---- errors ----------------------------------------------------------------------------------
+
+    // Why an asset couldn't be loaded, saved, moved or imported.
+    enum error : u8 {
+        // No file there, or no asset with that id.
+        not_found,
+        // The file isn't an asset file (another format: import it).
+        not_an_asset,
+        // The asset is of another kind than asked for.
+        wrong_kind,
+        // No kind of that key is registered (yet, or its plugin is unloaded).
+        unknown_kind,
+        // The file was written by newer code: a newer container or kind version.
+        newer_version,
+        // The file is damaged.
+        corrupt,
+        // The file system said no.
+        io,
+        // The kind's handler or the factory refused.
+        handler,
+        // The path or the id is taken.
+        exists,
+        // No factory imports that file as that kind.
+        no_factory,
+        // An asset depends on itself (through others).
+        cycle,
+        // The asset has no file: the program provides it (provide).
+        resident,
+    }
+
+    // An error and what it is about.
+    struct failure {
+        std::asset::error code = std::asset::error::not_found;
+        std::string detail = default;
+
+        static std::asset::failure of(std::asset::error code, std::str detail);
+        // "not found: weapons/rifle.gweapon"
+        std::string to_text();
+    }
+
+    // ---- the file ---------------------------------------------------------------------------------
+
+    // An asset another one needs, as its file says: its id, where it was, its kind.
+    struct dependency {
+        std::uuid asset = default;
+        std::string path = default;
+        u64 kind = 0;
+    }
+
+    // What every asset file says about itself.
+    struct header {
+        // What names the asset for good: a time-ordered UUID (version 7) made when the asset is made
+        // (imported, added, copied) and kept by every save, whatever its file is called or wherever
+        // it is moved.
+        std::uuid id = default;
+        u64 kind = 0;
+        std::string kind_name = default;
+        u32 kind_version = 0;
+        // Shown in tools (the file's stem when none was given).
+        std::string name = default;
+        // Where it was imported from (empty when it wasn't), the source's hash and the options it
+        // was imported with: what a re-import compares and uses.
+        std::string source = default;
+        u64 source_hash = 0;
+        std::darray<u8> import_options = default;
+        std::darray<std::asset::dependency> dependencies = default;
+    }
+
+    // One named block of an asset file.
+    struct chunk {
+        std::string name = default;
+        std::darray<u8> bytes = default;
+    }
+
+    // What a handler or a factory writes: chunks by name, the asset's dependencies, its name.
+    class writer {
+    public:
+        static std::asset::writer make();
+
+        // A value as a chunk, saved with std::archive.
+        template<type T>
+        void write(std::str name, T& value) mut;
+        // Bytes as a chunk, as they are (vertices, pixels).
+        void write_bytes(std::str name, std::span<u8> bytes) mut;
+        // The asset needs `other` (loaded with it: handlers resolve it with load_context::resolve).
+        template<type T>
+        void depend_on(std::asset::ref<T>& other) mut;
+        void set_name(std::str name) mut;
+
+        std::asset::header& header();
+        std::span<std::asset::chunk> chunks();
+        // The file's bytes (the registry fills in the rest of the header first).
+        std::darray<u8> finish(std::asset::header file_header) move;
+    }
+
+    // An asset file read back: its header and its chunks by name.
+    class reader {
+    public:
+        // The file `bytes`; not_an_asset, newer_version or corrupt when it can't be read.
+        static std::result<std::asset::reader, std::asset::failure> parse(std::span<u8> bytes);
+        // Only the header of `bytes` (the chunks aren't read).
+        static std::result<std::asset::header, std::asset::failure> parse_header(std::span<u8> bytes);
+
+        std::asset::header& header();
+        bool has(std::str name);
+        std::darray<std::string> names();
+        std::span<std::asset::chunk> chunks();
+        // A chunk read into `into` with std::archive; not_found without it, corrupt when it isn't a T.
+        template<type T>
+        std::result<void, std::asset::failure> read(std::str name, mut T& into);
+        // A chunk's bytes, none without it.
+        std::option<std::span<u8>> bytes(std::str name);
+    }
+
+    // ---- references ---------------------------------------------------------------------------------
+
+    // Where a reference points while its asset is loaded (shared by the references to it).
+    struct token {
+        u32 slot = 0;
+        u32 generation = 0;
+        u64 kind = 0;
+    }
+
+    // A reference to an asset of kind T: its id and the path it was found at, and (once loaded or
+    // resolved) a share of the asset that keeps it loaded. Saved as the id and the path, so a
+    // component, a world file or another asset can hold one; read back it is unresolved until a
+    // registry resolves it (`registry.resolve`, `load_context.resolve`).
+    template<type T>
+    class ref : std::archive::archivable {
+    public:
+        // An unresolved reference to the asset `asset` (last seen at `path`).
+        static std::asset::ref<T> to(std::uuid asset, std::str path);
+
+        std::uuid asset();
+        std::str path();
+        // Whether it holds a share of a loaded asset (it may be stale when its kind went).
+        bool is_bound();
+        bool is_none();
+
+        std::asset::ref<T> clone();
+        void save(mut std::archive::writer& out) override;
+        // For the registry: a reference bound to a share of a loaded asset, and where it points.
+        static std::asset::ref<T> bound(std::uuid asset, std::str path, std::shared_ptr<std::asset::token> share);
+        std::option<std::asset::token> token_value();
+        std::result<void, std::archive::error> load(mut std::archive::reader& in) mut override;
+    }
+
+    // ---- loading ------------------------------------------------------------------------------------
+
+    // What a handler gets while it loads an asset: the file's header and the way to its
+    // dependencies.
+    class load_context {
+    public:
+        std::asset::header& header();
+        // The content-relative path being loaded.
+        std::str path();
+        // Loads (or finds) the asset `r` points to, binds `r` to it and notes that the asset being
+        // loaded depends on it (it is reloaded when that one changes).
+        template<type U>
+        std::result<void, std::asset::failure> resolve(mut std::asset::ref<U>& r) mut;
+
+        // For the registry: the context of the asset in `slot` of `owner`, read from `path`
+        static std::asset::load_context make(std::raw_ptr<mut std::asset::registry> owner, usize slot,
+                                            std::asset::header head, std::str where);
+    }
+
+    // The default handler of a kind: the value in the chunk "value", saved with std::archive.
+    template<type T>
+    struct archived {
+        std::result<T, std::asset::failure> load(mut std::asset::reader& in, mut std::asset::load_context& ctx) mut;
+        std::result<void, std::asset::failure> save(T& value, mut std::asset::writer& out) mut;
+    }
+
+    // ---- importing -----------------------------------------------------------------------------------
+
+    // One file extension a factory imports, as one kind.
+    struct binding {
+        // Without the dot, in lower case: "png", "gltf".
+        std::string extension = default;
+        // The kind's name: "glt.texture".
+        std::string kind = default;
+    }
+
+    // Turns files of other formats into assets: it reads the source and writes the asset's chunks
+    // (as the kind's handler reads them) into the writer.
+    interface factory {
+        std::darray<std::asset::binding> bindings();
+        // The options a source is imported with when none are given (archived bytes of the
+        // factory's own options struct; empty: it has none).
+        std::darray<u8> default_options(std::str kind);
+        std::result<void, std::asset::failure> import(std::filesystem::path& source, std::str kind,
+                                                      std::span<u8> options, mut std::asset::writer& out) mut;
+    }
+
+    // A way to import a file: the kind, and the factory (an index into the registry's).
+    struct import_choice {
+        std::string kind = default;
+        usize factory = 0;
+    }
+
+    // ---- the registry --------------------------------------------------------------------------------
+
+    // An asset file under the content root, loaded or not.
+    struct entry {
+        std::uuid id = default;
+        std::string path = default;
+        u64 kind = 0;
+        std::string kind_name = default;
+        std::string name = default;
+        bool loaded = false;
+    }
+
+    // What happened to an asset since the last take_changes(): for code that keeps copies
+    // (a renderer's GPU buffers).
+    enum change_kind : u8 {
+        loaded,
+        reloaded,
+        unloaded,
+    }
+
+    struct change {
+        std::uuid asset = default;
+        u64 kind = 0;
+        std::asset::change_kind what = std::asset::change_kind::loaded;
+    }
+
+    // The kinds, handlers and factories of a program, the catalog of its content (every asset file
+    // under the root by id) and the loaded assets.
+    class registry {
+    public:
+        // A registry for the content under `root` (a directory; made when missing). The root is
+        // scanned for asset files; a file with the id of another (a copy) gets an id of its own.
+        // With `watch`, update() reloads files changed on disk.
+        static std::result<std::asset::registry, std::asset::failure> make(std::filesystem::path root, bool watch);
+
+        std::filesystem::path& root();
+
+        // -- kinds and factories --
+        // The kind T, with the default handler (std::asset::archived<T>). Registering a kind again
+        // replaces its handler (a plugin loaded again); assets of the kind loaded before are reloaded.
+        // Another type with the same kind name is a panic.
+        template<type T>
+        void register_kind() mut;
+        // The kind T with the handler `handler` (see the top of this file).
+        template<type T, type H>
+        void register_kind_with(H handler) mut;
+        template<type F : std::asset::factory>
+        void register_factory(F factory) mut;
+        std::darray<std::asset::kind_info> kinds();
+        std::option<std::asset::kind_info> kind_named(std::str name);
+        // The ways the file `source` (any path) can be imported: by its extension.
+        std::darray<std::asset::import_choice> imports_for(std::filesystem::path& source);
+        // Every extension the factories import and as which kind, in the order the factories were
+        // registered (an extension one factory imports as two kinds is there twice): what an
+        // import dialog offers.
+        std::darray<std::asset::binding> bindings();
+
+        // -- loading --
+        // The asset at the content-relative `path` (loaded once; later calls share it).
+        template<type T>
+        std::result<std::asset::ref<T>, std::asset::failure> load(std::str path) mut;
+        // The asset with the id `asset`, wherever its file is.
+        template<type T>
+        std::result<std::asset::ref<T>, std::asset::failure> load_id(std::uuid asset) mut;
+        // Binds `r` (read back from a file) to its asset, loading it: by id, else by its path.
+        template<type T>
+        std::result<void, std::asset::failure> resolve(mut std::asset::ref<T>& r) mut;
+        // The asset `r` holds, none when it isn't bound or its asset went.
+        template<type T>
+        std::option<T&> get(std::asset::ref<T>& r);
+        // The same to change: the asset is then edited, kept loaded until it is saved.
+        template<type T>
+        std::option<mut T&> get_mut(std::asset::ref<T>& r) mut;
+        // A new asset of the program (made, not read): it gets an id and `path`, and is written by
+        // the first save(). `name` "" takes the path's stem.
+        template<type T>
+        std::result<std::asset::ref<T>, std::asset::failure> add(T value, std::str path, std::str name) mut;
+        // A resident asset: a value the program provides without a file (an engine's built-in
+        // meshes and materials). `path` names it ("engine:cube") and is no path of the content;
+        // its id is resident_id(path), the same in every run, so references to it can be saved.
+        // It stays loaded until forget_code drops its kind and can't be saved (save_copy makes a
+        // file asset of it). Providing the same path again replaces the value (a change `reloaded`).
+        template<type T>
+        std::result<std::asset::ref<T>, std::asset::failure> provide(T value, std::str path, std::str name) mut;
+        // The resident assets, as catalog entries.
+        std::darray<std::asset::entry> residents();
+        // The header of the loaded asset `asset`.
+        std::option<std::asset::header&> header_of(std::uuid asset);
+        bool is_loaded(std::uuid asset);
+        bool is_edited(std::uuid asset);
+
+        // -- writing --
+        // Writes the loaded asset `asset` to its file (atomically: a temporary file, then a rename).
+        std::result<void, std::asset::failure> save(std::uuid asset) mut;
+        // Writes a copy of it to `path`: a new asset with an id of its own (not loaded). Its id.
+        std::result<std::uuid, std::asset::failure> save_copy(std::uuid asset, std::str path) mut;
+        // Saves every edited asset; how many were saved (the failures are returned).
+        std::darray<std::asset::failure> save_edited() mut;
+        // Moves a file or a directory of the content; loaded assets and references keep working.
+        std::result<void, std::asset::failure> move(std::str from, std::str to) mut;
+        // Deletes a file or a directory of the content (with everything in it), assets and other
+        // files alike. Loaded assets of it are unloaded (a change `unloaded`): references to them
+        // find nothing from then on. `path` "" (the root) and paths with ".." are refused.
+        std::result<void, std::asset::failure> remove(std::str path) mut;
+        // Turns the file `source` into an asset of `kind` at the content-relative `to` (its
+        // extension is the kind's), with `options` (none: the factory's defaults), and returns its
+        // id. Imported again to the same place, the asset keeps its id.
+        std::result<std::uuid, std::asset::failure> import(std::filesystem::path& source, std::str kind, std::str to,
+                                                               std::option<std::darray<u8>> options) mut;
+
+        // -- the catalog --
+        std::span<std::asset::entry> catalog();
+        std::option<std::string> path_of(std::uuid asset);
+        // Files under the root that aren't assets (to import).
+        std::span<std::string> strays();
+        // Scans the root again (files changed outside the program); how many assets there are.
+        usize refresh() mut;
+
+        // -- lifetime and changes --
+        // Keeps the asset loaded while the group `group` is (references or not).
+        void keep(std::uuid asset, std::str group) mut;
+        // The group goes: its assets unload in update() once nothing references them.
+        void release_group(std::str group) mut;
+        // Reloads the files changed on disk (and the assets that depend on them), then unloads the
+        // assets nothing keeps.
+        void update() mut;
+        std::darray<std::asset::change> take_changes() mut;
+        // What a loaded asset depends on, and what depends on it.
+        std::darray<std::uuid> dependencies(std::uuid asset);
+        std::darray<std::uuid> dependents(std::uuid asset);
+
+        // Drops the kinds and factories whose code `owns` (`bool(std::raw_ptr<u8>)`:
+        // std::plugin<I>::owns_code), and the loaded assets of those kinds. How many kinds went.
+        template<type F>
+        usize forget_code(F owns) mut;
+
+        // For load_context: the asset in `slot` depends on `asset`
+        void note_dependency(usize slot, std::uuid asset) mut;
+
+        ~registry();
+    }
+}

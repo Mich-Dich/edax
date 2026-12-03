@@ -38,6 +38,7 @@ The same draw lists, drawn with Vulkan 1.3: for programs whose renderer is Vulka
 
 ### `presenter<A>`: a window that shows only UI
 - `unsafe presenter<A>::make_for_surface(presenter_options, native)` makes a device that presents to a window someone else made (`window.native()`, or an engine's window system), its swapchain and a renderer. The presenter owns the surface, so any window works, also one made for OpenGL as long as nothing else presents to it; the window must stay open until the presenter is gone.
+- `unsafe presenter<A>::make_on_device(presenter_options, gpu, native)` makes a presenter for one more window on an existing device (a handle of another presenter's `device()`): its own surface and swapchain there. The windows then share images: one window's `add_view` can show what work for another made (an editor's scene in a window of its own).
 - `draw(list, fonts, background, window, pixels)` clears to `background`, draws and presents; false while the window is minimized. `draw_and_capture(...)` also returns the frame's pixels, top row first, after waiting for the GPU (needs `presenter_options.capture`, which lets the swapchain's images be copied from).
 - `upload`, `add_view`, `release` as the renderer's; `device()` for the program's own Vulkan work.
 

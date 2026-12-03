@@ -1,0 +1,13 @@
+exit: 0
+--- stdout
+result 6
+INFO app: before
+INFO plugin: run 3
+WARN plugin: a warning
+INFO app: after the plugin is gone
+--- stderr
+edaxc run: debug, 2 targets
+ ✓ build.ed       2 targets <t>
+ ✓ worker         7 units, 549 B <t>  %t/debug/plugins/worker.so
+ ✓ app            7 units, 1.04 KiB <t>  %t/debug/app
+built 2 targets in <t> (0 up to date): 0 errors, 0 warnings   details: %t/debug/.edax/logs/build.log

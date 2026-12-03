@@ -1,6 +1,6 @@
 // RUN: edaxc run %s
 // std::archive: hash maps, shared pointers, chars, f64, a class with std::archive::archivable;
-// bytes that aren't UTF-8 are malformed.
+// options and arrays of enums (which have no default); bytes that aren't UTF-8 are malformed.
 import std;
 
 class counter : std::archive::archivable {
@@ -21,6 +21,15 @@ struct holder {
     f64 big = 0.0;
 }
 
+enum shade : u8 { plain, tinted(f32), named(std::string) }
+enum side : u8 { front, back }
+
+struct shades {
+    std::option<side> facing = std::none;
+    std::option<shade> look = std::none;
+    std::darray<shade> layers = default;
+}
+
 i32 main() {
     mut holder h = holder{ .c = counter::make(9), .letter = 'ß', .big = 1.5e300 };
     _ = h.map.insert(std::string::from("one"), 1);
@@ -35,6 +44,16 @@ i32 main() {
     mut std::archive::writer w = std::archive::writer::make();
     w.write_u64(3); w.write_u8(0xff); w.write_u8(0xfe); w.write_u8(0x41);
     std::darray<u8> b2 = w.finish();
+    shades sh = shades{ .facing = std::some(side::back), .look = std::some(shade::named(std::string::from("rust"))) };
+    mut shades sh_out = sh.clone();
+    sh_out.layers.push(shade::tinted(0.25));
+    sh_out.layers.push(shade::plain);
+    std::darray<u8> sb = std::archive::save(sh_out);
+    mut shades sh_back = shades{};
+    std::println(f"enums ok {std::archive::load(sb.as_span(), mut sh_back).is_ok()} {sh_back.layers.length()}");
+    match (sh_back.facing) { std::some(f) => std::println(f"facing back {f == side::back}"), std::none => std::println("none"), }
+    match (sh_back.look) { std::some(shade::named(n)) => std::println(n.as_str()), _ => std::println("other"), }
+    match (sh_back.layers[0]) { shade::tinted(t) => std::println(f"tinted {t}"), _ => std::println("other"), }
     std::println(f"bad utf8 error: {std::archive::load(b2.as_span(), mut bad).is_error()}");
     return 0;
 }

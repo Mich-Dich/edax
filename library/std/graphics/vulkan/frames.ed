@@ -90,8 +90,14 @@ namespace std::graphics::vulkan {
     public:
         static std::result<swapchain<A>, std::string> make(device<A>& gpu, swapchain_options options) {
             run_time check (gpu.surface() != 0) else "std::graphics::vulkan::swapchain: the device has no surface (make it with device<A>::make_for_window or make_for_surface)";
+            return swapchain<A>::make_on(gpu, gpu.surface(), options);
+        }
+
+        static std::result<swapchain<A>, std::string> make_on(device<A>& gpu, u64 surface_handle, swapchain_options options) {
+            run_time check (surface_handle != 0) else "std::graphics::vulkan::swapchain: no surface";
             frames<A> inflight = frames<A>::make(gpu, options.frames_in_flight)?;
-            mut swapchain<A> made = swapchain<A>{ .gpu = gpu.clone(), .settings = options, .inflight = move inflight };
+            mut swapchain<A> made = swapchain<A>{ .gpu = gpu.clone(), .settings = options, .inflight = move inflight,
+                                                  .surface_handle = surface_handle };
             for (u32 i : 0..made.inflight.count()) {
                 made.acquire_semaphores.push(made.new_semaphore()?);
             }
@@ -177,6 +183,8 @@ namespace std::graphics::vulkan {
         // One per image: a binary semaphore can be reused only once its present has waited.
         std::darray<u64> present_semaphores = default;
         i32 surface_format = 0;
+        // The surface it presents to (the device's, or another window's).
+        u64 surface_handle = 0;
         u32 extent_width = 0;
         u32 extent_height = 0;
         bool stale = false;
@@ -207,7 +215,7 @@ namespace std::graphics::vulkan {
             gpu.wait_idle();
             functions<A>& f = gpu.vk();
             u64 physical = gpu.physical_device();
-            u64 surface = gpu.surface();
+            u64 surface = surface_handle;
             mut VkSurfaceCapabilitiesKHR caps = default;
             unsafe { _ = f.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical, surface, mut &caps); }
             mut u32 format_count = 0;

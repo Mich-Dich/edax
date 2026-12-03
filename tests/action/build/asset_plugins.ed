@@ -1,0 +1,5 @@
+// RUN: edaxc run --root=%S/asset_plugins_project --out-dir=%t app
+// std::asset with a plugin: the plugin registers a kind (with its own handler) and a factory in the
+// program's registry at run time; the program imports and loads through them. Before the plugin is
+// unloaded, forget_code drops its kind, factory and assets: references stay (unbound) and load again
+// once the plugin registers the kind again.

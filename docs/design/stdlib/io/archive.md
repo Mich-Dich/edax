@@ -23,7 +23,7 @@ std::archive::load(bytes.as_span(), mut back)?;
 | `std::archive::save(value)` | `std::darray<u8>` |
 | `std::archive::load(bytes, mut into)` | `std::result<void, std::archive::error>`: `truncated` (the bytes end inside a value) or `malformed` (an unknown enum alternative, text that isn't UTF-8) |
 | `std::archive::supports<T>()` | `compile_time bool`: whether `T` can be saved (for generic code that saves what it can) |
-| `std::archive::fresh<T>()` | A value to load into: `T`'s defaults, pointers to defaults, empty options |
+| `std::archive::fresh<T>()` | A value to load into: `T`'s defaults, pointers to defaults, empty options, an enum's first alternative (enums have no default) |
 | `std::archive::name_hash(name)` | The 64-bit FNV-1a hash names are stored with (`compile_time run_time`) |
 
 ### What can be saved
@@ -72,4 +72,4 @@ private:
 - **No silent gaps.** A field that can't be saved is a compile error, not a field that quietly comes back empty; skipping it is written at the field.
 
 ## How it is tested
-`tests/action/run/archive_values.ed` (structs, a newer version of a struct with an added and a renamed field, enums with payloads, options, darrays, arrays, truncated data), `tests/action/run/archive_containers.ed` (maps, shared pointers, `char`, `f64`, an `archivable` class, text that isn't UTF-8), `tests/action/check/archive_errors.ed`.
+`tests/action/run/archive_values.ed` (structs, a newer version of a struct with an added and a renamed field, enums with payloads, options, darrays, arrays, truncated data), `tests/action/run/archive_containers.ed` (maps, shared pointers, `char`, `f64`, an `archivable` class, options and arrays of enums, text that isn't UTF-8), `tests/action/check/archive_errors.ed`.

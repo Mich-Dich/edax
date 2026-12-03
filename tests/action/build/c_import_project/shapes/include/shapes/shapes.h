@@ -10,6 +10,10 @@
 #define SHAPES_LIMIT (SHAPES_VERSION << 4)
 
 typedef enum shape_kind { SHAPE_CIRCLE = 1, SHAPE_SQUARE, SHAPE_ANY = -1 } shape_kind;
+/* enums whose values don't fit an int: unsigned int, then 64 bits, as GCC and Clang choose */
+enum shape_mask { SHAPE_MASK_HIGH = 0x80000000u };
+enum shape_wide { SHAPE_WIDE = 0x100000000 };
+enum shape_low { SHAPE_LOW = -0x100000000 };
 
 typedef struct point {
     int32_t x;

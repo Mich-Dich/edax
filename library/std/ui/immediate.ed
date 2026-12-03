@@ -792,7 +792,12 @@ namespace std::ui::immediate {
             }
             u64 body = std::hash_combine(wid, 0x706f7075);
             widget_state last = this.ctx.state_of(body);
-            ui::rect box = ui::rect{ .x = (anchor.right() - wide).round(), .y = anchor.bottom() + 4.0, .width = wide.round(), .height = last.size.y };
+            mut ui::rect box = ui::rect{ .x = (anchor.right() - wide).round(), .y = anchor.bottom() + 4.0, .width = wide.round(), .height = last.size.y };
+            // above the button when it doesn't fit under it but does there (the height of the last frame)
+            bool below_fits = box.bottom() <= this.ctx.frame_size.y;
+            if (!below_fits && anchor.y - 4.0 - box.height >= 0.0) {
+                box.y = (anchor.y - 4.0 - box.height).round();
+            }
             if (this.ctx.open_popup == wid && !flip) {
                 bool elsewhere = this.ctx.in.mouse_pressed && !box.contains(this.ctx.in.cursor) && !anchor.contains(this.ctx.in.cursor);
                 if (elsewhere || this.ctx.in.pressed(ui::key::escape)) {

@@ -1,0 +1,35 @@
+import std;
+import api::kinds;
+
+i32 main() {
+    std::filesystem::path dir = std::filesystem::executable_dir() / "plugins";
+    std::filesystem::path root = std::filesystem::executable_dir() / "content";
+    std::filesystem::path source = std::filesystem::executable_dir() / "hello.md";
+    _ = std::filesystem::write_text(source, "hello from a source file");
+    mut std::asset::registry assets = std::asset::registry::make(root.clone(), false).expect("registry");
+    mut std::asset::ref<api::note> hello = std::asset::ref<api::note>::to(std::uuid{}, "");
+    {
+        mut std::plugin<api::notes_plugin> p = std::plugin<api::notes_plugin>::load(dir / "notes.so").expect("plugin");
+        p->register_in(mut assets);
+        std::println(f"kinds {assets.kinds().length()}, imports for .md {assets.imports_for(source).length()}");
+        std::uuid made = assets.import(source, "plug.note", "notes/hello.pnote", std::none).expect("imported");
+        hello = assets.load_id<api::note>(made).expect("loaded");
+        std::println(f"loaded: {assets.get(hello).expect("note").text.as_str()} ({assets.get(hello).expect("note").loads})");
+        // the plugin goes: its kind, factory and assets first
+        usize gone = assets.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
+        std::println(f"forgot {gone} kind, kinds {assets.kinds().length()}, loaded {assets.is_loaded(made)}");
+    }
+    std::println(f"the reference stays: bound {hello.is_bound()}, value {assets.get(hello).is_some()}, path {hello.path()}");
+    std::println(f"without the kind: {assets.load<api::note>("notes/hello.pnote").is_error()}");
+    {
+        mut std::plugin<api::notes_plugin> p = std::plugin<api::notes_plugin>::load(dir / "notes.so").expect("plugin");
+        p->register_in(mut assets);
+        assets.resolve(mut hello).expect("resolved again");
+        std::println(f"loaded again: {assets.get(hello).expect("note").text.as_str()}");
+        hello = std::asset::ref<api::note>::to(std::uuid{}, "");
+        assets.update();
+        _ = assets.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
+    }
+    std::println(f"catalog {assets.catalog().length()}: {assets.catalog()[0].path.as_str()} ({assets.catalog()[0].kind_name.as_str()})");
+    return 0;
+}

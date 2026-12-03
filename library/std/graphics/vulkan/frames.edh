@@ -76,6 +76,9 @@ namespace std::graphics::vulkan {
     public:
         // A swapchain for the surface of `gpu` (a device made with make_for_window or make_for_surface).
         static std::result<swapchain<A>, std::string> make(device<A>& gpu, swapchain_options options);
+        // A swapchain for another window's surface (window_surface<A>::make, its handle) on `gpu`. The
+        // surface must outlive the swapchain.
+        static std::result<swapchain<A>, std::string> make_on(device<A>& gpu, u64 surface_handle, swapchain_options options);
 
         // The next frame for a framebuffer of `frame_width` x `frame_height` pixels, or none while the window
         // is minimized (0 x 0). Remakes the swapchain when the size changed or the surface says

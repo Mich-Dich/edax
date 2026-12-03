@@ -76,13 +76,13 @@ OpenGL objects (textures, buffers, programs) live in a context; contexts in the 
 A program that draws its own title bar makes the window with `.decorated = false` (or calls `set_decorated(false)` on an open window) and calls `window.begin_move()` when the left button goes down on that bar: the window manager then moves the window until the button is released. Its edges resize it the same way: `window.begin_resize(edge)` with a `resize_edge` (`top_left`, `top`, `top_right`, `right`, `bottom_right`, `bottom`, `bottom_left`, `left`) when the button goes down near one. Its minimize, maximize and close buttons call `minimize()`, `maximize()` / `restore()` and `request_close()`.
 
 ### File dialogs
-`std::windowing::file_dialog::show(options)` shows the desktop's own dialog for a file to open, a file to save or a folder (`dialog_options`: `kind`, `title`, `start`, `filter` such as `"*.png *.jpg"`). It returns at once; the dialog runs beside the program, which keeps drawing. `poll()` answers `open` until the user is done, then `chosen(path)` or `cancelled`, the same in every later call; `unavailable` when the system has no dialog the library can show.
+`std::windowing::file_dialog::show(options)` shows the desktop's own dialog for a file to open, a file to save or a folder (`dialog_options`: `kind`, `title`, `start`, `filter` such as `"*.png *.jpg"`, or `filters`, a list of `file_filter{ .name, .patterns }` the user chooses between in the dialog, the first chosen at first). It returns at once; the dialog runs beside the program, which keeps drawing. `poll()` answers `open` until the user is done, then `chosen(path)` or `cancelled`, the same in every later call; `unavailable` when the system has no dialog the library can show.
 ```edax
 mut wnd::file_dialog d = wnd::file_dialog::show(wnd::dialog_options{ .kind = wnd::dialog_kind::folder, .title = "Project folder" });
 // every frame
 match (d.poll()) { wnd::dialog_state::chosen(path) => open_project(path), _ => {} }
 ```
-On Linux the dialog is the desktop's: `kdialog` on KDE, `zenity` elsewhere (each is tried when the other is missing). The program doesn't draw its own dialog, so it looks and behaves like every other program's (bookmarks, recent places, network folders).
+On Linux the dialog is the desktop's: `kdialog` on KDE, `zenity` elsewhere (each is tried when the other is missing). A dialog with `filters` gets `start` from zenity as its working directory, offered in its sidebar, because zenity 4 shows no filters once it is given a start file. The program doesn't draw its own dialog, so it looks and behaves like every other program's (bookmarks, recent places, network folders).
 
 ### Threads and libraries
 - The system, the windows and the share groups are `std::thread_bound`: they stay on the thread that made them. Events, keys and images are plain data and go anywhere.

@@ -208,6 +208,11 @@ namespace std::log {
 - **On a panic** (any thread, any cause: a failed `run_time check`, an overflow, `expect`): the runtime first calls the panic hook (see [Error Handling](../../language/errors/error-handling.md)), which `start` installs. The hook logs the panic message as a `fatal` record, makes the log thread write every queued record and flush every sink, and returns; then the runtime prints the panic, so it is the last line, and the process aborts. The hook runs once (a panic inside it doesn't run it again), and a panic on the log thread itself doesn't wait for the log thread. Panics run no destructors (see [Error Handling](../../language/errors/error-handling.md)), which is why this is a hook.
 - `fatal` and a failed `assert` log their record and wait until it and everything before it is written and flushed; then they return.
 
+### Plugins
+- A plugin has a copy of std of its own, so its log calls don't see the program's session directly. `start` announces the session in a **hub**: a small block of malloc'd memory, never freed, found by every copy of std in the process through the environment variable `EDAX_LOG_HUB` (`<pid>:<image stamp>:<address>`, like std::trace's hub). A copy without a session of its own sends its records there: they reach the program's sinks in order, with the plugin's target, file and function. Records a plugin logged before it found the session go first.
+- The hub counts those sends; destroying the session waits for them, as for its own.
+- **`std::log::write_queued()`** writes what the running session has queued and flushes its sinks (nothing without one). Call it before unloading a plugin: its records point at its texts (file and function names), which go with the library.
+
 ## Examples
 
 ### A program's `main`

@@ -1986,6 +1986,7 @@ namespace std::ui::dock {
             std::some(found) => found,
             std::none => {
                 ws.outside_moving = 0;
+                ws.outside_driver = 0;
                 ws.outside_dropping = false;
                 ws.outside_marks.clear();
                 ws.outside_fit = std::none;
@@ -2012,6 +2013,7 @@ namespace std::ui::dock {
             return;
         }
         ws.outside_moving = 0;
+        ws.outside_driver = 0;
         ws.outside_dropping = false;
         ws.outside_marks.clear();
         ws.outside_fit = std::none;
@@ -2149,12 +2151,21 @@ namespace std::ui::dock {
                     std::ui::rect desk = ws.now.floating[at.index].bounds;
                     // where the cursor is on the desktop: from where the window is, not where it was asked to go
                     std::ui::vec2 global = window_at + c;
-                    // Moving the window by its bar: it follows the cursor on the desktop.
-                    if (ws.outside_moving == key && !ws.outside_dropping) {
+                    // Moving the window by its bar: it follows the cursor on the desktop. The window that
+                    // has the mouse drives it: this one, or the one a tab was torn off.
+                    if (ws.outside_moving != 0 && ws.outside_driver == key && !ws.outside_dropping) {
                         ws.outside_cursor = global;
                         if (this.ctx.in.mouse_down) {
-                            std::ui::vec2 to = global - ws.outside_press;
-                            ws.now.floating[at.index].bounds = std::ui::rect{ .x = to.x.round(), .y = to.y.round(), .width = desk.width, .height = desk.height };
+                            match (find_key(ws, ws.outside_moving)) {
+                                std::some(moved) => {
+                                    switch_space(mut ws, moved.space);
+                                    std::ui::rect was = ws.now.floating[moved.index].bounds;
+                                    std::ui::vec2 to = global - ws.outside_press;
+                                    ws.now.floating[moved.index].bounds = std::ui::rect{ .x = to.x.round(), .y = to.y.round(), .width = was.width, .height = was.height };
+                                    switch_space(mut ws, at.space);
+                                },
+                                std::none => {},
+                            }
                         } else {
                             ws.outside_dropping = true;          // the main dockspace decides in its next frame
                         }
@@ -2223,18 +2234,50 @@ namespace std::ui::dock {
                     }
                     std::ui::immediate::response bar_resp = this.ctx.respond(std::hash_combine(id, 0x626172), bar_rect, id, bar_rect, false);
                     bool changed = tab_bar(mut this.ctx, mut ws, id, chrome, id, 0);
-                    // A press on a tab (not its close button) or on the bar's empty part moves the window.
-                    bool tab_pressed = !ws.dragging.is_empty();
+                    // A press on the bar's empty part moves the window; a press on a tab (not its close
+                    // button) moves the window when it holds that tab alone, else tears the tab off into
+                    // a stack of its own that moves (dropped on the main window, it docks there).
+                    std::string pressed_tab = ws.dragging.clone();
+                    bool tab_pressed = !pressed_tab.is_empty();
                     mut bool on_tab = false;
                     for (tab_place& tp : ws.tabs) { if (tp.bounds.contains(c)) { on_tab = true; } }
                     ws.dragging.clear();
                     ws.drag_started = false;
-                    if (!changed && this.ctx.in.mouse_pressed && bar_resp.state.hovered && (tab_pressed || !on_tab)
-                        && ws.outside_moving == 0 && ws.outside_resizing == 0) {
-                        ws.outside_moving = key;
-                        ws.outside_press = c;
-                        ws.outside_cursor = global;
-                        ws.outside_dropping = false;
+                    bool idle = ws.outside_moving == 0 && ws.outside_resizing == 0;
+                    if (!changed && this.ctx.in.mouse_pressed && bar_resp.state.hovered && (tab_pressed || !on_tab) && idle) {
+                        if (tab_pressed && ws.now.floating[at.index].windows.length() > 1) {
+                            ws.outside_tear_from = key;              // a click switches tabs, a drag tears it off
+                            ws.outside_tear_tab = pressed_tab.clone();
+                            ws.outside_press = c;
+                        } else {
+                            ws.outside_moving = key;
+                            ws.outside_driver = key;
+                            ws.outside_press = c;
+                            ws.outside_cursor = global;
+                            ws.outside_dropping = false;
+                        }
+                    }
+                    if (ws.outside_tear_from == key && !this.ctx.in.mouse_pressed) {
+                        if (!this.ctx.in.mouse_down) {
+                            ws.outside_tear_from = 0;
+                        } else if (std::math::length(c - ws.outside_press) > 6.0 && idle) {
+                            std::string torn = ws.outside_tear_tab.clone();
+                            mut floating_stack& from = ws.now.floating[at.index];
+                            from.windows.retain([&torn](std::string& w) { return w != torn; });
+                            from.active = from.active.min(from.windows.length() - 1);
+                            u64 order = from.order + 1;
+                            ws.last_key += 1;
+                            mut std::darray<std::string> alone = default;
+                            alone.push(move torn);
+                            ws.now.floating.push(floating_stack{
+                                .bounds = desk, .windows = move alone, .order = order, .outside = true, .key = ws.last_key });
+                            ws.outside_tear_from = 0;
+                            ws.outside_moving = ws.last_key;
+                            ws.outside_driver = key;
+                            ws.outside_cursor = global;
+                            ws.outside_dropping = false;
+                            ws.dirty = true;
+                        }
                     }
                     std::ui::immediate::response back_resp = this.ctx.respond(std::hash_combine(id, 0x6261636b), back, id, back, false);
                     {

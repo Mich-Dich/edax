@@ -79,7 +79,10 @@ Descriptions live in your repository, next to `build.ed`, so they're versioned w
 
 | CMake | Becomes |
 |---|---|
-| `project`, `cmake_minimum_required`, variables (`set`, `unset`, `list`, `string`, `math`), `if` / `elseif` / `else`, `foreach`, `while`, `function`, `macro`, `include`, `add_subdirectory` | Evaluated as CMake would |
+| `project`, `cmake_minimum_required`, variables (`set`, `unset`, `list`, `string`, `math`), `if` / `elseif` / `else`, `foreach`, `while`, `function`, `macro`, `include`, `add_subdirectory` | Evaluated as CMake would; `include(<module>)` looks in `CMAKE_MODULE_PATH` |
+| Regular expressions: `string(REGEX REPLACE/MATCH/MATCHALL)` (with `CMAKE_MATCH_<n>`), `if(... MATCHES ...)`, `list(FILTER ... REGEX ...)`, `file(STRINGS ... REGEX ...)` | CMake's syntax, matched by the reader's own engine: its time and memory grow with the text, not with how far it backtracks, so a whole header can be searched |
+| `get_cmake_property(GENERATOR_IS_MULTI_CONFIG)` | `FALSE`: every build mode is a build of its own (other properties stop the reader) |
+| `file(WRITE/APPEND/MAKE_DIRECTORY ...)` into the package's binary directory | Done as CMake does it: the binary directory is edaxc's own (`<out>/package_build/<name>`), beside the sources. Anywhere else (the sources, the user's files) it stops the reader |
 | `option(NAME ...)`, cache variables | Defaults, overridden by the package's `.options` |
 | `add_library` (`STATIC`, `SHARED`, `INTERFACE`, `OBJECT`), `add_executable`, `add_library(... ALIAS ...)` | Targets of the package, under their CMake names (`glfw`, also `glm::glm` for an alias) |
 | `target_sources`, `target_include_directories`, `target_compile_definitions`, `target_compile_options`, `target_compile_features`, `target_link_libraries` | Sources, include directories, defines, options, language standard and links of the target |
@@ -117,7 +120,7 @@ You finish the `TODO`s, and from then on the package is built from `packages/glf
     .outputs = ["lib/libfoo.a"], .include_dirs = ["include"],
 }),
 ```
-runs CMake (configure, build, install) as a build step and uses the files it declares, relative to the install directory (`<out>/packages/<name>/cmake-<build type>/install`). The step reruns when the package's files, its `.options` or the build type change; a declared output CMake didn't install is an error naming it. `edaxc` can't see inside the step: no per-file rebuilds, no `compile_commands.json` entries, and the package's own compiler settings. `cmake` must be on the PATH.
+runs CMake (configure, build, install) as a build step and uses the files it declares, relative to the install directory (`<out>/package_build/<name>/cmake-<build type>/install`, beside the package's sources: edaxc never writes into them). The step reruns when the package's files, its `.options` or the build type change; a declared output CMake didn't install is an error naming it. `edaxc` can't see inside the step: no per-file rebuilds, no `compile_commands.json` entries, and the package's own compiler settings. `cmake` must be on the PATH.
 
 ### 5. A package's own dependencies
 Many packages look for others (`find_package(Freetype)`, `add_subdirectory(deps/zlib)`). `.uses` connects those to your packages, so every library exists once in the program:

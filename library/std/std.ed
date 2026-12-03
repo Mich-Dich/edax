@@ -4967,6 +4967,210 @@ namespace std {
         u64 hash() { return std::hash_combine(std::hash(this.index), std::hash(this.generation)); }
     }
 
+    // ---- UUIDs ----------------------------------------------------------------------------------
+
+    private extern(std::build::language::c) {
+        isize getrandom(std::raw_ptr<mut u8> buffer, usize length, u32 flags);
+        i32 clock_gettime(i32 clock, std::raw_ptr<mut std::uuid_time> into);
+    }
+
+    // struct timespec of the C library
+    private struct uuid_time {
+        i64 seconds = 0;
+        i64 nanoseconds = 0;
+    }
+
+    private compile_time std::static_str uuid_lower = "0123456789abcdef";
+    private compile_time std::static_str uuid_upper = "0123456789ABCDEF";
+
+    private std::uuid uuid_random_bits() {
+
+        mut std::array<u8, 16> bits = default;
+        unsafe {
+            isize got = std::getrandom(cast::reinterpret<std::raw_ptr<mut u8>>(mut &bits), 16, 0);
+            run_time check (got == 16) else "std::uuid: no random bits from the operating system";
+        }
+        return std::uuid::from_bytes(bits.as_span()).value_or(std::uuid{});
+    }
+
+    // Sets the version nibble and the RFC 9562 variant (binary 10).
+    private std::uuid uuid_stamp(std::uuid id, u64 version) {
+        return std::uuid{ .high = (id.high & 0xFFFF_FFFF_FFFF_0FFF) | (version << 12),
+                          .low  = (id.low & 0x3FFF_FFFF_FFFF_FFFF) | 0x8000_0000_0000_0000 };
+    }
+
+    private u32 uuid_rotate(u32 x, u32 n) { return (x << n) | (x >> (32 - n)); }
+
+    // SHA-1 (FIPS 180-4) of `data`
+    private std::array<u8, 20> uuid_sha1(std::span<u8> data) {
+
+        mut std::array<u32, 5> h = default;
+        h[0] = 0x67452301;
+        h[1] = 0xEFCDAB89;
+        h[2] = 0x98BADCFE;
+        h[3] = 0x10325476;
+        h[4] = 0xC3D2E1F0;
+        mut std::darray<u8> message = std::darray<u8>::from(data);
+        message.push(0x80);
+        while (message.length() % 64 != 56) { message.push(0); }
+        u64 bit_length = cast<u64>(data.length()) *% 8;
+        for (u32 i : 0..8) { message.push(cast::truncate<u8>(bit_length >> cast<u64>(56 - 8 * i))); }
+
+        mut std::array<u32, 80> w = default;
+        mut usize block = 0;
+        while (block < message.length()) {
+            for (usize i : 0..16) {
+                usize at = block + 4 * i;
+                w[i] = (cast<u32>(message[at]) << 24) | (cast<u32>(message[at + 1]) << 16)
+                    | (cast<u32>(message[at + 2]) << 8) | cast<u32>(message[at + 3]);
+            }
+            for (usize i : 16..80) { w[i] = std::uuid_rotate(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1); }
+            mut u32 a = h[0];
+            mut u32 b = h[1];
+            mut u32 c = h[2];
+            mut u32 d = h[3];
+            mut u32 e = h[4];
+            for (usize i : 0..80) {
+                u32 f = if (i < 20) { (b & c) | (~b & d) }
+                    else if (i < 40) { b ^ c ^ d }
+                    else if (i < 60) { (b & c) | (b & d) | (c & d) }
+                    else { b ^ c ^ d };
+                u32 k = if (i < 20) { 0x5A827999 } else if (i < 40) { 0x6ED9EBA1 }
+                    else if (i < 60) { 0x8F1BBCDC } else { 0xCA62C1D6 };
+                u32 t = std::uuid_rotate(a, 5) +% f +% e +% k +% w[i];
+                e = d;
+                d = c;
+                c = std::uuid_rotate(b, 30);
+                b = a;
+                a = t;
+            }
+            h[0] +%= a;
+            h[1] +%= b;
+            h[2] +%= c;
+            h[3] +%= d;
+            h[4] +%= e;
+            block += 64;
+        }
+        mut std::array<u8, 20> out = default;
+        for (usize i : 0..20) { out[i] = cast::truncate<u8>(h[i / 4] >> cast::truncate<u32>(24 - 8 * (i % 4))); }
+        return out;
+    }
+
+    private std::option<u64> uuid_hex(u8 c) {
+        if (c >= 48 && c <= 57) { return std::some(cast<u64>(c - 48)); }
+        if (c >= 97 && c <= 102) { return std::some(cast<u64>(c - 87)); }
+        if (c >= 65 && c <= 70) { return std::some(cast<u64>(c - 55)); }
+        return std::none;
+    }
+
+    private void uuid_write(mut std::formatter& out, std::uuid id, std::static_str digits) {
+
+        for (u32 i : 0..32) {
+            u64 half = if (i < 16) { id.high } else { id.low };
+            usize nibble = cast::truncate<usize>((half >> cast<u64>(60 - 4 * (i % 16))) & 15);
+            if (i == 8 || i == 12 || i == 16 || i == 20) { out.write("-"); }
+            out.write(digits.slice(nibble, nibble + 1));
+        }
+    }
+
+    struct uuid {
+        static std::uuid random() { return std::uuid_stamp(std::uuid_random_bits(), 4); }
+
+        static std::uuid time_ordered() {
+
+            mut std::uuid_time now = default;
+            unsafe { std::clock_gettime(0, mut &now); }
+            u64 millis = cast::truncate<u64>(now.seconds) *% 1000 +% cast::truncate<u64>(now.nanoseconds / 1000000);
+            std::uuid bits = std::uuid_random_bits();
+            return std::uuid_stamp(std::uuid{ .high = (millis << 16) | (bits.high & 0xFFFF), .low = bits.low }, 7);
+        }
+
+        static std::uuid from_name(std::uuid space, std::str name) {
+
+            mut std::darray<u8> input = std::darray<u8>::from(space.bytes().as_span());
+            for (usize i : 0..name.length()) { input.push(name.byte(i)); }
+            std::array<u8, 20> digest = std::uuid_sha1(input.as_span());
+            std::uuid id = std::uuid::from_bytes(digest.as_span().slice(0, 16)).value_or(std::uuid{});
+            return std::uuid_stamp(id, 5);
+        }
+
+        static std::uuid space_dns() { return std::uuid{ .high = 0x6ba7b8109dad11d1, .low = 0x80b400c04fd430c8 }; }
+        static std::uuid space_url() { return std::uuid{ .high = 0x6ba7b8119dad11d1, .low = 0x80b400c04fd430c8 }; }
+        static std::uuid space_oid() { return std::uuid{ .high = 0x6ba7b8129dad11d1, .low = 0x80b400c04fd430c8 }; }
+        static std::uuid space_x500() { return std::uuid{ .high = 0x6ba7b8149dad11d1, .low = 0x80b400c04fd430c8 }; }
+
+        static std::option<std::uuid> from_bytes(std::span<u8> bytes) {
+
+            if (bytes.length() != 16) { return std::none; }
+            mut u64 high = 0;
+            mut u64 low = 0;
+            for (usize i : 0..8) {
+                high = (high << 8) | cast<u64>(bytes[i]);
+                low = (low << 8) | cast<u64>(bytes[i + 8]);
+            }
+            return std::some(std::uuid{ .high = high, .low = low });
+        }
+
+        std::array<u8, 16> bytes() {
+
+            mut std::array<u8, 16> out = default;
+            for (usize i : 0..8) {
+                out[i] = cast::truncate<u8>(this.high >> cast<u64>(56 - 8 * i));
+                out[i + 8] = cast::truncate<u8>(this.low >> cast<u64>(56 - 8 * i));
+            }
+            return out;
+        }
+
+        static std::option<std::uuid> parse(std::str text) {
+
+            mut std::str body = text;
+            if (body.starts_with("urn:uuid:")) { body = body.slice(9, body.length()); }
+            else if (body.length() == 38 && body.starts_with("{") && body.ends_with("}")) {
+                body = body.slice(1, 37);
+            }
+            bool dashed = body.length() == 36;
+            if (!dashed && body.length() != 32) { return std::none; }
+            mut u64 high = 0;
+            mut u64 low = 0;
+            mut u32 digits = 0;
+            for (usize i : 0..body.length()) {
+                u8 c = body.byte(i);
+                if (dashed && (i == 8 || i == 13 || i == 18 || i == 23)) {
+                    if (c != 45) { return std::none; }
+                    continue;
+                }
+                match (std::uuid_hex(c)) {
+                    std::some(d) => {
+                        if (digits < 16) { high = (high << 4) | d; } else { low = (low << 4) | d; }
+                    },
+                    std::none => return std::none,
+                }
+                digits += 1;
+            }
+            return std::some(std::uuid{ .high = high, .low = low });
+        }
+
+        std::string to_text() { return std::format(f"{this}"); }
+
+        u8 version() { return cast::truncate<u8>((this.high >> 12) & 15); }
+
+        bool is_nil() { return this.high == 0 && this.low == 0; }
+
+        std::ordering operator<=>(std::uuid& other) {
+
+            if (this.high != other.high) { return this.high <=> other.high; }
+            return this.low <=> other.low;
+        }
+
+        u64 hash() override { return std::hash_combine(std::hash(this.high), std::hash(this.low)); }
+
+        void format(mut std::formatter& out) override {
+
+            std::static_str digits = if (out.spec().radix == 88) { std::uuid_upper } else { std::uuid_lower };
+            std::uuid_write(mut out, this, digits);
+        }
+    }
+
     // One slot of a handle_pool: where its value is in the dense array, and how often the slot
     // was emptied (the generation its handles must have).
     private struct handle_slot {

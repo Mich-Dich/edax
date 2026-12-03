@@ -1,0 +1,4 @@
+// RUN: edaxc run --root=%S/c_import_cpp_project --out-dir=%t app
+// g.import_c_headers on a C++ target: the header has a C interface but C++ spelling (struct and
+// enum tags used as type names), the target is compiled as C++20 (a consteval function), and what
+// uses a type that can't be translated (a callback taking a struct by value) is left out with it.

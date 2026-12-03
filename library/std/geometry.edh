@@ -1,0 +1,28 @@
+// The Edax standard library: module std::geometry (geometry.md), what mesh tools and renderers
+// compute about triangle meshes, whatever their vertex type.
+//
+// The functions read positions through an accessor: a callable that gives a vertex's position as a
+// `std::math::vec3`, so a mesh of any vertex struct is used where it is, without copying positions.
+//
+//     std::math::sphere<f32> s = std::geometry::bounding_sphere(vertices.as_span(), [](my_vertex& v) { return v.position; });
+//
+// The `_of` variants take the triangles' indices too and look only at the vertices they use: the
+// bounds of one part (a submesh) of a vertex buffer that several parts share.
+
+namespace std::geometry {
+    // The smallest axis-aligned box around the positions; `std::math::aabb::empty()` for none.
+    template<type T, type F>
+    std::math::aabb<f32> bounds(std::span<T> vertices, F position);
+    // The same around the vertices `indices` name.
+    template<type T, type F>
+    std::math::aabb<f32> bounds_of(std::span<T> vertices, std::span<u32> indices, F position);
+
+    // A sphere around the positions: Ritter's construction (the two most distant of three extreme
+    // points, then grown to every point outside), at most a few percent larger than the smallest one.
+    // A zero sphere at the origin for none.
+    template<type T, type F>
+    std::math::sphere<f32> bounding_sphere(std::span<T> vertices, F position);
+    // The same around the vertices `indices` name.
+    template<type T, type F>
+    std::math::sphere<f32> bounding_sphere_of(std::span<T> vertices, std::span<u32> indices, F position);
+}

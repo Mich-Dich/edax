@@ -180,6 +180,20 @@ struct CEnum {
     std::string                                       file;
 };
 
+// The integer type a C compiler (GCC, Clang) gives an enum: int when every value fits, else unsigned int, else long,
+// else unsigned long
+std::string enum_base(const CEnum& e) {
+    std::int64_t lo = 0, hi = 0;
+    for (const auto& [n, v] : e.values) {
+        lo = std::min(lo, v);
+        hi = std::max(hi, v);
+    }
+    if (lo >= INT32_MIN && hi <= INT32_MAX) return "i32";
+    if (lo >= 0 && hi <= static_cast<std::int64_t>(UINT32_MAX)) return "u32";
+    if (lo >= 0) return "u64";
+    return "i64";
+}
+
 // --- the parser ---------------------------------------------------------------------------------
 
 class Parser {
@@ -386,6 +400,14 @@ private:
                 auto t  = std::make_shared<CType>();
                 t->kind = CType::Kind::named;
                 t->name = x;
+                // A struct or enum tag used as a type name: C++ headers with a C interface write `struct clodBounds
+                // {...};` and then `clodBounds`. Valid C never does that, so a C header reads as before
+                if (!typedefs.contains(x) && records.contains(x)) {
+                    t->kind     = CType::Kind::record;
+                    t->is_union = records.at(x).is_union;
+                } else if (!typedefs.contains(x) && enums.contains(x)) {
+                    t->kind = CType::Kind::enumeration;
+                }
                 s.type  = t;
             } else {
                 break;
@@ -636,7 +658,7 @@ private:
         return lhs;
     }
     // `sizeof(T)` for numbers and pointers (LP64), as array lengths in system headers use it.
-    static std::int64_t size_of(const CTypePtr& t, const std::map<std::string, CTypePtr>& typedefs) {
+    std::int64_t size_of(const CTypePtr& t, const std::map<std::string, CTypePtr>& typedefs) const {
         switch (t->kind) {
         case CType::Kind::builtin: {
             const std::string& n = t->name;
@@ -644,7 +666,12 @@ private:
             return n == "bool" || n == "i8" || n == "u8" ? 1 : n == "i16" || n == "u16" ? 2 : n == "i32" || n == "u32" || n == "f32" ? 4 : n == "long double" ? 16 : 8;
         }
         case CType::Kind::pointer: return 8;
-        case CType::Kind::enumeration: return 4;
+        case CType::Kind::enumeration:
+            if (auto it = enums.find(t->name); it != enums.end()) {
+                std::string base = enum_base(it->second);
+                return base == "i32" || base == "u32" ? 4 : 8;
+            }
+            return 4;
         case CType::Kind::array: return static_cast<std::int64_t>(t->count) * size_of(t->inner, typedefs);
         case CType::Kind::named:
             if (auto it = typedefs.find(t->name); it != typedefs.end()) return size_of(it->second, typedefs);
@@ -808,6 +835,14 @@ struct Writer {
             if (auto it = parser.typedefs.find(t->name); it != parser.typedefs.end()) {
                 // A typedef of another header (a system header's `uLong`) is spelled out.
                 if (!wanted(parser.typedef_file.at(t->name))) return it->second->kind == CType::Kind::function ? function_pointer(it->second, why) : type(it->second, why, in_pointer);
+                // the alias is only written when its type can be: what uses one that isn't is left out too
+                std::string inner_why;
+                std::string target = it->second->kind == CType::Kind::function ? function_pointer(it->second, inner_why)
+                                                                                : type(it->second, inner_why, in_pointer);
+                if (target.empty()) {
+                    why = std::format("the type '{}' isn't translated ({})", t->name, inner_why);
+                    return "";
+                }
                 return t->name;
             }
             why = std::format("the type '{}' is not known", t->name);
@@ -1155,11 +1190,12 @@ CImportResult import_c_headers(const std::string& preprocessed, const CImportOpt
     for (const std::string& name : parser.enum_order) {
         const CEnum& e = parser.enums.at(name);
         if (!wanted(e.file)) continue;
+        std::string base = enum_base(e);
         if (name.starts_with("anonymous")) {   // `enum { A = 1 };`: constants
-            for (const auto& [n, v] : e.values) out << indent << std::format("compile_time i32 {} = {};\n", safe_name(n), v);
+            for (const auto& [n, v] : e.values) out << indent << std::format("compile_time {} {} = {};\n", base, safe_name(n), v);
             continue;
         }
-        out << indent << "enum " << safe_name(name) << " : i32 {\n";
+        out << indent << "enum " << safe_name(name) << " : " << base << " {\n";
         for (const auto& [n, v] : e.values) out << indent << "    " << safe_name(n) << " = " << v << ",\n";
         out << indent << "}\n\n";
     }

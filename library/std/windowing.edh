@@ -412,6 +412,13 @@ namespace std::windowing {
         folder,
     }
 
+    // One entry of a file dialog's list of filters: its name and the files it shows, as patterns
+    // separated by spaces ("Meshes", "*.obj *.fbx").
+    view struct file_filter {
+        std::str name = "";
+        std::str patterns = "";
+    }
+
     // How a file dialog starts.
     view struct dialog_options {
         dialog_kind kind = dialog_kind::open_file;
@@ -420,6 +427,11 @@ namespace std::windowing {
         std::str    start = "";
         // The files it offers, as patterns separated by spaces: "*.png *.jpg"; empty: all.
         std::str    filter = "";
+        // Filters the user chooses between in the dialog, the first one chosen at first; when
+        // given, `filter` isn't used. Folder dialogs have none. With filters, zenity gets `start`
+        // as its working directory (zenity 4 drops the filters of a dialog given a start file),
+        // so it is offered in the dialog's sidebar rather than opened.
+        std::span<file_filter> filters = [];
     }
 
     // Where a file dialog is.
@@ -439,6 +451,9 @@ namespace std::windowing {
     // program keeps drawing; poll() says when the user is done.
     //
     //     mut wnd::file_dialog d = wnd::file_dialog::show(wnd::dialog_options{ .kind = wnd::dialog_kind::folder, .title = "Project folder" });
+    //     std::array<wnd::file_filter, 2> list = [wnd::file_filter{ .name = "Images", .patterns = "*.png *.jpg" },
+    //                                             wnd::file_filter{ .name = "All files", .patterns = "*" }];
+    //     mut wnd::file_dialog i = wnd::file_dialog::show(wnd::dialog_options{ .title = "Import", .filters = list.as_span() });
     //     ... every frame:
     //     match (d.poll()) { wnd::dialog_state::chosen(path) => use(path), _ => {} }
     class file_dialog {

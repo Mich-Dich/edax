@@ -1,0 +1,6 @@
+exit: 0
+--- stdout
+saved: 2 assets, rifle 42.0
+loaded again: catalog 5, wave rate 44100
+std::asset: all checks passed
+--- stderr

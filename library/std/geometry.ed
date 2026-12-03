@@ -1,0 +1,64 @@
+// The Edax standard library: module std::geometry.
+
+namespace std::geometry {
+    // Ritter's sphere over the positions `count` and `at(i)` give.
+    private template<type G>
+    std::math::sphere<f32> ritter(usize count, G at) {
+        if (count == 0) { return std::math::sphere<f32>{}; }
+        // the point farthest from the first, then the point farthest from that one: a long diameter
+        std::math::vec3<f32> first = at(0);
+        mut std::math::vec3<f32> a = first;
+        mut f32 best = 0.0;
+        for (usize i : 0..count) {
+            std::math::vec3<f32> p = at(i);
+            f32 d = std::math::length_squared(p - first);
+            if (d > best) { best = d; a = p; }
+        }
+        mut std::math::vec3<f32> b = a;
+        best = 0.0;
+        for (usize i : 0..count) {
+            std::math::vec3<f32> p = at(i);
+            f32 d = std::math::length_squared(p - a);
+            if (d > best) { best = d; b = p; }
+        }
+        mut std::math::vec3<f32> center = (a + b) * 0.5;
+        mut f32 radius = std::math::length(b - a) * 0.5;
+        // every point outside grows the sphere just enough to hold it and the old sphere
+        for (usize i : 0..count) {
+            std::math::vec3<f32> p = at(i);
+            f32 d = std::math::length(p - center);
+            if (d > radius) {
+                f32 grown = (radius + d) * 0.5;
+                center = center + (p - center) * ((grown - radius) / d);
+                radius = grown;
+            }
+        }
+        return std::math::sphere<f32>::make(center, radius);
+    }
+
+    template<type T, type F>
+    std::math::aabb<f32> bounds(std::span<T> vertices, F position) {
+        mut std::math::aabb<f32> box = std::math::aabb<f32>::empty();
+        for (T& v : vertices) { box = std::math::merge(box, position(v)); }
+        return box;
+    }
+
+    template<type T, type F>
+    std::math::aabb<f32> bounds_of(std::span<T> vertices, std::span<u32> indices, F position) {
+        mut std::math::aabb<f32> box = std::math::aabb<f32>::empty();
+        for (u32 i : indices) { box = std::math::merge(box, position(vertices[cast<usize>(i)])); }
+        return box;
+    }
+
+    template<type T, type F>
+    std::math::sphere<f32> bounding_sphere(std::span<T> vertices, F position) {
+        return ritter(vertices.length(), [&vertices, &position](usize i) { return position(vertices[i]); });
+    }
+
+    template<type T, type F>
+    std::math::sphere<f32> bounding_sphere_of(std::span<T> vertices, std::span<u32> indices, F position) {
+        return ritter(indices.length(), [&vertices, &indices, &position](usize i) {
+            return position(vertices[cast<usize>(indices[i])]);
+        });
+    }
+}

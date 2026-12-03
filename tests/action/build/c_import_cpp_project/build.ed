@@ -1,0 +1,14 @@
+// build.ed with a C++ target whose C interface is imported (C interop): `geo` is compiled as C++,
+// its header becomes the Edax module `geo_c`.
+import std;
+
+namespace build {
+    compile_time void build(mut std::build::graph& g) {
+        std::build::target geo = g.add_c_library(std::build::c_target{ .name = "geo", .language = std::build::language::cpp });
+        g.add_sources(geo, "lib/geo.cpp");
+        g.add_include_dir(geo, "lib/include", std::build::visibility::shared);
+        g.import_c_headers(geo, std::build::c_import{ .headers = ["geo/geo.h"], .module = "geo_c", .namespace = "geo" });
+        std::build::target app = g.add_executable(std::build::edax_target{ .name = "app", .root = "app/main.ed" });
+        g.link(app, geo);
+    }
+}

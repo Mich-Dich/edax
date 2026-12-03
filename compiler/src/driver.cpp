@@ -1289,6 +1289,23 @@ std::string output_file_name(const ct::BuildTarget& t) {
     return name;
 }
 
+// Where edaxc works on the package `name` (CMake's binary directory, configure checks, conversions):
+// beside the fetched sources, never in them (`build/packages/<name>` is where git packages are
+// fetched to, and the build directory is often `build`).
+std::filesystem::path package_work_dir(const std::filesystem::path& out, const std::string& name) {
+    return out / "package_build" / name;
+}
+
+// A target's name as one file or folder name. A dependency's targets are named `<path>:<name>`
+// (`../plugin/audio:mixer`), and the slashes would lead out of the folder.
+std::string target_file_name(const std::string& name) {
+    std::string out = name;
+    for (char& c : out) {
+        if (c == '/' || c == '\\') c = '_';
+    }
+    return out;
+}
+
 std::string target_kind_text(ct::BuildTarget::Kind k) {
     switch (k) {
     case ct::BuildTarget::Kind::executable: return "program";
@@ -1598,7 +1615,7 @@ std::string build_c_target(const Options& opts, const std::filesystem::path& roo
     fs::path base = t.base.empty() ? root : fs::path(t.base);
     // Objects and the archive are edaxc's own files: in the hidden folder of the target's output folder.
     fs::path work = t.output_path.empty() ? out / "c" / opts.target : fs::path(t.output_path) / ".edax" / "c";
-    fs::path dir  = work / t.name;
+    fs::path dir  = work / target_file_name(t.name);
     fs::create_directories(dir, ec);
     bool                     cpp      = t.language == "cpp";
     std::vector<std::string> compiler = c_compiler(opts, cpp);
@@ -1645,8 +1662,10 @@ std::string build_c_target(const Options& opts, const std::filesystem::path& roo
             cmd.push_back("-ffat-lto-objects");
         }
         if (!t.standard.empty()) {
+            // a C++ target keeps its C++ standard; a C standard (the c_target default, c17) means the C++ default there
             std::string std_ = t.standard;
             if (std_.starts_with("cpp")) std_ = "c++" + std_.substr(3);
+            else if (t.language == "cpp") std_ = "c++20";
             cmd.push_back("-std=" + std_);
         }
         cmd.push_back(optimization == "none" ? "-O0" : optimization == "basic" ? "-O1" : optimization == "size" ? "-Os" : "-O2");
@@ -1663,7 +1682,11 @@ std::string build_c_target(const Options& opts, const std::filesystem::path& roo
             }
         };
         add_dirs(t, false);
-        for (std::size_t l : t.links) add_dirs(g.targets[l], true);
+        for (std::size_t l : t.links) {
+            // a package's or dependency's target stands for the target its build added (its first link)
+            while (g.targets[l].kind == ct::BuildTarget::Kind::foreign && !g.targets[l].links.empty()) l = g.targets[l].links[0];
+            add_dirs(g.targets[l], true);
+        }
         for (const auto& [name, value] : t.defines) cmd.push_back("-D" + name + "=" + value);
         if (commands) commands->push_back(CompileCommand{base.string(), src.string(), cmd});
         objects.push_back(obj.string());
@@ -1776,7 +1799,7 @@ std::string build_c_target(const Options& opts, const std::filesystem::path& roo
         }
         return finished(library);
     }
-    fs::path archive = work / ("lib" + t.name + ".a");
+    fs::path archive = work / ("lib" + target_file_name(t.name) + ".a");
     fs::remove(archive, ec);
     std::vector<std::string> ar = {"ar", "rcs", archive.string()};
     ar.insert(ar.end(), objects.begin(), objects.end());
@@ -1799,7 +1822,7 @@ std::string import_c_target(const Options& opts, const std::filesystem::path& ro
     namespace fs = std::filesystem;
     std::error_code ec;
     fs::path base = t.base.empty() ? root : fs::path(t.base);
-    fs::path dir  = out / "c_import" / t.name;
+    fs::path dir  = out / "c_import" / target_file_name(t.name);
     fs::create_directories(dir, ec);
     std::vector<std::string> dirs;
     auto add_dirs = [&](const ct::BuildTarget& from, bool only_shared) {
@@ -1812,7 +1835,11 @@ std::string import_c_target(const Options& opts, const std::filesystem::path& ro
         }
     };
     add_dirs(t, false);
-    for (std::size_t l : t.links) add_dirs(g.targets[l], true);
+    for (std::size_t l : t.links) {
+            // a package's or dependency's target stands for the target its build added (its first link)
+            while (g.targets[l].kind == ct::BuildTarget::Kind::foreign && !g.targets[l].links.empty()) l = g.targets[l].links[0];
+            add_dirs(g.targets[l], true);
+        }
     for (const ct::BuildTarget::CImport& imp : t.c_imports) {
         // One translation unit including every header, preprocessed with -dD (keeps #defines).
         fs::path unit = dir / (imp.module + ".import.c");
@@ -1873,7 +1900,7 @@ std::string wrap_cpp_target(const Options&, const std::filesystem::path& root, c
     namespace fs = std::filesystem;
     std::error_code ec;
     fs::path base = t.base.empty() ? root : fs::path(t.base);
-    fs::path dir  = out / "cpp_wrap" / t.name;
+    fs::path dir  = out / "cpp_wrap" / target_file_name(t.name);
     fs::create_directories(dir, ec);
     std::vector<std::string> flags;
     auto add_dirs = [&](const ct::BuildTarget& from, bool only_shared) {
@@ -1886,7 +1913,11 @@ std::string wrap_cpp_target(const Options&, const std::filesystem::path& root, c
         }
     };
     add_dirs(t, false);
-    for (std::size_t l : t.links) add_dirs(g.targets[l], true);
+    for (std::size_t l : t.links) {
+            // a package's or dependency's target stands for the target its build added (its first link)
+            while (g.targets[l].kind == ct::BuildTarget::Kind::foreign && !g.targets[l].links.empty()) l = g.targets[l].links[0];
+            add_dirs(g.targets[l], true);
+        }
     flags.push_back("-I" + base.string());
     for (const auto& [name, value] : t.defines) flags.push_back("-D" + name + "=" + value);
     std::string standard = t.standard.starts_with("cpp") ? "c++" + t.standard.substr(3) : "c++20";
@@ -2253,7 +2284,7 @@ std::string add_package_targets(const Options& opts, const std::filesystem::path
     std::string build_type   = optimization == "none" ? "Debug" : debug_info ? "RelWithDebInfo" : optimization == "size" ? "MinSizeRel" : "Release";
     if (dep.build == "cmake_external") {   // real CMake as a build step (packages, section 4): the last resort
         if (!fs::is_regular_file(dir / "CMakeLists.txt", ec)) return std::format("the package '{}' has no CMakeLists.txt", dep.name);
-        fs::path work    = out / "packages" / dep.name / ("cmake-" + build_type);
+        fs::path work    = package_work_dir(out, dep.name) / ("cmake-" + build_type);
         fs::path build   = work / "build";
         fs::path install = work / "install";
         std::vector<std::string> configure = {"cmake", "-S", dir.string(), "-B", build.string(), "-DCMAKE_BUILD_TYPE=" + build_type,
@@ -2327,13 +2358,13 @@ std::string add_package_targets(const Options& opts, const std::filesystem::path
         if (!fs::is_regular_file(dir / "CMakeLists.txt", ec)) return std::format("the package '{}' has no CMakeLists.txt", dep.name);
         CMakeInput in;
         in.root    = dir.string();
-        in.out_dir = (out / "packages" / dep.name).string();
+        in.out_dir = fs::absolute(package_work_dir(out, dep.name), ec).lexically_normal().string();
         for (const auto& [k, v] : dep.options) in.options[k] = v;
         for (const auto& [k, t] : dep.uses) in.uses[k] = std::to_string(t);
         in.build_type  = build_type;
         in.system_name = target_platform().os == "windows" ? "Windows" : target_platform().os == "macos" ? "Darwin" : "Linux";
         in.compiles    = [&](const std::string& source) {
-            fs::path probe = out / "packages" / (dep.name + ".check.c");
+            fs::path probe = package_work_dir(out, dep.name) / "check.c";
             fs::create_directories(probe.parent_path(), ec);
             std::ofstream(probe) << source;
             std::vector<std::string> cmd = c_compiler(opts, false);
@@ -3881,7 +3912,7 @@ static ConvertedPackage convert_cmake_package(const Options& opts, const ct::Bui
     for (Platform& p : platforms) {
         CMakeInput in;
         in.root       = dir.string();
-        p.out_dir     = out / "packages" / dep.name / (std::string("convert-") + p.os);
+        p.out_dir     = package_work_dir(out, dep.name) / (std::string("convert-") + p.os);
         fs::remove_all(p.out_dir, ec);
         in.out_dir    = p.out_dir.string();
         in.build_type = "Release";
@@ -3890,7 +3921,7 @@ static ConvertedPackage convert_cmake_package(const Options& opts, const ct::Bui
         for (const auto& [k, v] : dep.options) in.options[k] = v;
         for (const auto& [k, t] : dep.uses) in.uses[k] = std::to_string(t);
         in.compiles = [&](const std::string& source) {   // answered by the host's compiler
-            fs::path probe = out / "packages" / (dep.name + ".check.c");
+            fs::path probe = package_work_dir(out, dep.name) / "check.c";
             fs::create_directories(probe.parent_path(), ec);
             std::ofstream(probe) << source;
             std::vector<std::string> cmd = c_compiler(opts, false);
@@ -4346,7 +4377,7 @@ ExitCode run_package(std::span<const std::string_view> args, DriverStreams& s) {
             if (!fs::is_regular_file(description, ec)) {
                 return usage_error(s, std::format("there is no {} to compare with: run 'edaxc package convert {}' first", description.string(), d.name));
             }
-            fs::path fresh = out / "packages" / d.name / (d.name + ".converted.ed");
+            fs::path fresh = package_work_dir(out, d.name) / (d.name + ".converted.ed");
             fs::create_directories(fresh.parent_path(), ec);
             std::ofstream(fresh) << c.description;
             std::string output;

@@ -338,6 +338,13 @@ namespace std::ui::dock {
         // when the press began, the cursor on the desktop, and whether the button was let go (the
         // main dockspace then docks it, takes it back in, or leaves it outside).
         u64 outside_moving = 0;
+        // The outside stack whose window has the mouse while it moves: the moving one, or the one
+        // a tab was torn off (the new stack's window gets no input before the button is let go).
+        u64 outside_driver = 0;
+        // A tab pressed in an outside stack of several (its stack's key and its name): torn off once
+        // the cursor moves, a click otherwise.
+        u64 outside_tear_from = 0;
+        std::string outside_tear_tab = default;
         std::ui::vec2 outside_press = default;
         std::ui::vec2 outside_cursor = default;
         bool outside_dropping = false;

@@ -409,7 +409,8 @@ namespace std::ui::immediate {
         // An item with a check mark while `on`; a click flips `on` (the menu stays open).
         bool menu_check(std::str label, mut bool& on, implicit compile_time std::call_site where) mut;
         // A popup `wide` pixels wide under `anchor` (a button the program drew), its right edge at the
-        // anchor's (for buttons at the right end of a toolbar; it opens towards the left).
+        // anchor's (for buttons at the right end of a toolbar; it opens towards the left). Above the
+        // anchor instead when it doesn't fit under it in the frame but does above.
         // `flip` (the button's click) opens and closes it; a press elsewhere or Escape closes it.
         // The scope holds its content (any widgets) and is open while the popup is; `name` is its id.
         //

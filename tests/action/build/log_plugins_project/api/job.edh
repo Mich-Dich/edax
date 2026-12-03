@@ -1,0 +1,9 @@
+// The interface the program and the plugin share.
+import std;
+
+namespace api {
+    interface job {
+        // Works `n` steps, logging what it does.
+        u64 run(u64 n) mut;
+    }
+}

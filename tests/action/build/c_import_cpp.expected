@@ -1,0 +1,9 @@
+exit: 0
+--- stdout
+sum 5.0 6.0, length2 25.0, C++2020
+--- stderr
+edaxc run: debug, 2 targets
+ ✓ build.ed       2 targets <t>
+ ✓ geo            2 units, 654 B <t>  %t/debug/.edax/c/libgeo.a
+ ✓ app            7 units, 1.09 KiB <t>  %t/debug/app
+built 2 targets in <t> (0 up to date): 0 errors, 0 warnings   details: %t/debug/.edax/logs/build.log

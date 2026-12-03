@@ -1,0 +1,20 @@
+import std;
+import api::job;
+
+i32 main() {
+    std::filesystem::path dir = std::filesystem::executable_dir() / "plugins";
+    std::log::history kept = std::log::history::make(16);
+    mut std::log::session log = std::log::start(std::log::options{});
+    _ = log.add(std::log::memory::make(kept), std::log::sink_options{
+        .pattern = std::log::pattern::from("{level} {message}") });
+    {
+        mut std::plugin<api::job> w = std::plugin<api::job>::load(dir / "worker.so").expect("worker");
+        std::log::info(f"app: before");
+        std::println(f"result {w->run(3)}");
+        std::log::write_queued();   // the plugin's records are written while its texts are there
+    }
+    std::log::info(f"app: after the plugin is gone");
+    log.flush();
+    for (std::string& line : kept.snapshot()) { std::println(f"{line.as_str()}"); }
+    return 0;
+}

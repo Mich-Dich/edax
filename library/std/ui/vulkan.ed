@@ -373,6 +373,17 @@ namespace std::ui::vulkan {
             return presenter<A>::with_device(options, move made);
         }
 
+        static unsafe std::result<presenter<A>, std::string> make_on_device(std::ui::vulkan::presenter_options options, std::graphics::vulkan::device<A> gpu,
+                                                                           std::windowing::native_handle window) {
+            vk::window_surface<A> own = unsafe { vk::window_surface<A>::make(gpu, window) }?;
+            vk::swapchain<A> chain = vk::swapchain<A>::make_on(gpu, own.handle(), vk::swapchain_options{
+                .vsync = options.vsync, .frames_in_flight = 2,
+                .extra_usage = if (options.capture) { vk::VK_IMAGE_USAGE_TRANSFER_SRC_BIT } else { 0 } })?;
+            std::ui::vulkan::renderer<A> lists = std::ui::vulkan::renderer<A>::make(gpu, 2)?;
+            return std::ok(presenter<A>{ .gpu = move gpu, .settings = options, .own_surface = std::some(move own), .chain = move chain,
+                                         .lists = move lists });
+        }
+
         std::graphics::vulkan::device<A>& device() { return gpu; }
 
         std::result<std::ui::texture, std::string> upload(std::image::rgba8& picture) mut { return lists.upload(picture); }
@@ -426,6 +437,8 @@ namespace std::ui::vulkan {
         // Field order: the renderer and the swapchain go before the device handle (they keep handles of their own).
         vk::device<A>                                   gpu;
         std::ui::vulkan::presenter_options              settings;
+        // The window's own surface on a shared device (make_on_device); destroyed after the swapchain.
+        std::option<vk::window_surface<A>>              own_surface = std::none;
         vk::swapchain<A>                                chain;
         std::ui::vulkan::renderer<A>                    lists;
         std::option<vk::buffer<A>>                      readback = std::none;

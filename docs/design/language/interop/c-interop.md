@@ -49,11 +49,15 @@ unsafe {
 | Function | An `extern(std::build::language::c)` declaration |
 | `struct` | A struct with C's layout |
 | `union` | A struct with the union's size and alignment; its members are read and written through `unsafe` accessor methods |
-| `enum` | A simple enum with the same underlying type |
+| `enum` | A simple enum with the underlying type GCC and Clang give it: `i32`, else `u32`, else `i64` or `u64`, the first that holds every value |
 | `typedef` | A `compile_time type` alias (see [Metaprogramming](../compile-time/metaprogramming.md)) |
 | `#define` of a number or string literal | A `compile_time` constant |
 | Function pointer type | `std::fn_ptr<R(A...)>` |
 | Function-like macro, `inline` function, bit field | Not translated; listed in the step's report with the reason |
+| What uses a type that isn't translated (a function taking a callback type that passes a struct by value) | Not translated either; the report names the type |
+
+- A header with a C interface but C++ spelling (`struct clodBounds { ... };` and then `clodBounds` without `struct` or a typedef, as C++ allows) reads the tag as the type's name. A C header never does this, so C headers read as before.
+- A C target with `.language = std::build::language::cpp` is compiled with its C++ standard; the default (`c17`, a C standard) gives C++20.
 
 - The step runs the system's C compiler front end on the headers with the target's include directories and defines, so the result matches what C code in the same target sees.
 - The generated header is an ordinary file in the build directory; `edaxc expand` isn't needed to read it.

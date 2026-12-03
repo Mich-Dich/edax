@@ -1,0 +1,10 @@
+exit: 0
+--- stdout
+rx_value = 6423325, RX_VERSION_TEXT = 3.7
+--- stderr
+edaxc run: debug, 3 targets
+ ✓ build.ed       4 targets, 1 dependency <t>
+ ✓ glue           2 units, 105 B <t>  %t/debug/.edax/c/libglue.a
+ ✓ rx:rx          2 units, 196 B <t>  %t/debug/.edax/c/librx:rx.a
+ ✓ app            7 units, 507 B <t>  %t/debug/app
+built 3 targets in <t> (0 up to date): 0 errors, 0 warnings   details: %t/debug/.edax/logs/build.log

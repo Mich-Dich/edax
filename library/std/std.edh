@@ -1470,6 +1470,60 @@ namespace std {
         usize length();
     }
 
+    // --- UUIDs (RFC 9562) ---------------------------------------------------------------------------
+
+    // A 128-bit universally unique id: names things that are made in many places and must never
+    // collide (assets, saved entities, network objects, files), without a central counter.
+    // `default` is the nil UUID. Its text is 36 lowercase characters, `8-4-4-4-12` hex digits.
+    // A plain copy type: a hash_map and tree_map key, archived as its two halves, printed by
+    // f-strings (`{id}`, `{id:X}` for uppercase).
+    struct uuid : std::hashable, std::formattable {
+        // The first 8 bytes and the last 8 bytes, big-endian: the text is `high` then `low`.
+        u64 high = 0;
+        u64 low  = 0;
+
+        // Version 4: 122 random bits from the operating system. Panics if it has none to give.
+        static std::uuid random();
+
+        // Version 7: the Unix time in milliseconds, then 74 random bits. Sorting these sorts by
+        // creation time (to the millisecond), which keeps database indices and file listings in
+        // the order things were made.
+        static std::uuid time_ordered();
+
+        // Version 5: the SHA-1 of `space` and `name`. The same name in the same space always
+        // gives the same UUID, so built-in things can be named without storing an id.
+        static std::uuid from_name(std::uuid space, std::str name);
+
+        // The name spaces RFC 9562 defines for `from_name`: domain names, URLs, ISO OIDs,
+        // X.500 distinguished names.
+        static std::uuid space_dns();
+        static std::uuid space_url();
+        static std::uuid space_oid();
+        static std::uuid space_x500();
+
+        // The UUID of 16 big-endian bytes; `none` if `bytes` isn't 16 long.
+        static std::option<std::uuid> from_bytes(std::span<u8> bytes);
+        std::array<u8, 16> bytes();
+
+        // Reads `8-4-4-4-12` hex digits in either case, with or without `{}` around them or a
+        // `urn:uuid:` before them, and 32 hex digits without dashes; `none` for anything else.
+        static std::option<std::uuid> parse(std::str text);
+
+        // The canonical text: 36 lowercase characters.
+        std::string to_text();
+
+        // The version (4, 5, 7, ...), from bits 48 to 51; 0 for the nil UUID.
+        u8 version();
+
+        bool is_nil();
+
+        bool operator==(std::uuid& other) = default;
+        // Orders like the bytes (and the text) do.
+        std::ordering operator<=>(std::uuid& other);
+        u64 hash() override;
+        void format(mut std::formatter& out) override;
+    }
+
     // --- facts for the optimizer (spec 34) ---------------------------------------------------------
 
     // Tells the optimizer that `condition` holds, so it can drop checks and branches that

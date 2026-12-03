@@ -1,0 +1,10 @@
+// build.ed: a program and a plugin that registers an asset kind and a factory in the program's registry.
+import std;
+
+namespace build {
+    compile_time void build(mut std::build::graph& g) {
+        std::build::target notes = g.add_plugin(std::build::edax_target{ .name = "notes", .root = "notes/notes.ed" });
+        g.output_dir(notes, "{build}/{mode}/plugins");
+        _ = g.add_executable(std::build::edax_target{ .name = "app", .root = "app/main.ed" });
+    }
+}

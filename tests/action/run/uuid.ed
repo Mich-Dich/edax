@@ -1,0 +1,53 @@
+// RUN: edaxc run %s
+// std::uuid: the RFC 9562 name spaces, name-based UUIDs (checked against Python's uuid5), random and
+// time-ordered versions, text in and out, bytes, ordering, hashing and the archive.
+import std;
+
+struct tagged {
+    std::uuid id = default;
+    std::string label = default;
+}
+
+i32 main() {
+    std::uuid dns = std::uuid::space_dns();
+    std::println(f"{dns}");
+    std::println(f"{std::uuid::from_name(dns, "www.example.com")}");
+    std::println(f"{std::uuid::from_name(std::uuid::space_url(), "http://www.example.com/")}");
+    mut std::string long_name = default;
+    for (u32 i : 0..100) { long_name.push('a'); }
+    std::println(f"{std::uuid::from_name(dns, long_name.as_str())} {std::uuid::from_name(dns, "")}");
+
+    std::uuid r = std::uuid::random();
+    std::uuid r2 = std::uuid::random();
+    std::println(f"random: version {r.version()}, variant {r.low >> 62}, {r.to_text().length()} chars, differ {r != r2}");
+    std::uuid t = std::uuid::time_ordered();
+    std::uuid later = std::uuid::time_ordered();
+    std::println(f"time ordered: version {t.version()}, variant {t.low >> 62}, not before {(later.high >> 16) >= (t.high >> 16)}");
+
+    std::uuid braced = std::uuid::parse("{6BA7B810-9DAD-11D1-80B4-00C04FD430C8}").value_or(std::uuid{});
+    std::println(f"braced {braced == dns}, upper {braced:X}");
+    std::println(f"urn {std::uuid::parse("urn:uuid:6ba7b8109dad11d180b400c04fd430c8").value_or(std::uuid{}) == dns}");
+    std::println(f"round trip {std::uuid::parse(r.to_text().as_str()).value_or(std::uuid{}) == r}");
+    bool short_text = std::uuid::parse("6ba7b810-9dad-11d1-80b4-00c04fd430c").is_none();
+    bool bad_dash = std::uuid::parse("6ba7b810+9dad-11d1-80b4-00c04fd430c8").is_none();
+    bool bad_digit = std::uuid::parse("6ba7b810-9dad-11d1-80b4-00c04fd430cg").is_none();
+    std::println(f"short {short_text}, bad dash {bad_dash}, bad digit {bad_digit}");
+
+    std::println(f"nil {std::uuid{}.is_nil()} {std::uuid{}} version {std::uuid{}.version()}");
+    std::array<u8, 16> bytes = dns.bytes();
+    std::println(f"bytes {bytes[0]} {bytes[15]} back {std::uuid::from_bytes(bytes.as_span()).value_or(std::uuid{}) == dns}");
+    std::println(f"too few {std::uuid::from_bytes(bytes.as_span().slice(0, 15)).is_none()}");
+    std::println(f"order {(dns <=> std::uuid::space_url()) == std::ordering::less} {(dns <=> dns) == std::ordering::equal}");
+
+    mut std::hash_map<std::uuid, i32> by_id = default;
+    by_id.insert(dns, 1);
+    by_id.insert(std::uuid::space_url(), 2);
+    by_id.insert(dns, 3);
+    std::println(f"map {by_id.length()} {by_id.get(dns).value_or(0)}");
+
+    tagged saved = tagged{ .id = std::uuid::from_name(dns, "saved"), .label = std::string::from("crate") };
+    std::darray<u8> data = std::archive::save(saved);
+    mut tagged loaded = default;
+    std::println(f"archive {std::archive::load(data.as_span(), mut loaded).is_ok()} {loaded.id == saved.id} {loaded.label}");
+    return 0;
+}

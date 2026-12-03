@@ -226,7 +226,10 @@ private:
         if (name == "std::ui::vulkan") return {"std::ui::vulkan", "ui::vulkan::"};
         // The node editor, for programs that name it.
         if (name == "std::ui::nodes") return {"std::ui::nodes"};
-        if (name == "std::math" || name == "std::image" || name == "std::text::font") return {name, "std::ui"};
+        // std::geometry (mesh bounds and statistics) is built on std::math: naming it brings both.
+        if (name == "std::math") return {name, "std::ui", "std::geometry"};
+        if (name == "std::image" || name == "std::text::font") return {name, "std::ui"};
+        if (name == "std::geometry") return {name};
         // Easing curves, noise and packed formats, for programs that name std::math (std::ui alone doesn't need them).
         if (name == "std::math::ease" || name == "std::math::noise" || name == "std::math::pack") return {"std::math"};
         // Command-line arguments, for programs that name them.
@@ -239,7 +242,9 @@ private:
         // The entity component system, for programs that name it.
         if (name == "std::ecs") return {"std::ecs"};
         // Values as bytes; std::ecs saves and loads entities with it.
-        if (name == "std::archive") return {"std::archive", "std::ecs"};
+        if (name == "std::archive") return {"std::archive", "std::ecs", "std::asset"};
+        // Assets as files (kinds, handlers, factories, the registry), for programs that name it.
+        if (name == "std::asset") return {"std::asset"};
         // Events: the bus, inboxes and the router, for programs that name them.
         if (name == "std::event" || name.starts_with("std::event::")) return {"std::event"};
         // Starting other programs, for programs that name it.

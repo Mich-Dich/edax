@@ -720,4 +720,40 @@ namespace std::graphics::vulkan {
             };
         }
     }
+
+    template<std::graphics::api A>
+    class window_surface {
+    public:
+        static unsafe std::result<window_surface<A>, std::string> make(device<A>& gpu, std::windowing::native_handle window) {
+            if (gpu.surface() == 0) {
+                return std::error(std::string::from("the device has no surfaces (make it with make_for_window or make_for_surface)"));
+            }
+            functions<A>& f = gpu.vk();
+            VkXlibSurfaceCreateInfoKHR info_in = VkXlibSurfaceCreateInfoKHR{ .dpy = window.display, .window = window.window };
+            mut u64 made = 0;
+            i32 result = f.vkCreateXlibSurfaceKHR(gpu.instance(), &info_in, nullptr, mut &made);
+            if (result != VK_SUCCESS) {
+                return std::error(std::format(f"the window's surface can't be made ({result})"));
+            }
+            mut u32 presents = 0;
+            _ = f.vkGetPhysicalDeviceSurfaceSupportKHR(gpu.physical_device(), gpu.info().queue_family, made, mut &presents);
+            if (presents == 0) {
+                f.vkDestroySurfaceKHR(gpu.instance(), made, nullptr);
+                return std::error(std::string::from("the device's queue can't present to the window"));
+            }
+            return std::ok(window_surface<A>{ .gpu = gpu.clone(), .vk_surface = made });
+        }
+
+        u64 handle() { return vk_surface; }
+
+        ~window_surface() {
+            if (vk_surface != 0) {
+                unsafe { gpu.vk().vkDestroySurfaceKHR(gpu.instance(), vk_surface, nullptr); }
+            }
+        }
+
+    private:
+        device<A> gpu;
+        u64 vk_surface = 0;
+    }
 }

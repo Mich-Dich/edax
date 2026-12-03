@@ -7,7 +7,8 @@
 // at compile time from the level of its function, type, file or build target (`level_at`): a call
 // below that level is removed, and its f-string holes are never evaluated. Calls that exist are
 // filtered again at run time by the levels of the sinks. One thread, started by `std::log::start`,
-// owns the sinks; log calls only format their message and queue it.
+// owns the sinks; log calls only format their message and queue it. Plugins (their own copies of
+// std) log into the program's session once it has started.
 
 namespace std::log {
     // How important a message is. `off` as a level removes every call except `fatal`.
@@ -391,6 +392,10 @@ namespace std::log {
         ~session();
     }
 
+    // Writes what the running session has queued and flushes its sinks, then returns (nothing
+    // without a session). Call it before a plugin is unloaded: its records point at its texts (file
+    // and function names).
+    void write_queued();
     // Starts the log thread. Records logged before are written first. One session at a time.
     std::log::session start(std::log::options o);
 }

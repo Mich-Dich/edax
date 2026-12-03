@@ -1,0 +1,339 @@
+// RUN: edaxc run %s
+// std::asset: kinds with the default and an own handler, references and dependencies, saving and
+// loading in another registry, unloading, groups, edits, the catalog, moves, copies, import, errors,
+// dependencies, hot reload and removing.
+import std;
+
+@std::asset::kind{ .name = "test.sound", .extension = "tsound", .version = 1 }
+struct sound {
+    f32 volume = 1.0;
+    std::string clip = default;
+}
+
+@std::asset::kind{ .name = "test.weapon", .extension = "tweapon", .version = 2 }
+struct weapon {
+    f32 damage = 10.0;
+    std::asset::ref<sound> shot = default;
+}
+
+// A kind with a handler of its own: samples as raw bytes, the rate as a value
+@std::asset::kind{ .name = "test.wave", .extension = "twave" }
+struct wave {
+    u32 rate = 0;
+    std::darray<u8> samples = default;
+}
+
+struct wave_handler {
+    u32 loads = 0;
+
+    std::result<wave, std::asset::failure> load(mut std::asset::reader& in, mut std::asset::load_context& ctx) mut {
+        this.loads += 1;
+        mut wave w = wave{};
+        in.read("rate", mut w.rate)?;
+        w.samples = match (in.bytes("samples")) {
+            std::some(b) => std::darray<u8>::from(b),
+            std::none => return std::error(std::asset::failure::of(std::asset::error::corrupt, "no samples")),
+        };
+        return std::ok(move w);
+    }
+
+    std::result<void, std::asset::failure> save(wave& value, mut std::asset::writer& out) mut {
+        out.write("rate", value.rate);
+        out.write_bytes("samples", value.samples.as_span());
+        return std::ok();
+    }
+}
+
+// Imports ".txt" files as waves: one sample per byte, the rate from the options
+struct text_options {
+    u32 rate = 8000;
+}
+
+struct text_factory : std::asset::factory {
+    std::darray<std::asset::binding> bindings() override {
+        return std::darray<std::asset::binding>::from([std::asset::binding{ .extension = std::string::from("txt"),
+            .kind = std::string::from("test.wave") }]);
+    }
+
+    std::darray<u8> default_options(std::str kind) override { return std::archive::save(text_options{}); }
+
+    std::result<void, std::asset::failure> import(std::filesystem::path& source, std::str kind, std::span<u8> options,
+        mut std::asset::writer& out) mut override {
+        mut text_options o = text_options{};
+        _ = std::archive::load(options, mut o);
+        std::darray<u8> bytes = std::filesystem::read_bytes(source).expect("read");
+        out.write("rate", o.rate);
+        out.write_bytes("samples", bytes.as_span());
+        return std::ok();
+    }
+}
+
+// A kind whose handler resolves the sound it needs: the gun depends on it and reloads with it
+@std::asset::kind{ .name = "test.gun", .extension = "tgun" }
+struct gun {
+    std::asset::ref<sound> shot = default;
+    f32 loudness = 0.0;
+}
+
+struct gun_handler {
+    std::result<gun, std::asset::failure> load(mut std::asset::reader& in, mut std::asset::load_context& ctx) mut {
+        mut gun g = gun{};
+        in.read("value", mut g)?;
+        ctx.resolve(mut g.shot)?;
+        return std::ok(move g);
+    }
+
+    std::result<void, std::asset::failure> save(gun& value, mut std::asset::writer& out) mut {
+        out.write("value", value);
+        out.depend_on(value.shot);
+        return std::ok();
+    }
+}
+
+// Removes what is under `dir`, then `dir`
+void remove_tree(std::filesystem::path& dir) {
+    std::filesystem::walk_options o = std::filesystem::walk_options{ .order = std::filesystem::walk_order::breadth_first };
+    match (std::filesystem::walk_all(dir, o)) {
+        std::ok(all) => {
+            mut usize i = all.length();
+            while (i > 0) {
+                i -= 1;
+                _ = std::filesystem::remove(all[i].path);
+            }
+        },
+        std::error(_) => {},
+    }
+    _ = std::filesystem::remove(dir);
+}
+
+void check(bool ok, std::str what) {
+    if (!ok) { std::println(f"FAILED: {what}"); }
+    run_time check (ok) else "a check failed";
+}
+
+i32 main() {
+    i64 stamp = std::time::wall_time::now().unix_nanoseconds();
+    std::filesystem::path root = std::filesystem::temp_dir() / std::format(f"edax-asset-test-{stamp}").as_str();
+    std::filesystem::path source = std::filesystem::temp_dir() / std::format(f"edax-asset-source-{stamp}.txt").as_str();
+    _ = std::filesystem::write_text(source, "abc");
+    mut std::uuid bang_id = default;
+    mut std::uuid rifle_id = default;
+    {
+        mut std::asset::registry assets = std::asset::registry::make(root.clone(), false).expect("made");
+        assets.register_kind<sound>();
+        assets.register_kind<weapon>();
+        std::asset::ref<sound> bang = assets.add(sound{ .volume = 0.5, .clip = std::string::from("bang") },
+            "sounds/bang.tsound", "").expect("added");
+        check(assets.is_edited(bang.asset()), "a new asset is edited");
+        assets.save(bang.asset()).expect("saved");
+        std::asset::ref<weapon> rifle = assets.add(weapon{ .damage = 42.0, .shot = bang.clone() },
+            "weapons/rifle.tweapon", "Rifle").expect("added");
+        check(assets.add(sound{}, "sounds/bang.tsound", "").is_error(), "a path is taken once");
+        check(assets.save_edited().is_empty(), "the edited assets are saved");
+        check(assets.catalog().length() == 2, "two files in the catalog");
+        bang_id = bang.asset();
+        rifle_id = rifle.asset();
+        check(assets.header_of(rifle_id).expect("loaded").name.as_str() == "Rifle", "its name");
+        check(assets.header_of(rifle_id).expect("loaded").dependencies.length() == 0, "a value's refs aren't dependencies by themselves");
+        std::println(f"saved: {assets.catalog().length()} assets, rifle {assets.get(rifle).expect("rifle").damage}");
+    }
+
+    // another registry (another run): load by path and by id, resolve the reference inside
+    {
+        mut std::asset::registry assets = std::asset::registry::make(root.clone(), false).expect("made");
+        assets.register_kind<sound>();
+        assets.register_kind<weapon>();
+        check(assets.catalog().length() == 2, "the catalog is scanned");
+        mut std::asset::ref<weapon> rifle = assets.load_id<weapon>(rifle_id).expect("by id");
+        check(rifle.path() == "weapons/rifle.tweapon", "found by id");
+        mut std::asset::ref<sound> shot = assets.get(rifle).expect("rifle").shot.clone();
+        check(!shot.is_bound() && shot.asset() == bang_id, "a ref read back is unresolved");
+        assets.resolve(mut shot).expect("resolved");
+        check(assets.get(shot).expect("shot").clip.as_str() == "bang", "the sound's value");
+        check(assets.load<sound>("weapons/rifle.tweapon").is_error(), "the wrong kind");
+        check(assets.load<weapon>("nothing.tweapon").is_error(), "a missing file");
+
+        // edits keep an asset loaded until saved; unreferenced assets unload in update()
+        assets.get_mut(shot).expect("shot").volume = 0.25;
+        std::uuid shot_id = shot.asset();
+        shot = std::asset::ref<sound>::to(std::uuid{}, "");
+        assets.update();
+        check(assets.is_loaded(shot_id), "an edited asset stays");
+        assets.save(shot_id).expect("saved");
+        assets.update();
+        check(!assets.is_loaded(shot_id), "saved and unreferenced, it unloads");
+        check(assets.is_loaded(rifle_id), "the rifle is referenced");
+
+        // groups keep assets without references
+        mut std::asset::ref<sound> again = assets.load<sound>("sounds/bang.tsound").expect("loaded");
+        check(assets.get(again).expect("again").volume == 0.25, "the saved edit");
+        assets.keep(again.asset(), "level 1");
+        again = std::asset::ref<sound>::to(std::uuid{}, "");
+        assets.update();
+        check(assets.is_loaded(shot_id), "a group keeps it");
+        assets.release_group("level 1");
+        assets.update();
+        check(!assets.is_loaded(shot_id), "the group went");
+        mut usize unloads = 0;
+        for (std::asset::change c : assets.take_changes()) {
+            if (c.what == std::asset::change_kind::unloaded) { unloads += 1; }
+        }
+        check(unloads == 2, "two unloads reported");
+
+        // moves and copies
+        assets.move("sounds", "audio").expect("moved");
+        check(assets.path_of(bang_id).expect("known").as_str() == "audio/bang.tsound", "the catalog follows a move");
+        mut std::asset::ref<weapon> keep_rifle = rifle.clone();
+        std::uuid copy = assets.save_copy(rifle_id, "weapons/rifle_copy.tweapon").expect("copied");
+        check(!(copy == rifle_id) && assets.catalog().length() == 3, "a copy is another asset");
+        rifle = std::asset::ref<weapon>::to(std::uuid{}, "");
+        keep_rifle = std::asset::ref<weapon>::to(std::uuid{}, "");
+    }
+
+    // a copy made outside the program gets an id of its own; a kind with its own handler; import
+    {
+        std::darray<u8> bytes = std::filesystem::read_bytes(root / "weapons/rifle.tweapon").expect("read");
+        _ = std::filesystem::write_bytes(root / "weapons/rifle_manual.tweapon", bytes.as_span());
+        _ = std::filesystem::write_text(root / "notes.txt", "not an asset");
+        mut std::asset::registry assets = std::asset::registry::make(root.clone(), false).expect("made");
+        check(assets.catalog().length() == 4, "four assets");
+        mut usize rifles = 0;
+        {
+            for (std::asset::entry& e : assets.catalog()) { if (e.id == rifle_id) { rifles += 1; } }
+        }
+        check(rifles == 1, "the copy got an id of its own");
+        check(assets.strays().length() == 1 && assets.strays()[0].as_str() == "notes.txt", "other files are strays");
+        check(assets.load<weapon>("weapons/rifle.tweapon").is_error(), "a kind nobody registered");
+
+        assets.register_kind_with<wave>(wave_handler{});
+        assets.register_factory(text_factory{});
+        check(assets.imports_for(source).length() == 1, "the factory imports .txt");
+        std::uuid imported = assets.import(source, "test.wave", "waves/abc.twave", std::none).expect("imported");
+        std::asset::ref<wave> w = assets.load<wave>("waves/abc.twave").expect("loaded");
+        check(assets.get(w).expect("wave").rate == 8000 && assets.get(w).expect("wave").samples.length() == 3, "imported");
+        check(assets.header_of(imported).expect("h").source_hash != 0, "the source's hash");
+        // imported again with other options: the same id, the loaded asset reloads
+        std::uuid again = assets.import(source, "test.wave", "waves/abc.twave",
+            std::some(std::archive::save(text_options{ .rate = 44100 }))).expect("again");
+        check(again == imported, "a re-import keeps the id");
+        check(assets.get(w).expect("wave").rate == 44100, "the loaded asset was reloaded");
+        check(assets.import(source, "test.sound", "x.tsound", std::none).is_error(), "no factory for that kind");
+        std::println(f"loaded again: catalog {assets.catalog().length()}, wave rate {assets.get(w).expect("w").rate}");
+    }
+    // dependencies and hot reload: the gun resolves its sound; a change of the sound's file on disk
+    // reloads the sound, then the gun
+    {
+        mut std::asset::registry watched = std::asset::registry::make(root.clone(), true).expect("made");
+        watched.register_kind<sound>();
+        watched.register_kind_with<gun>(gun_handler{});
+        std::asset::ref<sound> bang = watched.load_id<sound>(bang_id).expect("bang");
+        std::asset::ref<gun> pistol = watched.add(gun{ .shot = bang.clone(), .loudness = 3.0 }, "guns/pistol.tgun", "")
+            .expect("added");
+        watched.save(pistol.asset()).expect("saved");
+        check(watched.header_of(pistol.asset()).expect("h").dependencies.length() == 1, "the file names its dependency");
+        std::uuid pistol_id = pistol.asset();
+        std::asset::ref<gun> loaded_pistol = pistol.clone();
+        {
+            // another program changes the sound's file
+            mut std::asset::registry other = std::asset::registry::make(root.clone(), false).expect("made");
+            other.register_kind<sound>();
+            std::asset::ref<sound> theirs = other.load_id<sound>(bang_id).expect("theirs");
+            other.get_mut(theirs).expect("theirs").clip = std::string::from("boom");
+            other.save(bang_id).expect("saved");
+        }
+        _ = watched.take_changes();
+        std::thread::sleep(std::time::duration::milliseconds(50));
+        watched.update();
+        check(watched.get(bang).expect("bang").clip.as_str() == "boom", "the sound was reloaded");
+        mut usize reloads = 0;
+        for (std::asset::change c : watched.take_changes()) {
+            if (c.what == std::asset::change_kind::reloaded) { reloads += 1; }
+        }
+        check(reloads == 2, "the sound and the gun that depends on it were reloaded");
+        // a gun loaded from its file depends on its sound
+        std::uuid copy = watched.save_copy(pistol_id, "guns/pistol2.tgun").expect("copied");
+        std::asset::ref<gun> second = watched.load_id<gun>(copy).expect("loaded");
+        check(watched.dependencies(copy).length() == 1 && watched.dependents(bang_id).length() == 2, "the graph");
+        check(watched.get(watched.get(second).expect("gun").shot).expect("shot").clip.as_str() == "boom", "resolved");
+        check(watched.get(loaded_pistol).is_some(), "still loaded");
+    }
+    // resident assets: provided by the program, no file, the same id in every run
+    {
+        mut std::asset::registry assets = std::asset::registry::make(root.clone(), false).expect("made");
+        assets.register_kind<sound>();
+        assets.register_kind<weapon>();
+        mut std::asset::ref<sound> beep = assets.provide(sound{ .clip = std::string::from("beep") }, "engine:beep", "Beep")
+            .expect("provided");
+        check(beep.asset() == std::asset::resident_id("engine:beep"), "a resident's id is its name's");
+        check(beep.asset().version() == 5, "a name-based UUID");
+        check(assets.save(beep.asset()).is_error(), "a resident has no file");
+        check(assets.residents().length() == 1 && assets.residents()[0].name.as_str() == "Beep", "listed");
+        mut std::asset::ref<weapon> horn = assets.add(weapon{ .shot = beep.clone() }, "weapons/horn.tweapon", "").expect("added");
+        check(assets.save(horn.asset()).is_ok(), "a file asset refers to a resident");
+        check(assets.provide(sound{}, "weapons/horn.tweapon", "").is_error(), "not over a file");
+        _ = assets.take_changes();
+        beep = std::asset::ref<sound>::to(std::uuid{}, "");
+        horn = std::asset::ref<weapon>::to(std::uuid{}, "");
+        assets.update();
+        check(assets.is_loaded(std::asset::resident_id("engine:beep")), "residents stay without references");
+        mut std::asset::ref<weapon> again = assets.load<weapon>("weapons/horn.tweapon").expect("loaded");
+        {
+            mut std::asset::ref<sound> shot = assets.get(again).expect("horn").shot.clone();
+            assets.resolve(mut shot).expect("resolved by id");
+            check(assets.get(shot).expect("beep").clip.as_str() == "beep", "the resident behind the saved reference");
+        }
+        _ = assets.provide(sound{ .clip = std::string::from("boop") }, "engine:beep", "").expect("provided again");
+        mut bool reloaded = false;
+        for (std::asset::change c : assets.take_changes()) {
+            if (c.asset == std::asset::resident_id("engine:beep") && c.what == std::asset::change_kind::reloaded) { reloaded = true; }
+        }
+        check(reloaded, "providing again reloads");
+        std::asset::ref<sound> by_name = assets.load<sound>("engine:beep").expect("by its name");
+        check(assets.get(by_name).expect("beep").clip.as_str() == "boop", "the new value");
+        check(std::asset::failure::of(std::asset::error::resident, "engine:beep").to_text().as_str()
+              == "provided by the program, without a file: engine:beep", "the error's text");
+    }
+    // what the factories import; strays follow a move; removing a file and a folder
+    {
+        mut std::asset::registry assets = std::asset::registry::make(root.clone(), false).expect("made");
+        assets.register_kind_with<wave>(wave_handler{});
+        assets.register_factory(text_factory{});
+        std::darray<std::asset::binding> offered = assets.bindings();
+        check(offered.length() == 1 && offered[0].extension.as_str() == "txt" && offered[0].kind.as_str() == "test.wave",
+              "the bindings of every factory");
+        _ = std::filesystem::create_directories(root / "drafts");
+        _ = std::filesystem::write_text(root / "drafts/b.txt", "bb");
+        _ = assets.refresh();
+        assets.import(root / "drafts/b.txt", "test.wave", "drafts/b.twave", std::none).expect("imported");
+        mut std::asset::ref<wave> b = assets.load<wave>("drafts/b.twave").expect("loaded");
+        std::uuid b_id = b.asset();
+        assets.move("drafts", "old").expect("moved");
+        mut bool stray_moved = false;
+        {
+            for (std::string& st : assets.strays()) { if (st.as_str() == "old/b.txt") { stray_moved = true; } }
+        }
+        check(stray_moved, "a stray follows a move");
+        assets.remove("old/b.txt").expect("a stray removed");
+        check(!std::filesystem::exists(root / "old/b.txt"), "its file is gone");
+        {
+            for (std::string& st : assets.strays()) { check(st.as_str() != "old/b.txt", "no longer a stray"); }
+        }
+        _ = assets.take_changes();
+        assets.remove("old").expect("a folder removed");
+        check(!std::filesystem::exists(root / "old"), "the folder is gone");
+        check(assets.path_of(b_id).is_none(), "its assets left the catalog");
+        check(!assets.is_loaded(b_id) && assets.get(b).is_none(), "a loaded asset of it is unloaded");
+        mut bool unloaded = false;
+        for (std::asset::change c : assets.take_changes()) {
+            if (c.asset == b_id && c.what == std::asset::change_kind::unloaded) { unloaded = true; }
+        }
+        check(unloaded, "the unload is reported");
+        check(assets.remove("old").is_error(), "gone already");
+        check(assets.remove("").is_error() && assets.remove("../x").is_error(), "nothing outside the content");
+        b = std::asset::ref<wave>::to(std::uuid{}, "");
+    }
+    remove_tree(root);
+    _ = std::filesystem::remove(source);
+    std::println("std::asset: all checks passed");
+    return 0;
+}

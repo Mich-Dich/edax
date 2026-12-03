@@ -1,0 +1,7 @@
+import std;
+import rx_c;
+
+i32 main() {
+    unsafe { std::println(f"rx_value = {rx::rx_value()}, RX_VERSION_TEXT = {rx::RX_VERSION_TEXT}"); }
+    return 0;
+}

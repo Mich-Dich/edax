@@ -14,6 +14,7 @@ Everything in `std::` is ordinary Edax code, except for the few things the compi
 | Area | Names | Page |
 |---|---|---|
 | Core | `std::take`, `replace`, `swap`; `std::checked_*`, `std::saturating_*`; bit functions; `std::hash`, `std::hashable`; `std::ordering`, `std::sort_order`; `std::comparable`, `std::cloneable`, `std::formattable`; `std::exit_code`, `std::panic`, `std::set_panic_hook`; `std::version` | [Core utilities](core/utilities.md) |
+| UUIDs | `std::uuid`: random (v4), time-ordered (v7) and name-based (v5) ids, text, bytes, hashing | [UUIDs](core/uuid.md) |
 | Optimizer facts, layout | `std::assume`, `std::unreachable`, `std::bit_cast`, `std::padding<N>`, `std::nonzero<T>` | [Core utilities](core/utilities.md), [Memory layout](../language/user-types/layout.md) |
 | Results | `std::result<T, E>`, `std::option<T>`, `std::ok`, `std::error`, `std::some`, `std::none` | [Error handling](../language/errors/error-handling.md) |
 | Strings | `std::string`, `std::string_with<A>`, `std::str`, `std::static_str` | [Strings](text/strings.md) |
@@ -35,6 +36,7 @@ Everything in `std::` is ordinary Edax code, except for the few things the compi
 | Dynamic libraries | `std::plugin_library`, `std::plugin<I>`, `std::c_library`, `std::hot_reload` (hot reload of programs) | [Dynamic libraries and plugins](system/dynamic-libraries.md) |
 | Tracing | `std::trace::begin`, `begin_named`, `zone`, `@std::trace::profile`, `frame`, `counter`, `message`, `gpu_zone`, `intern`, `enable`/`disable`, `compiled()`, `add_options` (`-Dtracing`, `-Dtrace_allocations`), `drain`, `reader`; `std::trace::capture` (lanes, statistics, Chrome JSON); `std::ui::profiler::timeline`, `statistics` | [Tracing](system/tracing.md) |
 | Processes | `std::process::command`, `child`, `exit_status`, `completed`, `stream`, `error` | [Processes](system/processes.md) |
+| Assets | `std::asset`: `@kind`, `registry` (kinds, handlers, factories, catalog, load/save/import, hot reload, `forget_code`), `ref<T>`, resident assets, `reader`/`writer`, `archived<T>` | [Assets](io/asset.md) |
 | Values as bytes | `std::archive`: `save`, `load`, `writer`, `reader`, `archivable`, `@skip`, `@renamed`, `supports<T>()`, `name_hash` | [Archive](io/archive.md) |
 | Files and environment | `std::file`, `std::io_error`, `std::filesystem::path` (`absolute_path`, `relative_path`), mount tables, `walk`, `watch`, `rotating_file`, `std::env` | [Files and environment](io/io.md), [Filesystem](io/filesystem.md) |
 | Command-line arguments | `std::args::parse<T>`, `std::args::error`, `std::args::help<T>`; `@std::args::positional`, `option`, `flag`, `range`, `subcommand`, `command`, `flatten`, `skip`, `program` | [Command-line arguments](io/args.md) |
@@ -46,6 +48,7 @@ Everything in `std::` is ordinary Edax code, except for the few things the compi
 | SPIR-V reflection and checks | `std::graphics::spirv::reflect`, `reflection`, `variable`, `block`, `member`, `value_type`, `check_vertex_input<T, U, V>`, `check_block<T>`, `check_push_constants<T>`; `module` (`read`, `verify_*`) | [SPIR-V](graphics/spirv.md) |
 | Render graph | `std::graphics::graph::frame_graph<F>`, `pass_builder<F>`, `texture`, `buffer`, `plan`; `vulkan_graph<A, C>`, `vulkan_pass<A>` | [Render graph](graphics/render-graph.md) |
 | Math | `std::math`: `vec2/3/4`, `mat2/3/4`, `quat`, `transform` (all generic, `f32` by default), typed angles (`radians`, `deg(45.0)`), projections, `aabb`, `sphere`, `plane`, `ray`, `frustum`, `cull`, curves, `rect`, `color`, `oklch`; `std::math::ease` (easing curves), `std::math::noise` (Perlin, simplex, Worley, fbm), `std::math::pack` (packed formats) | [Math](math/math.md) |
+| Geometry | `std::geometry`: bounds (boxes and spheres) of meshes of any vertex type, read through an accessor | [Geometry](geometry/geometry.md) |
 | Images | `std::image::rgba8`, `decode`, `decode_png`, `decode_qoi`, `decode_jpeg`, `encode_png`, `encode_qoi`, `inflate_zlib` | [Images](image/image.md) |
 | Fonts | `std::text::font`, `distance_field`, `line_metrics`, `outline` | [Fonts](text/fonts.md) |
 | User interfaces | `std::ui::theme`, `palette`, `controls_style`, `skin`, `painter`, `paint::*`, `text_style`, `fonts`, `draw_list`, `texture`; `std::ui::opengl::renderer<A>` | [User interface core](ui/core.md) |

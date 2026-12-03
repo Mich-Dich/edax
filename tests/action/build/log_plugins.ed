@@ -1,0 +1,4 @@
+// RUN: edaxc run --root=%S/log_plugins_project --out-dir=%t app
+// std::log in a program and a plugin: the plugin's copy of std finds the program's session through
+// the hub, so its records reach the program's sinks in order; write_queued() writes them before the
+// plugin is unloaded.

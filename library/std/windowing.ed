@@ -1732,7 +1732,8 @@ namespace std::windowing {
     // ---- file dialogs --------------------------------------------------------------------------------
 
     // The dialog programs to try, the desktop's own first: their command lines for `options`.
-    private std::darray<std::process::command> dialog_commands(dialog_kind kind, std::str title, std::str start, std::str filter) {
+    private std::darray<std::process::command> dialog_commands(dialog_kind kind, std::str title, std::str start, std::str filter,
+                                                                std::span<file_filter> filters) {
         bool kde = match (std::env::variable("XDG_CURRENT_DESKTOP")) {
             std::some(desktop) => desktop.as_str().contains("KDE"),
             std::none => false,
@@ -1744,7 +1745,15 @@ namespace std::windowing {
             dialog_kind::folder => kdialog.arg("--getexistingdirectory"),
         };
         kdialog = kdialog.arg(if (start.is_empty()) { "." } else { start });
-        if (!filter.is_empty() && kind != dialog_kind::folder) {
+        if (!filters.is_empty() && kind != dialog_kind::folder) {
+            // KDE's list form: "patterns|name" per line
+            mut std::string list = default;
+            for (file_filter& f : filters) {
+                if (!list.is_empty()) { list.push('\n'); }
+                list.push_str(std::format(f"{f.patterns}|{f.name}").as_str());
+            }
+            kdialog = kdialog.arg(list.as_str());
+        } else if (!filter.is_empty() && kind != dialog_kind::folder) {
             kdialog = kdialog.arg(filter);
         }
         if (!title.is_empty()) {
@@ -1756,10 +1765,20 @@ namespace std::windowing {
             dialog_kind::save_file => zenity.arg("--save").arg("--confirm-overwrite"),
             dialog_kind::folder => zenity.arg("--directory"),
         };
-        if (!start.is_empty()) {
+        if (!filters.is_empty() && kind != dialog_kind::folder) {
+            // zenity 4 shows no filter (and filters nothing) once --filename is given: the folder to
+            // start in is its working directory instead (in its sidebar, and where zenity 3 opens)
+            if (!start.is_empty() && std::filesystem::is_directory(std::filesystem::path::from(start))) {
+                zenity = zenity.working_dir(start);
+            }
+        } else if (!start.is_empty()) {
             zenity = zenity.arg(std::format(f"--filename={start}{if (kind == dialog_kind::folder && !start.ends_with("/")) { "/" } else { "" }}").as_str());
         }
-        if (!filter.is_empty() && kind != dialog_kind::folder) {
+        if (!filters.is_empty() && kind != dialog_kind::folder) {
+            for (file_filter& f : filters) {
+                zenity = zenity.arg(std::format(f"--file-filter={f.name} | {f.patterns}").as_str());
+            }
+        } else if (!filter.is_empty() && kind != dialog_kind::folder) {
             zenity = zenity.arg(std::format(f"--file-filter={filter}").as_str());
         }
         if (!title.is_empty()) {
@@ -1799,7 +1818,8 @@ namespace std::windowing {
     class file_dialog {
     public:
         static file_dialog show(dialog_options options) {
-            std::darray<std::process::command> commands = dialog_commands(options.kind, options.title, options.start, options.filter);
+            std::darray<std::process::command> commands = dialog_commands(options.kind, options.title, options.start, options.filter,
+                                                                         options.filters);
             std::channel<dialog_state> result = std::channel<dialog_state>::bounded(1);
             std::channel_sender<dialog_state> sender = result.sender();
             std::thread::handle<void> worker = std::thread::spawn(std::thread::options{ .name = "file dialog" }, [mut move commands, move sender]() {

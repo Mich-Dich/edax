@@ -3,5 +3,9 @@ exit: 0
 ok true
 2 2 9 ß 1.5e+300
 shared
+enums ok true 2
+facing back true
+rust
+tinted 0.25
 bad utf8 error: true
 --- stderr

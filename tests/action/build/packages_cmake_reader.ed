@@ -1,0 +1,6 @@
+// RUN: edaxc run --root=%S/packages_cmake_reader_project --out-dir=%t app
+// The CMake reader on what larger packages use: include(<module>) found through CMAKE_MODULE_PATH,
+// get_cmake_property, the regex commands (REPLACE on a long text, MATCH with CMAKE_MATCH_<n>,
+// MATCHALL, if(MATCHES), list(FILTER REGEX), file(STRINGS REGEX)), file(WRITE/APPEND/MAKE_DIRECTORY)
+// into the package's binary directory, and a C target of the project
+// that links the package's target, includes its header and imports it as a Edax module.

@@ -12,7 +12,9 @@
 #include <fstream>
 #include <functional>
 #include <optional>
+#include <array>
 #include <regex>
+#include <stdexcept>
 #include <set>
 #include <sstream>
 
@@ -20,6 +22,267 @@ namespace edax {
 namespace {
 
 namespace fs = std::filesystem;
+
+// CMake's regular expressions (`^ $ . [ ] [^ ] * + ? | ( )`, `\` escapes), matched by a Pike VM: every thread
+// advances one character at a time, so the time is linear in the input and no recursion depends on its length
+// (std::regex recurses per character and overflows the stack on a whole header, as zlib's CMakeLists.txt reads one).
+// Threads keep their priority order, which gives the leftmost match a backtracking engine like CMake's own finds.
+class CMakeRegex {
+public:
+    struct Match {
+        std::size_t begin = 0, end = 0;
+        std::array<std::ptrdiff_t, 20> groups{};    // begin/end of \0..\9, -1 when a group didn't take part
+    };
+
+    explicit CMakeRegex(const std::string& pattern) : src_(pattern) {
+        emit(Op::save, 0);
+        alternation();
+        if (at_ < src_.size()) throw std::runtime_error("unbalanced ')' in " + src_);
+        emit(Op::save, 1);
+        emit(Op::match);
+    }
+
+    // The leftmost match at or after `from`, none without one
+    std::optional<Match> search(const std::string& text, std::size_t from = 0) const {
+        std::vector<Thread> clist, nlist;
+        std::vector<std::size_t> seen(code_.size(), SIZE_MAX);
+        std::optional<Match> found;
+        for (std::size_t i = from; ; ++i) {
+            if (!found) {
+                Thread t;
+                t.caps.fill(-1);
+                add(clist, seen, i, 0, t, text);
+            }
+            if (clist.empty()) break;
+            for (std::size_t k = 0; k < clist.size(); ++k) {
+                Thread& t = clist[k];
+                const Inst& in = code_[t.pc];
+                if (in.op == Op::match) {
+                    Match m;
+                    m.begin = static_cast<std::size_t>(t.caps[0]);
+                    m.end = static_cast<std::size_t>(t.caps[1]);
+                    m.groups = t.caps;
+                    found = m;
+                    break;                                  // lower-priority threads can't win any more
+                }
+                if (i >= text.size()) continue;
+                unsigned char ch = static_cast<unsigned char>(text[i]);
+                bool step = in.op == Op::any
+                    || (in.op == Op::literal && ch == in.ch)
+                    || (in.op == Op::set && in.set[ch]);
+                if (step) add(nlist, seen, i + 1, t.pc + 1, t, text);
+            }
+            std::swap(clist, nlist);
+            nlist.clear();
+            if (i >= text.size()) {
+                // the last list may still hold a match reached without consuming
+                for (Thread& t : clist) {
+                    if (code_[t.pc].op == Op::match && !found) {
+                        Match m;
+                        m.begin = static_cast<std::size_t>(t.caps[0]);
+                        m.end = static_cast<std::size_t>(t.caps[1]);
+                        m.groups = t.caps;
+                        found = m;
+                    }
+                }
+                break;
+            }
+        }
+        return found;
+    }
+
+private:
+    enum class Op { literal, any, set, split, jump, save, begin, end, match };
+    struct Inst {
+        Op op;
+        unsigned char ch = 0;
+        std::size_t x = 0, y = 0;                   // split: preferred and other target; jump: x; save: slot x
+        std::array<bool, 256> set{};
+    };
+    struct Thread {
+        std::size_t pc = 0;
+        std::array<std::ptrdiff_t, 20> caps{};
+    };
+
+    std::string src_;
+    std::size_t at_ = 0;
+    std::vector<Inst> code_;
+    int groups_ = 0;
+
+    std::size_t emit(Op op, std::size_t x = 0, std::size_t y = 0) {
+        Inst in{op};
+        in.x = x;
+        in.y = y;
+        code_.push_back(in);
+        return code_.size() - 1;
+    }
+
+    // Follows splits, jumps, saves and assertions from `pc` at position `i`, adding the threads that consume
+    void add(std::vector<Thread>& list, std::vector<std::size_t>& seen, std::size_t i, std::size_t pc, Thread t,
+             const std::string& text) const {
+        std::vector<std::pair<std::size_t, Thread>> stack{{pc, t}};
+        while (!stack.empty()) {
+            auto [p, th] = stack.back();
+            stack.pop_back();
+            if (seen[p] == i) continue;
+            seen[p] = i;
+            const Inst& in = code_[p];
+            switch (in.op) {
+                case Op::jump: stack.push_back({in.x, th}); break;
+                case Op::split:
+                    stack.push_back({in.y, th});                // pushed first: tried second
+                    stack.push_back({in.x, th});
+                    break;
+                case Op::save: {
+                    Thread n = th;
+                    if (in.x < n.caps.size()) n.caps[in.x] = static_cast<std::ptrdiff_t>(i);
+                    stack.push_back({p + 1, n});
+                    break;
+                }
+                case Op::begin: if (i == 0) stack.push_back({p + 1, th}); break;
+                case Op::end: if (i == text.size()) stack.push_back({p + 1, th}); break;
+                default:
+                    th.pc = p;
+                    list.push_back(th);
+            }
+        }
+    }
+
+    // alternation := sequence ('|' sequence)*
+    void alternation() {
+        std::size_t start = code_.size();
+        sequence();
+        while (at_ < src_.size() && src_[at_] == '|') {
+            ++at_;
+            // split(start of the first, start of the next) in front, a jump past the next after the first
+            std::vector<Inst> first(code_.begin() + static_cast<std::ptrdiff_t>(start), code_.end());
+            code_.resize(start);
+            std::size_t split = emit(Op::split);
+            std::size_t shift = code_.size() - start;
+            for (Inst in : first) {
+                if (in.op == Op::split || in.op == Op::jump) { in.x += shift; in.y += shift; }
+                code_.push_back(in);
+            }
+            std::size_t jump = emit(Op::jump);
+            code_[split].x = split + 1;
+            code_[split].y = code_.size();
+            sequence();
+            code_[jump].x = code_.size();
+            start = split;
+        }
+    }
+
+    // sequence := (atom quantifier*)*
+    void sequence() {
+        while (at_ < src_.size() && src_[at_] != '|' && src_[at_] != ')') {
+            std::size_t start = code_.size();
+            atom();
+            while (at_ < src_.size() && (src_[at_] == '*' || src_[at_] == '+' || src_[at_] == '?')) {
+                char q = src_[at_++];
+                std::vector<Inst> body(code_.begin() + static_cast<std::ptrdiff_t>(start), code_.end());
+                code_.resize(start);
+                if (q == '+') {
+                    // body; split(body, out)
+                    for (Inst in : body) code_.push_back(in);
+                    emit(Op::split, start, code_.size() + 1);
+                    continue;
+                }
+                std::size_t split = emit(Op::split);
+                for (Inst in : body) {
+                    if (in.op == Op::split || in.op == Op::jump) { in.x += 1; in.y += 1; }
+                    code_.push_back(in);
+                }
+                if (q == '*') emit(Op::jump, split);
+                code_[split].x = split + 1;
+                code_[split].y = code_.size();
+            }
+        }
+    }
+
+    void atom() {
+        char c = src_[at_++];
+        if (c == '(') {
+            int g = ++groups_;
+            std::size_t slot = g < 10 ? static_cast<std::size_t>(g) * 2 : 100;
+            emit(Op::save, slot);
+            alternation();
+            if (at_ >= src_.size() || src_[at_] != ')') throw std::runtime_error("unclosed '(' in " + src_);
+            ++at_;
+            emit(Op::save, slot + 1);
+        } else if (c == '[') {
+            Inst in{Op::set};
+            bool negate = at_ < src_.size() && src_[at_] == '^';
+            if (negate) ++at_;
+            bool first = true;
+            while (at_ < src_.size() && (src_[at_] != ']' || first)) {
+                unsigned char lo = static_cast<unsigned char>(src_[at_++]);
+                first = false;
+                if (at_ + 1 < src_.size() && src_[at_] == '-' && src_[at_ + 1] != ']') {
+                    unsigned char hi = static_cast<unsigned char>(src_[at_ + 1]);
+                    at_ += 2;
+                    for (unsigned v = lo; v <= hi; ++v) in.set[v] = true;
+                } else {
+                    in.set[lo] = true;
+                }
+            }
+            if (at_ >= src_.size()) throw std::runtime_error("unclosed '[' in " + src_);
+            ++at_;
+            if (negate) for (bool& b : in.set) b = !b;
+            code_.push_back(in);
+        } else if (c == '.') {
+            emit(Op::any);
+        } else if (c == '^') {
+            emit(Op::begin);
+        } else if (c == '$') {
+            emit(Op::end);
+        } else if (c == '\\' && at_ < src_.size()) {
+            char e = src_[at_++];
+            Inst in{Op::literal};
+            in.ch = static_cast<unsigned char>(e == 'n' ? '\n' : e == 't' ? '\t' : e == 'r' ? '\r' : e);
+            code_.push_back(in);
+        } else if (c == '*' || c == '+' || c == '?') {
+            throw std::runtime_error(std::string("nothing to repeat before '") + c + "' in " + src_);
+        } else {
+            Inst in{Op::literal};
+            in.ch = static_cast<unsigned char>(c);
+            code_.push_back(in);
+        }
+    }
+};
+
+// The text of a match's group `n` ("" when it didn't take part)
+std::string group_of(const std::string& text, const CMakeRegex::Match& m, std::size_t n) {
+    std::ptrdiff_t b = m.groups[2 * n], e = m.groups[2 * n + 1];
+    if (b < 0 || e < b) return "";
+    return text.substr(static_cast<std::size_t>(b), static_cast<std::size_t>(e - b));
+}
+
+// string(REGEX REPLACE): every match replaced by `with` (`\0`..`\9` are its groups)
+std::string regex_replace_all(const CMakeRegex& re, const std::string& text, const std::string& with) {
+    std::string out;
+    std::size_t at = 0;
+    while (at <= text.size()) {
+        std::optional<CMakeRegex::Match> m = re.search(text, at);
+        if (!m) break;
+        out.append(text, at, m->begin - at);
+        for (std::size_t i = 0; i < with.size(); ++i) {
+            if (with[i] == '\\' && i + 1 < with.size() && std::isdigit(static_cast<unsigned char>(with[i + 1]))) {
+                out += group_of(text, *m, static_cast<std::size_t>(with[i + 1] - '0'));
+                ++i;
+            } else {
+                out += with[i];
+            }
+        }
+        if (m->end == m->begin) {                     // an empty match: keep the next character and go on
+            if (m->end < text.size()) out += text[m->end];
+            at = m->end + 1;
+        } else {
+            at = m->end;
+        }
+    }
+    if (at < text.size()) out.append(text, at, std::string::npos);
+    return out;
+}
 
 struct Arg {
     std::string text;
@@ -667,7 +930,7 @@ private:
             if (op == "STRGREATER") return a > b;
             if (op == "MATCHES") {
                 try {
-                    return std::regex_search(a, std::regex(b, std::regex::extended));
+                    return CMakeRegex(b).search(a).has_value();
                 } catch (...) {
                     stop(c, "a regular expression the reader can't read: " + b);
                 }
@@ -943,6 +1206,15 @@ private:
             set(a[0], v);
             return;
         }
+        if (n == "get_cmake_property") {
+            // the reader builds one configuration with one generator: the global properties it can answer
+            if (a.size() < 2) stop(c, "get_cmake_property needs a variable and a property");
+            if (a[1] == "GENERATOR_IS_MULTI_CONFIG") {
+                set(a[0], "FALSE");
+                return;
+            }
+            stop(c, std::format("get_cmake_property({}): the reader can't answer this property", a[1]));
+        }
         if (n == "include") {
             if (a.empty()) return;
             std::string name = a[0];
@@ -963,6 +1235,16 @@ private:
                 return;
             }
             fs::path file = absolute(name);
+            // a module name (no path, no extension) is looked up in CMAKE_MODULE_PATH, as CMake does
+            if (!fs::exists(file) && name.find('/') == std::string::npos && fs::path(name).extension() != ".cmake") {
+                for (const std::string& dir : split_list(get("CMAKE_MODULE_PATH"))) {
+                    fs::path candidate = fs::path(absolute(dir)) / (name + ".cmake");
+                    if (fs::exists(candidate)) {
+                        file = candidate;
+                        break;
+                    }
+                }
+            }
             if (!fs::exists(file)) {
                 bool optional = std::find(a.begin(), a.end(), "OPTIONAL") != a.end();
                 if (optional) return;
@@ -1284,11 +1566,11 @@ private:
             std::sort(items.begin(), items.end());
         } else if (op == "FILTER") {
             if (a.size() < 5) stop(c, "list(FILTER var INCLUDE|EXCLUDE REGEX re)");
-            std::regex re(a[4], std::regex::extended);
+            CMakeRegex re(a[4]);
             bool include = a[2] == "INCLUDE";
             std::vector<std::string> out;
             for (const std::string& x : items) {
-                if (std::regex_search(x, re) == include) out.push_back(x);
+                if (re.search(x).has_value() == include) out.push_back(x);
             }
             items = out;
         } else if (op == "TRANSFORM") {
@@ -1339,17 +1621,25 @@ private:
             if (a[1] == "REPLACE") {
                 need(5);
                 for (std::size_t i = 5; i < a.size(); ++i) input += a[i];
-                std::string fmt = std::regex_replace(a[3], std::regex("\\\\([0-9])"), "$$$1");
-                set(a[4], std::regex_replace(input, std::regex(a[2], std::regex::extended), fmt));
+                set(a[4], regex_replace_all(CMakeRegex(a[2]), input, a[3]));
             } else if (a[1] == "MATCH" || a[1] == "MATCHALL") {
                 for (std::size_t i = 4; i < a.size(); ++i) input += a[i];
-                std::smatch m;
-                std::regex  re(a[2], std::regex::extended);
+                CMakeRegex re(a[2]);
                 if (a[1] == "MATCH") {
-                    set(a[3], std::regex_search(input, m, re) ? m[0].str() : "");
+                    std::optional<CMakeRegex::Match> m = re.search(input);
+                    set(a[3], m ? input.substr(m->begin, m->end - m->begin) : "");
+                    for (std::size_t g = 0; g < 10; ++g) {
+                        set("CMAKE_MATCH_" + std::to_string(g), m ? group_of(input, *m, g) : "");
+                    }
                 } else {
                     std::vector<std::string> all;
-                    for (auto it = std::sregex_iterator(input.begin(), input.end(), re); it != std::sregex_iterator(); ++it) all.push_back((*it)[0].str());
+                    std::size_t at = 0;
+                    while (at <= input.size()) {
+                        std::optional<CMakeRegex::Match> m = re.search(input, at);
+                        if (!m) break;
+                        all.push_back(input.substr(m->begin, m->end - m->begin));
+                        at = m->end > m->begin ? m->end : m->end + 1;
+                    }
                     set(a[3], join(all));
                 }
             } else {
@@ -1505,10 +1795,10 @@ private:
             std::vector<std::string> lines;
             for (std::string l; std::getline(in, l);) lines.push_back(l);
             if (a.size() > 4 && a[3] == "REGEX") {
-                std::regex re(a[4], std::regex::extended);
+                CMakeRegex re(a[4]);
                 std::vector<std::string> keep;
                 for (const std::string& l : lines) {
-                    if (std::regex_search(l, re)) keep.push_back(l);
+                    if (re.search(l)) keep.push_back(l);
                 }
                 lines = keep;
             }
@@ -1523,8 +1813,34 @@ private:
             set(a.at(2), absolute(a.at(1)));
             return;
         }
+        // writing inside the package's binary directory (edaxc's own, beside the sources): done as CMake does it
+        auto in_binary_dir = [&](const std::string& p) {
+            fs::path full = fs::path(absolute(p)).lexically_normal();
+            fs::path out  = fs::path(in_.out_dir).lexically_normal();
+            auto rel = full.lexically_relative(out);
+            return !in_.out_dir.empty() && !rel.empty() && *rel.begin() != "..";
+        };
+        if ((op == "WRITE" || op == "APPEND") && a.size() >= 2 && in_binary_dir(a[1])) {
+            std::string text;
+            for (std::size_t i = 2; i < a.size(); ++i) text += a[i];
+            fs::path target = absolute(a[1]);
+            std::error_code ec;
+            fs::create_directories(target.parent_path(), ec);
+            std::ofstream(target, op == "APPEND" ? std::ios::app : std::ios::trunc) << text;
+            note(c, std::format("wrote {}", target.string()));
+            return;
+        }
+        if (op == "MAKE_DIRECTORY" && a.size() >= 2) {
+            bool inside = true;
+            for (std::size_t i = 1; i < a.size(); ++i) inside = inside && in_binary_dir(a[i]);
+            if (inside) {
+                std::error_code ec;
+                for (std::size_t i = 1; i < a.size(); ++i) fs::create_directories(absolute(a[i]), ec);
+                return;
+            }
+        }
         if (op == "MAKE_DIRECTORY" || op == "WRITE" || op == "APPEND" || op == "COPY" || op == "INSTALL" || op == "REMOVE") {
-            stop(c, "file(" + op + ") changes files while the build is read");
+            stop(c, "file(" + op + ") changes files outside the package's binary directory while the build is read");
         }
         stop(c, "file(" + op + ") isn't understood by the CMake reader");
     }

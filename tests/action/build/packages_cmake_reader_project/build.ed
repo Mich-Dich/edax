@@ -1,0 +1,15 @@
+// build.ed with a CMake package (packages): the package's target reached through a C target of the project, whose
+// header import (g.import_c_headers) needs the package's include directories.
+import std;
+
+namespace build {
+    compile_time void build(mut std::build::graph& g) {
+        std::build::package rx = g.package(std::build::package_spec{ .source = std::build::local{ .path = "vendor/rx" } });
+        std::build::target  glue = g.add_c_library(std::build::c_target{ .name = "glue" });
+        g.add_sources(glue, "c/glue.c");
+        g.link(glue, rx.target("rx"));
+        g.import_c_headers(glue, std::build::c_import{ .headers = ["rx/rx.h"], .module = "rx_c", .namespace = "rx" });
+        std::build::target app = g.add_executable(std::build::edax_target{ .name = "app", .root = "app/main.ed" });
+        g.link(app, glue);
+    }
+}

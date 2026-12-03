@@ -73,7 +73,7 @@ The immediate-mode front-end of [`std::ui`](core.md) ([draft 35](../../drafts/35
 | `placeholder(text)` | A faint text in the next text field while it is empty |
 | `spacer()`, `bar_separator()` | In a row: take the room left (push what follows to the end), a thin line between groups |
 | `menu(label)` → scope with `menu_item(icon, label, shortcut)`, `menu_check(label, mut on)` | A flat button that opens a popup; hovering another menu while one is open switches |
-| `popup_at(name, anchor, wide, flip)` → scope | A popup `wide` pixels wide under a button the program drew at `anchor`, its right edge at the anchor's; `flip` (the button's click) opens and closes it, a press elsewhere or Escape closes it. Any widgets go in the scope (a view-settings popup with a slider) |
+| `popup_at(name, anchor, wide, flip)` → scope | A popup `wide` pixels wide under a button the program drew at `anchor`, its right edge at the anchor's (above the anchor when it fits there and not under it); `flip` (the button's click) opens and closes it, a press elsewhere or Escape closes it. Any widgets go in the scope (a view-settings popup with a slider) |
 | `close_popup()` | Closes the open popup, menu or combo list: after a choice made in a `popup_at` scope |
 | `available_height()` | The height left below the next widget in a panel or region (tables and log panels given 0 fill it) |
 

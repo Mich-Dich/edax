@@ -129,7 +129,7 @@ A stack can leave the program's window and live in a window of its own on the de
 - **A floating stack moved, or a tab dropped, with the cursor outside the window** becomes an *outside* stack (`floating_stack.outside`): `bounds` is then on the desktop. It stays in the layout of its dockspace, so its windows keep their rules, and it is saved as an `outside x y w h ...` line (an older edaxc can't read such a layout and starts from the program's own).
 - **`ws.outside()`** lists them: a key, the desktop bounds, the windows, the one shown and the dockspace. Keys name stacks while the program runs; they are given on demand and not saved.
 - **`frame.outside_dockspace(mut ws, key, window_at)`**, in the frame of the stack's own window (its own `immediate::context`), lays the stack out over the whole frame: its tab bar, a button at the bar's right end that docks it back, and its windows' content. `window_at` is where that window is on the desktop, taken from the cursor (`std::windowing::input_state`: `desktop_cursor() - cursor()`), which is exact even while the window is moved. `space.window(name)` then gives a scope for the stack's windows only; the others are closed there. Call it after the main window's frame. Tabs only switch in an outside stack.
-- **The bar moves the stack** (a tab or its empty part, like a floating stack's bar), so the window needs no title bar of its own. While it moves, the main window shows the drop targets under the cursor (and the outside window draws them too, where it covers them):
+- **The bar moves the stack** (its empty part, or a tab when the stack holds that one alone), so the window needs no title bar of its own. **A tab of a stack of several is torn off** once the cursor moves with the button down: it becomes an outside stack of its own that moves, driven by the window it was torn from (the new stack's window gets no input before the button is let go), and docks, floats or stays outside like any moving stack; a click without moving still switches tabs. While it moves, the main window shows the drop targets under the cursor (and the outside window draws them too, where it covers them):
   - let go on a target and the stack's shown window docks there (the others join it);
   - let go with the stack wholly inside the main window and off the targets, and it is a floating stack again, where it is; an outline in the primary colour shows that while moving;
   - anywhere else, it stays outside, where it was let go.
@@ -220,7 +220,6 @@ while (running) {
 - Shift to drop floating (today a drop on no target floats the window).
 - Tab overflow menus, pinned tabs, closing with the middle button, and reordering tabs within a stack.
 - Compile-time layouts (`compile_time dock::layout`). They need compile-time values as static data; layouts are built at run time, which costs a few small allocations once.
-- Dragging a single tab out of an outside stack (today the bar moves the whole stack).
 - Rules with several allowed dockspaces, or "anywhere but".
 
 ## Rationale

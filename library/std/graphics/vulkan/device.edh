@@ -181,4 +181,20 @@ namespace std::graphics::vulkan {
         void begin_label(u64 command_buffer, std::str name);
         void end_label(u64 command_buffer);
     }
+
+    // The surface of one more window for a device that presents (made with make_for_window or
+    // make_for_surface): a swapchain made on it (swapchain<A>::make_on) presents there through the
+    // device's one queue, so several windows share one device, and images one window's work made
+    // can be shown in another. The window must stay open until the surface is gone, and the
+    // swapchains made on it must go first.
+    template<std::graphics::api A>
+    class window_surface : unsafe std::sendable {
+    public:
+        // Makes the surface of the window `window` names; an error when the device's queue can't
+        // present to it (another GPU's screen) or the device has no surfaces.
+        static unsafe std::result<window_surface<A>, std::string> make(device<A>& gpu, std::windowing::native_handle window);
+        // The VkSurfaceKHR.
+        u64 handle();
+        ~window_surface();
+    }
 }

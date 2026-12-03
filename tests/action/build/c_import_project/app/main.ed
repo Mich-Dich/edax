@@ -52,5 +52,6 @@ i32 main() {
         std::println(f"C calls Edax: {sh::abi_call_edax()}");
     }
     std::println(f"enum any = {cast<i32>(sh::shape_kind::SHAPE_ANY)}");
+    std::println(f"enum high = {cast<u32>(sh::shape_mask::SHAPE_MASK_HIGH)}, wide = {cast<u64>(sh::shape_wide::SHAPE_WIDE)}, low = {cast<i64>(sh::shape_low::SHAPE_LOW)}");
     return 0;
 }

@@ -1,0 +1,5 @@
+exit: 0
+--- stdout
+radius 3.7416575 (smallest 3.7416575)
+std::geometry: all checks passed
+--- stderr

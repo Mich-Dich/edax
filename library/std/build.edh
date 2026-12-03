@@ -70,7 +70,8 @@ namespace std::build {
         cpp,
     }
 
-    // The standard a C or C++ target is compiled with.
+    // The standard a C or C++ target is compiled with. A C standard on a C++ target (the default,
+    // c17) gives C++20.
     enum cpp_standard : u8 {
         c11,
         c17,

@@ -1,0 +1,15 @@
+exit: 0
+--- stdout
+kinds 1, imports for .md 1
+loaded: hello from a source file (1)
+forgot 1 kind, kinds 0, loaded false
+the reference stays: bound true, value false, path notes/hello.pnote
+without the kind: true
+loaded again: hello from a source file
+catalog 1: notes/hello.pnote (plug.note)
+--- stderr
+edaxc run: debug, 2 targets
+ ✓ build.ed       2 targets <t>
+ ✓ notes          7 units, 2.05 KiB <t>  %t/debug/plugins/notes.so
+ ✓ app            7 units, 2.70 KiB <t>  %t/debug/app
+built 2 targets in <t> (0 up to date): 0 errors, 0 warnings   details: %t/debug/.edax/logs/build.log

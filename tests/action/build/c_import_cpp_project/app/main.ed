@@ -1,0 +1,12 @@
+import std;
+import geo_c;
+
+i32 main() {
+    geo::geo_shape s = geo::geo_shape{ .kind = geo::geo_kind::GEO_SEGMENT, .a = geo::geo_vec2{ .x = 1.0f32, .y = 1.0f32 },
+        .b = geo::geo_vec2{ .x = 4.0f32, .y = 5.0f32 } };
+    unsafe {
+        geo::geo_vec2 sum = geo::geo_add(s.a, s.b);
+        std::println(f"sum {sum.x} {sum.y}, length2 {geo::geo_length2(&s)}, C++{geo::geo_standard()}");
+    }
+    return 0;
+}

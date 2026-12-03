@@ -1,0 +1,1401 @@
+// The Edax standard library: module std::asset (asset.md).
+//
+// A file: the magic "EDAS" (u32), the container version (u32), a section with the header, then a
+// section with the chunks (std::archive sections: a reader can stop after the header). Values of
+// kinds are kept on the heap behind raw pointers, made and destroyed by functions the registering
+// code instantiated (as std::ecs keeps its columns), so the registry itself knows no asset type.
+
+namespace std::asset {
+
+    private compile_time u32 file_magic = 0x53414445;          // "EDAS"
+    private compile_time u32 container_version = 1;
+
+    // ---- the registry's own data --------------------------------------------------------------
+
+    // A kind with its handler and the functions that make, save and destroy its values (code of
+    // whoever registered it).
+    private struct kind_entry {
+        u64 key = 0;
+        std::string name = default;
+        std::string extension = default;
+        u32 version = 0;
+        // the Edax type (std::type_name): two types with one kind name are a mistake
+        std::string type_name = default;
+        // the handler, on the heap
+        std::raw_ptr<mut u8> handler = nullptr;
+        std::fn_ptr<void(std::raw_ptr<mut u8>)> drop_handler;
+        // (handler, reader, load_context) -> a new value on the heap
+        std::fn_ptr<std::result<std::raw_ptr<mut u8>, std::asset::failure>(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>, std::raw_ptr<mut u8>)> load;
+        // (handler, value, writer)
+        std::fn_ptr<std::result<void, std::asset::failure>(std::raw_ptr<mut u8>, std::raw_ptr<u8>, std::raw_ptr<mut u8>)> save;
+        std::fn_ptr<void(std::raw_ptr<mut u8>)> drop_value;
+    }
+
+    // A factory and a function of its registering code (what forget_code asks about).
+    private struct factory_entry {
+        std::unique_ptr<std::asset::factory> made;
+        std::fn_ptr<void()> marker;
+    }
+
+    // A loaded asset (or a free place for one).
+    private struct asset_slot {
+        bool used = false;
+        u32 generation = 1;
+        std::string path = default;
+        std::asset::header header = default;
+        std::raw_ptr<mut u8> value = nullptr;
+        // the references' share (they keep it loaded), and the registry's own while a group keeps
+        // it or it is edited
+        std::option<std::weak_ptr<std::asset::token>> shared = std::none;
+        std::option<std::shared_ptr<std::asset::token>> held = std::none;
+        std::darray<std::string> groups = default;
+        bool edited = false;
+        // made by add() and never written
+        bool unsaved = false;
+        // provided by the program: no file, never unloaded by update()
+        bool resident = false;
+        // what it resolved while it was loaded
+        std::darray<std::uuid> depends_on = default;
+    }
+
+    // ---- helpers ----------------------------------------------------------------------------------
+
+    private u64 fnv1a(std::span<u8> bytes) {
+        mut u64 h = 0xcbf29ce484222325;
+        for (u8 b : bytes) {
+            h = (h ^ cast<u64>(b)) *% 0x100000001b3;
+        }
+        return h;
+    }
+
+    // `path` without the directories: "a/b/c.x" -> "c"
+    private std::string stem_of(std::str path) {
+        return std::string::from(std::filesystem::path::from(path).stem());
+    }
+
+    // Whether `path` is `prefix` or inside it
+    private bool under(std::str path, std::str prefix) {
+        if (path == prefix) { return true; }
+        return path.length() > prefix.length() && path.starts_with(prefix) && path.byte(prefix.length()) == 47;
+    }
+
+    // Whether `path` stays inside the directory it is relative to: not absolute, no ".." part
+    private bool plain_path(std::str path) {
+        if (path.starts_with("/")) { return false; }
+        for (std::str part : path.split('/')) {
+            if (part == "..") { return false; }
+        }
+        return true;
+    }
+
+    // The bytes of a file whose header is `file_header` and chunks `chunks`
+    private std::darray<u8> file_bytes(std::asset::header& file_header, std::span<std::asset::chunk> chunks) {
+        mut std::archive::writer w = std::archive::writer::make();
+        w.write_u32(std::asset::file_magic);
+        w.write_u32(std::asset::container_version);
+        usize head = w.begin_section();
+        w.write(file_header);
+        w.end_section(head);
+        usize body = w.begin_section();
+        w.write_u32(cast::truncate<u32>(chunks.length()));
+        for (std::asset::chunk& c : chunks) {
+            w.write_text(c.name.as_str());
+            w.write_u64(cast<u64>(c.bytes.length()));
+            w.write_bytes(c.bytes.as_span());
+        }
+        w.end_section(body);
+        return w.finish();
+    }
+
+    private std::asset::failure corrupt(std::str what) { return std::asset::failure::of(std::asset::error::corrupt, what); }
+
+    // ---- kinds ------------------------------------------------------------------------------------------
+
+    template<type T>
+    compile_time u64 key_of() {
+        if compile_time (!std::meta::has_annotation<std::asset::kind, T>()) {
+            std::compile_error(f"'{std::type_name<T>()}' is no asset kind: it needs @std::asset::kind{{ .name = ... }}");
+        }
+        compile_time std::static_str name = std::meta::annotation<std::asset::kind, T>().expect("kind").name;
+        return std::archive::name_hash(name);
+    }
+
+    std::uuid resident_id(std::str path) {
+        return std::uuid::from_name(std::uuid::space_url(), std::format(f"edax:std::asset:{path}").as_str());
+    }
+
+    // ---- errors ----------------------------------------------------------------------------------------
+
+    struct failure {
+        static std::asset::failure of(std::asset::error code, std::str detail) {
+            return std::asset::failure{ .code = code, .detail = std::string::from(detail) };
+        }
+
+        std::string to_text() {
+            std::str what = match (this.code) {
+                std::asset::error::not_found => "not found",
+                std::asset::error::not_an_asset => "not an asset file",
+                std::asset::error::wrong_kind => "another kind of asset",
+                std::asset::error::unknown_kind => "a kind no one registered",
+                std::asset::error::newer_version => "written by newer code",
+                std::asset::error::corrupt => "damaged",
+                std::asset::error::io => "the file system refused",
+                std::asset::error::handler => "the handler refused",
+                std::asset::error::exists => "already there",
+                std::asset::error::no_factory => "nothing imports it",
+                std::asset::error::cycle => "it depends on itself",
+                std::asset::error::resident => "provided by the program, without a file",
+            };
+            if (this.detail.is_empty()) { return std::string::from(what); }
+            return std::format(f"{what}: {this.detail.as_str()}");
+        }
+    }
+
+    // ---- the file ---------------------------------------------------------------------------------------
+
+    class writer {
+    public:
+        static std::asset::writer make() { return std::asset::writer{}; }
+
+        template<type T>
+        void write(std::str name, T& value) mut {
+            std::darray<u8> bytes = std::archive::save(value);
+            this.write_bytes(name, bytes.as_span());
+        }
+
+        void write_bytes(std::str name, std::span<u8> bytes) mut {
+            mut std::darray<u8> copy = std::darray<u8>::from(bytes);
+            for (mut std::asset::chunk& c : this.parts) {
+                if (c.name.as_str() == name) {
+                    c.bytes = move copy;
+                    return;
+                }
+            }
+            this.parts.push(std::asset::chunk{ .name = std::string::from(name), .bytes = move copy });
+        }
+
+        template<type T>
+        void depend_on(std::asset::ref<T>& other) mut {
+            std::uuid wanted = other.asset();
+            for (std::asset::dependency& d : this.head.dependencies) {
+                if (d.asset == wanted && !wanted.is_nil()) { return; }
+            }
+            this.head.dependencies.push(std::asset::dependency{ .asset = wanted, .path = std::string::from(other.path()),
+                                                                .kind = std::asset::key_of<T>() });
+        }
+
+        void set_name(std::str name) mut { this.head.name = std::string::from(name); }
+
+        std::asset::header& header() { return this.head; }
+
+        std::span<std::asset::chunk> chunks() { return this.parts.as_span(); }
+
+        std::darray<u8> finish(std::asset::header file_header) move {
+            return std::asset::file_bytes(file_header, this.parts.as_span());
+        }
+
+    private:
+        std::asset::header head = default;
+        std::darray<std::asset::chunk> parts = default;
+    }
+
+    class reader {
+    public:
+        static std::result<std::asset::reader, std::asset::failure> parse(std::span<u8> bytes) {
+            mut std::archive::reader r = std::archive::reader::of(bytes);
+            std::asset::header head = std::asset::reader::read_head(mut r)?;
+            mut std::archive::reader body = r.read_section().map_error([](std::archive::error e) { return std::asset::corrupt("its chunks"); })?;
+            u32 count = body.read_u32().map_error([](std::archive::error e) { return std::asset::corrupt("its chunk count"); })?;
+            mut std::darray<std::asset::chunk> parts = default;
+            for (u32 i : 0..count) {
+                std::str name = body.read_text().map_error([](std::archive::error e) { return std::asset::corrupt("a chunk's name"); })?;
+                u64 length = body.read_u64().map_error([](std::archive::error e) { return std::asset::corrupt("a chunk's length"); })?;
+                std::span<u8> raw = body.read_bytes(cast::truncate<usize>(length))
+                    .map_error([](std::archive::error e) { return std::asset::corrupt("a chunk"); })?;
+                mut std::darray<u8> copy = std::darray<u8>::from(raw);
+                parts.push(std::asset::chunk{ .name = std::string::from(name), .bytes = move copy });
+            }
+            return std::ok(std::asset::reader{ .head = move head, .parts = move parts });
+        }
+
+        static std::result<std::asset::header, std::asset::failure> parse_header(std::span<u8> bytes) {
+            mut std::archive::reader r = std::archive::reader::of(bytes);
+            return std::asset::reader::read_head(mut r);
+        }
+
+        std::asset::header& header() { return this.head; }
+
+        bool has(std::str name) {
+            for (std::asset::chunk& c : this.parts) { if (c.name.as_str() == name) { return true; } }
+            return false;
+        }
+
+        std::darray<std::string> names() {
+            mut std::darray<std::string> out = default;
+            for (std::asset::chunk& c : this.parts) { out.push(c.name.clone()); }
+            return out;
+        }
+
+        std::span<std::asset::chunk> chunks() { return this.parts.as_span(); }
+
+        template<type T>
+        std::result<void, std::asset::failure> read(std::str name, mut T& into) {
+            for (std::asset::chunk& c : this.parts) {
+                if (c.name.as_str() != name) { continue; }
+                return std::archive::load(c.bytes.as_span(), mut into)
+                    .map_error([](std::archive::error e) { return std::asset::corrupt("a chunk isn't the value it should be"); });
+            }
+            return std::error(std::asset::failure::of(std::asset::error::not_found, name));
+        }
+
+        std::option<std::span<u8>> bytes(std::str name) {
+            for (std::asset::chunk& c : this.parts) {
+                if (c.name.as_str() == name) { return std::some(c.bytes.as_span()); }
+            }
+            return std::none;
+        }
+
+    private:
+        std::asset::header head;
+        std::darray<std::asset::chunk> parts;
+
+        // The magic, the container version and the header
+        static std::result<std::asset::header, std::asset::failure> read_head(mut std::archive::reader& r) {
+            u32 magic = r.read_u32().map_error([](std::archive::error e) {
+                return std::asset::failure::of(std::asset::error::not_an_asset, "");
+            })?;
+            if (magic != std::asset::file_magic) {
+                return std::error(std::asset::failure::of(std::asset::error::not_an_asset, ""));
+            }
+            u32 version = r.read_u32().map_error([](std::archive::error e) { return std::asset::corrupt("its version"); })?;
+            if (version > std::asset::container_version) {
+                return std::error(std::asset::failure::of(std::asset::error::newer_version, "the container"));
+            }
+            mut std::archive::reader section = r.read_section().map_error([](std::archive::error e) { return std::asset::corrupt("its header"); })?;
+            mut std::asset::header head = default;
+            section.read(mut head).map_error([](std::archive::error e) { return std::asset::corrupt("its header"); })?;
+            return std::ok(move head);
+        }
+    }
+
+    // ---- references -------------------------------------------------------------------------------------
+
+    template<type T>
+    class ref {
+    public:
+        static std::asset::ref<T> to(std::uuid asset, std::str path) {
+            return std::asset::ref<T>{ .target = asset, .where = std::string::from(path) };
+        }
+
+        static std::asset::ref<T> bound(std::uuid asset, std::str path, std::shared_ptr<std::asset::token> share) {
+            return std::asset::ref<T>{ .target = asset, .where = std::string::from(path), .share = std::some(move share) };
+        }
+
+        std::uuid asset() { return this.target; }
+
+        std::str path() { return this.where.as_str(); }
+
+        bool is_bound() { return this.share.is_some(); }
+
+        bool is_none() { return this.target.is_nil() && this.where.is_empty(); }
+
+        std::option<std::asset::token> token_value() {
+            return match (this.share) {
+                std::some(s) => std::some(*s),
+                std::none => std::none,
+            };
+        }
+
+        std::asset::ref<T> clone() {
+            mut std::option<std::shared_ptr<std::asset::token>> copy = std::none;
+            match (this.share) {
+                std::some(s) => { copy = std::some(s.clone()); },
+                std::none => {},
+            }
+            return std::asset::ref<T>{ .target = this.target, .where = this.where.clone(), .share = move copy };
+        }
+
+        void save(mut std::archive::writer& out) override {
+            out.write(this.target);
+            out.write_text(this.where.as_str());
+        }
+
+        std::result<void, std::archive::error> load(mut std::archive::reader& in) mut override {
+            in.read(mut this.target)?;
+            this.where = std::string::from(in.read_text()?);
+            this.share = std::none;
+            return std::ok();
+        }
+
+    private:
+        std::uuid target = default;
+        std::string where = default;
+        std::option<std::shared_ptr<std::asset::token>> share = std::none;
+    }
+
+    // ---- loading ----------------------------------------------------------------------------------------
+
+    class load_context {
+    public:
+        std::asset::header& header() { return this.head; }
+
+        std::str path() { return this.where.as_str(); }
+
+        template<type U>
+        std::result<void, std::asset::failure> resolve(mut std::asset::ref<U>& r) mut {
+            mut std::asset::registry& reg = unsafe { *this.owner };
+            reg.resolve(mut r)?;
+            std::uuid got = r.asset();
+            if (!got.is_nil()) {
+                reg.note_dependency(this.slot, got);
+            }
+            return std::ok();
+        }
+
+        static std::asset::load_context make(std::raw_ptr<mut std::asset::registry> owner, usize slot,
+                                            std::asset::header head, std::str where) {
+            return std::asset::load_context{ .owner = owner, .slot = slot, .head = move head,
+                                             .where = std::string::from(where) };
+        }
+
+    private:
+        std::raw_ptr<mut std::asset::registry> owner;
+        usize slot;
+        std::asset::header head;
+        std::string where;
+    }
+
+    template<type T>
+    struct archived {
+        std::result<T, std::asset::failure> load(mut std::asset::reader& in, mut std::asset::load_context& ctx) mut {
+            mut T value = std::archive::fresh<T>();
+            in.read("value", mut value)?;
+            return std::ok(move value);
+        }
+
+        std::result<void, std::asset::failure> save(T& value, mut std::asset::writer& out) mut {
+            out.write("value", value);
+            return std::ok();
+        }
+    }
+
+    // ---- the registry ----------------------------------------------------------------------------------
+
+    class registry {
+    public:
+        static std::result<std::asset::registry, std::asset::failure> make(std::filesystem::path root, bool watch) {
+            match (std::filesystem::create_directories(root)) {
+                std::ok(_) => {},
+                std::error(e) => return std::error(std::asset::failure::of(std::asset::error::io, root.as_str())),
+            }
+            mut std::asset::registry made = std::asset::registry{ .content = root.clone() };
+            if (watch) {
+                match (std::filesystem::watch(root)) {
+                    std::ok(w) => { made.watcher = std::some(move w); },
+                    std::error(_) => {},
+                }
+            }
+            _ = made.refresh();
+            return std::ok(move made);
+        }
+
+        std::filesystem::path& root() { return this.content; }
+
+        // -- kinds and factories --
+
+        template<type T>
+        void register_kind() mut {
+            this.register_kind_with<T, std::asset::archived<T>>(std::asset::archived<T>{});
+        }
+
+        template<type T, type H>
+        void register_kind_with(H handler) mut {
+            compile_time u64 key = std::asset::key_of<T>();
+            compile_time std::asset::kind about = std::meta::annotation<std::asset::kind, T>().expect("kind");
+            std::raw_ptr<mut H> boxed = unsafe { std::raw::allocate<H>(1) };
+            unsafe { std::raw::write(boxed, move handler); }
+            std::asset::kind_entry entry = std::asset::kind_entry{
+                .key = key,
+                .name = std::string::from(about.name),
+                .extension = std::string::from(about.extension),
+                .version = about.version,
+                .type_name = std::string::from(std::type_name<T>()),
+                .handler = unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(boxed) },
+                .drop_handler = [](std::raw_ptr<mut u8> at) -> void {
+                    unsafe {
+                        std::raw_ptr<mut H> h = cast::reinterpret<std::raw_ptr<mut H>>(at);
+                        std::raw::drop(h);
+                        std::raw::free(h);
+                    }
+                },
+                .load = [](std::raw_ptr<mut u8> h, std::raw_ptr<mut u8> in, std::raw_ptr<mut u8> ctx)
+                    -> std::result<std::raw_ptr<mut u8>, std::asset::failure> {
+                    unsafe {
+                        mut H& handler_ref = *cast::reinterpret<std::raw_ptr<mut H>>(h);
+                        mut std::asset::reader& reader_ref = *cast::reinterpret<std::raw_ptr<mut std::asset::reader>>(in);
+                        mut std::asset::load_context& ctx_ref = *cast::reinterpret<std::raw_ptr<mut std::asset::load_context>>(ctx);
+                        T value = handler_ref.load(mut reader_ref, mut ctx_ref)?;
+                        std::raw_ptr<mut T> place = std::raw::allocate<T>(1);
+                        std::raw::write(place, move value);
+                        return std::ok(cast::reinterpret<std::raw_ptr<mut u8>>(place));
+                    }
+                },
+                .save = [](std::raw_ptr<mut u8> h, std::raw_ptr<u8> value, std::raw_ptr<mut u8> out)
+                    -> std::result<void, std::asset::failure> {
+                    unsafe {
+                        mut H& handler_ref = *cast::reinterpret<std::raw_ptr<mut H>>(h);
+                        T& value_ref = *cast::reinterpret<std::raw_ptr<T>>(value);
+                        mut std::asset::writer& writer_ref = *cast::reinterpret<std::raw_ptr<mut std::asset::writer>>(out);
+                        return handler_ref.save(value_ref, mut writer_ref);
+                    }
+                },
+                .drop_value = [](std::raw_ptr<mut u8> at) -> void {
+                    unsafe {
+                        std::raw_ptr<mut T> v = cast::reinterpret<std::raw_ptr<mut T>>(at);
+                        std::raw::drop(v);
+                        std::raw::free(v);
+                    }
+                },
+            };
+            this.install_kind(move entry);
+        }
+
+        template<type F : std::asset::factory>
+        void register_factory(F factory) mut {
+            std::unique_ptr<std::asset::factory> made = std::unique_ptr<F>::make(move factory);
+            this.factory_list.push(std::asset::factory_entry{ .made = move made, .marker = []() -> void {} });
+        }
+
+        std::darray<std::asset::kind_info> kinds() {
+            mut std::darray<std::asset::kind_info> out = default;
+            for (std::asset::kind_entry& k : this.kind_list) {
+                out.push(std::asset::kind_info{ .key = k.key, .name = k.name.clone(), .extension = k.extension.clone(),
+                                                .version = k.version });
+            }
+            return out;
+        }
+
+        std::option<std::asset::kind_info> kind_named(std::str name) {
+            for (std::asset::kind_entry& k : this.kind_list) {
+                if (k.name.as_str() == name) {
+                    return std::some(std::asset::kind_info{ .key = k.key, .name = k.name.clone(),
+                                                            .extension = k.extension.clone(), .version = k.version });
+                }
+            }
+            return std::none;
+        }
+
+        std::darray<std::asset::import_choice> imports_for(std::filesystem::path& source) {
+            std::string ext = std::asset::lower(source.extension());
+            mut std::darray<std::asset::import_choice> out = default;
+            for (usize i : 0..this.factory_list.length()) {
+                for (std::asset::binding& b : this.factory_list[i].made->bindings()) {
+                    if (b.extension.as_str() == ext.as_str()) {
+                        out.push(std::asset::import_choice{ .kind = b.kind.clone(), .factory = i });
+                    }
+                }
+            }
+            return out;
+        }
+
+        std::darray<std::asset::binding> bindings() {
+            mut std::darray<std::asset::binding> out = default;
+            for (std::asset::factory_entry& f : this.factory_list) {
+                for (std::asset::binding b : f.made->bindings()) {
+                    mut bool known = false;
+                    for (std::asset::binding& o : out) {
+                        if (o.extension.as_str() == b.extension.as_str() && o.kind.as_str() == b.kind.as_str()) {
+                            known = true;
+                        }
+                    }
+                    if (!known) {
+                        out.push(std::asset::binding{ .extension = std::asset::lower(b.extension.as_str()),
+                                                      .kind = b.kind.clone() });
+                    }
+                }
+            }
+            return out;
+        }
+
+        // -- loading --
+
+        template<type T>
+        std::result<std::asset::ref<T>, std::asset::failure> load(std::str path) mut {
+            usize at = this.load_slot(path, std::asset::key_of<T>())?;
+            return std::ok(this.ref_to<T>(at));
+        }
+
+        template<type T>
+        std::result<std::asset::ref<T>, std::asset::failure> load_id(std::uuid asset) mut {
+            match (this.slot_of(asset)) {
+                std::some(at) => {
+                    if (this.slots[at].header.kind != std::asset::key_of<T>()) {
+                        return std::error(std::asset::failure::of(std::asset::error::wrong_kind, this.slots[at].path.as_str()));
+                    }
+                    return std::ok(this.ref_to<T>(at));
+                },
+                std::none => {},
+            }
+            std::string path = match (this.path_of(asset)) {
+                std::some(p) => move p,
+                std::none => {
+                    _ = this.refresh();                            // moved or added outside the program
+                    match (this.path_of(asset)) {
+                        std::some(p) => move p,
+                        std::none => return std::error(std::asset::failure::of(std::asset::error::not_found, asset.to_text().as_str())),
+                    }
+                },
+            };
+            return this.load<T>(path.as_str());
+        }
+
+        template<type T>
+        std::result<void, std::asset::failure> resolve(mut std::asset::ref<T>& r) mut {
+            if (this.get(r).is_some()) { return std::ok(); }
+            std::asset::ref<T> found = if (!r.asset().is_nil()) { this.load_id<T>(r.asset())? }
+                else { this.load<T>(r.path())? };
+            r = move found;
+            return std::ok();
+        }
+
+        template<type T>
+        std::option<T&> get(std::asset::ref<T>& r) {
+            std::asset::token t = match (r.token_value()) {
+                std::some(v) => v,
+                std::none => return std::none,
+            };
+            std::raw_ptr<mut u8> at = this.value_at(t, std::asset::key_of<T>());
+            if (!at) { return std::none; }
+            unsafe { return std::some(*cast::reinterpret<std::raw_ptr<T>>(at)); }
+        }
+
+        template<type T>
+        std::option<mut T&> get_mut(std::asset::ref<T>& r) mut {
+            std::asset::token t = match (r.token_value()) {
+                std::some(v) => v,
+                std::none => return std::none,
+            };
+            std::raw_ptr<mut u8> at = this.value_at(t, std::asset::key_of<T>());
+            if (!at) { return std::none; }
+            this.mark_edited(cast<usize>(t.slot));
+            unsafe { return std::some(*cast::reinterpret<std::raw_ptr<mut T>>(at)); }
+        }
+
+        template<type T>
+        std::result<std::asset::ref<T>, std::asset::failure> add(T value, std::str path, std::str name) mut {
+            compile_time u64 key = std::asset::key_of<T>();
+            if (this.kind_index(key).is_none()) {
+                return std::error(std::asset::failure::of(std::asset::error::unknown_kind, std::type_name<T>()));
+            }
+            if (this.path_taken(path)) {
+                return std::error(std::asset::failure::of(std::asset::error::exists, path));
+            }
+            std::raw_ptr<mut T> place = unsafe { std::raw::allocate<T>(1) };
+            unsafe { std::raw::write(place, move value); }
+            usize at = this.new_slot(path);
+            std::asset::kind_entry& k = this.kind_list[this.kind_index(key).value_or(0)];
+            this.slots[at].header = std::asset::header{
+                .id = std::uuid::time_ordered(),
+                .kind = key,
+                .kind_name = k.name.clone(),
+                .kind_version = k.version,
+                .name = if (name.is_empty()) { std::asset::stem_of(path) } else { std::string::from(name) },
+            };
+            this.slots[at].value = unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(place) };
+            this.slots[at].unsaved = true;
+            this.changes.push(std::asset::change{ .asset = this.slots[at].header.id, .kind = key,
+                                                  .what = std::asset::change_kind::loaded });
+            std::asset::ref<T> made = this.ref_to<T>(at);
+            this.mark_edited(at);
+            return std::ok(move made);
+        }
+
+        template<type T>
+        std::result<std::asset::ref<T>, std::asset::failure> provide(T value, std::str path, std::str name) mut {
+            compile_time u64 key = std::asset::key_of<T>();
+            if (this.kind_index(key).is_none()) {
+                return std::error(std::asset::failure::of(std::asset::error::unknown_kind, std::type_name<T>()));
+            }
+            std::option<usize> before = this.slot_at(path);
+            match (before) {
+                std::some(at) => {
+                    if (!this.slots[at].resident || this.slots[at].header.kind != key) {
+                        return std::error(std::asset::failure::of(std::asset::error::exists, path));
+                    }
+                },
+                std::none => {
+                    if (this.entry_at(path).is_some()) {
+                        return std::error(std::asset::failure::of(std::asset::error::exists, path));
+                    }
+                },
+            }
+            std::raw_ptr<mut T> place = unsafe { std::raw::allocate<T>(1) };
+            unsafe { std::raw::write(place, move value); }
+            match (before) {
+                std::some(at) => {
+                    this.drop_value(at);
+                    this.slots[at].value = unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(place) };
+                    if (!name.is_empty()) { this.slots[at].header.name = std::string::from(name); }
+                    std::uuid asset = this.slots[at].header.id;
+                    this.changes.push(std::asset::change{ .asset = asset, .kind = key,
+                                                          .what = std::asset::change_kind::reloaded });
+                    for (std::uuid d : this.dependents(asset)) {
+                        match (this.slot_of(d)) {
+                            std::some(i) => { _ = this.reload(i); },
+                            std::none => {},
+                        }
+                    }
+                    return std::ok(this.ref_to<T>(at));
+                },
+                std::none => {},
+            }
+            usize at = this.new_slot(path);
+            std::asset::kind_entry& k = this.kind_list[this.kind_index(key).value_or(0)];
+            this.slots[at].header = std::asset::header{
+                .id = std::asset::resident_id(path),
+                .kind = key,
+                .kind_name = k.name.clone(),
+                .kind_version = k.version,
+                .name = if (name.is_empty()) { std::asset::stem_of(path) } else { std::string::from(name) },
+            };
+            this.slots[at].value = unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(place) };
+            this.slots[at].resident = true;
+            this.hold(at);
+            this.changes.push(std::asset::change{ .asset = this.slots[at].header.id, .kind = key,
+                                                  .what = std::asset::change_kind::loaded });
+            return std::ok(this.ref_to<T>(at));
+        }
+
+        std::darray<std::asset::entry> residents() {
+            mut std::darray<std::asset::entry> out = default;
+            for (std::asset::asset_slot& s : this.slots) {
+                if (!s.used || !s.resident) { continue; }
+                out.push(std::asset::entry{ .id = s.header.id, .path = s.path.clone(), .kind = s.header.kind,
+                                            .kind_name = s.header.kind_name.clone(), .name = s.header.name.clone(),
+                                            .loaded = true });
+            }
+            return out;
+        }
+
+        std::option<std::asset::header&> header_of(std::uuid asset) {
+            match (this.slot_of(asset)) {
+                std::some(at) => return std::some(this.slots[at].header),
+                std::none => return std::none,
+            }
+        }
+
+        bool is_loaded(std::uuid asset) { return this.slot_of(asset).is_some(); }
+
+        bool is_edited(std::uuid asset) {
+            return match (this.slot_of(asset)) {
+                std::some(at) => this.slots[at].edited,
+                std::none => false,
+            };
+        }
+
+        // -- writing --
+
+        std::result<void, std::asset::failure> save(std::uuid asset) mut {
+            usize at = match (this.slot_of(asset)) {
+                std::some(i) => i,
+                std::none => return std::error(std::asset::failure::of(std::asset::error::not_found, asset.to_text().as_str())),
+            };
+            if (this.slots[at].resident) {
+                return std::error(std::asset::failure::of(std::asset::error::resident, this.slots[at].path.as_str()));
+            }
+            std::asset::header head = this.encode(at)?;
+            std::darray<u8> bytes = std::asset::file_bytes(head, this.last_chunks.as_span());
+            std::string path = this.slots[at].path.clone();
+            this.write_file(path.as_str(), bytes.as_span())?;
+            this.slots[at].header = head.clone();
+            this.slots[at].edited = false;
+            this.slots[at].unsaved = false;
+            // what its file says it needs (a new asset's references were never resolved by a load)
+            for (std::asset::dependency& d : head.dependencies) {
+                if (!d.asset.is_nil()) { this.note_dependency(at, d.asset); }
+            }
+            if (this.slots[at].groups.is_empty()) { this.slots[at].held = std::none; }
+            this.catalog_put(head, path.as_str(), true);
+            return std::ok();
+        }
+
+        std::result<std::uuid, std::asset::failure> save_copy(std::uuid asset, std::str path) mut {
+            usize at = match (this.slot_of(asset)) {
+                std::some(i) => i,
+                std::none => return std::error(std::asset::failure::of(std::asset::error::not_found, asset.to_text().as_str())),
+            };
+            if (this.path_taken(path)) { return std::error(std::asset::failure::of(std::asset::error::exists, path)); }
+            mut std::asset::header head = this.encode(at)?;
+            head.id = std::uuid::time_ordered();
+            head.name = std::asset::stem_of(path);
+            std::darray<u8> bytes = std::asset::file_bytes(head, this.last_chunks.as_span());
+            this.write_file(path, bytes.as_span())?;
+            this.catalog_put(head, path, false);
+            return std::ok(head.id);
+        }
+
+        std::darray<std::asset::failure> save_edited() mut {
+            mut std::darray<std::uuid> edited = default;
+            for (std::asset::asset_slot& s : this.slots) {
+                if (s.used && s.edited) { edited.push(s.header.id); }
+            }
+            mut std::darray<std::asset::failure> failed = default;
+            for (std::uuid asset : edited) {
+                match (this.save(asset)) {
+                    std::ok(_) => {},
+                    std::error(e) => failed.push(move e),
+                }
+            }
+            return failed;
+        }
+
+        std::result<void, std::asset::failure> move(std::str from, std::str to) mut {
+            if (this.path_taken(to) || std::filesystem::exists(this.content / to)) {
+                return std::error(std::asset::failure::of(std::asset::error::exists, to));
+            }
+            std::filesystem::path source = this.content / from;
+            if (!std::filesystem::exists(source)) {
+                return std::error(std::asset::failure::of(std::asset::error::not_found, from));
+            }
+            std::filesystem::path target = this.content / to;
+            _ = std::filesystem::create_directories(target.parent());
+            match (std::filesystem::rename(source, target)) {
+                std::ok(_) => {},
+                std::error(_) => return std::error(std::asset::failure::of(std::asset::error::io, from)),
+            }
+            for (mut std::asset::asset_slot& s : this.slots) {
+                if (s.used && !s.resident && std::asset::under(s.path.as_str(), from)) {
+                    s.path = std::asset::moved(s.path.as_str(), from, to);
+                    this.written.push(s.path.clone());
+                }
+            }
+            for (mut std::asset::entry& e : this.entries) {
+                if (std::asset::under(e.path.as_str(), from)) { e.path = std::asset::moved(e.path.as_str(), from, to); }
+            }
+            for (mut std::string& s : this.stray_list) {
+                if (std::asset::under(s.as_str(), from)) { s = std::asset::moved(s.as_str(), from, to); }
+            }
+            return std::ok();
+        }
+
+        std::result<void, std::asset::failure> remove(std::str path) mut {
+            if (path.is_empty() || !std::asset::plain_path(path)) {
+                return std::error(std::asset::failure::of(std::asset::error::io,
+                    std::format(f"not a path inside the content: '{path}'").as_str()));
+            }
+            std::filesystem::path target = this.content / path;
+            if (!std::filesystem::exists(target)) {
+                return std::error(std::asset::failure::of(std::asset::error::not_found, path));
+            }
+            // what is under it, deepest first, then itself
+            if (std::filesystem::is_directory(target)) {
+                std::filesystem::walk_options o = std::filesystem::walk_options{
+                    .order = std::filesystem::walk_order::breadth_first };
+                std::darray<std::filesystem::walk_entry<std::filesystem::path>> inside =
+                    match (std::filesystem::walk_all(target, o)) {
+                        std::ok(all) => move all,
+                        std::error(_) => return std::error(std::asset::failure::of(std::asset::error::io, path)),
+                    };
+                usize skip = this.content.as_str().length() + 1;
+                mut usize i = inside.length();
+                while (i > 0) {
+                    i -= 1;
+                    if (!inside[i].is_directory()) {
+                        this.written.push(std::string::from(inside[i].path.as_str().slice(skip,
+                            inside[i].path.as_str().length())));
+                    }
+                    match (std::filesystem::remove(inside[i].path)) {
+                        std::ok(_) => {},
+                        std::error(_) => return std::error(std::asset::failure::of(std::asset::error::io,
+                            inside[i].path.as_str())),
+                    }
+                }
+            } else {
+                this.written.push(std::string::from(path));
+            }
+            match (std::filesystem::remove(target)) {
+                std::ok(_) => {},
+                std::error(_) => return std::error(std::asset::failure::of(std::asset::error::io, path)),
+            }
+            for (usize s : 0..this.slots.length()) {
+                if (this.slots[s].used && !this.slots[s].resident && std::asset::under(this.slots[s].path.as_str(), path)) {
+                    this.unload(s);
+                }
+            }
+            this.entries.retain([path](std::asset::entry& e) { return !std::asset::under(e.path.as_str(), path); });
+            this.stray_list.retain([path](std::string& s) { return !std::asset::under(s.as_str(), path); });
+            return std::ok();
+        }
+
+        std::result<std::uuid, std::asset::failure> import(std::filesystem::path& source, std::str kind, std::str to,
+                                                               std::option<std::darray<u8>> options) mut {
+            std::asset::kind_info about = match (this.kind_named(kind)) {
+                std::some(k) => move k,
+                std::none => return std::error(std::asset::failure::of(std::asset::error::unknown_kind, kind)),
+            };
+            mut std::option<usize> chosen = std::none;
+            for (std::asset::import_choice c : this.imports_for(source)) {
+                if (c.kind.as_str() == kind && chosen.is_none()) { chosen = std::some(c.factory); }
+            }
+            usize f = match (chosen) {
+                std::some(i) => i,
+                std::none => return std::error(std::asset::failure::of(std::asset::error::no_factory, source.as_str())),
+            };
+            std::darray<u8> source_bytes = match (std::filesystem::read_bytes(source)) {
+                std::ok(b) => move b,
+                std::error(_) => return std::error(std::asset::failure::of(std::asset::error::not_found, source.as_str())),
+            };
+            std::darray<u8> used_options = match (options) {
+                std::some(o) => o.clone(),
+                std::none => this.factory_list[f].made->default_options(kind),
+            };
+            // imported to the same place again: the asset keeps its id
+            mut std::uuid kept_id = std::uuid::time_ordered();
+            match (this.entry_at(to)) {
+                std::some(e) => { kept_id = this.entries[e].id; },
+                std::none => {
+                    if (this.slot_at(to).is_some()) {
+                        return std::error(std::asset::failure::of(std::asset::error::exists, to));
+                    }
+                },
+            }
+            mut std::asset::writer out = std::asset::writer::make();
+            this.factory_list[f].made->import(source, kind, used_options.as_span(), mut out)?;
+            std::asset::header head = std::asset::header{
+                .id = kept_id,
+                .kind = about.key,
+                .kind_name = about.name.clone(),
+                .kind_version = about.version,
+                .name = if (out.header().name.is_empty()) { std::asset::stem_of(to) } else { out.header().name.clone() },
+                .source = std::string::from(source.as_str()),
+                .source_hash = std::asset::fnv1a(source_bytes.as_span()),
+                .import_options = used_options.clone(),
+                .dependencies = out.header().dependencies.clone(),
+            };
+            std::darray<u8> bytes = std::asset::file_bytes(head, out.chunks());
+            this.write_file(to, bytes.as_span())?;
+            this.catalog_put(head, to, this.slot_at(to).is_some());
+            match (this.slot_at(to)) {
+                std::some(at) => { _ = this.reload(at); },
+                std::none => {},
+            }
+            return std::ok(kept_id);
+        }
+
+        // -- the catalog --
+
+        std::span<std::asset::entry> catalog() { return this.entries.as_span(); }
+
+        std::option<std::string> path_of(std::uuid asset) {
+            for (std::asset::entry& e : this.entries) {
+                if (e.id == asset) { return std::some(e.path.clone()); }
+            }
+            return std::none;
+        }
+
+        std::span<std::string> strays() { return this.stray_list.as_span(); }
+
+        usize refresh() mut {
+            this.entries.clear();
+            this.stray_list.clear();
+            std::darray<std::filesystem::walk_entry<std::filesystem::path>> found =
+                match (std::filesystem::walk_all(this.content, std::filesystem::walk_options{ .include_directories = false })) {
+                    std::ok(all) => move all,
+                    std::error(_) => return 0,
+                };
+            usize skip = this.content.as_str().length() + 1;
+            for (std::filesystem::walk_entry<std::filesystem::path>& f : found) {
+                std::str full = f.path.as_str();
+                if (full.length() <= skip || full.ends_with(".tmp")) { continue; }
+                std::str relative = full.slice(skip, full.length());
+                std::darray<u8> bytes = match (std::filesystem::read_bytes(f.path)) {
+                    std::ok(b) => move b,
+                    std::error(_) => continue,
+                };
+                match (std::asset::reader::parse_header(bytes.as_span())) {
+                    std::ok(head) => {
+                        mut std::asset::header kept = move head;
+                        if (this.entry_of(kept.id).is_some() || kept.id.is_nil()) {
+                            // a copy of another asset's file: an id of its own
+                            kept.id = std::uuid::time_ordered();
+                            match (std::asset::reader::parse(bytes.as_span())) {
+                                std::ok(r) => {
+                                    std::darray<u8> fixed = std::asset::file_bytes(kept, r.chunks());
+                                    _ = std::filesystem::write_bytes(f.path, fixed.as_span());
+                                },
+                                std::error(_) => continue,
+                            }
+                        }
+                        this.entries.push(std::asset::entry{ .id = kept.id, .path = std::string::from(relative),
+                            .kind = kept.kind, .kind_name = kept.kind_name.clone(), .name = kept.name.clone(),
+                            .loaded = this.slot_at(relative).is_some() });
+                    },
+                    std::error(_) => this.stray_list.push(std::string::from(relative)),
+                }
+            }
+            return this.entries.length();
+        }
+
+        // -- lifetime and changes --
+
+        void keep(std::uuid asset, std::str group) mut {
+            match (this.slot_of(asset)) {
+                std::some(at) => {
+                    for (std::string& g : this.slots[at].groups) { if (g.as_str() == group) { return; } }
+                    this.slots[at].groups.push(std::string::from(group));
+                    this.hold(at);
+                },
+                std::none => {},
+            }
+        }
+
+        void release_group(std::str group) mut {
+            for (mut std::asset::asset_slot& s : this.slots) {
+                if (!s.used) { continue; }
+                s.groups.retain([group](std::string& g) { return g.as_str() != group; });
+                if (s.groups.is_empty() && !s.edited && !s.resident) { s.held = std::none; }
+            }
+        }
+
+        void update() mut {
+            // files changed on disk: their catalog entries, then the loaded assets and their dependents
+            mut std::darray<std::string> changed = default;
+            match (mut this.watcher) {
+                std::some(w) => {
+                    usize skip = this.content.as_str().length() + 1;
+                    for (std::filesystem::path p : w.changes()) {
+                        std::str full = p.as_str();
+                        if (full.length() <= skip || full.ends_with(".tmp")) { continue; }
+                        changed.push(std::string::from(full.slice(skip, full.length())));
+                    }
+                },
+                std::none => {},
+            }
+            mut std::darray<std::string> own = std::take(mut this.written);
+            for (std::string& path : changed) {
+                mut bool mine = false;
+                for (std::string& o : own) { if (o.as_str() == path.as_str()) { mine = true; } }
+                if (mine) { continue; }
+                this.recatalog(path.as_str());
+                match (this.slot_at(path.as_str())) {
+                    std::some(at) => { _ = this.reload(at); },
+                    std::none => {},
+                }
+            }
+            // unload what nothing keeps
+            for (usize i : 0..this.slots.length()) {
+                if (!this.slots[i].used || this.slots[i].held.is_some()) { continue; }
+                bool referenced = match (this.slots[i].shared) {
+                    std::some(w) => w.lock().is_some(),
+                    std::none => false,
+                };
+                if (!referenced) { this.unload(i); }
+            }
+        }
+
+        std::darray<std::asset::change> take_changes() mut { return std::take(mut this.changes); }
+
+        std::darray<std::uuid> dependencies(std::uuid asset) {
+            return match (this.slot_of(asset)) {
+                std::some(at) => this.slots[at].depends_on.clone(),
+                std::none => std::darray<std::uuid>{},
+            };
+        }
+
+        std::darray<std::uuid> dependents(std::uuid asset) {
+            mut std::darray<std::uuid> out = default;
+            for (std::asset::asset_slot& s : this.slots) {
+                if (!s.used) { continue; }
+                for (std::uuid d : s.depends_on) { if (d == asset) { out.push(s.header.id); } }
+            }
+            return out;
+        }
+
+        template<type F>
+        usize forget_code(F owns) mut {
+            mut usize gone = 0;
+            mut usize k = 0;
+            while (k < this.kind_list.length()) {
+                bool theirs = owns(unsafe { cast::reinterpret<std::raw_ptr<u8>>(this.kind_list[k].load) });
+                if (!theirs) {
+                    k += 1;
+                    continue;
+                }
+                u64 key = this.kind_list[k].key;
+                for (usize i : 0..this.slots.length()) {
+                    if (this.slots[i].used && this.slots[i].header.kind == key) { this.unload(i); }
+                }
+                std::asset::kind_entry entry = this.kind_list.swap_remove(k);
+                (entry.drop_handler)(entry.handler);
+                gone += 1;
+            }
+            this.factory_list.retain([&owns](std::asset::factory_entry& f) {
+                return !owns(unsafe { cast::reinterpret<std::raw_ptr<u8>>(f.marker) });
+            });
+            return gone;
+        }
+
+        void note_dependency(usize slot, std::uuid asset) mut {
+            if (slot >= this.slots.length()) { return; }
+            for (std::uuid d : this.slots[slot].depends_on) { if (d == asset) { return; } }
+            this.slots[slot].depends_on.push(asset);
+        }
+
+        ~registry() {
+            for (usize i : 0..this.slots.length()) {
+                if (this.slots[i].used) { this.drop_value(i); }
+            }
+            for (std::asset::kind_entry& k : this.kind_list) { (k.drop_handler)(k.handler); }
+        }
+
+    private:
+        std::filesystem::path content;
+        std::option<std::filesystem::watcher> watcher = std::none;
+        std::darray<std::asset::kind_entry> kind_list = default;
+        std::darray<std::asset::factory_entry> factory_list = default;
+        std::darray<std::asset::asset_slot> slots = default;
+        std::darray<std::asset::entry> entries = default;
+        std::darray<std::string> stray_list = default;
+        std::darray<std::asset::change> changes = default;
+        // files the registry wrote since the last update (the watcher reports them too)
+        std::darray<std::string> written = default;
+        // the ids being loaded, for cycles
+        std::darray<std::uuid> loading = default;
+        // what the last encode() wrote
+        std::darray<std::asset::chunk> last_chunks = default;
+
+        void install_kind(std::asset::kind_entry entry) mut {
+            u64 key = entry.key;
+            match (this.kind_index(key)) {
+                std::some(i) => {
+                    run_time check (this.kind_list[i].type_name.as_str() == entry.type_name.as_str())
+                        else "std::asset::registry: two types register the same kind name";
+                    std::asset::kind_entry old = std::replace(mut this.kind_list[i], move entry);
+                    (old.drop_handler)(old.handler);
+                    // values made by the old code go; the assets are read again with the new handler
+                    for (usize s : 0..this.slots.length()) {
+                        if (this.slots[s].used && this.slots[s].header.kind == key && !this.slots[s].unsaved) {
+                            _ = this.reload(s);
+                        }
+                    }
+                },
+                std::none => this.kind_list.push(move entry),
+            }
+        }
+
+        std::option<usize> kind_index(u64 key) {
+            for (usize i : 0..this.kind_list.length()) { if (this.kind_list[i].key == key) { return std::some(i); } }
+            return std::none;
+        }
+
+        std::option<usize> slot_of(std::uuid asset) {
+            for (usize i : 0..this.slots.length()) {
+                if (this.slots[i].used && this.slots[i].header.id == asset) { return std::some(i); }
+            }
+            return std::none;
+        }
+
+        std::option<usize> slot_at(std::str path) {
+            for (usize i : 0..this.slots.length()) {
+                if (this.slots[i].used && this.slots[i].path.as_str() == path) { return std::some(i); }
+            }
+            return std::none;
+        }
+
+        std::option<usize> entry_of(std::uuid asset) {
+            for (usize i : 0..this.entries.length()) { if (this.entries[i].id == asset) { return std::some(i); } }
+            return std::none;
+        }
+
+        std::option<usize> entry_at(std::str path) {
+            for (usize i : 0..this.entries.length()) {
+                if (this.entries[i].path.as_str() == path) { return std::some(i); }
+            }
+            return std::none;
+        }
+
+        bool path_taken(std::str path) { return this.slot_at(path).is_some() || this.entry_at(path).is_some(); }
+
+        usize new_slot(std::str path) mut {
+            mut std::option<usize> free = std::none;
+            for (usize i : 0..this.slots.length()) { if (!this.slots[i].used && free.is_none()) { free = std::some(i); } }
+            usize at = match (free) {
+                std::some(i) => i,
+                std::none => {
+                    this.slots.push(std::asset::asset_slot{});
+                    this.slots.length() - 1
+                },
+            };
+            u32 generation = this.slots[at].generation;
+            this.slots[at] = std::asset::asset_slot{ .used = true, .generation = generation, .path = std::string::from(path) };
+            return at;
+        }
+
+        // A reference sharing the asset in `at` (a new share when the last one went)
+        template<type T>
+        std::asset::ref<T> ref_to(usize at) mut {
+            std::shared_ptr<std::asset::token> share = this.share_of(at);
+            return std::asset::ref<T>::bound(this.slots[at].header.id, this.slots[at].path.as_str(), move share);
+        }
+
+        std::shared_ptr<std::asset::token> share_of(usize at) mut {
+            match (this.slots[at].shared) {
+                std::some(w) => {
+                    match (w.lock()) {
+                        std::some(s) => return move s,
+                        std::none => {},
+                    }
+                },
+                std::none => {},
+            }
+            std::shared_ptr<std::asset::token> made = std::shared_ptr<std::asset::token>::make(std::asset::token{
+                .slot = cast::truncate<u32>(at), .generation = this.slots[at].generation, .kind = this.slots[at].header.kind });
+            this.slots[at].shared = std::some(made.weak());
+            return made;
+        }
+
+        // The registry keeps the asset in `at` loaded itself (a group, or edits not saved)
+        void hold(usize at) mut {
+            if (this.slots[at].held.is_none()) { this.slots[at].held = std::some(this.share_of(at)); }
+        }
+
+        void mark_edited(usize at) mut {
+            if (this.slots[at].resident) { return; }                // nothing to save it to
+            this.slots[at].edited = true;
+            this.hold(at);
+        }
+
+        std::raw_ptr<mut u8> value_at(std::asset::token t, u64 key) {
+            usize at = cast<usize>(t.slot);
+            if (at >= this.slots.length()) { return nullptr; }
+            if (!this.slots[at].used || this.slots[at].generation != t.generation || this.slots[at].header.kind != key) {
+                return nullptr;
+            }
+            return this.slots[at].value;
+        }
+
+        // Loads the file at `path` as kind `key` (or finds it loaded)
+        std::result<usize, std::asset::failure> load_slot(std::str path, u64 key) mut {
+            match (this.slot_at(path)) {
+                std::some(at) => {
+                    if (this.slots[at].header.kind != key) {
+                        return std::error(std::asset::failure::of(std::asset::error::wrong_kind, path));
+                    }
+                    return std::ok(at);
+                },
+                std::none => {},
+            }
+            mut std::asset::reader file = this.read_file(path)?;
+            if (file.header().kind != key) {
+                return std::error(std::asset::failure::of(std::asset::error::wrong_kind, path));
+            }
+            match (this.slot_of(file.header().id)) {
+                std::some(at) => return std::ok(at),                // the same asset under another path
+                std::none => {},
+            }
+            usize at = this.new_slot(path);
+            this.slots[at].header = file.header().clone();
+            match (this.decode(at, mut file)) {
+                std::ok(value) => {
+                    this.slots[at].value = value;
+                    this.changes.push(std::asset::change{ .asset = this.slots[at].header.id, .kind = key,
+                                                          .what = std::asset::change_kind::loaded });
+                    match (this.entry_at(path)) {
+                        std::some(e) => { this.entries[e].loaded = true; },
+                        std::none => {},
+                    }
+                    return std::ok(at);
+                },
+                std::error(e) => {
+                    this.slots[at].used = false;
+                    this.slots[at].generation += 1;
+                    return std::error(move e);
+                },
+            }
+        }
+
+        std::result<std::asset::reader, std::asset::failure> read_file(std::str path) {
+            std::darray<u8> bytes = match (std::filesystem::read_bytes(this.content / path)) {
+                std::ok(b) => move b,
+                std::error(_) => return std::error(std::asset::failure::of(std::asset::error::not_found, path)),
+            };
+            return std::asset::reader::parse(bytes.as_span()).map_error([path](std::asset::failure f) {
+                return std::asset::failure{ .code = f.code, .detail = if (f.detail.is_empty()) { std::string::from(path) }
+                    else { std::format(f"{path}: {f.detail.as_str()}") } };
+            });
+        }
+
+        // The kind's handler reads the file of the asset in `at` into a new value
+        std::result<std::raw_ptr<mut u8>, std::asset::failure> decode(usize at, mut std::asset::reader& file) mut {
+            u64 key = file.header().kind;
+            usize k = match (this.kind_index(key)) {
+                std::some(i) => i,
+                std::none => return std::error(std::asset::failure::of(std::asset::error::unknown_kind,
+                    file.header().kind_name.as_str())),
+            };
+            if (file.header().kind_version > this.kind_list[k].version) {
+                return std::error(std::asset::failure::of(std::asset::error::newer_version, this.slots[at].path.as_str()));
+            }
+            std::uuid asset = file.header().id;
+            for (std::uuid l : this.loading) {
+                if (l == asset) { return std::error(std::asset::failure::of(std::asset::error::cycle, this.slots[at].path.as_str())); }
+            }
+            this.loading.push(asset);
+            this.slots[at].depends_on.clear();
+            mut std::asset::load_context ctx = std::asset::load_context::make(unsafe { cast::reinterpret<std::raw_ptr<mut std::asset::registry>>(&this) },
+                at, file.header().clone(), this.slots[at].path.as_str());
+            std::asset::kind_entry& kind = this.kind_list[k];
+            std::result<std::raw_ptr<mut u8>, std::asset::failure> made = unsafe {
+                (kind.load)(kind.handler, cast::reinterpret<std::raw_ptr<mut u8>>(&file), cast::reinterpret<std::raw_ptr<mut u8>>(&ctx))
+            };
+            _ = this.loading.pop();
+            return made;
+        }
+
+        // The kind's handler writes the asset in `at` (into last_chunks); its header as the file will say
+        std::result<std::asset::header, std::asset::failure> encode(usize at) mut {
+            u64 key = this.slots[at].header.kind;
+            usize k = match (this.kind_index(key)) {
+                std::some(i) => i,
+                std::none => return std::error(std::asset::failure::of(std::asset::error::unknown_kind,
+                    this.slots[at].header.kind_name.as_str())),
+            };
+            mut std::asset::writer out = std::asset::writer::make();
+            std::asset::kind_entry& kind = this.kind_list[k];
+            unsafe {
+                (kind.save)(kind.handler, cast::reinterpret<std::raw_ptr<u8>>(this.slots[at].value),
+                    cast::reinterpret<std::raw_ptr<mut u8>>(&out))?;
+            }
+            mut std::asset::header head = this.slots[at].header.clone();
+            head.kind_version = kind.version;
+            head.kind_name = kind.name.clone();
+            if (!out.header().name.is_empty()) { head.name = out.header().name.clone(); }
+            head.dependencies = out.header().dependencies.clone();
+            this.last_chunks = std::darray<std::asset::chunk>{};
+            for (std::asset::chunk& c : out.chunks()) { this.last_chunks.push(c.clone()); }
+            return std::ok(move head);
+        }
+
+        // Writes `bytes` to the content-relative `path`: a temporary file, then a rename
+        std::result<void, std::asset::failure> write_file(std::str path, std::span<u8> bytes) mut {
+            std::filesystem::path target = this.content / path;
+            _ = std::filesystem::create_directories(target.parent());
+            std::filesystem::path temporary = this.content / std::format(f"{path}.tmp").as_str();
+            match (std::filesystem::write_bytes(temporary, bytes)) {
+                std::ok(_) => {},
+                std::error(_) => return std::error(std::asset::failure::of(std::asset::error::io, path)),
+            }
+            match (std::filesystem::rename(temporary, target)) {
+                std::ok(_) => {},
+                std::error(_) => return std::error(std::asset::failure::of(std::asset::error::io, path)),
+            }
+            this.written.push(std::string::from(path));
+            return std::ok();
+        }
+
+        // The catalog says `head` is at `path`
+        void catalog_put(std::asset::header& head, std::str path, bool loaded) mut {
+            std::asset::entry e = std::asset::entry{ .id = head.id, .path = std::string::from(path), .kind = head.kind,
+                .kind_name = head.kind_name.clone(), .name = head.name.clone(), .loaded = loaded };
+            match (this.entry_of(head.id)) {
+                std::some(i) => { this.entries[i] = move e; },
+                std::none => {
+                    match (this.entry_at(path)) {
+                        std::some(i) => { this.entries[i] = move e; },
+                        std::none => this.entries.push(move e),
+                    }
+                },
+            }
+            this.stray_list.retain([path](std::string& s) { return s.as_str() != path; });
+        }
+
+        // The file at `path` changed on disk: what the catalog says about it
+        void recatalog(std::str path) mut {
+            match (std::filesystem::read_bytes(this.content / path)) {
+                std::ok(bytes) => {
+                    match (std::asset::reader::parse_header(bytes.as_span())) {
+                        std::ok(head) => this.catalog_put(head, path, this.slot_at(path).is_some()),
+                        std::error(_) => {
+                            this.entries.retain([path](std::asset::entry& e) { return e.path.as_str() != path; });
+                            mut bool known = false;
+                            for (std::string& s : this.stray_list) { if (s.as_str() == path) { known = true; } }
+                            if (!known) { this.stray_list.push(std::string::from(path)); }
+                        },
+                    }
+                },
+                std::error(_) => {                                  // removed
+                    this.entries.retain([path](std::asset::entry& e) { return e.path.as_str() != path; });
+                    this.stray_list.retain([path](std::string& s) { return s.as_str() != path; });
+                },
+            }
+        }
+
+        // Reads the asset in `at` again (its file changed, or its kind's code), then the assets that
+        // depend on it. References keep working: the asset keeps its place
+        std::result<void, std::asset::failure> reload(usize at) mut {
+            if (this.slots[at].unsaved) { return std::ok(); }
+            if (this.slots[at].resident) {
+                // its value is the program's: users look again at what it refers to
+                this.changes.push(std::asset::change{ .asset = this.slots[at].header.id, .kind = this.slots[at].header.kind,
+                                                      .what = std::asset::change_kind::reloaded });
+                return std::ok();
+            }
+            mut std::asset::reader file = this.read_file(this.slots[at].path.as_str())?;
+            std::raw_ptr<mut u8> value = this.decode(at, mut file)?;
+            this.drop_value(at);
+            this.slots[at].value = value;
+            this.slots[at].header = file.header().clone();
+            this.slots[at].edited = false;
+            std::uuid asset = this.slots[at].header.id;
+            this.changes.push(std::asset::change{ .asset = asset, .kind = this.slots[at].header.kind,
+                                                  .what = std::asset::change_kind::reloaded });
+            for (std::uuid d : this.dependents(asset)) {
+                match (this.slot_of(d)) {
+                    std::some(i) => { _ = this.reload(i); },
+                    std::none => {},
+                }
+            }
+            return std::ok();
+        }
+
+        void drop_value(usize at) mut {
+            if (!this.slots[at].value) { return; }
+            match (this.kind_index(this.slots[at].header.kind)) {
+                std::some(k) => { (this.kind_list[k].drop_value)(this.slots[at].value); },
+                std::none => {},                                    // its code went: leaked rather than run
+            }
+            this.slots[at].value = nullptr;
+        }
+
+        void unload(usize at) mut {
+            this.drop_value(at);
+            std::uuid asset = this.slots[at].header.id;
+            this.changes.push(std::asset::change{ .asset = asset, .kind = this.slots[at].header.kind,
+                                                  .what = std::asset::change_kind::unloaded });
+            match (this.entry_of(asset)) {
+                std::some(e) => { this.entries[e].loaded = false; },
+                std::none => {},
+            }
+            u32 generation = this.slots[at].generation + 1;
+            this.slots[at] = std::asset::asset_slot{ .generation = generation };
+        }
+    }
+
+    // ---- helpers that need the types above ---------------------------------------------------------------
+
+    // ASCII letters in lower case
+    private std::string lower(std::str text) {
+        mut std::string out = default;
+        for (usize i : 0..text.length()) {
+            u8 c = text.byte(i);
+            if (c >= 65 && c <= 90) { out.push_str("abcdefghijklmnopqrstuvwxyz".slice(cast<usize>(c - 65), cast<usize>(c - 64))); }
+            else { out.push_str(text.slice(i, i + 1)); }
+        }
+        return out;
+    }
+
+    // `path` (under `from`) moved to `to`
+    private std::string moved(std::str path, std::str from, std::str to) {
+        return std::format(f"{to}{path.slice(from.length(), path.length())}");
+    }
+}

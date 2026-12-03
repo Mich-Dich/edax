@@ -1,0 +1,52 @@
+// RUN: edaxc run %s
+// std::geometry: boxes and spheres around the positions of a vertex struct, read through an accessor,
+// for every vertex and for the vertices a part's indices name.
+import std;
+
+struct vertex {
+    std::math::vec3 position = default;
+    std::math::vec2 uv = default;
+}
+
+void check(bool ok, std::str what) {
+    if (!ok) { std::println(f"FAILED: {what}"); }
+    run_time check (ok) else "a check failed";
+}
+
+bool near(f32 a, f32 b) { return (a - b).abs() < 0.0001; }
+
+i32 main() {
+    // the eight corners of a box from (0, 0, 0) to (2, 4, 6), and a point far away that no index names
+    mut std::darray<vertex> vertices = default;
+    for (u32 i : 0..8) {
+        f32 x = if ((i & 1) != 0) { 2.0 } else { 0.0 };
+        f32 y = if ((i & 2) != 0) { 4.0 } else { 0.0 };
+        f32 z = if ((i & 4) != 0) { 6.0 } else { 0.0 };
+        vertices.push(vertex{ .position = std::math::vec3::make(x, y, z) });
+    }
+    vertices.push(vertex{ .position = std::math::vec3::make(100.0, 0.0, 0.0) });
+    std::array<u32, 6> part = [0, 1, 2, 7, 6, 5];
+    auto position = [](vertex& v) { return v.position; };
+
+    std::math::aabb<f32> all = std::geometry::bounds(vertices.as_span(), position);
+    check(near(all.max.x, 100.0) && near(all.max.z, 6.0) && near(all.min.y, 0.0), "the box around every vertex");
+    std::math::aabb<f32> some = std::geometry::bounds_of(vertices.as_span(), part.as_span(), position);
+    check(near(some.max.x, 2.0) && near(some.max.y, 4.0) && near(some.max.z, 6.0), "the box around the indexed ones");
+    std::darray<vertex> none = default;
+    check(std::geometry::bounds(none.as_span(), position).is_empty(), "nothing: an empty box");
+
+    // the sphere holds every point and is close to the smallest one (half the diagonal, sqrt(56) / 2)
+    std::math::sphere<f32> s = std::geometry::bounding_sphere_of(vertices.as_span(), part.as_span(), position);
+    mut bool inside = true;
+    for (u32 i : part) {
+        inside = inside && std::math::length(vertices[cast<usize>(i)].position - s.center) <= s.radius + 0.0001;
+    }
+    f32 smallest = 56.0f32.sqrt() * 0.5;
+    check(inside, "every indexed vertex in the sphere");
+    check(s.radius >= smallest - 0.0001 && s.radius <= smallest * 1.05, "close to the smallest sphere");
+    std::math::sphere<f32> whole = std::geometry::bounding_sphere(vertices.as_span(), position);
+    check(std::math::length(vertices[8].position - whole.center) <= whole.radius + 0.0001, "the far point too");
+    std::println(f"radius {s.radius} (smallest {smallest})");
+    std::println("std::geometry: all checks passed");
+    return 0;
+}

@@ -215,6 +215,15 @@ namespace std::archive {
             return std::unique_ptr<E>::make(std::archive::fresh<E>());
         } else if compile_time (kind == "std::option") {
             return std::none;
+        } else if compile_time (std::meta::is_enum<T>() && kind != "std::result") {
+            // an enum has no default: its first alternative stands in until the stored one is read
+            compile_time std::meta::alternative first = std::meta::alternatives<T>()[0];
+            if compile_time (first.has_payload) {
+                compile_time type P = first.payload;
+                return first.make(std::archive::fresh<P>());
+            } else {
+                return first.make();
+            }
         } else {
             return default;
         }

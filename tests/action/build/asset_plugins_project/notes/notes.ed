@@ -1,0 +1,45 @@
+import std;
+import api::kinds;
+
+namespace notes {
+    struct note_handler {
+        std::result<api::note, std::asset::failure> load(mut std::asset::reader& in, mut std::asset::load_context& ctx) mut {
+            mut api::note n = api::note{};
+            in.read("text", mut n.text)?;
+            n.loads = 1;
+            return std::ok(move n);
+        }
+
+        std::result<void, std::asset::failure> save(api::note& value, mut std::asset::writer& out) mut {
+            out.write("text", value.text);
+            return std::ok();
+        }
+    }
+
+    struct note_factory : std::asset::factory {
+        std::darray<std::asset::binding> bindings() override {
+            return std::darray<std::asset::binding>::from([std::asset::binding{ .extension = std::string::from("md"),
+                .kind = std::string::from("plug.note") }]);
+        }
+
+        std::darray<u8> default_options(std::str kind) override { return std::darray<u8>{}; }
+
+        std::result<void, std::asset::failure> import(std::filesystem::path& source, std::str kind, std::span<u8> options,
+            mut std::asset::writer& out) mut override {
+            std::string text = std::filesystem::read_text(source).expect("read");
+            out.write("text", text);
+            return std::ok();
+        }
+    }
+
+    @std::plugin_entry
+    class plugin : api::notes_plugin {
+    public:
+        void register_in(mut std::asset::registry& assets) mut override {
+            assets.register_kind_with<api::note>(note_handler{});
+            assets.register_factory(note_factory{});
+        }
+
+        static plugin make() { return plugin{}; }
+    }
+}

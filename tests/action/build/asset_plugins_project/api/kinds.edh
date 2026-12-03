@@ -1,0 +1,15 @@
+// What the program and the plugin share: the asset kind and the plugin's interface.
+import std;
+
+namespace api {
+    @std::asset::kind{ .name = "plug.note", .extension = "pnote" }
+    struct note {
+        std::string text = default;
+        u32 loads = 0;
+    }
+
+    interface notes_plugin {
+        // Registers the kind (with the plugin's handler) and its factory in `assets`.
+        void register_in(mut std::asset::registry& assets) mut;
+    }
+}

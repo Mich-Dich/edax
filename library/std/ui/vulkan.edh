@@ -92,6 +92,13 @@ namespace std::ui::vulkan {
         // The presenter owns the surface, so any window works (one made for OpenGL too, as long as
         // nothing else presents to it).
         static unsafe std::result<presenter<A>, std::string> make_for_surface(std::ui::vulkan::presenter_options options, std::windowing::native_handle window);
+        // A presenter on the device of another (`gpu`, a handle to it: made with make_for_window or
+        // make_for_surface) for one more window: a surface and a swapchain of its own on that
+        // device, so the windows share textures' images (add_view of an image the other's device
+        // work made). The window must stay open until the presenter is gone: hence `unsafe`. Its
+        // options' `application` and `validation` are the device's already.
+        static unsafe std::result<presenter<A>, std::string> make_on_device(std::ui::vulkan::presenter_options options, std::graphics::vulkan::device<A> gpu,
+                                                                           std::windowing::native_handle window);
 
         // The device, for the program's own Vulkan work in the same frames (scene images to show
         // with add_view()).

@@ -1,0 +1,109 @@
+// RUN: edaxc run %s
+// std::trace: zones (by function, by name, by run-time name, @std::trace::profile), frames,
+// counters, messages, GPU zones, threads and the thread pool, the heap, a full ring, the switch, and
+// std::trace::capture's lanes, statistics and Chrome JSON.
+import std;
+
+@std::trace::profile
+u64 fib(u64 n) {
+    if (n < 2) { return n; }
+    return fib(n - 1) + fib(n - 2);
+}
+
+@std::trace::profile{ .name = "named work" }
+void named() {
+    std::trace::zone z = std::trace::begin("inside");
+}
+
+void by_function() {
+    std::trace::zone z = std::trace::begin();
+}
+
+std::string name_of(std::trace::capture& c, u32 site) { return c.site(site).name.clone(); }
+
+std::exit_code main() {
+    mut std::trace::capture c = std::trace::capture::make(std::trace::capture_options{});
+    std::println(f"recording {std::trace::enabled()}");
+
+    // Off: nothing is recorded.
+    by_function();
+    c.collect();
+    std::println(f"while off: {c.zone_count()} zones");
+
+    std::trace::enable();
+    std::println(f"recording {std::trace::enabled()}");
+    for (u32 frame : 0..3) {
+        std::trace::zone z = std::trace::begin("frame body");
+        by_function();
+        _ = fib(5);
+        named();
+        std::trace::zone dynamic = std::trace::begin_named(std::trace::intern(std::format(f"system {frame % 2}")));
+        std::trace::counter("frame index", cast<f64>(frame));
+        std::trace::frame();
+    }
+    std::trace::message(std::format(f"loaded {12u32} levels"));
+    u64 now = std::trace::now_ns();
+    std::trace::gpu_zone(std::trace::intern("shadow pass"), now, now + 2000000, 0);
+
+    // Another thread, and pool tasks (zones named after the spawning function).
+    std::thread::handle<u64> t = std::thread::spawn([]() -> u64 {
+        std::trace::zone z = std::trace::begin("worker");
+        return fib(4);
+    });
+    _ = t.join();
+    {
+        std::thread_pool pool = std::thread_pool::make(std::thread_pool::options{ .threads = 2 });
+        std::thread_pool::task<u32> a = pool.spawn([]() -> u32 { return 1; });
+        _ = a.join();
+    }
+    mut std::darray<u64> grow = default;
+    for (u64 i : 0..1000) { grow.push(i); }
+    c.collect();
+
+    bool same = std::trace::intern("system 1").as_ptr() == std::trace::intern("system 1").as_ptr();
+    std::println(f"interned twice: {same}");
+    mut std::darray<std::string> counted = default;
+    for (std::trace::zone_stats s : c.stats(0, c.last_time() + 1)) {
+        counted.push(std::format(f"  {name_of(c, s.site)}: {s.count}"));
+    }
+    counted.sort();
+    for (std::string& line : counted) { std::println(f"{line}"); }
+    mut usize cpu = 0;
+    mut usize gpu = 0;
+    {
+        for (std::trace::lane& l : c.lanes()) {
+            if (l.gpu) { gpu += 1; } else { cpu += 1; }
+        }
+    }
+    std::println(f"lanes: {cpu >= 3} cpu, {gpu} gpu; frames {c.frames().length()}; frame times {c.frame_milliseconds(10).length()}; messages {c.messages().length()} [{c.messages()[0].text}]");
+    {
+        for (std::trace::counter_series& s : c.counters()) {
+            std::string n = name_of(c, s.site);
+            if (n.as_str() == "frame index") { std::println(f"counter {n}: {s.points.length()} points, {s.low} to {s.high}"); }
+            if (n.as_str() == "heap: bytes") { std::println(f"heap counted: {s.points.length() > 0}"); }
+        }
+    }
+    std::string text = c.to_chrome_json();
+    std::str json = text;
+    bool object = json.starts_with("{");
+    bool spans = json.contains("\"ph\":\"X\"");
+    bool gpu_named = json.contains("shadow pass");
+    bool threads_named = json.contains("thread_name");
+    std::println(f"json: {object} {spans} {gpu_named} {threads_named}");
+
+    // A full ring drops records and counts them; the zones that were begun still end.
+    std::trace::disable();
+    std::trace::set_buffer_slots(1024);
+    std::thread::handle<u64> small = std::thread::spawn([]() -> u64 {
+        std::trace::enable();
+        for (u32 i : 0..2000) { std::trace::zone z = std::trace::begin("tiny"); }
+        std::trace::disable();
+        return 0;
+    });
+    _ = small.join();
+    c.collect();
+    std::println(f"dropped some: {c.dropped() > 0}, still recording: {std::trace::enabled()}");
+    c.clear();
+    std::println(f"cleared: {c.zone_count()} zones");
+    return std::exit_code::success;
+}

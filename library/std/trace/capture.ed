@@ -1,0 +1,506 @@
+// The Edax standard library: module std::trace::capture. Its interface is documented in the header.
+
+namespace std::trace {
+    // A zone begun and not yet ended on a lane.
+    private struct open_zone {
+        u64 start = 0;
+        u32 site = 0;
+        // The time of the zones nested in it.
+        u64 nested = 0;
+    }
+
+    // A zone's begin or end, waiting to be put in order: a thread that runs code of the program and
+    // of plugins records into one buffer per copy of std, so its records come in several runs.
+    private struct waiting_event {
+        u64 time = 0;
+        u64 key = 0;
+        // The order it arrived in (sorting keeps it for equal times).
+        u64 order = 0;
+        bool begins = false;
+    }
+
+    // A thread's heap totals at the last collect.
+    private struct heap_totals {
+        u64 allocated = 0;
+        u64 freed = 0;
+        u64 allocations = 0;
+        u64 frees = 0;
+    }
+
+    private compile_time run_time u64 name_hue(std::str text) {
+        mut u64 h = 0xcbf29ce484222325;
+        for (usize i : 0..text.length()) {
+            h = (h ^ cast<u64>(text.byte(i))) *% 0x100000001b3;
+        }
+        return h;
+    }
+
+    // `text` as a JSON string's content.
+    private void json_text(mut std::string& out, std::str text) {
+        for (usize i : 0..text.length()) {
+            u8 b = text.byte(i);
+            if (b == 34) { out.push_str("\\\""); }
+            else if (b == 92) { out.push_str("\\\\"); }
+            else if (b == 10) { out.push_str("\\n"); }
+            else if (b == 13) { out.push_str("\\r"); }
+            else if (b == 9) { out.push_str("\\t"); }
+            else if (b < 32) { out.push_str(" "); }
+            else { out.push_str(text.slice(i, i + 1)); }
+        }
+    }
+
+    // Nanoseconds as Chrome's microseconds, relative to `base`.
+    private std::string micros(u64 time, u64 base) {
+        u64 d = if (time > base) { time - base } else { 0 };
+        u64 fraction = d % 1000;
+        if (fraction == 0) { return std::format(f"{d / 1000}"); }
+        if (fraction < 10) { return std::format(f"{d / 1000}.00{fraction}"); }
+        if (fraction < 100) { return std::format(f"{d / 1000}.0{fraction}"); }
+        return std::format(f"{d / 1000}.{fraction}");
+    }
+
+    struct lane {
+        usize first_ending_after(u64 time) {
+            mut usize low = 0;
+            mut usize high = this.zones.length();
+            while (low < high) {
+                usize middle = low + (high - low) / 2;
+                if (this.zones[middle].stop < time) { low = middle + 1; } else { high = middle; }
+            }
+            return low;
+        }
+    }
+
+    // Removes the first `count` elements of `items`, keeping the order of the rest.
+    template<type T>
+    private void drop_front(mut std::darray<T>& items, usize count) {
+        usize n = items.length();
+        if (count >= n) {
+            items.clear();
+            return;
+        }
+        for (usize i : count..n) {
+            T moved = std::take(mut items[i]);
+            items[i - count] = move moved;
+        }
+        items.truncate(n - count);
+    }
+
+    class capture {
+    public:
+        static capture make(capture_options options) {
+            mut capture c = capture{ .options = options };
+            c.prepare();
+            return c;
+        }
+
+        void collect() mut {
+            this.prepare();
+            // Records stamped before this moment are in the buffers when drain reads them: a lane
+            // takes its waiting events up to here, in time order, and keeps the later ones waiting.
+            u64 settled = std::trace::now_ns();
+            std::trace::drain(mut this);
+            for (usize i : 0..this.lanes_list.length()) { this.settle(i, settled); }
+            this.sample_heap();
+            this.trim();
+        }
+
+        void clear() mut {
+            for (mut lane& l : this.lanes_list) {
+                l.zones.clear();
+                l.depth = 0;
+                l.longest = 0;
+            }
+            for (mut std::darray<open_zone>& open : this.stacks) { open.clear(); }
+            for (mut std::darray<waiting_event>& w : this.waiting) { w.clear(); }
+            this.frame_list.clear();
+            for (mut counter_series& s : this.counter_list) { s.points.clear(); }
+            this.message_list.clear();
+            this.newest = 0;
+            this.dropped_before = std::trace::dropped();
+        }
+
+        std::span<lane> lanes() { return this.lanes_list.as_span(); }
+        std::span<frame_mark> frames() { return this.frame_list.as_span(); }
+        std::span<counter_series> counters() { return this.counter_list.as_span(); }
+        std::span<message_item> messages() { return this.message_list.as_span(); }
+        std::span<site_info> sites() { return this.site_list.as_span(); }
+        site_info& site(u32 index) { return this.site_list[cast<usize>(index)]; }
+
+        u64 first_time() {
+            mut u64 first = this.newest;
+            for (lane& l : this.lanes_list) {
+                if (!l.zones.is_empty() && l.zones[0].start < first) { first = l.zones[0].start; }
+            }
+            if (!this.frame_list.is_empty() && this.frame_list[0].time < first) { first = this.frame_list[0].time; }
+            return first;
+        }
+
+        u64 last_time() { return this.newest; }
+
+        usize zone_count() {
+            mut usize n = 0;
+            for (lane& l : this.lanes_list) { n += l.zones.length(); }
+            return n;
+        }
+
+        u64 dropped() {
+            u64 now = std::trace::dropped();
+            return if (now > this.dropped_before) { now - this.dropped_before } else { 0 };
+        }
+
+        std::darray<zone_stats> stats(u64 from, u64 to) {
+            mut std::darray<zone_stats> out = default;
+            mut std::hash_map<u32, usize> index = default;
+            for (lane& l : this.lanes_list) {
+                if (l.gpu) { continue; }
+                for (usize i : l.first_ending_after(from)..l.zones.length()) {
+                    zone_span z = l.zones[i];
+                    if (z.start < from || z.start >= to) { continue; }
+                    u64 d = z.stop - z.start;
+                    match (index.get(z.site)) {
+                        std::some(at) => {
+                            mut zone_stats& s = out[at];
+                            s.count += 1;
+                            s.total += d;
+                            s.own += z.own;
+                            if (d < s.shortest) { s.shortest = d; }
+                            if (d > s.longest) { s.longest = d; }
+                        },
+                        std::none => {
+                            _ = index.insert(z.site, out.length());
+                            out.push(zone_stats{ .site = z.site, .count = 1, .total = d, .own = z.own, .shortest = d, .longest = d });
+                        },
+                    }
+                }
+            }
+            out.sort_by([](zone_stats& a, zone_stats& b) -> bool { return a.total > b.total; });
+            return out;
+        }
+
+        std::darray<f64> frame_milliseconds(usize at_most) {
+            mut std::darray<u64> times = default;
+            for (frame_mark& f : this.frame_list) {
+                if (this.site_list[cast<usize>(f.site)].name.as_str() == "frame") { times.push(f.time); }
+            }
+            mut std::darray<f64> out = default;
+            usize count = times.length();
+            usize begin = if (count > at_most + 1) { count - at_most - 1 } else { 0 };
+            for (usize i : begin + 1..count) {
+                out.push(cast::round<f64>(times[i] - times[i - 1]) / 1000000.0);
+            }
+            return out;
+        }
+
+        std::string to_chrome_json() {
+            u64 base = this.first_time();
+            mut std::string out = std::string::from("{\"displayTimeUnit\":\"ns\",\"traceEvents\":[\n");
+            mut bool first = true;
+            out.push_str("{\"name\":\"process_name\",\"ph\":\"M\",\"pid\":1,\"tid\":0,\"args\":{\"name\":\"CPU\"}}");
+            out.push_str(",\n{\"name\":\"process_name\",\"ph\":\"M\",\"pid\":2,\"tid\":0,\"args\":{\"name\":\"GPU\"}}");
+            first = false;
+            for (lane& l : this.lanes_list) {
+                u32 pid = if (l.gpu) { 2 } else { 1 };
+                out.push_str(std::format(f",\n{{\"name\":\"thread_name\",\"ph\":\"M\",\"pid\":{pid},\"tid\":{l.id},\"args\":{{\"name\":\""));
+                json_text(mut out, l.name.as_str());
+                out.push_str("\"}}");
+                for (zone_span& z : l.zones) {
+                    site_info& s = this.site_list[cast<usize>(z.site)];
+                    out.push_str(",\n{\"name\":\"");
+                    json_text(mut out, s.name.as_str());
+                    out.push_str(std::format(f"\",\"ph\":\"X\",\"pid\":{pid},\"tid\":{l.id},\"ts\":{micros(z.start, base)},\"dur\":{micros(z.stop, z.start)}"));
+                    if (!s.file.is_empty()) {
+                        out.push_str(",\"args\":{\"function\":\"");
+                        json_text(mut out, s.function.as_str());
+                        out.push_str("\",\"file\":\"");
+                        json_text(mut out, s.file.as_str());
+                        out.push_str(std::format(f"\",\"line\":{s.line}}}"));
+                    }
+                    out.push_str("}");
+                }
+            }
+            for (frame_mark& f : this.frame_list) {
+                out.push_str(",\n{\"name\":\"");
+                json_text(mut out, this.site_list[cast<usize>(f.site)].name.as_str());
+                out.push_str(std::format(f"\",\"ph\":\"i\",\"s\":\"g\",\"pid\":1,\"tid\":0,\"ts\":{micros(f.time, base)}}}"));
+            }
+            for (counter_series& c : this.counter_list) {
+                for (counter_point& p : c.points) {
+                    out.push_str(",\n{\"name\":\"");
+                    json_text(mut out, this.site_list[cast<usize>(c.site)].name.as_str());
+                    out.push_str(std::format(f"\",\"ph\":\"C\",\"pid\":1,\"tid\":0,\"ts\":{micros(p.time, base)},\"args\":{{\"value\":{p.value}}}}}"));
+                }
+            }
+            for (message_item& m : this.message_list) {
+                out.push_str(",\n{\"name\":\"");
+                json_text(mut out, m.text.as_str());
+                out.push_str(std::format(f"\",\"ph\":\"i\",\"s\":\"t\",\"pid\":1,\"tid\":{m.thread},\"ts\":{micros(m.time, base)}}}"));
+            }
+            _ = first;
+            out.push_str("\n]}\n");
+            return out;
+        }
+
+        void on_thread(u64 thread_id, std::str name) mut override {
+            usize at = this.cpu_lane(thread_id);
+            if (!name.is_empty()) { this.lanes_list[at].name = std::string::from(name); }
+        }
+
+        void on_site(u64 key, std::str name, std::str function, std::str file, u32 line) mut override {
+            if (this.site_of.contains(key)) { return; }
+            _ = this.site_of.insert(key, cast::truncate<u32>(this.site_list.length()));
+            this.site_list.push(site_info{
+                .name = std::string::from(name), .function = std::string::from(function), .file = std::string::from(file),
+                .line = line, .hue = name_hue(name),
+            });
+        }
+
+        void on_begin(u64 thread_id, u64 time, u64 key) mut override {
+            usize at = this.cpu_lane(thread_id);
+            this.arrivals += 1;
+            this.waiting[at].push(waiting_event{ .time = time, .key = key, .order = this.arrivals, .begins = true });
+        }
+
+        void on_end(u64 thread_id, u64 time) mut override {
+            usize at = this.cpu_lane(thread_id);
+            this.arrivals += 1;
+            this.waiting[at].push(waiting_event{ .time = time, .order = this.arrivals });
+        }
+
+        void on_frame(u64 thread_id, u64 time, u64 key) mut override {
+            this.frame_list.push(frame_mark{ .time = time, .site = this.site_index(key) });
+            mut usize i = this.frame_list.length() - 1;
+            while (i > 0 && this.frame_list[i - 1].time > this.frame_list[i].time) {   // marks of several buffers
+                frame_mark later = this.frame_list[i - 1];
+                this.frame_list[i - 1] = this.frame_list[i];
+                this.frame_list[i] = later;
+                i -= 1;
+            }
+            if (time > this.newest) { this.newest = time; }
+        }
+
+        void on_counter(u64 thread_id, u64 time, u64 key, f64 value) mut override {
+            this.add_point(this.site_index(key), time, value);
+        }
+
+        void on_message(u64 thread_id, u64 time, u64 key, std::str text) mut override {
+            this.message_list.push(message_item{ .time = time, .thread = thread_id, .site = this.site_index(key), .text = std::string::from(text) });
+            if (time > this.newest) { this.newest = time; }
+        }
+
+        void on_gpu(u64 start, u64 stop, u64 key, u32 lane_index) mut override {
+            usize at = this.gpu_lane(lane_index);
+            u64 end = if (stop < start) { start } else { stop };
+            mut lane& l = this.lanes_list[at];
+            l.zones.push(zone_span{ .start = start, .stop = end, .own = end - start, .site = this.site_index(key) });
+            // GPU zones arrive per frame in pass order: keep them sorted by their end.
+            mut usize i = l.zones.length() - 1;
+            while (i > 0 && l.zones[i - 1].stop > l.zones[i].stop) {
+                zone_span moved = l.zones[i - 1];
+                l.zones[i - 1] = l.zones[i];
+                l.zones[i] = moved;
+                i -= 1;
+            }
+            if (end - start > l.longest) { l.longest = end - start; }
+        }
+
+        void on_heap(u64 thread_id, u64 allocated_bytes, u64 freed_bytes, u64 allocations, u64 frees) mut override {
+            _ = this.heap_now.insert(thread_id, heap_totals{ .allocated = allocated_bytes, .freed = freed_bytes, .allocations = allocations, .frees = frees });
+        }
+
+    private:
+        capture_options options = default;
+        std::darray<lane> lanes_list = default;
+        // The zones open on each lane, parallel to lanes_list.
+        std::darray<std::darray<open_zone>> stacks = default;
+        // Begins and ends drained but not yet put in order, parallel to lanes_list.
+        std::darray<std::darray<waiting_event>> waiting = default;
+        u64 arrivals = 0;
+        std::hash_map<u64, usize> cpu_lanes = default;
+        std::hash_map<u64, usize> gpu_lanes = default;
+        std::darray<site_info> site_list = default;
+        std::hash_map<u64, u32> site_of = default;
+        std::darray<frame_mark> frame_list = default;
+        std::darray<counter_series> counter_list = default;
+        std::hash_map<u32, usize> counter_of = default;
+        std::darray<message_item> message_list = default;
+        std::hash_map<u64, heap_totals> heap_now = default;
+        // Allocations counted at the last collect (all threads).
+        u64 heap_allocations_before = 0;
+        u64 newest = 0;
+        u64 dropped_before = 0;
+        // Sites the capture made itself: the heap's counters, and zones whose site was lost.
+        bool ready = false;
+        u32 heap_bytes = 0;
+        u32 heap_count = 0;
+        u32 unknown = 0;
+
+        // The capture's own sites, once (a capture made by `default` gets them at its first collect).
+        void prepare() mut {
+            if (this.ready) { return; }
+            this.ready = true;
+            this.dropped_before = std::trace::dropped();
+            this.heap_bytes = this.synthetic_site("heap: bytes");
+            this.heap_count = this.synthetic_site("heap: allocations");
+            this.unknown = this.synthetic_site("?");
+        }
+
+        u32 synthetic_site(std::static_str name) mut {
+            this.site_list.push(site_info{ .name = std::string::from(name), .hue = name_hue(name) });
+            return cast::truncate<u32>(this.site_list.length() - 1);
+        }
+
+        u32 site_index(u64 key) {
+            return match (this.site_of.get(key)) {
+                std::some(i) => i,
+                std::none => this.unknown,
+            };
+        }
+
+        usize cpu_lane(u64 thread_id) mut {
+            match (this.cpu_lanes.get(thread_id)) {
+                std::some(i) => { return i; },
+                std::none => {},
+            }
+            usize at = this.lanes_list.length();
+            this.lanes_list.push(lane{ .id = thread_id, .name = std::format(f"thread {thread_id}") });
+            this.stacks.push(std::darray<open_zone>::with_capacity(16));
+            this.waiting.push(std::darray<waiting_event>::with_capacity(256));
+            _ = this.cpu_lanes.insert(thread_id, at);
+            return at;
+        }
+
+        usize gpu_lane(u32 queue) mut {
+            u64 id = cast<u64>(queue);
+            match (this.gpu_lanes.get(id)) {
+                std::some(i) => { return i; },
+                std::none => {},
+            }
+            usize at = this.lanes_list.length();
+            this.lanes_list.push(lane{ .id = id, .name = if (queue == 0) { std::string::from("GPU") } else { std::format(f"GPU queue {queue}") }, .gpu = true });
+            this.stacks.push(std::darray<open_zone>::with_capacity(16));
+            this.waiting.push(std::darray<waiting_event>::with_capacity(256));
+            _ = this.gpu_lanes.insert(id, at);
+            return at;
+        }
+
+        // Applies the lane's waiting events stamped up to `settled`, in time order.
+        void settle(usize at, u64 settled) mut {
+            if (this.waiting[at].is_empty()) { return; }
+            this.waiting[at].sort_by([](waiting_event& a, waiting_event& b) -> bool {
+                return a.time < b.time || (a.time == b.time && a.order < b.order);
+            });
+            mut usize used = 0;
+            while (used < this.waiting[at].length() && this.waiting[at][used].time <= settled) {
+                waiting_event e = this.waiting[at][used];
+                if (e.begins) {
+                    this.stacks[at].push(open_zone{ .start = e.time, .site = this.site_index(e.key) });
+                } else {
+                    this.end_zone(at, e.time);
+                }
+                used += 1;
+            }
+            drop_front<waiting_event>(mut this.waiting[at], used);
+        }
+
+        void end_zone(usize at, u64 end_time) mut {
+            std::option<open_zone> top = this.stacks[at].pop();
+            if (top.is_none()) { return; }
+            open_zone z = top.expect("is_some");
+            u64 time = end_time;
+            u64 stop = if (time < z.start) { z.start } else { time };
+            u64 d = stop - z.start;
+            usize depth = this.stacks[at].length();
+            if (depth > 0) { this.stacks[at][depth - 1].nested += d; }
+            u64 own = if (z.nested < d) { d - z.nested } else { 0 };
+            mut lane& l = this.lanes_list[at];
+            l.zones.push(zone_span{ .start = z.start, .stop = stop, .own = own, .site = z.site, .depth = cast::truncate<u32>(depth) });
+            if (cast::truncate<u32>(depth) > l.depth) { l.depth = cast::truncate<u32>(depth); }
+            if (d > l.longest) { l.longest = d; }
+            if (stop > this.newest) { this.newest = stop; }
+        }
+
+
+        void add_point(u32 site_index_of, u64 time, f64 value) mut {
+            usize at = match (this.counter_of.get(site_index_of)) {
+                std::some(i) => i,
+                std::none => {
+                    usize fresh = this.counter_list.length();
+                    this.counter_list.push(counter_series{ .site = site_index_of, .low = value, .high = value });
+                    _ = this.counter_of.insert(site_index_of, fresh);
+                    fresh
+                },
+            };
+            mut counter_series& s = this.counter_list[at];
+            if (s.points.is_empty()) {
+                s.low = value;
+                s.high = value;
+            }
+            if (value < s.low) { s.low = value; }
+            if (value > s.high) { s.high = value; }
+            s.points.push(counter_point{ .time = time, .value = value });
+            if (time > this.newest) { this.newest = time; }
+        }
+
+        void sample_heap() mut {
+            if (this.heap_now.is_empty()) { return; }
+            mut i64 bytes = 0;
+            mut u64 count = 0;
+            for (std::map_entry<u64, heap_totals> e : this.heap_now.entries()) {
+                bytes += cast::saturate<i64>(e.value.allocated) - cast::saturate<i64>(e.value.freed);
+                count += e.value.allocations;
+            }
+            if (count == 0) { return; }
+            u64 time = std::trace::now_ns();
+            this.add_point(this.heap_bytes, time, cast::round<f64>(bytes));
+            u64 fresh = if (count > this.heap_allocations_before) { count - this.heap_allocations_before } else { 0 };
+            this.add_point(this.heap_count, time, cast::round<f64>(fresh));
+            this.heap_allocations_before = count;
+        }
+
+        // Lets what ended before the kept window go, and the oldest zones above max_zones.
+        void trim() mut {
+            u64 keep = cast::saturate<u64>(this.options.keep_seconds * 1000000000.0);
+            if (this.newest <= keep) { return; }
+            u64 cutoff = this.newest - keep;
+            usize total = this.zone_count();
+            for (mut lane& l : this.lanes_list) {
+                mut usize from = l.first_ending_after(cutoff);
+                if (total > this.options.max_zones && total > 0) {
+                    usize share = l.zones.length() - l.zones.length() * this.options.max_zones / total;
+                    if (share > from) { from = share; }
+                }
+                // Copying the rest costs: only once a quarter (or many) of the zones are old.
+                if (from > 0 && (from * 4 >= l.zones.length() || from > 65536)) {
+                    drop_front<zone_span>(mut l.zones, from);
+                    mut u64 longest = 0;
+                    for (zone_span& z : l.zones) {
+                        if (z.stop - z.start > longest) { longest = z.stop - z.start; }
+                    }
+                    l.longest = longest;
+                }
+            }
+            mut usize frames_old = 0;
+            while (frames_old < this.frame_list.length() && this.frame_list[frames_old].time < cutoff) { frames_old += 1; }
+            if (frames_old > 0 && frames_old * 4 >= this.frame_list.length()) { drop_front<frame_mark>(mut this.frame_list, frames_old); }
+            for (mut counter_series& s : this.counter_list) {
+                mut usize old = 0;
+                while (old < s.points.length() && s.points[old].time < cutoff) { old += 1; }
+                if (old > 0 && old * 4 >= s.points.length()) {
+                    drop_front<counter_point>(mut s.points, old);
+                    if (!s.points.is_empty()) {
+                        s.low = s.points[0].value;
+                        s.high = s.points[0].value;
+                        for (counter_point& p : s.points) {
+                            if (p.value < s.low) { s.low = p.value; }
+                            if (p.value > s.high) { s.high = p.value; }
+                        }
+                    }
+                }
+            }
+            mut usize messages_old = 0;
+            while (messages_old < this.message_list.length() && this.message_list[messages_old].time < cutoff) { messages_old += 1; }
+            if (messages_old > 0 && messages_old * 4 >= this.message_list.length()) { drop_front<message_item>(mut this.message_list, messages_old); }
+        }
+    }
+}

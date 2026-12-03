@@ -97,6 +97,7 @@ for (auto (name, age) : people) { ... }       // a tuple's parts by name
   - `match (mut v)` makes them mutable references (`v` must be `mut`).
   - The references point into the matched place, so a method can return one as a reference into `this` (`match (mut slot.window) { std::some(w) => return std::some(mut w), ... }`); one into a local can't leave the function.
   - If it is a temporary or `move v`, bindings own the values.
+  - A binding of a borrowed value (a variable, a field) can't be moved out: `match (h.text) { std::some(t) => move t, ... }` is an error (E3032), since `h.text` would still hold the string and both would drop it. Match `move v`, a temporary (`std::take(mut h.text)`), or clone the part.
 
 ```edax
 std::str label = match (code) {

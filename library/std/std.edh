@@ -1366,7 +1366,7 @@ namespace std {
         // Runs `f` on the pool. Returns a `std::thread_pool::task<R>` when `f` owns its captures, a
         // `std::thread_pool::scoped_task<R>` (a view) when it borrows.
         template<type F : std::sendable>
-        deduce spawn(F f);
+        deduce spawn(F f, implicit compile_time std::call_site where);
 
         // Calls `f(chunk)` for consecutive, non-overlapping chunks of `chunk_size` elements, on
         // several threads at once (the calling thread too); returns when all are done.

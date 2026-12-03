@@ -1,0 +1,48 @@
+// RUN: edaxc run %s
+// std::ecs: a changed/added filter skips the tables where nothing changed after `since`, and still
+// finds a change that moved to another table with its entity (a component added after the change);
+// get_mut_unmarked changes without marking, touch marks.
+import std;
+import std::ecs;
+
+namespace ecs = std::ecs;
+
+@ecs::tracked
+struct health { i32 value = 100; }
+
+struct poisoned { }
+struct burning { }
+
+u32 changed_since(mut ecs::world& w, u32 since) {
+    mut u32 n = 0;
+    w.each(ecs::filter::make().changed<health>().since(since), [mut &n](health& h) { n += 1; });
+    return n;
+}
+
+i32 main() {
+    mut ecs::world w = ecs::world::make();
+    mut std::darray<ecs::entity> plain = default;
+    for (u32 i : 0..1000) { plain.push(w.spawn(health{})); }
+    ecs::entity hot = w.spawn(health{}, burning{});
+    w.update();
+    w.update();
+    u32 quiet = w.tick() - 1;                       // changes made from this tick on
+    std::println(f"nothing changed: {changed_since(mut w, quiet)}");
+    w.get_mut<health>(plain[500]).value -= 1;
+    std::println(f"one write: {changed_since(mut w, quiet)}");
+    w.add(plain[500], poisoned{});                  // its health moves to a table of its own
+    std::println(f"after its move: {changed_since(mut w, quiet)}");
+    w.update();
+    u32 later = w.tick() - 1;
+    w.each([](mut health& h, burning& b) { h.value -= 2; });
+    std::println(f"a query writing one table: {changed_since(mut w, later)}");
+    w.destroy(hot);
+    std::println(f"its table emptied: {changed_since(mut w, later)}");
+    w.update();
+    u32 quietly = w.tick() - 1;
+    w.get_mut_unmarked<health>(plain[10]).value = 7;           // an editor's widget: not marked
+    std::println(f"changed without marking: {changed_since(mut w, quietly)}");
+    w.touch<health>(plain[10]);                                 // marked once it did change
+    std::println(f"after touch: {changed_since(mut w, quietly)}");
+    return 0;
+}

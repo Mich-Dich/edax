@@ -1,0 +1,31 @@
+import std;
+import api::job;
+
+i32 main() {
+    std::filesystem::path dir = std::filesystem::executable_dir() / "plugins";
+    mut std::trace::capture c = std::trace::capture::make(std::trace::capture_options{});
+    {
+        mut std::plugin<api::job> w = std::plugin<api::job>::load(dir / "worker.so").expect("worker");
+        std::trace::enable();
+        {
+            std::trace::zone frame = std::trace::begin("frame");
+            std::println(f"sum {w->run(4)}");
+        }
+        std::trace::frame();
+        std::trace::disable();
+        std::println(f"recording after disable: {std::trace::enabled()}");
+        _ = w->run(2);   // not recorded
+    }
+    // The plugin is unloaded; its names were copied before.
+    c.collect();
+    for (std::trace::zone_stats s : c.stats(0, c.last_time() + 1)) {
+        std::println(f"{c.sites()[cast<usize>(s.site)].name}: {s.count}");
+    }
+    for (std::trace::counter_series& s : c.counters()) {
+        std::str name = c.sites()[cast<usize>(s.site)].name.as_str();
+        if (!name.starts_with("heap")) { std::println(f"counter {name}: {s.points.length()} points, last {s.points[s.points.length() - 1].value}"); }
+    }
+    std::trace::lane& l = c.lanes()[0];
+    std::println(f"lanes {c.lanes().length()}, deepest {l.depth}, frames {c.frames().length()}, lost {c.dropped()}");
+    return 0;
+}

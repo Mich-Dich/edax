@@ -242,6 +242,13 @@ namespace std::ecs {
         std::option<C&> find(std::ecs::entity e);
         template<type C>
         std::option<mut C&> find_mut(std::ecs::entity e) mut;
+        // The component to change without marking it changed (an editor showing it in widgets that
+        // may change it); `touch` marks it once it did. Panics when the entity doesn't have it.
+        template<type C>
+        mut C& get_mut_unmarked(std::ecs::entity e) mut;
+        // Marks the entity's C changed now (for added/changed filters); nothing when it has none.
+        template<type C>
+        void touch(std::ecs::entity e) mut;
 
         // ---- queries ----
         // Calls `fn` once per entity that has every component `fn` takes. Its parameters say what

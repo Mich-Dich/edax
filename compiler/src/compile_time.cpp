@@ -314,7 +314,8 @@ std::string raw_intrinsic(const CallExpr& c) {
         const std::string& n = segs[2].name;
         if (n == "assume" || n == "unreachable" || n == "prefetch_read" || n == "prefetch_write") return n;   // spec 34
         if (n == "allocate" || n == "reallocate" || n == "free" || n == "read" || n == "write" || n == "drop" || n == "copy" ||
-            n == "str_from" || n == "static_str_from" || n.starts_with("atomic_") || n == "futex_wait" || n == "futex_wait_for" || n == "futex_wake" || n == "spin_hint") {
+            n == "str_from" || n == "static_str_from" || n.starts_with("atomic_") || n == "futex_wait" || n == "futex_wait_for" || n == "futex_wake" || n == "spin_hint" ||
+            n == "cycle_counter") {
             return n;
         }
     }

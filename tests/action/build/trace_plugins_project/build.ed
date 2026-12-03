@@ -1,0 +1,11 @@
+// build.ed: a program and a plugin that both record with std::trace into one recording.
+import std;
+
+namespace build {
+    compile_time void build(mut std::build::graph& g) {
+        std::build::target worker = g.add_plugin(std::build::edax_target{ .name = "worker", .root = "worker/worker.ed" });
+        g.output_dir(worker, "{build}/{mode}/plugins");
+        std::build::target app = g.add_executable(std::build::edax_target{ .name = "app", .root = "app/main.ed" });
+        std::trace::add_options(mut g, app);
+    }
+}

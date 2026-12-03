@@ -117,17 +117,27 @@ namespace std {
     // size in a 16-byte header, so the allocator gets the sizes its interface promises. edaxc
     // calls these three instead of the C library then.
 
+    // The C library's size of a block (for std::trace's heap counters).
+    private extern(std::build::language::c) usize malloc_usable_size(std::raw_ptr<mut u8> block);
+
     private std::raw_ptr<mut u8> raw_heap_allocate(usize bytes) {
         if compile_time (custom_heap()) {
             mut chosen_heap h = default;
             std::raw_ptr<mut u8> p = h.allocate(bytes + 16, 16);
             run_time check (p != nullptr) else "out of memory";
+            if compile_time (std::trace::allocations_compiled()) { std::trace::heap_allocated(bytes); }
             unsafe {
                 std::raw::write(cast::reinterpret<std::raw_ptr<mut usize>>(p), bytes);
                 return p.offset(16);
             }
         } else {
-            unsafe { return std::raw::allocate<u8>(bytes); }
+            unsafe {
+                std::raw_ptr<mut u8> p = std::raw::allocate<u8>(bytes);
+                if compile_time (std::trace::allocations_compiled()) {
+                    if (std::trace::enabled() && p) { std::trace::heap_allocated(malloc_usable_size(p)); }
+                }
+                return p;
+            }
         }
     }
 
@@ -140,11 +150,25 @@ namespace std {
                 usize old = std::raw::read(cast::reinterpret<std::raw_ptr<mut usize>>(p));
                 std::raw_ptr<mut u8> q = h.reallocate(p, old + 16, bytes + 16, 16);
                 run_time check (q != nullptr) else "out of memory";
+                if compile_time (std::trace::allocations_compiled()) {
+                    std::trace::heap_freed(old);
+                    std::trace::heap_allocated(bytes);
+                }
                 std::raw::write(cast::reinterpret<std::raw_ptr<mut usize>>(q), bytes);
                 return q.offset(16);
             }
         } else {
-            unsafe { return std::raw::reallocate(block, bytes); }
+            unsafe {
+                if compile_time (std::trace::allocations_compiled()) {
+                    if (std::trace::enabled()) {
+                        std::trace::heap_freed(malloc_usable_size(block));
+                        std::raw_ptr<mut u8> q = std::raw::reallocate(block, bytes);
+                        if (q) { std::trace::heap_allocated(malloc_usable_size(q)); }
+                        return q;
+                    }
+                }
+                return std::raw::reallocate(block, bytes);
+            }
         }
     }
 
@@ -155,10 +179,16 @@ namespace std {
             unsafe {
                 std::raw_ptr<mut u8> p = cast::reinterpret<std::raw_ptr<mut u8>>(cast::reinterpret<usize>(block) - 16);
                 usize old = std::raw::read(cast::reinterpret<std::raw_ptr<mut usize>>(p));
+                if compile_time (std::trace::allocations_compiled()) { std::trace::heap_freed(old); }
                 h.free(p, old + 16, 16);
             }
         } else {
-            unsafe { std::raw::free(block); }
+            unsafe {
+                if compile_time (std::trace::allocations_compiled()) {
+                    if (std::trace::enabled()) { std::trace::heap_freed(malloc_usable_size(block)); }
+                }
+                std::raw::free(block);
+            }
         }
     }
 
@@ -1891,6 +1921,8 @@ namespace std {
         }
 
         ~plugin_library() {
+            // std::trace may hold records whose texts are in the library: copied before it goes.
+            std::trace::release_library(library_base_of(unsafe { cast::reinterpret<std::raw_ptr<u8>>(this.descriptor) }));
             unsafe { _ = dlclose(this.handle); }
         }
 
@@ -4420,6 +4452,7 @@ namespace std {
         u32                          state = 0;   // 0 queued or running, 1 finished, 2 detached; joiners sleep on it
         std::raw_ptr<mut pool_state> pool = nullptr;
         std::option<R>               result = std::none;
+        std::static_str              spawned_in = "";   // the spawning function: the task's zone (std::trace)
     }
 
     private template<type F, type R>
@@ -4434,7 +4467,10 @@ namespace std {
     private unsafe template<type F, type R>
     void run_pool_task(std::raw_ptr<u8> argument) {
         std::raw_ptr<mut pool_task_block<F, R>> block = cast::reinterpret<std::raw_ptr<mut pool_task_block<F, R>>>(argument);
-        (*block).head.result = std::some(call_task_body<F, R>(mut (*block).body));
+        {
+            std::trace::zone traced = std::trace::begin_named((*block).head.spawned_in);
+            (*block).head.result = std::some(call_task_body<F, R>(mut (*block).body));
+        }
         std::raw::drop(mut &(*block).body);
         if (std::raw::atomic_exchange(&(*block).head.state, task_finished, std::memory_order::acquire_release) == task_detached) {
             std::raw::drop(mut &(*block).head);
@@ -4487,6 +4523,7 @@ namespace std {
     private unsafe void run_chunk_range(std::raw_ptr<chunk_loop> lp, usize first, usize end) {
         if (end - first == 1) {
             std::fn_ptr<void(std::raw_ptr<u8>, usize)> call = (*lp).call;
+            std::trace::zone traced = std::trace::begin("parallel chunk");
             call((*lp).context, first);
             return;
         }
@@ -4713,14 +4750,14 @@ namespace std {
         }
 
         template<type F : std::sendable>
-        deduce spawn(F f) {
+        deduce spawn(F f, implicit compile_time std::call_site where) {
             compile_time type R = std::meta::result_of<F>();
             mut std::raw_ptr<mut pool_task_head<R>> head = nullptr;
             unsafe {
                 std::raw_ptr<mut pool_task_block<F, R>> block = std::raw::allocate<pool_task_block<F, R>>(1);
                 std::raw::write(block, pool_task_block<F, R>{
                     .head = pool_task_head<R>{ .job = pool_job{ .run = [](std::raw_ptr<u8> p) -> void { run_pool_task<F, R>(p); } },
-                                               .pool = this.state },
+                                               .pool = this.state, .spawned_in = where.function_name },
                     .body = move f });
                 head = cast::reinterpret<std::raw_ptr<mut pool_task_head<R>>>(block);
                 std::raw_ptr<mut pool_job> job = cast::reinterpret<std::raw_ptr<mut pool_job>>(block);

@@ -234,6 +234,8 @@ namespace std::ecs {
         block values = default;
         block added = default;
         block changed = default;
+        // The newest tick in `added` and `changed` (or later): a query asking for changes after it skips the column
+        u32 latest = 0;
     }
 
     // An archetype: the entities with exactly these components.
@@ -994,6 +996,18 @@ namespace std::ecs {
         }
 
         template<type C>
+        mut C& get_mut_unmarked(std::ecs::entity e) mut {
+            std::raw_ptr<mut u8> at = this.address(e, std::meta::type_id<C>());
+            run_time check (at != nullptr) else f"the entity has no {std::type_name<C>()}";
+            unsafe { return *cast::reinterpret<std::raw_ptr<mut C>>(at); }
+        }
+
+        template<type C>
+        void touch(std::ecs::entity e) mut {
+            if (this.alive(e)) { this.mark_changed(e, std::meta::type_id<C>()); }
+        }
+
+        template<type C>
         std::option<C&> find(std::ecs::entity e) {
             std::raw_ptr<mut u8> at = this.address(e, std::meta::type_id<C>());
             if (!at) { return std::none; }
@@ -1720,9 +1734,10 @@ namespace std::ecs {
         }
 
         // Records that the value at `row` was changed now (and added, when `added`).
-        void stamp(u32 t, u32 col, usize row, bool added) {
-            column& c = this.tables[cast<usize>(t)].columns[cast<usize>(col)];
+        void stamp(u32 t, u32 col, usize row, bool added) mut {
+            mut column& c = this.tables[cast<usize>(t)].columns[cast<usize>(col)];
             if (!c.tracked) { return; }
+            c.latest = this.now;
             unsafe {
                 *cast::reinterpret<std::raw_ptr<mut u32>>(c.changed.data).offset(row) = this.now;
                 if (added) { *cast::reinterpret<std::raw_ptr<mut u32>>(c.added.data).offset(row) = this.now; }
@@ -1894,12 +1909,13 @@ namespace std::ecs {
             usize from_row = cast<usize>(r.row);
             usize row = this.place(e, to);
             table& source = this.tables[cast<usize>(r.table)];
-            table& target = this.tables[cast<usize>(to)];
+            mut table& target = this.tables[cast<usize>(to)];
             for (column& c : source.columns) {
                 if (c.component == dropped) { continue; }
                 u32 dst = column_index(target, c.component);
                 if (dst == no_index) { continue; }
-                column& d = target.columns[cast<usize>(dst)];
+                mut column& d = target.columns[cast<usize>(dst)];
+                d.latest = d.latest.max(c.latest);
                 unsafe {
                     move_value(d.values.data.offset(row * c.size), c.values.data.offset(from_row * c.size), c.size);
                     if (c.tracked) {
@@ -2147,7 +2163,11 @@ namespace std::ecs {
                         column& c = tb.columns[cast<usize>(qu.columns[base + term])];
                         cols[p.index] = c.values.data;
                         if compile_time (p.passing == std::meta::passing::by_mut_reference) {
-                            if (c.tracked) { marks[p.index] = cast::reinterpret<std::raw_ptr<mut u32>>(c.changed.data); }
+                            if (c.tracked) {
+                                marks[p.index] = cast::reinterpret<std::raw_ptr<mut u32>>(c.changed.data);
+                                // rows that pass are marked now (threads running other rows write the same tick)
+                                if (from < to) { *cast::reinterpret<std::raw_ptr<mut u32>>(&c.latest) = this.now; }
+                            }
                         }
                         term += 1;
                     }
@@ -2177,6 +2197,7 @@ namespace std::ecs {
                 mut std::array<std::raw_ptr<u32>, 8> ticks = default;
                 for (usize k : 0..nticks) {
                     column& c = tb.columns[cast<usize>(qu.columns[base + cast<usize>(qu.tick_terms[k])])];
+                    if (c.latest <= since) { return; }      // nothing in the column changed after `since`
                     ticks[k] = cast::reinterpret<std::raw_ptr<u32>>(if (qu.tick_added[k]) { c.added.data } else { c.changed.data });
                 }
                 for (usize i : from..to) {
@@ -2223,6 +2244,7 @@ namespace std::ecs {
                         if compile_time (is_mut_span<t>()) {
                             if (c.tracked) {
                                 std::raw_ptr<mut u32> mk = cast::reinterpret<std::raw_ptr<mut u32>>(c.changed.data);
+                                if (rows > 0) { *cast::reinterpret<std::raw_ptr<mut u32>>(&c.latest) = tick_now; }
                                 for (usize i : 0..rows) {
                                     *mk.offset(i) = tick_now;
                                 }
@@ -2387,6 +2409,7 @@ namespace std::ecs {
 
         unsafe void run_item(work_item it) {
             system_record& s = this.systems[cast<usize>(it.system)];
+            std::trace::zone traced = std::trace::begin_named(s.name);
             u32 since = s.last_run;
             s.run(s.body, cast::reinterpret<std::raw_ptr<mut u8>>(&this), s.query, it.match, it.from, it.to, cast::reinterpret<std::raw_ptr<mut std::ecs::commands>>(&*s.commands), since, s.cursors.as_span().as_ptr());
         }

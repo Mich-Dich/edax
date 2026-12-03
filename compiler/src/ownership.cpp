@@ -748,7 +748,7 @@ private:
         if (copy_kind(t) != Copy::no) return;
         const Symbol* local = local_of(e);
         if (local && frame_.state.moved.count(local)) return;   // already reported as E5002
-        if (is_return && local && !local->is_reference &&
+        if (is_return && local && !local->is_reference && !local->borrows_match &&
             (local->local_kind == LocalKind::variable || local->local_kind == LocalKind::value_param ||
              local->local_kind == LocalKind::binding || local->local_kind == LocalKind::capture)) {
             return;   // `return x;` moves a local implicitly (spec 12)
@@ -759,7 +759,9 @@ private:
                               std::format("{} has type {}, which is not a copy type",
                                           e.kind == ExprKind::path ? "'" + what + "'" : what, quoted(t)),
                               "would be copied");
-        if (local && !local->is_reference) {
+        if (local && local->borrows_match) {
+            note(d, std::format("'{0}' names a part of the matched value, which is borrowed: use '{0}.clone()', or match a temporary or 'move x' to take it", what));
+        } else if (local && !local->is_reference) {
             note(d, std::format("write 'move {0}' to transfer ownership, or '{0}.clone()' for a visible copy", what));
         } else if (e.kind == ExprKind::member) {
             note(d, "a field cannot be moved out: use '.clone()', 'std::take(mut obj.field)' or 'std::replace(...)'");
@@ -1127,6 +1129,15 @@ private:
             auto& u = e.as<UnaryExpr>();
             walk(*u.operand);
             if (u.op == UnaryOp::move) {
+                if (const Symbol* s = local_of(*u.operand); s && s->borrows_match && u.operand->kind == ExprKind::path &&
+                                                             copy_kind(types::strip_ref(u.operand->type)) == Copy::no) {
+                    Diagnostic& d = error(DiagCode::E3032, e.span,
+                                          std::format("'{}' names a part of the matched value, which is borrowed: it can't be moved", s->name),
+                                          "borrowed");
+                    note(d, "a match on a variable or a field borrows it; match a temporary or 'move x' to take its parts");
+                    note(d, "or take the value out first ('std::take(mut x.field)'), or use '.clone()'");
+                    return;
+                }
                 if (const Symbol* s = local_of(*u.operand)) {
                     mutation(s, e.span, "move");
                     if (frame_.state.reachable) {

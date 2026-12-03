@@ -35,6 +35,7 @@ w.each([](mut position& p, velocity& v, frame_time& t) {   // reads velocity, ch
 | `w.remove<C>(e)` | Removes it; nothing when the entity doesn't have it |
 | `w.has<C>(e)`, `w.get<C>(e)`, `w.get_mut<C>(e)` | Asks, reads, changes; `get` panics when the component is missing |
 | `w.find<C>(e)`, `w.find_mut<C>(e)` | `std::option<C&>` / `std::option<mut C&>` |
+| `w.get_mut_unmarked<C>(e)`, `w.touch<C>(e)` | The component to change without marking it (an editor's widgets that may change it), and marking it changed once they did |
 | `w.destroy(e)`, `w.alive(e)`, `w.count()`, `w.count_with<C>()` | |
 | `w.component_names(e)` | The type names of `e`'s components, as copies: for tools such as an editor's inspector ("unloaded type …" for a type whose code `forget_code` dropped) |
 
@@ -85,7 +86,7 @@ w.each_table([](std::span<mut position> ps, std::span<velocity> vs) {
 ### 4. Change detection
 - A component type marked `@ecs::tracked` gets two ticks per entity: when it was added and when it was last changed. Untracked components cost nothing for this.
 - A tracked component is **changed** when a query hands it out as `mut T&`, or by `add` and `get_mut`/`find_mut`. The write marks it; whether the value really differs isn't compared.
-- `filter.added<C>()` / `filter.changed<C>()` match entities whose tick is later than `filter.since(tick)`, by default the last `w.update()`. A system compares with its own previous run, so it sees each change once.
+- `filter.added<C>()` / `filter.changed<C>()` match entities whose tick is later than `filter.since(tick)`, by default the last `w.update()`. A system compares with its own previous run, so it sees each change once. Each table's column also keeps its newest tick, so a table where nothing changed since then is skipped whole: asking every frame what changed among a million unchanged entities costs next to nothing.
 - `w.removed<C>()` lists the entities that lost a tracked `C` (or were destroyed with it) since the last `update()`.
 - `w.update()` ends a frame: a new tick, events older than a frame dropped, `removed` lists emptied.
 
@@ -129,6 +130,7 @@ w.run("update", pool);   // or w.run("update") on this thread
 - **Switching systems off:** `w.set_system_enabled("update", "ai", false)` (a paused game, a debug view), `w.system_enabled(...)`. A system that is off doesn't run and its rules wait for it. The stages of a schedule are worked out once and kept until a system is added, switched or ordered.
 - **A fixed time step** is a loop around `run`: `accumulated += dt; while (accumulated >= step) { w.run("fixed", pool); accumulated -= step; }`.
 - Systems must be `std::shareable` and must not change their captures.
+- **While std::trace records**, every part of a system that runs is a zone named after the system (see [Tracing](../system/tracing.md)).
 
 ### 8. Saving, loading and moving entities
 ```edax

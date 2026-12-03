@@ -110,6 +110,7 @@ g.link(app, core);              // app imports core's modules; their code is in 
 - Everything the modules define that isn't generic is in the library: functions, methods, `static` variables, vtables and type ids, so there is one of each (`cast::dynamic` works on objects made on either side). Its `static` variables are initialized when the library is loaded.
 - **Generic code is made where it is used**: `core::biggest<u32>` or `std::darray<core::item>` are instantiated in the program, as for a static library, since the library can't know its users' type arguments.
 - Each side has its own copy of the standard library's code, as a plugin has; Edax types cross the boundary because both sides are built from the same modules by the same `edaxc`, in the same mode.
+- std's own singletons are per copy by design (a plugin may have them, unlike singletons of the program's modules). `std::trace`'s joins the process's one recording when the plugin is loaded, and `~std::plugin_library` hands the texts of not yet collected records over before it unloads the library (see [Tracing](tracing.md)).
 - With shared libraries in the program, whole-program devirtualization is off (the library's code doesn't know the program's classes).
 - A failed entry check of a library function names the caller's line for calls inside the library; for calls from a program it names the function only.
 

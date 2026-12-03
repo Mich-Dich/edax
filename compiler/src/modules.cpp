@@ -213,7 +213,7 @@ private:
         if (name == "std::ui" || name == "std::ui::opengl" || name == "std::ui::platform") return {"std::ui"};
         // The plots, the debug tools and docking are built on std::ui::immediate; the debug tools use plots and
         // std::log (log_view is a log sink).
-        if (name == "std::ui::immediate" || name == "std::ui::routing") return {"std::ui::immediate", "std::ui::plot", "std::ui::debug", "std::ui::dock", "std::ui::styled"};
+        if (name == "std::ui::immediate" || name == "std::ui::routing") return {"std::ui::immediate", "std::ui::plot", "std::ui::debug", "std::ui::dock", "std::ui::styled", "std::ui::profiler"};
         if (name == "std::ui::plot") return {"std::ui::plot", "std::ui::debug"};
         if (name == "std::ui::debug") return {"std::ui::debug"};
         if (name == "std::ui::dock") return {"std::ui::dock"};
@@ -231,6 +231,11 @@ private:
         if (name == "std::math::ease" || name == "std::math::noise" || name == "std::math::pack") return {"std::math"};
         // Command-line arguments, for programs that name them.
         if (name == "std::args") return {"std::args"};
+        // Collecting what std::trace recorded (lanes, statistics, Chrome's format), for programs that
+        // name it or the profiler's views.
+        if (name == "std::trace::capture") return {name, "std::ui::profiler"};
+        // The profiler's views (timeline, statistics) on std::ui::immediate.
+        if (name == "std::ui::profiler") return {name};
         // The entity component system, for programs that name it.
         if (name == "std::ecs") return {"std::ecs"};
         // Values as bytes; std::ecs saves and loads entities with it.
@@ -284,7 +289,7 @@ private:
         if (name == "std::ui::platform") return program_names({"std::ui"}) && (ui_gl || ui_vk || program_names({"std::windowing"}));
         // std::ui::routing (the immediate context as an input layer) when both are used.
         if (name == "std::ui::routing") {
-            return program_names({"std::ui::immediate", "std::ui::plot", "std::ui::debug", "std::ui::dock", "std::ui::nodes", "std::ui::styled"}) && (ui_gl || ui_vk || program_names({"std::windowing"}));
+            return program_names({"std::ui::immediate", "std::ui::plot", "std::ui::debug", "std::ui::dock", "std::ui::nodes", "std::ui::styled", "std::ui::profiler"}) && (ui_gl || ui_vk || program_names({"std::windowing"}));
         }
         if (name == "std::graphics::graph::vulkan") return program_names({"std::graphics::graph"}) && program_names({"std::graphics::vulkan"});
         // std::windowing's file dialogs run programs, so std::process comes with the windows.

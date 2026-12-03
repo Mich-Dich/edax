@@ -1,0 +1,544 @@
+// The Edax standard library: module std::ui::profiler. Its interface is documented in the header.
+
+namespace std::ui::profiler {
+    // The left column with the lanes' names.
+    private compile_time f32 gutter = 136.0;
+    // The frame strip, the time ruler, a row of zones, a counter, the gap between lanes.
+    private compile_time f32 strip_height = 38.0;
+    private compile_time f32 ruler_height = 20.0;
+    private compile_time f32 row_height = 18.0;
+    private compile_time f32 counter_height = 34.0;
+    private compile_time f32 lane_gap = 8.0;
+    // Nesting deeper than this is drawn in the last row.
+    private compile_time u32 deepest_row = 15;
+
+    std::string duration_text(f64 nanoseconds) {
+        f64 n = nanoseconds.abs();
+        if (n < 1000.0) { return std::format(f"{nanoseconds:.0} ns"); }
+        if (n < 1000000.0) { return std::format(f"{nanoseconds / 1000.0:.1} µs"); }
+        if (n < 1000000000.0) { return std::format(f"{nanoseconds / 1000000.0:.2} ms"); }
+        return std::format(f"{nanoseconds / 1000000000.0:.2} s");
+    }
+
+    std::ui::color zone_color(u64 hue, bool dark) {
+        f32 h = cast::round<f32>(hue % 360);
+        f32 c = 0.085 + cast::round<f32>((hue >> 12) % 4) * 0.012;
+        f32 l = if (dark) { 0.66 + cast::round<f32>((hue >> 20) % 3) * 0.03 } else { 0.80 + cast::round<f32>((hue >> 20) % 3) * 0.025 };
+        return std::ui::color::from_oklch(std::math::oklch{ .l = l, .c = c, .h = h }, 1.0);
+    }
+
+    // The zone under the cursor while drawing: what the tooltip shows and a click selects.
+    private struct hovered_zone {
+        bool found = false;
+        usize lane = 0;
+        std::trace::zone_span zone = default;
+    }
+
+    // A run of zones too narrow to draw one by one, drawn as one block.
+    private struct merged_run {
+        bool open = false;
+        f32 from = 0.0;
+        f32 to = 0.0;
+    }
+
+    // A counter's value: whole numbers without decimals, large ones with a unit.
+    private std::string number_text(f64 x) {
+        f64 a = x.abs();
+        if (a >= 1000000000.0) { return std::format(f"{x / 1000000000.0:.2} G"); }
+        if (a >= 1000000.0) { return std::format(f"{x / 1000000.0:.2} M"); }
+        if (x == x.floor()) { return std::format(f"{x:.0}"); }
+        return std::format(f"{x:.3}");
+    }
+
+    // A tick step of the ruler: 1, 2 or 5 times a power of ten nanoseconds, at least `least` apart.
+    private f64 tick_step(f64 least) {
+        f64 power = (10.0f64).pow(least.max(1.0).log10().floor());
+        if (power >= least) { return power; }
+        if (power * 2.0 >= least) { return power * 2.0; }
+        if (power * 5.0 >= least) { return power * 5.0; }
+        return power * 10.0;
+    }
+
+    // The first characters of `text` that fit `width` pixels (about), with an ellipsis when cut.
+    private std::string fitted(std::str text, f32 width, f32 char_width) {
+        f32 room = (width - 8.0) / char_width;
+        if (room < 2.0) { return std::string::from(""); }
+        usize keep = cast::saturate<usize>(room);
+        if (text.length() <= keep) { return std::string::from(text); }
+        mut usize cut = keep - 1;
+        while (cut > 0 && (text.byte(cut) & 0xC0) == 0x80) { cut -= 1; }   // not inside a UTF-8 character
+        return std::format(f"{text.slice(0, cut)}…");
+    }
+
+    // The CPU lanes by thread id (the main thread first), then the GPU lanes.
+    private std::darray<usize> lane_order(std::trace::capture& c) {
+        mut std::darray<usize> order = default;
+        for (usize i : 0..c.lanes().length()) { order.push(i); }
+        order.sort_by([&c](usize& a, usize& b) -> bool {
+            std::trace::lane& x = c.lanes()[a];
+            std::trace::lane& y = c.lanes()[b];
+            if (x.gpu != y.gpu) { return !x.gpu; }
+            return x.id < y.id;
+        });
+        return order;
+    }
+
+    void timeline(mut std::ui::immediate::scope& s, std::trace::capture& c, mut view_state& v, f32 height, implicit compile_time std::call_site where) {
+        f32 width = s.available_width();
+        std::ui::rect area = s.allocate(std::ui::vec2{ .x = width, .y = height });
+        if (area.width <= gutter + 20.0 || area.height <= strip_height + ruler_height) { return; }
+        u64 id = s.make_id("std::ui::profiler::timeline", where);
+        std::ui::theme t = s.ctx.look;
+        bool dark = t.mode == std::ui::brightness::dark;
+        f64 newest = cast::round<f64>(c.last_time());
+        f64 oldest = cast::round<f64>(c.first_time());
+        std::ui::rect plot = std::ui::rect{ .x = area.x + gutter, .y = area.y, .width = area.width - gutter, .height = area.height };
+        std::ui::rect strip = std::ui::rect{ .x = plot.x, .y = plot.y, .width = plot.width, .height = strip_height };
+        std::ui::rect ruler = std::ui::rect{ .x = plot.x, .y = strip.bottom(), .width = plot.width, .height = ruler_height };
+        std::ui::rect lanes_area = std::ui::rect{ .x = area.x, .y = ruler.bottom(), .width = area.width, .height = area.bottom() - ruler.bottom() };
+
+        // ---- input ----
+        std::ui::immediate::response r = s.interact(id, area);
+        std::ui::vec2 cursor = s.ctx.in.cursor;
+        f32 wheel = s.ctx.in.scroll;
+        bool shift = s.ctx.in.shift;
+        if (v.span < 1000.0) { v.span = 1000.0; }
+        if (!v.fitted) {
+            std::darray<f64> first = c.frame_milliseconds(3);
+            if (first.length() == 3) {
+                v.span = (first[0] + first[1] + first[2]) * 1000000.0 * 1.1;
+                v.fitted = true;
+            }
+        }
+        if (v.follow && newest > 0.0) { v.start = newest - v.span * 0.98; }
+        if (r.state.hovered && wheel != 0.0 && s.scroll_unused()) {
+            s.take_scroll();
+            if (shift) {
+                v.lanes_scroll = (v.lanes_scroll - wheel * 40.0).max(0.0);
+            } else {
+                f64 at = v.start + cast<f64>((cursor.x - plot.x).max(0.0) / plot.width) * v.span;
+                f64 factor = (0.8f64).pow(cast<f64>(wheel));
+                v.span = (v.span * factor).max(1000.0).min(600000000000.0);
+                if (!v.follow) { v.start = at - cast<f64>((cursor.x - plot.x).max(0.0) / plot.width) * v.span; }
+            }
+        }
+        f64 per_px = v.span / cast<f64>(plot.width);
+        bool in_plot = cursor.x >= plot.x && r.state.hovered;
+        if (r.state.hovered && s.ctx.in.mouse_pressed) {
+            if (strip.contains(cursor) && newest > oldest) {
+                // The strip shows everything kept: a click centres the view there.
+                f64 picked = oldest + cast<f64>((cursor.x - strip.x) / strip.width) * (newest - oldest);
+                v.start = picked - v.span * 0.5;
+                v.follow = false;
+            } else if (in_plot) {
+                f64 clock = s.ctx.clock;
+                if (clock - v.last_click < 0.35) {
+                    v.start = oldest;
+                    v.span = (newest - oldest).max(1000000.0);
+                    v.follow = true;
+                    v.last_click = -10.0;
+                } else {
+                    v.last_click = clock;
+                }
+                v.dragging = true;
+                v.selecting = shift;
+                v.drag_x = cursor.x;
+                v.drag_time = v.start + cast<f64>(cursor.x - plot.x) * per_px;
+            }
+        }
+        mut bool clicked = false;
+        if (v.dragging) {
+            f64 here = v.start + cast<f64>(cursor.x - plot.x) * per_px;
+            if (s.ctx.in.mouse_down) {
+                if (v.selecting) {
+                    v.has_range = true;
+                    v.range_from = v.drag_time.min(here);
+                    v.range_to = v.drag_time.max(here);
+                } else if ((cursor.x - v.drag_x).abs() >= 1.0) {
+                    v.start -= cast<f64>(cursor.x - v.drag_x) * per_px;
+                    v.drag_x = cursor.x;
+                    v.follow = false;
+                    v.last_click = -10.0;
+                }
+            } else {
+                if (!v.selecting && v.last_click > 0.0) { clicked = true; }
+                if (v.selecting && (v.range_to - v.range_from) < per_px * 3.0) { v.has_range = false; }
+                v.dragging = false;
+            }
+        }
+        // The view stays near the data: at most nine tenths of it before the first record or after the newest.
+        if (newest > 0.0 && !v.follow) {
+            v.start = v.start.max(oldest - v.span * 0.9).min(newest - v.span * 0.1);
+        }
+        f64 view_from = v.start;
+        f64 view_to = v.start + v.span;
+
+        // ---- background, strip, ruler ----
+        mut std::ui::painter p = s.painter();
+        std::ui::text_style label = t.style(std::ui::text_role::caption, t.colors.text_muted);
+        std::ui::text_style strong = t.style(std::ui::text_role::label, t.colors.text);
+        std::ui::text_style on_zone = t.style(std::ui::text_role::caption, if (dark) { std::ui::color::hex(0x101114) } else { std::ui::color::hex(0x15161A) });
+        p.list.fill(area, t.colors.surface_sunken, t.radius.small);
+        p.list.fill(std::ui::rect{ .x = area.x, .y = area.y, .width = gutter - 1.0, .height = area.height }, t.colors.surface, t.radius.small);
+        p.list.push_clip(strip);
+        p.list.fill(strip, t.colors.surface, 0.0);
+        std::darray<std::trace::frame_mark> marks = default;
+        if (newest > oldest) {
+            f64 strip_per_px = (newest - oldest) / cast<f64>(strip.width);
+            mut f64 previous = -1.0;
+            for (std::trace::frame_mark& f : c.frames()) {
+                if (c.site(f.site).name.as_str() != "frame") { continue; }
+                f64 at = cast::round<f64>(f.time);
+                if (previous >= 0.0) {
+                    f64 ms = (at - previous) / 1000000.0;
+                    f32 x0 = strip.x + cast::round<f32>((previous - oldest) / strip_per_px);
+                    f32 x1 = strip.x + cast::round<f32>((at - oldest) / strip_per_px);
+                    f32 h = (cast::round<f32>(ms / 33.4) * (strip.height - 6.0)).min(strip.height - 4.0).max(2.0);
+                    std::ui::color tint = if (ms <= 16.8) { t.colors.success } else if (ms <= 33.4) { t.colors.warning } else { t.colors.danger };
+                    p.list.fill(std::ui::rect{ .x = x0, .y = strip.bottom() - h, .width = (x1 - x0 - 1.0).max(1.0), .height = h }, tint.with_alpha(0.75), 0.0);
+                }
+                previous = at;
+            }
+            // The part the view shows.
+            f32 v0 = strip.x + cast::round<f32>((view_from - oldest) / strip_per_px);
+            f32 v1 = strip.x + cast::round<f32>((view_to - oldest) / strip_per_px);
+            std::ui::rect seen = std::ui::rect{ .x = v0, .y = strip.y + 1.0, .width = (v1 - v0).max(2.0), .height = strip.height - 2.0 };
+            p.list.fill(seen, t.colors.primary.with_alpha(0.16), 2.0);
+            p.list.stroke(seen, t.colors.primary.with_alpha(0.7), 2.0, 1.0);
+            // 16.7 ms and 33.3 ms lines.
+            f32 y60 = strip.bottom() - (16.7 / 33.4) * (strip.height - 6.0);
+            p.list.dashed_line(std::ui::vec2{ .x = strip.x, .y = y60 }, std::ui::vec2{ .x = strip.right(), .y = y60 }, 1.0, 3.0, 3.0, t.colors.text_faint.with_alpha(0.6));
+        }
+        p.list.pop_clip();
+        _ = p.text(std::ui::vec2{ .x = area.x + 10.0, .y = strip.y + 4.0 }, "Frames", strong);
+        std::darray<f64> recent = c.frame_milliseconds(1);
+        if (!recent.is_empty()) { _ = p.text(std::ui::vec2{ .x = area.x + 10.0, .y = strip.y + 20.0 }, duration_text(recent[0] * 1000000.0).as_str(), label); }
+
+        p.list.fill(ruler, t.colors.surface, 0.0);
+        p.list.line(std::ui::vec2{ .x = area.x, .y = ruler.bottom() - 0.5 }, std::ui::vec2{ .x = area.right(), .y = ruler.bottom() - 0.5 }, 1.0, t.colors.border);
+        f64 step = tick_step(per_px * 90.0);
+        mut f64 tick = ((view_from - oldest) / step).floor() * step + oldest;
+        p.list.push_clip(std::ui::rect{ .x = plot.x, .y = ruler.y, .width = plot.width, .height = area.bottom() - ruler.y });
+        while (tick <= view_to) {
+            f32 x = plot.x + cast::round<f32>((tick - view_from) / per_px);
+            p.list.line(std::ui::vec2{ .x = x, .y = ruler.bottom() - 6.0 }, std::ui::vec2{ .x = x, .y = ruler.bottom() }, 1.0, t.colors.line);
+            p.list.line(std::ui::vec2{ .x = x, .y = ruler.bottom() }, std::ui::vec2{ .x = x, .y = area.bottom() }, 1.0, t.colors.line.with_alpha(0.35));
+            _ = p.text(std::ui::vec2{ .x = x + 4.0, .y = ruler.y + 3.0 }, duration_text(tick - oldest).as_str(), label);
+            tick += step;
+        }
+        // Frame boundaries across the lanes.
+        for (std::trace::frame_mark& f : c.frames()) {
+            f64 at = cast::round<f64>(f.time);
+            if (at < view_from || at > view_to) { continue; }
+            f32 x = plot.x + cast::round<f32>((at - view_from) / per_px);
+            p.list.line(std::ui::vec2{ .x = x, .y = ruler.y }, std::ui::vec2{ .x = x, .y = area.bottom() }, 1.0, t.colors.primary.with_alpha(0.35));
+        }
+        p.list.pop_clip();
+
+        // ---- lanes ----
+        p.list.push_clip(lanes_area);
+        mut f32 y = lanes_area.y + 6.0 - v.lanes_scroll;
+        mut hovered_zone hover = hovered_zone{};
+        std::darray<usize> order = lane_order(c);
+        for (usize index : order) {
+            std::trace::lane& l = c.lanes()[index];
+            if (l.zones.is_empty()) { continue; }
+            u32 rows = l.depth.min(deepest_row) + 1;
+            f32 lane_h = cast::round<f32>(rows) * row_height;
+            if (y > lanes_area.bottom()) { break; }
+            if (y + lane_h >= lanes_area.y) {
+                p.list.fill(std::ui::rect{ .x = area.x, .y = y - 3.0, .width = area.width, .height = lane_h + 6.0 }, t.colors.surface.with_alpha(0.25), 0.0);
+                _ = p.text(std::ui::vec2{ .x = area.x + 10.0, .y = y + 1.0 }, fitted(l.name.as_str(), gutter - 12.0, 7.0).as_str(), strong);
+                if (l.gpu && l.name.as_str() != "GPU") { _ = p.text(std::ui::vec2{ .x = area.x + 10.0, .y = y + 17.0 }, "GPU", label); }
+                p.list.push_clip(std::ui::rect{ .x = plot.x, .y = lanes_area.y, .width = plot.width, .height = lanes_area.height });
+                mut std::array<merged_run, 16> runs = default;
+                f64 longest = cast::round<f64>(l.longest);
+                for (usize i : l.first_ending_after(cast::saturate<u64>(view_from.max(0.0)))..l.zones.length()) {
+                    std::trace::zone_span z = l.zones[i];
+                    f64 zs = cast::round<f64>(z.start);
+                    f64 ze = cast::round<f64>(z.stop);
+                    if (ze > view_to + longest) { break; }
+                    if (zs > view_to) { continue; }
+                    u32 d = z.depth.min(deepest_row);
+                    f32 x0 = (plot.x + cast::round<f32>((zs - view_from) / per_px)).max(plot.x - 2.0);
+                    f32 x1 = (plot.x + cast::round<f32>((ze - view_from) / per_px)).min(plot.right() + 2.0);
+                    f32 zy = y + cast::round<f32>(d) * row_height;
+                    usize slot = cast<usize>(d);
+                    if (x1 - x0 < 2.0) {
+                        // Too narrow: joins the run of its row.
+                        if (runs[slot].open && x0 <= runs[slot].to + 1.5) {
+                            runs[slot].to = runs[slot].to.max(x1);
+                        } else {
+                            if (runs[slot].open) {
+                                p.list.fill(std::ui::rect{ .x = runs[slot].from, .y = zy + 1.0, .width = (runs[slot].to - runs[slot].from).max(1.0), .height = row_height - 2.0 }, t.colors.text_faint.with_alpha(0.55), 0.0);
+                            }
+                            runs[slot] = merged_run{ .open = true, .from = x0, .to = x1.max(x0 + 1.0) };
+                        }
+                        continue;
+                    }
+                    std::trace::site_info& site = c.site(z.site);
+                    std::ui::rect box = std::ui::rect{ .x = x0, .y = zy + 1.0, .width = x1 - x0 - 1.0, .height = row_height - 2.0 };
+                    std::ui::color fill = zone_color(site.hue, dark);
+                    bool lit = v.highlight == z.site;
+                    p.list.fill(box, if (lit) { fill.mix(t.colors.primary, 0.35) } else { fill }, 2.0);
+                    if (box.width > 24.0) {
+                        std::string shown = fitted(site.name.as_str(), box.width, 6.6);
+                        if (!shown.is_empty()) {
+                            p.list.push_clip(box);
+                            _ = p.text(std::ui::vec2{ .x = box.x.max(plot.x) + 4.0, .y = box.y + 1.0 }, shown.as_str(), on_zone);
+                            p.list.pop_clip();
+                        }
+                    }
+                    if (v.has_zone && v.zone_lane == index && v.zone.start == z.start && v.zone.stop == z.stop && v.zone.site == z.site) {
+                        p.list.stroke(box, t.colors.primary, 2.0, 2.0);
+                    }
+                    if (in_plot && box.contains(cursor)) {
+                        hover = hovered_zone{ .found = true, .lane = index, .zone = z };
+                    }
+                }
+                for (u32 d : 0..16) {
+                    usize slot = cast<usize>(d);
+                    if (runs[slot].open) {
+                        f32 zy = y + cast::round<f32>(d) * row_height;
+                        p.list.fill(std::ui::rect{ .x = runs[slot].from, .y = zy + 1.0, .width = (runs[slot].to - runs[slot].from).max(1.0), .height = row_height - 2.0 }, t.colors.text_faint.with_alpha(0.55), 0.0);
+                    }
+                }
+                p.list.pop_clip();
+            }
+            y += lane_h + lane_gap;
+        }
+
+        // ---- counters ----
+        for (std::trace::counter_series& series : c.counters()) {
+            if (series.points.is_empty()) { continue; }
+            if (y > lanes_area.bottom()) { break; }
+            std::trace::site_info& site = c.site(series.site);
+            std::ui::rect box = std::ui::rect{ .x = plot.x, .y = y, .width = plot.width, .height = counter_height - 6.0 };
+            if (y + counter_height >= lanes_area.y) {
+                f64 last = series.points[series.points.length() - 1].value;
+                bool bytes = site.name.as_str().starts_with("heap: bytes");
+                std::string value = if (bytes) { std::format(f"{last / 1048576.0:.2} MiB") } else { number_text(last) };
+                _ = p.text(std::ui::vec2{ .x = area.x + 10.0, .y = y + 1.0 }, fitted(site.name.as_str(), gutter - 12.0, 7.0).as_str(), strong);
+                _ = p.text(std::ui::vec2{ .x = area.x + 10.0, .y = y + 15.0 }, value.as_str(), label);
+                p.list.fill(box, t.colors.surface.with_alpha(0.35), 2.0);
+                f64 low = series.low;
+                f64 range = (series.high - series.low).max(1e-12);
+                // Steps: each value holds until the next sample. The value before the view starts
+                // at its left edge; the view ends the last step.
+                mut std::darray<std::ui::vec2> line = default;
+                mut bool held = false;
+                mut f32 held_y = 0.0;
+                mut bool past_view = false;
+                for (std::trace::counter_point& pt : series.points) {
+                    f64 at = cast::round<f64>(pt.time);
+                    f32 py = box.bottom() - cast::round<f32>((pt.value - low) / range) * box.height;
+                    if (at < view_from) {
+                        held = true;
+                        held_y = py;
+                        continue;
+                    }
+                    if (line.is_empty() && held) { line.push(std::ui::vec2{ .x = plot.x, .y = held_y }); }
+                    if (at > view_to) {
+                        if (held) { line.push(std::ui::vec2{ .x = plot.right(), .y = held_y }); }
+                        past_view = true;
+                        break;
+                    }
+                    f32 x = plot.x + cast::round<f32>((at - view_from) / per_px);
+                    if (held) { line.push(std::ui::vec2{ .x = x, .y = held_y }); }
+                    line.push(std::ui::vec2{ .x = x, .y = py });
+                    held = true;
+                    held_y = py;
+                }
+                if (!past_view && held && line.is_empty()) {   // every sample is before the view
+                    line.push(std::ui::vec2{ .x = plot.x, .y = held_y });
+                    line.push(std::ui::vec2{ .x = plot.right(), .y = held_y });
+                }
+                if (line.length() >= 2) {
+                    p.list.push_clip(box);
+                    p.list.polyline(line.as_span(), 1.5, zone_color(site.hue, dark));
+                    p.list.pop_clip();
+                }
+            }
+            y += counter_height;
+        }
+        p.list.pop_clip();
+        // Keep the scroll inside what there is.
+        f32 content = y + v.lanes_scroll - lanes_area.y;
+        if (v.lanes_scroll > (content - lanes_area.height + 20.0).max(0.0)) { v.lanes_scroll = (content - lanes_area.height + 20.0).max(0.0); }
+
+        // ---- the selected stretch ----
+        if (v.has_range) {
+            f32 x0 = (plot.x + cast::round<f32>((v.range_from - view_from) / per_px)).max(plot.x);
+            f32 x1 = (plot.x + cast::round<f32>((v.range_to - view_from) / per_px)).min(plot.right());
+            if (x1 > x0) {
+                std::ui::rect sel = std::ui::rect{ .x = x0, .y = ruler.y, .width = x1 - x0, .height = area.bottom() - ruler.y };
+                p.list.fill(sel, t.colors.primary.with_alpha(0.12), 0.0);
+                p.list.line(std::ui::vec2{ .x = x0, .y = sel.y }, std::ui::vec2{ .x = x0, .y = sel.bottom() }, 1.0, t.colors.primary);
+                p.list.line(std::ui::vec2{ .x = x1, .y = sel.y }, std::ui::vec2{ .x = x1, .y = sel.bottom() }, 1.0, t.colors.primary);
+                std::string length = duration_text(v.range_to - v.range_from);
+                f32 w = p.measure(length.as_str(), strong).x + 12.0;
+                std::ui::rect tag = std::ui::rect{ .x = (x0 + (x1 - x0) * 0.5 - w * 0.5).round(), .y = ruler.y + 2.0, .width = w, .height = ruler_height - 4.0 };
+                p.list.fill(tag, t.colors.primary, 3.0);
+                p.centered_text(tag, length.as_str(), t.style(std::ui::text_role::caption, t.colors.on_primary));
+            }
+        }
+
+        if (c.lanes().is_empty()) {
+            p.centered_text(lanes_area, "Nothing recorded yet", t.style(std::ui::text_role::body, t.colors.text_faint));
+        }
+
+        // ---- a click selects the zone under the cursor ----
+        if (clicked) {
+            if (hover.found) {
+                v.has_zone = true;
+                v.zone_lane = hover.lane;
+                v.zone = hover.zone;
+                v.highlight = hover.zone.site;
+            } else {
+                v.has_zone = false;
+                v.has_range = false;
+                v.highlight = 0xFFFFFFFF;
+            }
+        }
+
+        // ---- tooltip ----
+        if (hover.found && !v.dragging) {
+            std::trace::site_info& site = c.site(hover.zone.site);
+            f64 d = cast::round<f64>(hover.zone.stop - hover.zone.start);
+            f64 own = cast::round<f64>(hover.zone.own);
+            std::string first = std::format(f"{site.name}");
+            std::string second = std::format(f"{duration_text(d)}  ·  own {duration_text(own)}");
+            std::string third = if (site.file.is_empty()) { std::string::from(site.function.as_str()) }
+                else { std::format(f"{site.function}  {site.file}:{site.line}") };
+            usize oi = s.ctx.overlay_layer();
+            mut std::ui::painter g = std::ui::painter{ .list = s.ctx.layers[oi].list, .faces = s.ctx.faces, .tokens = s.ctx.look };
+            f32 w = g.measure(first.as_str(), strong).x.max(g.measure(second.as_str(), label).x).max(g.measure(third.as_str(), label).x) + 20.0;
+            f32 h = 58.0;
+            mut f32 bx = cursor.x + 14.0;
+            mut f32 by = cursor.y + 16.0;
+            if (bx + w > area.right()) { bx = cursor.x - w - 10.0; }
+            if (by + h > area.bottom()) { by = cursor.y - h - 8.0; }
+            std::ui::rect tip = std::ui::rect{ .x = bx.round(), .y = by.round(), .width = w.round(), .height = h };
+            g.list.shadow(tip, t.radius.small, t.elevation(2), t.colors.shadow);
+            g.list.fill(tip, t.colors.surface_raised, t.radius.small);
+            g.list.stroke(tip, t.colors.border, t.radius.small, 1.0);
+            g.list.fill(std::ui::rect{ .x = tip.x + 8.0, .y = tip.y + 9.0, .width = 4.0, .height = 12.0 }, zone_color(site.hue, dark), 1.0);
+            _ = g.text(std::ui::vec2{ .x = tip.x + 16.0, .y = tip.y + 6.0 }, first.as_str(), strong);
+            _ = g.text(std::ui::vec2{ .x = tip.x + 10.0, .y = tip.y + 24.0 }, second.as_str(), t.style(std::ui::text_role::caption, t.colors.text));
+            _ = g.text(std::ui::vec2{ .x = tip.x + 10.0, .y = tip.y + 39.0 }, third.as_str(), label);
+        }
+    }
+
+    // The value a statistics column sorts by.
+    private f64 column_value(std::trace::zone_stats& z, u32 column) {
+        return match (column) {
+            1 => cast::round<f64>(z.count),
+            2 => cast::round<f64>(z.total),
+            3 => cast::round<f64>(z.own),
+            4 => cast::round<f64>(z.total) / cast::round<f64>(z.count.max(1)),
+            _ => cast::round<f64>(z.longest),
+        };
+    }
+
+    void statistics(mut std::ui::immediate::scope& s, std::trace::capture& c, mut view_state& v, f32 height, implicit compile_time std::call_site where) {
+        std::ui::theme t = s.ctx.look;
+        bool dark = t.mode == std::ui::brightness::dark;
+        f64 from = if (v.has_range) { v.range_from } else { v.start };
+        f64 to = if (v.has_range) { v.range_to } else { v.start + v.span };
+        mut std::darray<std::trace::zone_stats> rows = c.stats(cast::saturate<u64>(from.max(0.0)), cast::saturate<u64>(to.max(0.0)));
+        u32 column = v.sort_column;
+        bool ascending = v.ascending;
+        if (column == 0) {
+            rows.sort_by([&c, ascending](std::trace::zone_stats& a, std::trace::zone_stats& b) -> bool {
+                bool less = c.site(a.site).name.as_str() < c.site(b.site).name.as_str();
+                return if (ascending) { less } else { !less && c.site(a.site).name.as_str() != c.site(b.site).name.as_str() };
+            });
+        } else {
+            rows.sort_by([column, ascending](std::trace::zone_stats& a, std::trace::zone_stats& b) -> bool {
+                f64 x = column_value(a, column);
+                f64 y = column_value(b, column);
+                return if (ascending) { x < y } else { x > y };
+            });
+        }
+        f64 window = (to - from).max(1.0);
+
+        // Header.
+        f32 width = s.available_width();
+        std::ui::rect head = s.allocate(std::ui::vec2{ .x = width, .y = 26.0 });
+        std::array<std::str, 6> titles = ["Zone", "Count", "Total", "Own", "Mean", "Longest"];
+        f32 name_w = (width - 5.0 * 92.0).max(160.0);
+        std::ui::text_style head_style = t.style(std::ui::text_role::caption, t.colors.text_muted);
+        {
+            mut std::ui::painter p = s.painter();
+            p.list.fill(head, t.colors.surface, t.radius.small);
+        }
+        u64 head_id = s.make_id("std::ui::profiler::statistics", where);
+        for (u32 k : 0..6) {
+            f32 x = if (k == 0) { head.x } else { head.x + name_w + cast::round<f32>(k - 1) * 92.0 };
+            f32 w = if (k == 0) { name_w } else { 92.0 };
+            std::ui::rect cell = std::ui::rect{ .x = x, .y = head.y, .width = w, .height = head.height };
+            std::ui::immediate::response r = s.interact(std::hash_combine(head_id, cast<u64>(k)), cell);
+            if (r.clicked) {
+                if (v.sort_column == k) { v.ascending = !v.ascending; } else {
+                    v.sort_column = k;
+                    v.ascending = k == 0;
+                }
+            }
+            std::str title = titles[cast<usize>(k)];
+            std::ui::color tone = if (r.state.hovered || v.sort_column == k) { t.colors.text } else { t.colors.text_muted };
+            mut std::ui::painter p = s.painter();
+            f32 tw = p.measure(title, head_style).x;
+            f32 tx = if (k == 0) { x + 10.0 } else { x + w - tw - 22.0 };
+            _ = p.text(std::ui::vec2{ .x = tx, .y = head.y + 6.0 }, title, t.style(std::ui::text_role::caption, tone));
+            if (v.sort_column == k) {   // a small triangle: up when ascending
+                f32 ax = tx + tw + 6.0;
+                f32 ay = head.y + head.height * 0.5;
+                std::array<std::ui::vec2, 3> tri = if (v.ascending) {
+                    [std::ui::vec2{ .x = ax, .y = ay + 3.0 }, std::ui::vec2{ .x = ax + 7.0, .y = ay + 3.0 }, std::ui::vec2{ .x = ax + 3.5, .y = ay - 3.0 }]
+                } else {
+                    [std::ui::vec2{ .x = ax, .y = ay - 3.0 }, std::ui::vec2{ .x = ax + 7.0, .y = ay - 3.0 }, std::ui::vec2{ .x = ax + 3.5, .y = ay + 3.0 }]
+                };
+                p.list.fill_polygon(tri.as_span(), t.colors.text);
+            }
+        }
+
+        // Rows.
+        mut std::ui::immediate::scope list = s.scroll(height - 26.0);
+        std::ui::text_style cell_style = t.style(std::ui::text_role::caption, t.colors.text);
+        std::ui::text_style faint = t.style(std::ui::text_role::caption, t.colors.text_muted);
+        u64 row_id = list.make_id("std::ui::profiler::row", where);
+        for (usize i : 0..rows.length()) {
+            std::trace::zone_stats z = rows[i];
+            std::ui::rect row = list.allocate(std::ui::vec2{ .x = width - 12.0, .y = 24.0 });
+            std::ui::immediate::response r = list.interact(std::hash_combine(row_id, cast<u64>(z.site)), row);
+            if (r.clicked) { v.highlight = if (v.highlight == z.site) { 0xFFFFFFFF } else { z.site }; }
+            mut std::ui::painter q = list.painter();
+            std::trace::site_info& site = c.site(z.site);
+            bool lit = v.highlight == z.site;
+            if (lit) { q.list.fill(row, t.colors.primary.with_alpha(0.18), t.radius.small); }
+            else if (r.state.hovered) { q.list.fill(row, t.colors.surface.with_alpha(0.6), t.radius.small); }
+            // The share of the window's time, as a bar under the name.
+            f32 share = cast::round<f32>((cast::round<f64>(z.total) / window).min(1.0));
+            q.list.fill(std::ui::rect{ .x = row.x + 6.0, .y = row.bottom() - 4.0, .width = ((name_w - 16.0) * share).max(1.0), .height = 2.0 }, zone_color(site.hue, dark).with_alpha(0.8), 1.0);
+            q.list.fill(std::ui::rect{ .x = row.x + 8.0, .y = row.y + 6.0, .width = 4.0, .height = 11.0 }, zone_color(site.hue, dark), 1.0);
+            _ = q.text(std::ui::vec2{ .x = row.x + 18.0, .y = row.y + 3.0 }, fitted(site.name.as_str(), name_w - 24.0, 6.8).as_str(), cell_style);
+            std::array<std::string, 5> values = [
+                std::format(f"{z.count}"),
+                duration_text(cast::round<f64>(z.total)),
+                duration_text(cast::round<f64>(z.own)),
+                duration_text(cast::round<f64>(z.total) / cast::round<f64>(z.count.max(1))),
+                duration_text(cast::round<f64>(z.longest)),
+            ];
+            for (u32 k : 0..5) {
+                f32 right = row.x + name_w + cast::round<f32>(k + 1) * 92.0 - 10.0;
+                std::str text = values[cast<usize>(k)].as_str();
+                _ = q.text(std::ui::vec2{ .x = right - q.measure(text, cell_style).x, .y = row.y + 3.0 }, text, if (k == 0) { faint } else { cell_style });
+            }
+        }
+        if (rows.is_empty()) {
+            std::ui::rect empty = list.allocate(std::ui::vec2{ .x = width - 12.0, .y = 40.0 });
+            mut std::ui::painter q = list.painter();
+            q.centered_text(empty, if (v.has_range) { "No zones start in the selection" } else { "No zones start in the view" }, faint);
+        }
+    }
+}

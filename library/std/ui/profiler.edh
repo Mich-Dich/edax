@@ -1,0 +1,63 @@
+// The Edax standard library: module std::ui::profiler. Views of a std::trace::capture for
+// std::ui::immediate: a timeline (frames, a lane per thread and GPU queue, counters) and a table of
+// statistics per zone.
+//
+//     mut std::trace::capture c = std::trace::capture::make(std::trace::capture_options{});
+//     mut std::ui::profiler::view_state v = default;
+//     ...
+//     c.collect();
+//     std::ui::profiler::timeline(mut w, c, mut v, 420.0);
+//     std::ui::profiler::statistics(mut w, c, mut v, 220.0);
+//
+// The timeline: the wheel zooms around the cursor, a drag pans, a drag with Shift selects a
+// stretch of time (the statistics then show it), a click selects a zone, a double-click fits
+// everything; a click on a frame in the strip above shows that frame. While `follow` is on, the
+// view keeps the newest frames in sight; panning or zooming turns it off.
+
+namespace std::ui::profiler {
+    // What the views keep between frames.
+    struct view_state {
+        // The time at the left edge (the trace clock, nanoseconds) and how much the view shows.
+        f64 start = 0.0;
+        f64 span = 50000000.0;
+        // Keep the newest data in sight.
+        bool follow = true;
+        // A selected zone: its lane, its times and its site; `has_zone` false when none.
+        bool has_zone = false;
+        usize zone_lane = 0;
+        std::trace::zone_span zone = default;
+        // A selected stretch of time (Shift + drag); `has_range` false when none.
+        bool has_range = false;
+        f64 range_from = 0.0;
+        f64 range_to = 0.0;
+        // The statistics' sort column: 0 name, 1 count, 2 total, 3 own, 4 mean, 5 longest; and
+        // whether it is ascending.
+        u32 sort_column = 2;
+        bool ascending = false;
+        // A site the statistics highlight (u32 max: none); a click on a row picks it.
+        u32 highlight = 0xFFFFFFFF;
+        // While dragging: where it started.
+        bool dragging = false;
+        bool selecting = false;
+        f32 drag_x = 0.0;
+        f64 drag_time = 0.0;
+        f64 last_click = -10.0;
+        // How far the lanes are scrolled down (Shift + wheel).
+        f32 lanes_scroll = 0.0;
+        // Whether the view's width was fitted to the first frames (it shows about three).
+        bool fitted = false;
+    }
+
+    // The timeline of `c` in `height` pixels (the width the scope has).
+    void timeline(mut std::ui::immediate::scope& s, std::trace::capture& c, mut view_state& v, f32 height, implicit compile_time std::call_site where);
+
+    // The zones of the selected stretch of time (or of the view) per site: count, total, own time
+    // (without nested zones), mean and longest; a click on a header sorts, on a row highlights.
+    void statistics(mut std::ui::immediate::scope& s, std::trace::capture& c, mut view_state& v, f32 height, implicit compile_time std::call_site where);
+
+    // A duration for people: `850 ns`, `12.4 µs`, `3.21 ms`, `1.50 s`.
+    std::string duration_text(f64 nanoseconds);
+
+    // The colour of a site's zones (from its name's hash), for a dark or light theme.
+    std::ui::color zone_color(u64 hue, bool dark);
+}

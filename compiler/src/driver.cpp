@@ -3025,10 +3025,12 @@ ExitCode run_project(const Options& opts, DriverStreams& s) {
                 s.err << std::format("edaxc: error: the dependency '{}' has no target '{}'\n", graph.dependencies[d].source, t.name);
                 return ExitCode::compile_error;
             }
-            // What this build.ed said about the dependency's target (g.output_dir, g.depends_on) applies to it.
+            // What this build.ed said about the dependency's target (g.output_dir, g.depends_on, g.set)
+            // applies to it: a program passes settings (std::trace's -Dtracing) on to the plugins it builds.
             for (std::size_t l : t.links) {
                 if (!t.output_dir.empty()) graph.targets[l].output_dir = t.output_dir;
                 graph.targets[l].after.insert(graph.targets[l].after.end(), t.after.begin(), t.after.end());
+                for (const auto& [name, value] : t.settings) graph.targets[l].settings[name] = value;
             }
         }
     }

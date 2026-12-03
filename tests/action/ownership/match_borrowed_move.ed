@@ -1,0 +1,23 @@
+// RUN: edaxc check --diagnostic-format=short %s
+// A match on a variable or a field borrows it: its bindings name its parts and can't be moved out (that would drop
+// the value twice). A temporary, `move x` or std::take give the match the value, and its bindings own their parts.
+import std;
+
+struct holder { std::option<std::string> text = std::none; }
+
+std::option<std::string> make() { return std::some(std::string::from("a long enough text to be on the heap")); }
+
+i32 main() {
+    mut holder h = holder{ .text = make() };
+    std::string a = match (h.text) { std::some(t) => move t, std::none => std::string::from(""), };
+    std::option<std::string> local = make();
+    std::string b = match (local) { std::some(t) => t, std::none => std::string::from(""), };
+    std::string c = match (make()) { std::some(t) => move t, std::none => std::string::from(""), };
+    std::string d = match (std::take(mut h.text)) { std::some(t) => move t, std::none => std::string::from(""), };
+    std::option<std::string> other = make();
+    std::string e = match (move other) { std::some(t) => move t, std::none => std::string::from(""), };
+    std::string f = match (local) { std::some(t) => t.clone(), std::none => std::string::from(""), };
+    std::option<i32> n = std::some(3);
+    i32 g = match (n) { std::some(x) => move x, std::none => 0, };
+    return 0;
+}

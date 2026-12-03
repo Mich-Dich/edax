@@ -62,6 +62,7 @@ These are guarantees of the standard library, not just implementation details:
 - **Work stealing.** Each worker has its own task queue (a Chase–Lev deque). It pushes and pops its own tasks at one end without contention. An idle worker steals from the other end of someone else's queue. Tasks spawned from outside the pool go into a shared lock-free queue.
 - **Loops split recursively.** `for_chunks` cuts the range in half until pieces are one chunk, so idle workers steal *large* pieces first and balance the load with few steals.
 - **No allocation in steady state.** `for_chunks` and `reduce_chunks` allocate nothing: their split tasks live on the stacks of the threads running them. `spawn` takes task memory from per-worker free lists; the global allocator is only used while those lists grow.
+- **While std::trace records**, a spawned task is a zone named after the function that spawned it, and each chunk of a loop or reduction a zone "parallel chunk" (see [Tracing](../system/tracing.md)).
 - **Idle workers** spin for `.idle_spin` (with `std::thread::spin_hint()`), then sleep in the OS until new work arrives. Raise `.idle_spin` for lower latency, lower it to save power.
 - The per-worker queue positions are kept on separate cache lines (`std::cache_aligned`, see [Threads](threads.md)) to avoid false sharing.
 

@@ -229,8 +229,12 @@ namespace std::ui::immediate {
         // button then opens that one).
         u64             open_popup = 0;
         bool            popup_is_menu = false;
-        // The placeholder of the next text field (scope.placeholder).
+        // The placeholder of the next text field (scope.placeholder), whether the next text field starts typing
+        // (scope.edit_next_field), and how the last text field ended (scope.text_done, scope.text_editing).
         std::string     next_hint = default;
+        bool            edit_next = false;
+        bool            last_text_done = false;
+        bool            last_text_editing = false;
         // The open menu's size record while its items are laid out (0: none).
         u64             open_menu = 0;
         // The overlay (popups, tooltips): drawn over every window; an index into `layers`.
@@ -381,6 +385,11 @@ namespace std::ui::immediate {
         void badge(std::ui::icon symbol, std::str content, std::ui::color tint) mut;
         // A faint text shown in the next text field while it is empty: "Search…", "Filter chats (Ctrl+K)".
         void placeholder(std::str hint) mut;
+        // The next text field takes the keyboard at once, its text selected (renaming in place).
+        void edit_next_field() mut;
+        // About the last text field: Enter was pressed in it this frame, and whether it still has the caret.
+        bool text_done();
+        bool text_editing();
         // In a row: takes the room the row's other widgets leave, so what follows sits at its end.
         void spacer() mut;
         // In a row: a thin vertical line between groups of buttons.
@@ -549,6 +558,9 @@ namespace std::ui::immediate {
         // right.
         @std::must_use
         scope scroll(f32 height, implicit compile_time std::call_site where) mut;
+        // On a scroll area (scope.scroll): scrolls it by `pixels` (down when positive) from the next
+        // frame, kept inside its content. For scrolling while something is dragged near its edge.
+        void scroll_by(f32 pixels) mut;
         // A scope whose widgets do nothing and draw nothing, in place of a region that isn't shown
         // (a collapsed node's body, the inline widget of a linked pin).
         @std::must_use

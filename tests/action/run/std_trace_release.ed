@@ -1,0 +1,16 @@
+// RUN: edaxc run --mode=release %s
+// std::trace in a release build: compiled out, so a zone is nothing, even while recording.
+import std;
+
+std::exit_code main() {
+    mut std::trace::capture c = std::trace::capture::make(std::trace::capture_options{});
+    std::trace::enable();
+    for (u32 i : 0..10) {
+        std::trace::zone z = std::trace::begin("step");
+        std::trace::counter("i", cast<f64>(i));
+    }
+    std::trace::frame();
+    c.collect();
+    std::println(f"zones {c.zone_count()}, frames {c.frames().length()}");
+    return std::exit_code::success;
+}

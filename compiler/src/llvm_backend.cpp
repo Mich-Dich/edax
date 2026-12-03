@@ -3474,6 +3474,17 @@ private:
     llvm::Value* thread_raw(CallExpr& c, const std::string& name) {
         auto* i32 = llvm::Type::getInt32Ty(ctx_);
         auto* vd  = llvm::Type::getVoidTy(ctx_);
+        if (name == "cycle_counter") {   // the CPU's time-stamp counter: rdtsc on x86, cntvct_el0 on AArch64, else 0
+            llvm::Triple triple(target_triple());
+            auto*        u64t = llvm::Type::getInt64Ty(ctx_);
+            if (triple.isX86()) return b_.CreateCall(intrinsic_declaration(mod_.get(), llvm::Intrinsic::readcyclecounter));
+            if (triple.isAArch64()) {
+                llvm::MDNode* reg = llvm::MDNode::get(ctx_, {llvm::MDString::get(ctx_, "cntvct_el0")});
+                llvm::Function* read = intrinsic_declaration(mod_.get(), llvm::Intrinsic::read_volatile_register, {u64t});
+                return b_.CreateCall(read, {llvm::MetadataAsValue::get(ctx_, reg)});
+            }
+            return llvm::ConstantInt::get(u64t, 0);
+        }
         if (name == "spin_hint") {
             llvm::Triple triple(target_triple());
             if (triple.isX86()) b_.CreateCall(intrinsic_declaration(mod_.get(), llvm::Intrinsic::x86_sse2_pause));
@@ -3566,13 +3577,37 @@ private:
 
     // The std function std::raw's `name` goes through when build.ed chose a global allocator
     // (`raw_heap_allocate`, ...), or null for the C library's heap.
+    // Also when the program counts its allocations for std::trace (std::trace::allocations_compiled
+    // in trace.ed decides the same way).
     const Symbol* chosen_heap(const std::string& name) {
-        if (!program_.std_module || !program_.build_settings.contains("std::global_allocator")) return nullptr;
+        if (!program_.std_module || (!program_.build_settings.contains("std::global_allocator") && !trace_allocations())) return nullptr;
+        // The heap functions themselves reach the C library (or the chosen allocator) directly.
+        if (cur_fn_ && cur_fn_->getName().contains("raw_heap_")) return nullptr;
         return program_.std_module->item("std::raw_heap_" + name);
     }
 
+    std::optional<bool> bool_setting(const char* name) const {
+        auto it = program_.build_settings.find(name);
+        if (it == program_.build_settings.end() || !it->second || it->second->kind != ct::Value::Kind::boolean) return std::nullopt;
+        return it->second->boolean;
+    }
+
+    bool trace_allocations() const {
+        if (auto v = bool_setting("std::trace::option_allocations")) return *v;
+        if (auto v = bool_setting("std::trace::allocations")) return *v;
+        if (auto v = bool_setting("std::trace::option_mode")) return *v;
+        if (auto v = bool_setting("std::trace::mode")) return *v;
+        // Every mode but `release` (release_with_debug_info, for profiling, keeps it).
+        bool release = false, with_debug_info = false;
+        for (const Symbol* c = program_.build_mode_class; c; c = c->base_class()) {
+            if (c->ns == "std::build::mode" && c->name == "release") release = true;
+            if (c->ns == "std::build::mode" && c->name == "release_with_debug_info") with_debug_info = true;
+        }
+        return !release || with_debug_info;
+    }
+
     llvm::Value* raw_call(CallExpr& c, const std::string& name) {
-        if (name.starts_with("atomic_") || name.starts_with("futex_") || name == "spin_hint") return thread_raw(c, name);
+        if (name.starts_with("atomic_") || name.starts_with("futex_") || name == "spin_hint" || name == "cycle_counter") return thread_raw(c, name);
         if (name == "assume") {   // spec 34: the optimizer may rely on the condition
             b_.CreateAssumption(gen_expr(*c.args[0]));
             return nullptr;
@@ -5416,6 +5451,7 @@ private:
             return v;
         }
         llvm::Value*      v    = gen_expr(e);
+        if (!v) return nullptr;   // a branch that leaves (`return`, `break`, `continue`, a panic): nothing follows it
         llvm::AllocaInst* slot = entry_alloca(v->getType(), "temporary");
         b_.CreateStore(v, slot);
         // A temporary that owns something lives until the end of the enclosing block.
@@ -8229,7 +8265,9 @@ private:
         for (int guard = 0; f && guard < 12; ++guard) {
             auto d = fn_display_.find(f);
             std::string name = d != fn_display_.end() ? d->second : f->getName().str();
-            out += (out.empty() ? "" : " → ") + std::format("`{}`", name);
+            // std's heap functions (a chosen allocator, std::trace's counting) stand between the
+            // program and the C library: not a step worth showing.
+            if (!name.starts_with("std::raw_heap_")) out += (out.empty() ? "" : " → ") + std::format("`{}`", name);
             auto it = next.find(f);
             f = it == next.end() ? nullptr : it->second;
         }

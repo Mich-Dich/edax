@@ -19,6 +19,7 @@ set of compiler intrinsics in `std::raw`; all of them require `unsafe`:
 | `std::raw::atomic_fence(order)` | A fence |
 | `std::raw::futex_wait(p, expected)`, `futex_wake(p, count)` | Sleep while the `u32` at `p` is `expected`; wake up to `count` sleepers (spurious wake-ups possible). What the library's mutex, condition, channels and thread pool sleep on |
 | `std::raw::spin_hint()` | `pause` (x86) / `yield` (ARM) in a busy-wait loop |
+| `std::raw::cycle_counter()` | The CPU's time-stamp counter as a `u64`: `rdtsc` (x86-64), `cntvct_el0` (AArch64), 0 elsewhere. Not in nanoseconds: std::trace calibrates it against the clock |
 
 A memory order that is not a compile-time value makes the operation sequentially consistent (always correct); the library's checks make every order a constant.
 

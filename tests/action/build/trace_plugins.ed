@@ -1,0 +1,4 @@
+// RUN: edaxc run --root=%S/trace_plugins_project --out-dir=%t app
+// std::trace in a program and a plugin: one recording (the plugin's copy of std finds the
+// program's hub), zones of both nested on one thread, the plugin's names kept after it is unloaded,
+// disable() stops both.

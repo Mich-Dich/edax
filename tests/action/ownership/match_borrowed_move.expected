@@ -1,0 +1,8 @@
+exit: 1
+--- stdout
+--- stderr
+tests/action/ownership/match_borrowed_move.ed:12:54: error[E3032]: 't' names a part of the matched value, which is borrowed: it can't be moved
+tests/action/ownership/match_borrowed_move.ed:12:54: note: a match on a variable or a field borrows it; match a temporary or 'move x' to take its parts
+tests/action/ownership/match_borrowed_move.ed:12:54: note: or take the value out first ('std::take(mut x.field)'), or use '.clone()'
+tests/action/ownership/match_borrowed_move.ed:14:53: error[E5001]: 't' has type 'std::string', which is not a copy type
+tests/action/ownership/match_borrowed_move.ed:14:53: note: 't' names a part of the matched value, which is borrowed: use 't.clone()', or match a temporary or 'move x' to take it

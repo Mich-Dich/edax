@@ -1,0 +1,21 @@
+import std;
+import api::job;
+
+namespace worker {
+    @std::plugin_entry
+    class plugin : api::job {
+    public:
+        u64 run(u64 n) mut override {
+            std::trace::zone all = std::trace::begin("plugin run");
+            mut u64 sum = 0;
+            for (u64 i : 0..n) {
+                std::trace::zone step = std::trace::begin("plugin step");
+                sum += i;
+            }
+            std::trace::counter("plugin sum", cast::round<f64>(sum));
+            return sum;
+        }
+
+        static plugin make() { return plugin{}; }
+    }
+}

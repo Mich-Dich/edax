@@ -86,7 +86,7 @@ match (chain.begin_frame(size.width, size.height)) {
 - `vulkan_pass<A>`: `commands()`, `vk()`, `gpu()`, `image(t)`, `view(t)`, `view_of(range)` (only ranges the pass declared; anything else panics, because the graph didn't put it in the right state), `buffer_handle(b)`, `buffer_address(b)`, `begin_rendering()` / `end_rendering()` (dynamic rendering with the pass's attachments, load and store operations and clear values, viewport and scissor of the attachment size), `render_width()`, `render_height()`.
 - A colour or depth attachment whose transient texture no later pass uses is not stored (`VK_ATTACHMENT_STORE_OP_DONT_CARE`).
 - Transient textures of one shape share one block of device memory from the device's allocator; persistent textures and buffers have their own.
-- `timings()`: the GPU time per pass of the newest finished frame (timestamps, read without waiting). `dump()`: the plan as a table (passes running or dropped, what they read and write, transient textures with their lifetimes and memory). `transient_bytes()`.
+- `timings()`: the GPU time per pass of the newest finished frame (timestamps, read without waiting). While std::trace records, each timed pass is also a GPU zone on the trace clock (see [Tracing](../system/tracing.md)). `dump()`: the plan as a table (passes running or dropped, what they read and write, transient textures with their lifetimes and memory). `transient_bytes()`.
 
 ## Planned (not implemented yet)
 - Async compute and transfer queues (with queue ownership transfers), split barriers (`vkCmdSetEvent2`), merging passes for tile-based GPUs, reordering passes, ray-tracing resources (acceleration structures), the OpenGL backend.

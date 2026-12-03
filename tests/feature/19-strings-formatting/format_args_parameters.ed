@@ -1,0 +1,14 @@
+// feature 19: a std::format_args parameter takes an f-string, or a text literal (an f-string
+// without holes). Other text, even an `if` choosing between literals, has to be written into an
+// f-string.
+import std;
+
+void say(std::format_args message) { std::println(std::format(move message)); }
+
+void calls(bool a, std::str name) {
+    say(f"hello {name}");
+    say("plain");
+    say(f"{if (a) { "yes" } else { "no" }}");
+    say(if (a) { "yes" } else { "no" });              //~ error[E4256]: 'std::static_str' passed for a std::format_args parameter
+    say(name);                                        //~ error[E4256]: 'std::str' passed for a std::format_args parameter
+}

@@ -1,0 +1,41 @@
+// RUN: edaxc run %s
+// A reference bound to a match whose other arms leave (`return`, `continue`, `break`): the arms that
+// stay name places, and the reference is the place the taken arm names (no copy). Crashed the code
+// generator before.
+import std;
+
+struct holder {
+    std::option<std::string> name = std::none;
+}
+
+i32 first_named(mut std::darray<holder>& list) {
+    mut i32 found = 0;
+    for (mut holder& h : list) {
+        mut std::string& n = match (mut h.name) {
+            std::some(text) => text,
+            std::none => continue,
+        };
+        n.push('!');
+        found += 1;
+    }
+    return found;
+}
+
+i32 main() {
+    mut holder h = holder{ .name = std::some(std::string::from("x")) };
+    {
+        mut std::string& n = match (mut h.name) {
+            std::some(found) => found,
+            std::none => return 1,
+        };
+        n.push('y');
+    }
+    std::println(f"{h.name.clone().value_or(std::string{}).as_str()}");
+    mut std::darray<holder> list = default;
+    list.push(holder{ .name = std::some(std::string::from("a")) });
+    list.push(holder{});
+    list.push(holder{ .name = std::some(std::string::from("b")) });
+    std::println(f"{first_named(mut list)} named");
+    std::println(f"{list[0].name.clone().value_or(std::string{}).as_str()} {list[2].name.clone().value_or(std::string{}).as_str()}");
+    return 0;
+}

@@ -22,7 +22,7 @@ Everything in `std::` is ordinary Edax code, except for the few things the compi
 | Maps | `std::hash_map<K, V>`, `std::tree_map<K, V>`, `std::map_entry<K, V>` | [Maps](containers/maps.md) |
 | Pointers | `std::unique_ptr<T>`, `std::shared_ptr<T>`, `std::weak_ptr<T>` (and the language's `std::raw_ptr<T>`) | [Smart pointers](memory/smart-pointers.md) |
 | Allocators | `std::allocator`, `std::global_allocator`, `std::arena`, `std::arena_allocator`, `std::sealable_allocator`, `std::seal_heap`, `std::no_allocator` | [Allocators](memory/allocators.md) |
-| Raw memory | `std::raw::allocate`, `read`, `write`, atomics, futex, `std::raw::array<T, N>` | [Raw memory](memory/raw-memory.md) |
+| Raw memory | `std::raw::allocate`, `read`, `write`, atomics, futex, `cycle_counter`, `std::raw::array<T, N>` | [Raw memory](memory/raw-memory.md) |
 | Callables | `std::function<R(A...), I...>`, `std::inline_function<R(A...), N>`, `std::fn_ptr<R(A...)>`; **planned:** `std::any_of<I...>` | [Lambdas](../language/functions/lambdas.md) |
 | Threads | `std::thread::spawn`, `handle<R>`, `scoped_handle<R>`, `options`, `id`, `sleep`; `std::sendable`, `std::shareable`, `std::thread_bound`; `std::cache_aligned<T>` | [Threads](concurrency/threads.md) |
 | Synchronization | `std::atomic<T>`, `std::memory_order`, `std::mutex<T>`, `std::rw_mutex<T>`, `std::condition` | [Synchronization](concurrency/synchronization.md) |
@@ -33,6 +33,7 @@ Everything in `std::` is ordinary Edax code, except for the few things the compi
 | Entities | `std::ecs::world` (entities, components, queries from lambda parameters, `each_table`, `par_each`, resources, events, change detection, hierarchy, systems and stages, saving, loading, merging, forgetting a plugin's code), `std::ecs::entity`, `filter`, `commands`; `@std::ecs::resource`, `@std::ecs::tracked`, `@std::ecs::persist`, `@std::ecs::transient` | [Entity component system](ecs/ecs.md) |
 | Time | `std::time::duration`, `instant`, `wall_time`, `civil_time`, `zone`, `loop_repeat_limiter` (fixed-rate loops) | [Time](time/time.md) |
 | Dynamic libraries | `std::plugin_library`, `std::plugin<I>`, `std::c_library`, `std::hot_reload` (hot reload of programs) | [Dynamic libraries and plugins](system/dynamic-libraries.md) |
+| Tracing | `std::trace::begin`, `begin_named`, `zone`, `@std::trace::profile`, `frame`, `counter`, `message`, `gpu_zone`, `intern`, `enable`/`disable`, `compiled()`, `add_options` (`-Dtracing`, `-Dtrace_allocations`), `drain`, `reader`; `std::trace::capture` (lanes, statistics, Chrome JSON); `std::ui::profiler::timeline`, `statistics` | [Tracing](system/tracing.md) |
 | Processes | `std::process::command`, `child`, `exit_status`, `completed`, `stream`, `error` | [Processes](system/processes.md) |
 | Values as bytes | `std::archive`: `save`, `load`, `writer`, `reader`, `archivable`, `@skip`, `@renamed`, `supports<T>()`, `name_hash` | [Archive](io/archive.md) |
 | Files and environment | `std::file`, `std::io_error`, `std::filesystem::path` (`absolute_path`, `relative_path`), mount tables, `walk`, `watch`, `rotating_file`, `std::env` | [Files and environment](io/io.md), [Filesystem](io/filesystem.md) |

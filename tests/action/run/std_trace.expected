@@ -1,0 +1,22 @@
+exit: 0
+--- stdout
+recording false
+while off: 0 zones
+recording true
+interned twice: true
+  by_function: 3
+  fib: 54
+  frame body: 3
+  inside: 3
+  main: 1
+  named work: 3
+  system 0: 2
+  system 1: 1
+  worker: 1
+lanes: true cpu, 1 gpu; frames 3; frame times 2; messages 1 [loaded 12 levels]
+counter frame index: 3 points, 0.0 to 2.0
+heap counted: true
+json: true true true true
+dropped some: true, still recording: false
+cleared: 0 zones
+--- stderr

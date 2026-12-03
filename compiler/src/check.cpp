@@ -393,6 +393,9 @@ public:
         }
         for (auto& [name, mod] : program_.modules) {   // a plugin is another binary: it would get its own copy
             if (program_.plugin_own_modules.contains(mod.get())) continue;
+            // Every binary has its own copy of std, and std's singletons are meant per copy
+            // (std::trace's joins the process's recording).
+            if (mod->project == "std") continue;
             for (Symbol* item : mod->item_order) {
                 if (item->kind != SymbolKind::global || !item->decl || item->decl->kind != DeclKind::variable ||
                     item->decl->as<VariableDecl>().storage != Storage::singleton_) {
@@ -3930,7 +3933,8 @@ private:
         static const std::map<std::string, std::size_t> arity{
             {"atomic_load", 2}, {"atomic_store", 3}, {"atomic_exchange", 3}, {"atomic_compare_exchange", 6},
             {"atomic_fetch_add", 3}, {"atomic_fetch_sub", 3}, {"atomic_fetch_and", 3}, {"atomic_fetch_or", 3},
-            {"atomic_fetch_xor", 3}, {"atomic_fence", 1}, {"futex_wait", 2}, {"futex_wait_for", 3}, {"futex_wake", 2}, {"spin_hint", 0}};
+            {"atomic_fetch_xor", 3}, {"atomic_fence", 1}, {"futex_wait", 2}, {"futex_wait_for", 3}, {"futex_wake", 2}, {"spin_hint", 0},
+            {"cycle_counter", 0}};
         auto it = arity.find(name);
         if (it == arity.end() || args.size() != it->second) {
             error(DiagCode::E4030, c.span, std::format("'std::raw::{}' takes {} arguments", name, it == arity.end() ? 0 : it->second),
@@ -3956,6 +3960,7 @@ private:
             return v;
         };
         if (name == "spin_hint") return set(c, tc_.void_());
+        if (name == "cycle_counter") return set(c, tc_.builtin("u64"));
         if (name == "atomic_fence") {
             ordering(*args[0]);
             return set(c, tc_.void_());
@@ -4072,7 +4077,7 @@ private:
             if (want) coerce(*args[0], tc_.bool_());
             return set(c, name == "assume" ? tc_.void_() : tc_.never());
         }
-        if (name.starts_with("atomic_") || name.starts_with("futex_") || name == "spin_hint") return infer_thread_raw(c, name, args);
+        if (name.starts_with("atomic_") || name.starts_with("futex_") || name == "spin_hint" || name == "cycle_counter") return infer_thread_raw(c, name, args);
         if (name == "prefetch_read" || name == "prefetch_write") {   // spec 34: start loading a cache line; never faults
             if (args.size() != 1) {
                 error(DiagCode::E4030, c.span, std::format("'std::raw::{}' takes a 'std::raw_ptr'", name), "wrong arguments");
@@ -5068,6 +5073,14 @@ private:
                 lit.format_parts.clear();
                 lit.format_parts.push_back(std::move(part));
                 set(value, tc_.external("std::format_args"));
+            }
+            // Anything else (a std::str, an `if` choosing between literals) has no format parts to
+            // hand over: it used to pass as a view of the wrong shape and crash where it was formatted
+            const types::Type* given = value.type ? types::strip_ref(value.type) : nullptr;
+            if (given && !given->is_unknown() && !(given->is(Kind::external) && given->name == "std::format_args")) {
+                Diagnostic& d = error(DiagCode::E4256, value.span,
+                                      std::format("{} passed for a std::format_args parameter", quoted(given)), "not an f-string");
+                note(d, "write the text into an f-string: f\"{text}\"");
             }
             check_lazy_holes(value);
         }
@@ -7662,6 +7675,11 @@ private:
         const Type* scrut   = infer(*m.scrutinee);
         const Type* s       = types::strip_ref(scrut);
         bool        mut_ref = m.scrutinee->kind == ExprKind::unary && m.scrutinee->as<UnaryExpr>().op == UnaryOp::mut_marker;
+        // A place (not a temporary, not `move x`) is borrowed: its bindings name its parts (spec 07)
+        const Expr* subject = mut_ref ? m.scrutinee->as<UnaryExpr>().operand.get() : m.scrutinee.get();
+        bool        moved_in = subject->kind == ExprKind::unary && subject->as<UnaryExpr>().op == UnaryOp::move;
+        Place       where    = place_of(*subject);
+        bool        borrowed = !moved_in && ((where.is_place && !where.is_temporary) || (scrut && scrut->is(Kind::reference)));
         if (s->is_untyped()) {
             no_context(*m.scrutinee, "in this match subject");
             s = tc_.error();
@@ -7669,6 +7687,7 @@ private:
         std::vector<Expr*> bodies;
         for (MatchArm& arm : m.arms) {
             check_pattern(*arm.pattern, s, mut_ref);
+            if (borrowed) mark_borrowed_bindings(*arm.pattern);
             if (arm.guard) check_condition(*arm.guard, "match guard");
             infer(*arm.body);
             bodies.push_back(arm.body.get());
@@ -7693,6 +7712,28 @@ private:
         if (base == "std::result" && args.size() == 2) return alt == "ok" ? args[0] : alt == "error" ? args[1] : tc_.error();
         if (base == "std::option" && args.size() == 1 && alt == "some") return args[0];
         return tc_.error();
+    }
+
+    // The bindings of a pattern on a borrowed place: they name its parts, so moving one would leave the place
+    // holding a value that is also dropped elsewhere
+    void mark_borrowed_bindings(Pattern& p) {
+        switch (p.kind) {
+        case PatternKind::binding:
+            if (p.as<BindingPattern>().symbol) p.as<BindingPattern>().symbol->borrows_match = true;
+            return;
+        case PatternKind::tuple:
+            for (PatternPtr& e : p.as<TuplePattern>().elements) mark_borrowed_bindings(*e);
+            return;
+        case PatternKind::enum_alternative:
+            if (p.as<EnumPattern>().payload) mark_borrowed_bindings(*p.as<EnumPattern>().payload);
+            return;
+        case PatternKind::struct_:
+            for (auto& f : p.as<StructPattern>().fields) {
+                if (f.pattern) mark_borrowed_bindings(*f.pattern);
+            }
+            return;
+        default: return;
+        }
     }
 
     void check_pattern(Pattern& p, const Type* s, bool mut_ref) {

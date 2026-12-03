@@ -108,6 +108,7 @@ struct Symbol {
     // Locals.
     LocalKind local_kind   = LocalKind::variable;
     bool      is_reference = false;   // declared with a reference type (`T& x`): cannot be moved
+    bool      borrows_match = false;  // a match binding naming a part of a place (not a temporary): cannot be moved
     const types::Type* type = nullptr;  // locals: set by the type checker
 
     // Compile time (spec 15, 26).

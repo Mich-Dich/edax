@@ -689,6 +689,20 @@ namespace std::ui::immediate {
             }
         }
 
+        void edit_next_field() mut {
+            if (this.visible) {
+                this.ctx.edit_next = true;
+            }
+        }
+
+        bool text_done() {
+            return this.ctx.last_text_done;
+        }
+
+        bool text_editing() {
+            return this.ctx.last_text_editing;
+        }
+
         void spacer() mut {
             if (!this.visible) {
                 return;
@@ -1038,9 +1052,12 @@ namespace std::ui::immediate {
             u64 wid = this.make_id(label, where);
             (ui::rect area, f32 height) = labelled_row(mut this, label);
             response resp = this.interact(wid, area);
-            bool start = (resp.state.pressed && this.ctx.in.mouse_pressed) || (resp.has_focus && (this.ctx.focus_visible || resp.clicked) && this.ctx.editing != wid);
+            bool asked = std::take(mut this.ctx.edit_next);
+            bool start = asked || (resp.state.pressed && this.ctx.in.mouse_pressed) || (resp.has_focus && (this.ctx.focus_visible || resp.clicked) && this.ctx.editing != wid);
             std::string hint = std::take(mut this.ctx.next_hint);
             (bool changed, bool done) = text_field(mut this, wid, mut content, area, resp, start, hint.as_str());
+            this.ctx.last_text_done = done;
+            this.ctx.last_text_editing = this.ctx.editing == wid;
             return changed;
         }
 
@@ -1261,6 +1278,14 @@ namespace std::ui::immediate {
                 .left = area.x, .top = top, .width = (area.width - bar).max(0.0), .cursor_x = area.x, .cursor_y = top, .bottom = top, .right = area.x, .gap = gap,
             });
             return scope{ .ctx = this.ctx, .id_base = wid, .visible = true, .kind = 6, .layer_index = this.layer_index, .window = this.window, .owner = wid };
+        }
+
+        void scroll_by(f32 pixels) mut {
+            if (this.kind != 6 || !this.visible) {
+                return;
+            }
+            mut widget_state& s = this.ctx.state_of(this.owner);
+            s.scroll = (s.scroll + pixels).clamp(0.0, (s.content - s.size.y).max(0.0));
         }
 
         scope region(u64 region_id, std::ui::rect area, f32 space) mut {

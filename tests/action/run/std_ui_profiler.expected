@@ -1,0 +1,6 @@
+exit: 0
+--- stdout
+empty capture drawn
+no frames drawn
+1200 frames over random views and inputs drawn
+--- stderr

@@ -168,6 +168,7 @@ g.output_dir(terrain, "{build}/launcher/{mode}/plugins");      // optional: wher
 ```
 - `g.depends_on(t, first)` builds `first` whenever `t` is built (also with `edaxc run t`), and before it. When `first` fails, `t` isn't built (`not built: needs ...`). A cycle is an error.
 - A dependency's targets keep the output folders of its own `build.ed` (relative to its own folder; `{build}` is this build's directory) unless this `build.ed` sets one with `g.output_dir`.
+- A dependency's `build.ed` doesn't see this build's `-D` options. This `build.ed` passes values on with `g.set(g.target_of(...), name, value)`, which applies to that target as if its own `build.ed` had set it (how `std::trace::read_options(mut g).apply(mut g, plugin)` turns tracing off in the plugins a program builds).
 - `edaxc build` without target names also builds the programs and plugins this `build.ed` names with `g.target_of`. A `build.ed` above several projects can build them all:
   ```edax
   std::build::project core     = g.dependency(std::build::local{ .path = "core" });

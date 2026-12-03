@@ -1,0 +1,99 @@
+// RUN: edaxc run %s
+// std::ui::profiler: the timeline and the statistics over many views and inputs (before, inside and
+// after the data, tiny and huge spans, wheel, drags, Shift drags, clicks on zones and on the frame
+// strip), with an empty capture, one without frames, and one with counters before and after the view.
+// Nothing may panic; the views must stay usable.
+import std;
+namespace ui = std::ui;
+namespace im = std::ui::immediate;
+
+@std::trace::profile
+u64 fib(u64 n) {
+    if (n < 2) { return n; }
+    return fib(n - 1) + fib(n - 2);
+}
+
+void frames_of(mut im::context& ctx, std::trace::capture& c, mut std::ui::profiler::view_state& v, ui::input in) {
+    mut im::frame f = ctx.begin_frame(move in, ui::vec2{ .x = 1000.0, .y = 700.0 });
+    {
+        mut im::scope w = f.window("Profiler", ui::rect{ .x = 0.0, .y = 0.0, .width = 1000.0, .height = 700.0 });
+        std::ui::profiler::timeline(mut w, c, mut v, 380.0);
+        std::ui::profiler::statistics(mut w, c, mut v, 220.0);
+    }
+    f.finish();
+}
+
+// A deterministic stream of numbers.
+u64 next(mut u64& state) {
+    state = state *% 6364136223846793005 +% 1442695040888963407;
+    return state >> 33;
+}
+
+std::exit_code main() {
+    mut im::context ctx = im::context::create(ui::theme::studio(ui::color::hex(0x4F46E5), ui::brightness::dark));
+    mut std::trace::capture empty = std::trace::capture::make(std::trace::capture_options{});
+    mut std::ui::profiler::view_state ve = default;
+    frames_of(mut ctx, empty, mut ve, ui::input{ .dt = 0.016 });
+    std::println("empty capture drawn");
+
+    mut std::trace::capture c = std::trace::capture::make(std::trace::capture_options{});
+    std::trace::enable();
+    {
+        std::trace::zone z = std::trace::begin("no frames yet");
+        std::trace::counter("early", 1.0);
+    }
+    c.collect();
+    mut std::ui::profiler::view_state vn = default;
+    frames_of(mut ctx, c, mut vn, ui::input{ .dt = 0.016 });
+    std::println("no frames drawn");
+
+    for (u32 f : 0..12) {
+        std::trace::zone z = std::trace::begin("update");
+        _ = fib(6);
+        std::trace::counter("value", cast<f64>(f % 4));
+        std::trace::frame();
+    }
+    c.collect();
+    std::trace::disable();
+
+    f64 first = cast::round<f64>(c.first_time());
+    f64 last = cast::round<f64>(c.last_time());
+    f64 whole = (last - first).max(1.0);
+    mut u64 seed = 7;
+    mut u32 drawn = 0;
+    for (u32 round : 0..300) {
+        mut std::ui::profiler::view_state v = default;
+        v.follow = round % 5 == 0;
+        u64 where = next(mut seed) % 5;
+        v.start = match (where) {
+            0 => first - whole * 3.0,
+            1 => first + whole * 0.3,
+            2 => last + whole * 2.0,
+            3 => first - 5.0,
+            _ => first + cast::round<f64>(next(mut seed) % 1000) / 1000.0 * whole,
+        };
+        v.span = match (next(mut seed) % 4) {
+            0 => 1.0,
+            1 => whole * 0.01,
+            2 => whole * 50.0,
+            _ => 1.0e13,
+        };
+        for (u32 step : 0..4) {
+            f32 x = cast::round<f32>(next(mut seed) % 1000);
+            f32 y = cast::round<f32>(next(mut seed) % 700);
+            u64 kind = next(mut seed) % 6;
+            ui::input in = match (kind) {
+                0 => ui::input{ .cursor = ui::vec2{ .x = x, .y = y }, .scroll = 3.0, .dt = 0.016 },
+                1 => ui::input{ .cursor = ui::vec2{ .x = x, .y = y }, .scroll = -2.0, .shift = true, .dt = 0.016 },
+                2 => ui::input{ .cursor = ui::vec2{ .x = x, .y = y }, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 },
+                3 => ui::input{ .cursor = ui::vec2{ .x = x, .y = y }, .mouse_down = true, .shift = true, .dt = 0.016 },
+                4 => ui::input{ .cursor = ui::vec2{ .x = x, .y = y }, .mouse_released = true, .dt = 0.016 },
+                _ => ui::input{ .cursor = ui::vec2{ .x = x, .y = y }, .dt = 0.016 },
+            };
+            frames_of(mut ctx, c, mut v, move in);
+            drawn += 1;
+        }
+    }
+    std::println(f"{drawn} frames over random views and inputs drawn");
+    return std::exit_code::success;
+}

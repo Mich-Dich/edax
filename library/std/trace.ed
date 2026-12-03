@@ -1,0 +1,969 @@
+// The Edax standard library: module std::trace. Its interface is documented in the header.
+//
+// Layout of the records in a thread's ring (16-byte slots, two u64 words each; the second word's
+// top byte is the kind):
+//   site     [key,        kind | line]  [name ptr, len]  [function ptr, len]  [file ptr, len]
+//   begin    [tick,       kind | key]
+//   end      [tick,       kind]
+//   frame    [tick,       kind | key]
+//   counter  [tick,       kind | key]  [value bits, 0]
+//   message  [tick,       kind | key]  [length, 0]  text, 16 bytes per slot
+//   gpu      [begin ns,   kind | key]  [end ns, lane]
+// A thread writes the site of a key before the key's first use (the buffer remembers the keys it
+// wrote in `seen`), so a collector learns every name from the records themselves.
+
+namespace std::trace {
+    private extern(std::build::language::c) {
+        std::raw_ptr<u8> getenv(std::raw_ptr<u8> name);
+        i32 setenv(std::raw_ptr<u8> name, std::raw_ptr<u8> value, i32 overwrite);
+        i32 getpid();
+        i32 gettid();
+        u64 pthread_self();
+        i32 pthread_getname_np(u64 thread, std::raw_ptr<mut u8> name, usize size);
+        std::raw_ptr<mut u8> malloc(usize size);
+        std::raw_ptr<mut u8> calloc(usize count, usize size);
+        void free(std::raw_ptr<mut u8> block);
+        i32 posix_memalign(std::raw_ptr<mut std::raw_ptr<mut u8>> out, usize alignment, usize size);
+        i32 dladdr(std::raw_ptr<u8> address, std::raw_ptr<mut trace_dl_info> info);
+        i32 pthread_key_create(std::raw_ptr<mut u32> key, std::fn_ptr<void(std::raw_ptr<u8>)> destructor);
+        i32 pthread_key_delete(u32 key);
+        i32 pthread_setspecific(u32 key, std::raw_ptr<u8> value);
+        u64 getauxval(u64 entry);
+    }
+
+    // What dladdr says about an address.
+    private struct trace_dl_info {
+        std::raw_ptr<u8> file = nullptr;
+        std::raw_ptr<u8> base = nullptr;
+        std::raw_ptr<u8> symbol = nullptr;
+        std::raw_ptr<u8> address = nullptr;
+    }
+
+    // ---- the build switch ---------------------------------------------------------------------
+
+    // Whether a mode has tracing unless build.ed says otherwise: every mode but plain `release`.
+    private compile_time bool mode_default() {
+        return !std::build::mode_is(std::build::mode::release) || std::build::mode_is(std::build::mode::release_with_debug_info);
+    }
+
+    compile_time bool compiled_at(std::call_site where) {
+        mut std::option<bool> setting = std::build::setting_at<bool>(where, "std::trace::file_mode");
+        if (setting.is_none()) { setting = std::build::setting_at<bool>(where, "std::trace::option_mode"); }
+        if (setting.is_none()) { setting = std::build::setting_at<bool>(where, "std::trace::mode"); }
+        if (setting.is_some()) { return setting.expect("is_some"); }
+        return mode_default();
+    }
+
+    compile_time bool compiled(implicit compile_time std::call_site where) { return compiled_at(where); }
+
+    compile_time bool allocations_compiled(implicit compile_time std::call_site where) {
+        mut std::option<bool> setting = std::build::setting_at<bool>(where, "std::trace::option_allocations");
+        if (setting.is_none()) { setting = std::build::setting_at<bool>(where, "std::trace::allocations"); }
+        if (setting.is_some()) { return setting.expect("is_some"); }
+        mut std::option<bool> mode = std::build::setting_at<bool>(where, "std::trace::option_mode");
+        if (mode.is_none()) { mode = std::build::setting_at<bool>(where, "std::trace::mode"); }
+        if (mode.is_some()) { return mode.expect("is_some"); }
+        return mode_default();
+    }
+
+    compile_time void set_mode(mut std::build::graph& g, std::build::target t, bool on) {
+        g.set(t, "std::trace::mode", on);
+    }
+
+    compile_time void set_mode(mut std::build::graph& g, std::build::target t, std::static_str pattern, bool on) {
+        g.set_for_files(t, pattern, "std::trace::file_mode", on);
+    }
+
+    compile_time void set_allocations(mut std::build::graph& g, std::build::target t, bool on) {
+        g.set(t, "std::trace::allocations", on);
+    }
+
+    // "on" / "off" of a -D option, or none for "".
+    private compile_time std::option<bool> switch_named(std::static_str option, std::static_str given) {
+        if (given.is_empty()) { return std::none; }
+        if (given == "on") { return std::some(true); }
+        if (given == "off") { return std::some(false); }
+        std::compile_error(f"-D{option}={given}: say on or off");
+    }
+
+    compile_time void add_options(mut std::build::graph& g, std::build::target t) {
+        read_options(mut g).apply(mut g, t);
+    }
+
+    compile_time build_options read_options(mut std::build::graph& g) {
+        std::static_str tracing = g.option<std::static_str>("tracing", "", "Tracing compiled in (on) or out (off) of the target");
+        std::static_str heap = g.option<std::static_str>("trace_allocations", "", "Heap allocations counted while tracing (on) or not (off)");
+        return build_options{ .mode = switch_named("tracing", tracing), .allocations = switch_named("trace_allocations", heap) };
+    }
+
+    struct build_options {
+        compile_time void apply(mut std::build::graph& g, std::build::target t) {
+            if (this.mode.is_some()) { g.set(t, "std::trace::option_mode", this.mode.expect("is_some")); }
+            if (this.allocations.is_some()) { g.set(t, "std::trace::option_allocations", this.allocations.expect("is_some")); }
+        }
+    }
+
+    // ---- records --------------------------------------------------------------------------------
+
+    private compile_time u64 kind_site = 1;
+    private compile_time u64 kind_begin = 2;
+    private compile_time u64 kind_end = 3;
+    private compile_time u64 kind_frame = 4;
+    private compile_time u64 kind_counter = 5;
+    private compile_time u64 kind_message = 6;
+    private compile_time u64 kind_gpu = 7;
+    // The bits of a key (the top byte of the word holds the kind).
+    private compile_time u64 key_bits = 0x00FFFFFFFFFFFFFF;
+    // Keys the buffer remembers having written the site of (a direct-mapped cache).
+    private compile_time usize seen_slots = 256;
+    // The longest message text kept.
+    private compile_time usize message_limit = 1024;
+
+    private compile_time run_time u64 mix(u64 seed, std::str text) {
+        mut u64 h = seed;
+        for (usize i : 0..text.length()) {
+            h = (h ^ cast<u64>(text.byte(i))) *% 0x100000001b3;
+        }
+        return h;
+    }
+
+    // The key of a call site with a name known at compile time; never 0.
+    private compile_time u64 site_key(std::static_str name, std::call_site where) {
+        u64 h = mix(mix(mix(0xcbf29ce484222325, where.file), where.function), name);
+        u64 k = (h ^ (cast<u64>(where.line) *% 0x9E3779B97F4A7C15) ^ cast<u64>(where.column)) & key_bits;
+        return if (k == 0) { 1 } else { k };
+    }
+
+    // The key of a name known at run time: from its address and length; never 0.
+    @std::inline_always
+    private u64 runtime_key(std::static_str name) {
+        u64 address = unsafe { cast::reinterpret<u64>(name.as_ptr()) };
+        u64 k = ((address *% 0x9E3779B97F4A7C15) ^ (cast<u64>(name.length()) << 40) ^ 0x0080000000000000) & key_bits;
+        return if (k == 0) { 1 } else { k };
+    }
+
+    // Whether the CPU has a counter that std::raw::cycle_counter reads.
+    private compile_time bool has_cycle_counter() {
+        std::static_str triple = std::build::target_platform().triple;
+        return triple.starts_with("x86_64") || triple.starts_with("aarch64");
+    }
+
+    // The time of a record: the CPU's counter, else the trace clock.
+    @std::inline_always
+    private u64 tick() {
+        if compile_time (has_cycle_counter()) {
+            return unsafe { std::raw::cycle_counter() };
+        } else {
+            return std::time::instant::now().nanos;
+        }
+    }
+
+    u64 now_ns() { return std::time::instant::now().nanos; }
+
+    // ---- the hub: what every copy of std in the process shares ------------------------------------
+
+    private compile_time u64 hub_magic = 0x3142554845434152;   // "RACEHUB1"
+
+    // Lives in malloc'd memory, found by every copy of std (the program's and each plugin's) through
+    // EDAX_TRACE_HUB, so its layout is fixed: plain fields, raw pointers, lock words.
+    private struct trace_hub {
+        u64 magic = 0;
+        // Guards the lists: buffers, mirrors, texts.
+        u32 list_lock = 0;
+        // Held by the one collector that drains.
+        u32 drain_lock = 0;
+        // 1 while recording.
+        u32 on = 0;
+        u32 unused = 0;
+        // Slots of the buffers made from now on.
+        u64 slots = 65536;
+        // The counter and the clock at the same moment: ticks become nanoseconds from here.
+        u64 tick_base = 0;
+        u64 ns_base = 0;
+        // Records lost in buffers already freed.
+        u64 lost_before = 0;
+        std::raw_ptr<mut trace_buffer> buffers = nullptr;
+        std::raw_ptr<mut trace_mirror> mirrors = nullptr;
+        // 1024 buckets of interned texts.
+        std::raw_ptr<mut std::raw_ptr<mut trace_text>> texts = nullptr;
+    }
+
+    // A copy of std's switch: `enable` sets every mirror (each copy reads only its own on a zone).
+    private struct trace_mirror {
+        usize flag = 0;
+        // The load address of the copy's library.
+        usize owner = 0;
+        // The copy's thread-exit key + 1 (0: none): deleted with the library.
+        u64 exit_key = 0;
+        std::raw_ptr<mut trace_mirror> next = nullptr;
+    }
+
+    // An interned text: the bytes follow the struct.
+    private struct trace_text {
+        std::raw_ptr<mut trace_text> next = nullptr;
+        u64 hash = 0;
+        u64 length = 0;
+    }
+
+    // A thread's ring of records, one per thread and copy of std. The writer's fields, the
+    // collector's and the fixed ones are on cache lines of their own.
+    @std::layout{ .align = 64 }
+    private struct trace_buffer {
+        // Slots written; the collector reads it (release / acquire).
+        u64 head = 0;
+        // The writer's last look at `tail`.
+        u64 cached_tail = 0;
+        // Zones begun and not yet ended: the ring keeps a slot for each of their ends.
+        u64 open = 0;
+        // Heap totals (the writer stores them, the collector loads them).
+        u64 allocated = 0;
+        u64 freed = 0;
+        u64 allocations = 0;
+        u64 frees = 0;
+        // Records dropped because the ring was full.
+        u64 lost = 0;
+        // Slots read by the collector.
+        u64 tail = 0;
+        // 1 once the collector told its reader about this thread.
+        u64 announced = 0;
+        std::array<u64, 6> gap = default;
+        std::raw_ptr<mut u64> words = nullptr;
+        u64 mask = 0;
+        u64 thread = 0;
+        u64 name_length = 0;
+        std::array<u8, 32> name = default;
+        // The load address of the copy of std that writes it.
+        usize owner = 0;
+        // 1 when that copy's library was unloaded: freed once drained.
+        u64 retired = 0;
+        std::raw_ptr<mut trace_buffer> next = nullptr;
+        std::array<u64, 256> seen = default;
+    }
+
+    // This copy's switch, read by every zone.
+    private static std::atomic<u32> recording = default;
+    // The hub (a trace_hub), 0 until this copy connected.
+    private static std::atomic<usize> hub_address = default;
+    // This thread's buffer in this copy (a trace_buffer), 0 before its first record.
+    private thread_local mut usize own_buffer = 0;
+    // A pthread key whose destructor retires a thread's buffer when the thread ends; key + 1, 0: none.
+    private static std::atomic<u64> exit_key = default;
+
+    @std::inline_always
+    private unsafe std::raw_ptr<mut trace_hub> hub_at(usize address) {
+        return cast::reinterpret<std::raw_ptr<mut trace_hub>>(address);
+    }
+
+    @std::inline_always
+    private unsafe std::raw_ptr<mut trace_buffer> buffer_at(usize address) {
+        return cast::reinterpret<std::raw_ptr<mut trace_buffer>>(address);
+    }
+
+    // The load address of the library (or program) this copy of std is in.
+    private usize own_base() {
+        mut trace_dl_info info = trace_dl_info{};
+        unsafe {
+            std::raw_ptr<u8> self = cast::reinterpret<std::raw_ptr<u8>>(&recording);
+            if (dladdr(self, mut &info) == 0) { return 0; }
+            return cast::reinterpret<usize>(info.base);
+        }
+    }
+
+    // Whether the environment variable `name` is "1" or "on".
+    private bool environment_on(std::raw_ptr<u8> name) {
+        unsafe {
+            std::raw_ptr<u8> value = getenv(name);
+            if (!value) { return false; }
+            u8 first = *value;
+            u8 second = if (first == 0) { 0 } else { *value.offset(1) };
+            return (first == 49 && second == 0) || (first == 111 && second == 110);   // "1", "on"
+        }
+    }
+
+    // 8 bytes the kernel made up for this process image (AT_RANDOM): an exec keeps the pid, not
+    // these, so a hub announced before an exec is not taken for this image's.
+    private u64 image_stamp() {
+        unsafe {
+            u64 at = getauxval(25);
+            if (at == 0) { return 0; }
+            return std::raw::read(cast::reinterpret<std::raw_ptr<u64>>(at));
+        }
+    }
+
+    // The hub another copy of std in this process image made: from EDAX_TRACE_HUB
+    // ("<pid>:<image stamp>:<address>").
+    private usize hub_from_environment() {
+        unsafe {
+            std::raw_ptr<u8> value = getenv(c"EDAX_TRACE_HUB");
+            if (!value) { return 0; }
+            mut usize length = 0;
+            while (*value.offset(length) != 0 && length < 64) { length += 1; }
+            std::str text = std::raw::str_from(value, length);
+            std::darray<std::str> parts = text.split(':');
+            if (parts.length() != 3) { return 0; }
+            std::option<i64> pid = parts[0].parse<i64>();
+            std::option<u64> stamp = parts[1].parse<u64>();
+            std::option<u64> address = parts[2].parse<u64>();
+            if (pid.is_none() || stamp.is_none() || address.is_none()) { return 0; }
+            if (pid.expect("is_some") != cast<i64>(getpid()) || stamp.expect("is_some") != image_stamp()) { return 0; }
+            usize found = cast::truncate<usize>(address.expect("is_some"));
+            if (found == 0 || (*hub_at(found)).magic != hub_magic) { return 0; }
+            return found;
+        }
+    }
+
+    // A new hub, announced in EDAX_TRACE_HUB.
+    private usize make_hub() {
+        unsafe {
+            std::raw_ptr<mut trace_hub> hub = cast::reinterpret<std::raw_ptr<mut trace_hub>>(calloc(1, std::size_of<trace_hub>()));
+            if (!hub) { return 0; }
+            std::raw::write(hub, trace_hub{
+                .magic = hub_magic,
+                .tick_base = tick(),
+                .ns_base = now_ns(),
+                .on = if (environment_on(c"EDAX_TRACE")) { 1 } else { 0 },
+                .texts = cast::reinterpret<std::raw_ptr<mut std::raw_ptr<mut trace_text>>>(calloc(1024, 8)),
+            });
+            usize address = cast::reinterpret<usize>(hub);
+            mut std::string text = std::format(f"{getpid()}:{image_stamp()}:{address}");
+            text.push('\0');
+            std::str value = text;
+            _ = setenv(c"EDAX_TRACE_HUB", value.as_ptr(), 1);
+            return address;
+        }
+    }
+
+    // The hub, found or made, with this copy's switch registered: 0 when there is no memory.
+    @std::cold
+    private usize connect() {
+        usize known = hub_address.load(std::memory_order::acquire);
+        if (known != 0) { return known; }
+        mut usize found = hub_from_environment();
+        if (found == 0) { found = make_hub(); }
+        if (found == 0) { return 0; }
+        match (hub_address.compare_exchange(0, found, std::memory_order::acquire_release, std::memory_order::acquire)) {
+            std::ok(_) => {},
+            std::error(first) => { return first; },   // another thread of this copy connected first
+        }
+        unsafe {
+            std::raw_ptr<mut trace_hub> hub = hub_at(found);
+            std::raw_ptr<mut trace_mirror> mirror = cast::reinterpret<std::raw_ptr<mut trace_mirror>>(malloc(std::size_of<trace_mirror>()));
+            mut u32 key = 0;
+            std::fn_ptr<void(std::raw_ptr<u8>)> on_exit = [](std::raw_ptr<u8> value) -> void {
+                unsafe {
+                    if (value) {
+                        std::raw::atomic_store(&(*buffer_at(cast::reinterpret<usize>(value))).retired, 1, std::memory_order::release);
+                    }
+                }
+            };
+            if (pthread_key_create(mut &key, on_exit) == 0) { exit_key.store(cast<u64>(key) + 1, std::memory_order::release); }
+            if (mirror) {
+                std::raw::write(mirror, trace_mirror{ .flag = cast::reinterpret<usize>(&recording), .owner = own_base(), .exit_key = exit_key.load(std::memory_order::acquire) });
+                lock_word(&(*hub).list_lock);
+                (*mirror).next = (*hub).mirrors;
+                (*hub).mirrors = mirror;
+                recording.store((*hub).on, std::memory_order::relaxed);
+                unlock_word(&(*hub).list_lock);
+            }
+        }
+        return found;
+    }
+
+    // Started before main (and when a plugin is loaded): this copy joins the process's recording,
+    // so that `enable` reaches it.
+    private struct trace_start {
+        // Whether this copy found or made the hub (a singleton of size 0 is not stored well everywhere).
+        bool connected = false;
+
+        static trace_start make(implicit compile_time std::call_site where) {
+            if compile_time (compiled_at(where)) {
+                return trace_start{ .connected = connect() != 0 };
+            }
+            return trace_start{};
+        }
+    }
+
+    private singleton trace_start started = trace_start::make();
+
+    // The lock words of the hub: 0 free, 1 locked (held for a few list operations at most).
+    private unsafe void lock_word(std::raw_ptr<u32> word) {
+        mut u32 spins = 0;
+        while (true) {
+            mut u32 expected = 0;
+            if (std::raw::atomic_compare_exchange(word, mut &expected, 1, std::memory_order::acquire, std::memory_order::relaxed, false)) { return; }
+            if (spins < 64) {
+                std::raw::spin_hint();
+                spins += 1;
+            } else {
+                std::thread::yield_now();
+            }
+        }
+    }
+
+    private unsafe void unlock_word(std::raw_ptr<u32> word) {
+        std::raw::atomic_store(word, 0, std::memory_order::release);
+    }
+
+    // ---- the switch ---------------------------------------------------------------------------------
+
+    bool enabled() { return recording.load(std::memory_order::relaxed) != 0; }
+
+    // Sets the hub's switch and every copy's.
+    private void switch_to(u32 on) {
+        usize at = connect();
+        if (at == 0) { return; }
+        unsafe {
+            std::raw_ptr<mut trace_hub> hub = hub_at(at);
+            lock_word(&(*hub).list_lock);
+            (*hub).on = on;
+            mut std::raw_ptr<mut trace_mirror> m = (*hub).mirrors;
+            while (m) {
+                std::raw::atomic_store(cast::reinterpret<std::raw_ptr<mut u32>>((*m).flag), on, std::memory_order::relaxed);
+                m = (*m).next;
+            }
+            unlock_word(&(*hub).list_lock);
+        }
+    }
+
+    void enable() { switch_to(1); }
+
+    void disable() { switch_to(0); }
+
+    void set_buffer_slots(u64 slots) {
+        usize at = connect();
+        if (at == 0) { return; }
+        mut u64 size = 1024;
+        while (size < slots && size < 0x4000000) { size = size * 2; }
+        unsafe { (*hub_at(at)).slots = size; }
+    }
+
+    // ---- writing ------------------------------------------------------------------------------------
+
+    // This thread's buffer, made and registered on its first record: 0 when there is no hub or memory.
+    @std::cold
+    private usize attach() {
+        usize at = connect();
+        if (at == 0) { return 0; }
+        unsafe {
+            std::raw_ptr<mut trace_hub> hub = hub_at(at);
+            u64 slots = (*hub).slots;
+            mut std::raw_ptr<mut u8> memory = nullptr;
+            if (posix_memalign(mut &memory, 64, std::size_of<trace_buffer>()) != 0 || !memory) { return 0; }
+            std::raw_ptr<mut u64> words = cast::reinterpret<std::raw_ptr<mut u64>>(malloc(cast::truncate<usize>(slots * 16)));
+            if (!words) {
+                free(memory);
+                return 0;
+            }
+            std::raw_ptr<mut trace_buffer> b = cast::reinterpret<std::raw_ptr<mut trace_buffer>>(memory);
+            std::raw::write(b, trace_buffer{ .words = words, .mask = slots - 1, .thread = cast::saturate<u64>(gettid()), .owner = own_base() });
+            std::raw_ptr<mut u8> name = cast::reinterpret<std::raw_ptr<mut u8>>(&(*b).name);
+            if (pthread_getname_np(pthread_self(), name, 32) == 0) {
+                mut u64 length = 0;
+                while (length < 31 && *name.offset(cast::truncate<usize>(length)) != 0) { length += 1; }
+                (*b).name_length = length;
+            }
+            lock_word(&(*hub).list_lock);
+            (*b).next = (*hub).buffers;
+            (*hub).buffers = b;
+            unlock_word(&(*hub).list_lock);
+            u64 key = exit_key.load(std::memory_order::acquire);
+            if (key != 0) { _ = pthread_setspecific(cast::truncate<u32>(key - 1), cast::reinterpret<std::raw_ptr<u8>>(b)); }
+            own_buffer = cast::reinterpret<usize>(b);
+            return own_buffer;
+        }
+    }
+
+    // This thread's buffer, made on first use: 0 when there is none.
+    @std::inline_always
+    private usize buffer() {
+        usize at = own_buffer;
+        if (at != 0) { return at; }
+        return attach();
+    }
+
+    @std::inline_always
+    private unsafe void put(std::raw_ptr<mut trace_buffer> b, u64 at, u64 first, u64 second) {
+        std::raw_ptr<mut u64> w = (*b).words.offset(cast::truncate<usize>((at & (*b).mask) * 2));
+        std::raw::write(w, first);
+        std::raw::write(w.offset(1), second);
+    }
+
+    @std::inline_always
+    private unsafe u64 written(std::raw_ptr<mut trace_buffer> b) {
+        return std::raw::atomic_load(&(*b).head, std::memory_order::relaxed);
+    }
+
+    @std::inline_always
+    private unsafe void publish(std::raw_ptr<mut trace_buffer> b, u64 head) {
+        std::raw::atomic_store(&(*b).head, head, std::memory_order::release);
+    }
+
+    // Whether `needed` more slots fit after `head`, besides the slots kept for the ends of open zones.
+    @std::inline_always
+    private unsafe bool room(std::raw_ptr<mut trace_buffer> b, u64 head, u64 needed) {
+        u64 want = head + needed + (*b).open;
+        if (want - (*b).cached_tail <= (*b).mask + 1) { return true; }
+        return look_again(b, want);
+    }
+
+    // The ring looked full: reads the collector's position; counts a lost record when it is full.
+    @std::cold
+    private unsafe bool look_again(std::raw_ptr<mut trace_buffer> b, u64 want) {
+        (*b).cached_tail = std::raw::atomic_load(&(*b).tail, std::memory_order::acquire);
+        if (want - (*b).cached_tail <= (*b).mask + 1) { return true; }
+        std::raw::atomic_store(&(*b).lost, (*b).lost + 1, std::memory_order::relaxed);
+        return false;
+    }
+
+    // Writes the site of `key` (4 slots) unless the buffer remembers having written it; the new head.
+    @std::inline_always
+    private unsafe u64 site_once(std::raw_ptr<mut trace_buffer> b, u64 head, u64 key, std::str name, std::str function, std::str file, u32 line) {
+        if ((*b).seen[cast::truncate<usize>(key) & (seen_slots - 1)] == key) { return head; }
+        return put_site(b, head, key, name, function, file, line);
+    }
+
+    @std::cold
+    private unsafe u64 put_site(std::raw_ptr<mut trace_buffer> b, u64 head, u64 key, std::str name, std::str function, std::str file, u32 line) {
+        put(b, head, key, (kind_site << 56) | cast<u64>(line));
+        put(b, head + 1, cast::reinterpret<u64>(name.as_ptr()), cast<u64>(name.length()));
+        put(b, head + 2, cast::reinterpret<u64>(function.as_ptr()), cast<u64>(function.length()));
+        put(b, head + 3, cast::reinterpret<u64>(file.as_ptr()), cast<u64>(file.length()));
+        (*b).seen[cast::truncate<usize>(key) & (seen_slots - 1)] = key;
+        return head + 4;
+    }
+
+    // A zone's begin: whether it was written.
+    @std::inline_always
+    private bool put_begin(u64 key, std::str name, std::str function, std::str file, u32 line) {
+        usize at = buffer();
+        if (at == 0) { return false; }
+        unsafe {
+            std::raw_ptr<mut trace_buffer> b = buffer_at(at);
+            u64 head = written(b);
+            if (!room(b, head, 6)) { return false; }
+            u64 h = site_once(b, head, key, name, function, file, line);
+            put(b, h, tick(), (kind_begin << 56) | key);
+            (*b).open += 1;
+            publish(b, h + 1);
+            return true;
+        }
+    }
+
+    // A zone's end, in the slot kept for it.
+    private void put_end() {
+        unsafe {
+            std::raw_ptr<mut trace_buffer> b = buffer_at(own_buffer);
+            u64 head = written(b);
+            put(b, head, tick(), kind_end << 56);
+            (*b).open -= 1;
+            publish(b, head + 1);
+        }
+    }
+
+    // A record of one or two slots with a site: frame, counter, gpu.
+    @std::inline_always
+    private void put_marked(u64 kind, u64 key, std::str name, std::str function, std::str file, u32 line, u64 time, u64 extra_first, u64 extra_second, bool two) {
+        usize at = buffer();
+        if (at == 0) { return; }
+        unsafe {
+            std::raw_ptr<mut trace_buffer> b = buffer_at(at);
+            u64 head = written(b);
+            if (!room(b, head, 6)) { return; }
+            u64 h = site_once(b, head, key, name, function, file, line);
+            put(b, h, time, (kind << 56) | key);
+            if (two) {
+                put(b, h + 1, extra_first, extra_second);
+                publish(b, h + 2);
+            } else {
+                publish(b, h + 1);
+            }
+        }
+    }
+
+    class zone {
+    public:
+        ~zone() {
+            if (this.live) { put_end(); }
+        }
+
+    private:
+        // Whether the begin was written (the end then is too).
+        bool live = false;
+        // A zone ends on the thread it began on.
+        std::thread_bound stays = default;
+    }
+
+    zone begin(implicit compile_time std::call_site where) {
+        if compile_time (compiled_at(where)) {
+            if (recording.load(std::memory_order::relaxed) != 0) {
+                compile_time u64 key = site_key(where.function_name, where);
+                return zone{ .live = put_begin(key, where.function_name, where.function, where.file, where.line) };
+            }
+        }
+        return zone{};
+    }
+
+    zone begin(compile_time std::static_str name, implicit compile_time std::call_site where) {
+        if compile_time (compiled_at(where)) {
+            if (recording.load(std::memory_order::relaxed) != 0) {
+                compile_time u64 key = site_key(name, where);
+                return zone{ .live = put_begin(key, name, where.function, where.file, where.line) };
+            }
+        }
+        return zone{};
+    }
+
+    zone begin_named(std::static_str name, implicit compile_time std::call_site where) {
+        if compile_time (compiled_at(where)) {
+            if (recording.load(std::memory_order::relaxed) != 0) {
+                return zone{ .live = put_begin(runtime_key(name), name, where.function, where.file, where.line) };
+            }
+        }
+        return zone{};
+    }
+
+    zone begin_function(compile_time std::static_str name, compile_time std::static_str function, compile_time std::static_str namespace_name, implicit compile_time std::call_site where) {
+        if compile_time (compiled_at(where)) {
+            if (recording.load(std::memory_order::relaxed) != 0) {
+                compile_time std::static_str shown = if (name.is_empty()) { function } else { name };
+                // `where` is the annotation's wrap block, the same for every function: the key comes
+                // from the names, and the site has no file.
+                compile_time u64 key = mix(mix(mix(0x51ED270B, namespace_name), function), shown) & key_bits;
+                return zone{ .live = put_begin(if (key == 0) { 1 } else { key }, shown, function, namespace_name, 0) };
+            }
+        }
+        return zone{};
+    }
+
+    void frame(implicit compile_time std::call_site where) {
+        if compile_time (compiled_at(where)) {
+            if (recording.load(std::memory_order::relaxed) != 0) {
+                compile_time u64 key = site_key("frame", where);
+                put_marked(kind_frame, key, "frame", where.function, where.file, where.line, tick(), 0, 0, false);
+            }
+        }
+    }
+
+    void frame(compile_time std::static_str name, implicit compile_time std::call_site where) {
+        if compile_time (compiled_at(where)) {
+            if (recording.load(std::memory_order::relaxed) != 0) {
+                compile_time u64 key = site_key(name, where);
+                put_marked(kind_frame, key, name, where.function, where.file, where.line, tick(), 0, 0, false);
+            }
+        }
+    }
+
+    void counter(compile_time std::static_str name, f64 value, implicit compile_time std::call_site where) {
+        if compile_time (compiled_at(where)) {
+            if (recording.load(std::memory_order::relaxed) != 0) {
+                compile_time u64 key = site_key(name, where);
+                put_marked(kind_counter, key, name, where.function, where.file, where.line, tick(), std::bit_cast<u64>(value), 0, true);
+            }
+        }
+    }
+
+    void counter_named(std::static_str name, f64 value, implicit compile_time std::call_site where) {
+        if compile_time (compiled_at(where)) {
+            if (recording.load(std::memory_order::relaxed) != 0) {
+                put_marked(kind_counter, runtime_key(name), name, where.function, where.file, where.line, tick(), std::bit_cast<u64>(value), 0, true);
+            }
+        }
+    }
+
+    void gpu_zone(std::static_str name, u64 begin_ns, u64 end_ns, u32 lane, implicit compile_time std::call_site where) {
+        if compile_time (compiled_at(where)) {
+            if (recording.load(std::memory_order::relaxed) != 0) {
+                put_marked(kind_gpu, runtime_key(name), name, where.function, where.file, where.line, begin_ns, end_ns, cast<u64>(lane), true);
+            }
+        }
+    }
+
+    void message(std::str text, implicit compile_time std::call_site where) {
+        if compile_time (compiled_at(where)) {
+            if (recording.load(std::memory_order::relaxed) != 0) {
+                compile_time u64 key = site_key("message", where);
+                put_message(key, text, where.function, where.file, where.line);
+            }
+        }
+    }
+
+    @std::cold
+    private void put_message(u64 key, std::str text, std::str function, std::str file, u32 line) {
+        usize at = buffer();
+        if (at == 0) { return; }
+        usize length = if (text.length() < message_limit) { text.length() } else { message_limit };
+        u64 slots = cast<u64>((length + 15) / 16);
+        unsafe {
+            std::raw_ptr<mut trace_buffer> b = buffer_at(at);
+            u64 head = written(b);
+            if (!room(b, head, 6 + slots)) { return; }
+            u64 h = site_once(b, head, key, "message", function, file, line);
+            put(b, h, tick(), (kind_message << 56) | key);
+            put(b, h + 1, cast<u64>(length), 0);
+            for (u64 s : 0..slots) {
+                std::raw_ptr<mut u8> into = cast::reinterpret<std::raw_ptr<mut u8>>((*b).words.offset(cast::truncate<usize>(((h + 2 + s) & (*b).mask) * 2)));
+                usize from = cast::truncate<usize>(s * 16);
+                usize count = if (length - from < 16) { length - from } else { 16 };
+                std::raw::copy(into, text.as_ptr().offset(from), count);
+            }
+            publish(b, h + 2 + slots);
+        }
+    }
+
+    // ---- the heap ------------------------------------------------------------------------------------
+
+    void heap_allocated(usize bytes) {
+        if (recording.load(std::memory_order::relaxed) != 0) { count_heap(bytes, true); }
+    }
+
+    void heap_freed(usize bytes) {
+        if (recording.load(std::memory_order::relaxed) != 0) { count_heap(bytes, false); }
+    }
+
+    @std::cold
+    private void count_heap(usize bytes, bool allocated) {
+        usize at = buffer();
+        if (at == 0) { return; }
+        unsafe {
+            std::raw_ptr<mut trace_buffer> b = buffer_at(at);
+            if (allocated) {
+                std::raw::atomic_store(&(*b).allocated, (*b).allocated + cast<u64>(bytes), std::memory_order::relaxed);
+                std::raw::atomic_store(&(*b).allocations, (*b).allocations + 1, std::memory_order::relaxed);
+            } else {
+                std::raw::atomic_store(&(*b).freed, (*b).freed + cast<u64>(bytes), std::memory_order::relaxed);
+                std::raw::atomic_store(&(*b).frees, (*b).frees + 1, std::memory_order::relaxed);
+            }
+        }
+    }
+
+    // ---- texts ---------------------------------------------------------------------------------------
+
+    std::static_str intern(std::str text) {
+        usize at = connect();
+        if (at == 0) { return ""; }
+        unsafe {
+            std::raw_ptr<mut trace_hub> hub = hub_at(at);
+            lock_word(&(*hub).list_lock);
+            std::static_str kept = intern_locked(hub, text);
+            unlock_word(&(*hub).list_lock);
+            return kept;
+        }
+    }
+
+    // `text` in the hub's table; the list lock is held.
+    private unsafe std::static_str intern_locked(std::raw_ptr<mut trace_hub> hub, std::str text) {
+        u64 hash = mix(0xcbf29ce484222325, text);
+        std::raw_ptr<mut std::raw_ptr<mut trace_text>> bucket = (*hub).texts.offset(cast::truncate<usize>(hash & 1023));
+        mut std::raw_ptr<mut trace_text> t = *bucket;
+        while (t) {
+            std::raw_ptr<u8> bytes = cast::reinterpret<std::raw_ptr<u8>>(t).offset(std::size_of<trace_text>());
+            if ((*t).hash == hash && (*t).length == cast<u64>(text.length()) && std::raw::str_from(bytes, text.length()) == text) {
+                return std::raw::static_str_from(bytes, text.length());
+            }
+            t = (*t).next;
+        }
+        std::raw_ptr<mut trace_text> fresh = cast::reinterpret<std::raw_ptr<mut trace_text>>(malloc(std::size_of<trace_text>() + text.length() + 1));
+        if (!fresh) { return ""; }
+        std::raw::write(fresh, trace_text{ .next = *bucket, .hash = hash, .length = cast<u64>(text.length()) });
+        std::raw_ptr<mut u8> bytes = cast::reinterpret<std::raw_ptr<mut u8>>(fresh).offset(std::size_of<trace_text>());
+        std::raw::copy(bytes, text.as_ptr(), text.length());
+        std::raw::write(bytes.offset(text.length()), 0);
+        std::raw::write(bucket, fresh);
+        return std::raw::static_str_from(bytes, text.length());
+    }
+
+    // ---- reading -------------------------------------------------------------------------------------
+
+    @std::inline_always
+    private unsafe u64 word(std::raw_ptr<mut trace_buffer> b, u64 slot, usize half) {
+        return *(*b).words.offset(cast::truncate<usize>((slot & (*b).mask) * 2) + half);
+    }
+
+    @std::inline_always
+    private unsafe std::static_str text_of(std::raw_ptr<mut trace_buffer> b, u64 slot) {
+        u64 address = word(b, slot, 0);
+        u64 length = word(b, slot, 1);
+        if (address == 0 || length == 0) { return ""; }
+        return std::raw::static_str_from(cast::reinterpret<std::raw_ptr<u8>>(address), cast::truncate<usize>(length));
+    }
+
+    // Ticks to the trace clock.
+    private struct calibration {
+        u64 tick_base = 0;
+        u64 ns_base = 0;
+        f64 scale = 1.0;
+
+        u64 ns(u64 t) {
+            if (t <= this.tick_base) { return this.ns_base; }
+            return this.ns_base + cast::saturate<u64>(cast::round<f64>(t - this.tick_base) * this.scale);
+        }
+    }
+
+    void drain(mut reader& r) {
+        usize at = hub_address.load(std::memory_order::acquire);
+        if (at == 0) { return; }
+        unsafe {
+            std::raw_ptr<mut trace_hub> hub = hub_at(at);
+            lock_word(&(*hub).drain_lock);
+            u64 ticks = tick();
+            u64 now = now_ns();
+            mut calibration c = calibration{ .tick_base = (*hub).tick_base, .ns_base = (*hub).ns_base };
+            if (ticks > c.tick_base + 1000 && now > c.ns_base) {
+                c.scale = cast::round<f64>(now - c.ns_base) / cast::round<f64>(ticks - c.tick_base);
+            }
+            lock_word(&(*hub).list_lock);
+            mut std::raw_ptr<mut trace_buffer> b = (*hub).buffers;
+            unlock_word(&(*hub).list_lock);
+            while (b) {
+                std::raw_ptr<mut trace_buffer> next = (*b).next;
+                read_buffer(mut r, b, c);
+                if (std::raw::atomic_load(&(*b).retired, std::memory_order::acquire) != 0 && (*b).tail == std::raw::atomic_load(&(*b).head, std::memory_order::acquire)) {
+                    unlink(hub, b);
+                }
+                b = next;
+            }
+            unlock_word(&(*hub).drain_lock);
+        }
+    }
+
+    // Takes a drained buffer of an unloaded library out of the list and frees it; drain lock held.
+    private unsafe void unlink(std::raw_ptr<mut trace_hub> hub, std::raw_ptr<mut trace_buffer> b) {
+        lock_word(&(*hub).list_lock);
+        if ((*hub).buffers == b) {
+            (*hub).buffers = (*b).next;
+        } else {
+            mut std::raw_ptr<mut trace_buffer> p = (*hub).buffers;
+            while (p && (*p).next != b) { p = (*p).next; }
+            if (p) { (*p).next = (*b).next; }
+        }
+        (*hub).lost_before += std::raw::atomic_load(&(*b).lost, std::memory_order::relaxed);
+        unlock_word(&(*hub).list_lock);
+        free(cast::reinterpret<std::raw_ptr<mut u8>>((*b).words));
+        free(cast::reinterpret<std::raw_ptr<mut u8>>(b));
+    }
+
+    private unsafe void read_buffer(mut reader& r, std::raw_ptr<mut trace_buffer> b, calibration& c) {
+        u64 thread = (*b).thread;
+        if ((*b).announced == 0) {
+            r.on_thread(thread, std::raw::str_from(cast::reinterpret<std::raw_ptr<u8>>(&(*b).name), cast::truncate<usize>((*b).name_length)));
+            (*b).announced = 1;
+        }
+        u64 head = std::raw::atomic_load(&(*b).head, std::memory_order::acquire);
+        mut u64 t = (*b).tail;
+        while (t < head) {
+            u64 first = word(b, t, 0);
+            u64 second = word(b, t, 1);
+            u64 kind = second >> 56;
+            u64 key = second & key_bits;
+            if (kind == kind_begin) {
+                r.on_begin(thread, c.ns(first), key);
+                t += 1;
+            } else if (kind == kind_end) {
+                r.on_end(thread, c.ns(first));
+                t += 1;
+            } else if (kind == kind_site) {
+                r.on_site(first, text_of(b, t + 1), text_of(b, t + 2), text_of(b, t + 3), cast::truncate<u32>(second & 0xFFFFFFFF));
+                t += 4;
+            } else if (kind == kind_frame) {
+                r.on_frame(thread, c.ns(first), key);
+                t += 1;
+            } else if (kind == kind_counter) {
+                r.on_counter(thread, c.ns(first), key, std::bit_cast<f64>(word(b, t + 1, 0)));
+                t += 2;
+            } else if (kind == kind_gpu) {
+                r.on_gpu(first, word(b, t + 1, 0), key, cast::truncate<u32>(word(b, t + 1, 1)));
+                t += 2;
+            } else if (kind == kind_message) {
+                usize length = cast::truncate<usize>(word(b, t + 1, 0));
+                u64 slots = cast<u64>((length + 15) / 16);
+                mut std::string text = std::string::with_capacity(length);
+                for (u64 s : 0..slots) {
+                    std::raw_ptr<u8> from = cast::reinterpret<std::raw_ptr<u8>>((*b).words.offset(cast::truncate<usize>(((t + 2 + s) & (*b).mask) * 2)));
+                    usize start = cast::truncate<usize>(s * 16);
+                    usize count = if (length - start < 16) { length - start } else { 16 };
+                    text.push_str(std::raw::str_from(from, count));
+                }
+                r.on_message(thread, c.ns(first), key, text);
+                t += 2 + slots;
+            } else {
+                t = head;   // not a record: the rest can't be read
+            }
+        }
+        std::raw::atomic_store(&(*b).tail, t, std::memory_order::release);
+        r.on_heap(thread, std::raw::atomic_load(&(*b).allocated, std::memory_order::relaxed), std::raw::atomic_load(&(*b).freed, std::memory_order::relaxed),
+               std::raw::atomic_load(&(*b).allocations, std::memory_order::relaxed), std::raw::atomic_load(&(*b).frees, std::memory_order::relaxed));
+    }
+
+    u64 dropped() {
+        usize at = hub_address.load(std::memory_order::acquire);
+        if (at == 0) { return 0; }
+        unsafe {
+            std::raw_ptr<mut trace_hub> hub = hub_at(at);
+            lock_word(&(*hub).list_lock);
+            mut u64 total = (*hub).lost_before;
+            mut std::raw_ptr<mut trace_buffer> b = (*hub).buffers;
+            while (b) {
+                total += std::raw::atomic_load(&(*b).lost, std::memory_order::relaxed);
+                b = (*b).next;
+            }
+            unlock_word(&(*hub).list_lock);
+            return total;
+        }
+    }
+
+    void release_library(std::raw_ptr<u8> base) {
+        usize at = hub_address.load(std::memory_order::acquire);
+        if (at == 0) { return; }
+        usize owner = unsafe { cast::reinterpret<usize>(base) };
+        unsafe {
+            std::raw_ptr<mut trace_hub> hub = hub_at(at);
+            lock_word(&(*hub).drain_lock);
+            lock_word(&(*hub).list_lock);
+            // Its switch goes: `enable` must not write into an unloaded library.
+            mut std::raw_ptr<mut trace_mirror> previous = nullptr;
+            mut std::raw_ptr<mut trace_mirror> m = (*hub).mirrors;
+            while (m) {
+                std::raw_ptr<mut trace_mirror> next = (*m).next;
+                if ((*m).owner == owner) {
+                    if (previous) { (*previous).next = next; } else { (*hub).mirrors = next; }
+                    if ((*m).exit_key != 0) { _ = pthread_key_delete(cast::truncate<u32>((*m).exit_key - 1)); }
+                    free(cast::reinterpret<std::raw_ptr<mut u8>>(m));
+                } else {
+                    previous = m;
+                }
+                m = next;
+            }
+            // Texts of records not yet drained may be in the library: they become the hub's.
+            mut std::raw_ptr<mut trace_buffer> b = (*hub).buffers;
+            while (b) {
+                if ((*b).owner == owner) { std::raw::atomic_store(&(*b).retired, 1, std::memory_order::release); }
+                u64 head = std::raw::atomic_load(&(*b).head, std::memory_order::acquire);
+                mut u64 t = (*b).tail;
+                while (t < head) {
+                    u64 second = word(b, t, 1);
+                    u64 kind = second >> 56;
+                    if (kind == kind_site) {
+                        for (u64 k : 1..4) {
+                            std::str text = text_of(b, t + k);
+                            std::static_str kept = intern_locked(hub, text);
+                            std::raw_ptr<mut u64> w = (*b).words.offset(cast::truncate<usize>(((t + k) & (*b).mask) * 2));
+                            std::raw::write(w, cast::reinterpret<u64>(kept.as_ptr()));
+                        }
+                        t += 4;
+                    } else if (kind == kind_counter || kind == kind_gpu) {
+                        t += 2;
+                    } else if (kind == kind_message) {
+                        t += 2 + (word(b, t + 1, 0) + 15) / 16;
+                    } else if (kind == kind_begin || kind == kind_end || kind == kind_frame) {
+                        t += 1;
+                    } else {
+                        t = head;
+                    }
+                }
+                b = (*b).next;
+            }
+            unlock_word(&(*hub).list_lock);
+            unlock_word(&(*hub).drain_lock);
+        }
+    }
+}

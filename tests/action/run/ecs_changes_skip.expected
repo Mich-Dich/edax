@@ -1,0 +1,10 @@
+exit: 0
+--- stdout
+nothing changed: 0
+one write: 1
+after its move: 1
+a query writing one table: 1
+its table emptied: 0
+changed without marking: 0
+after touch: 1
+--- stderr

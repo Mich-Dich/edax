@@ -2164,7 +2164,16 @@ private:
                 c.wrapped = std::move(original);
                 first     = false;
             } else {
-                ast::Cloner cl([&](const Symbol& o) { return origin.make(o.kind, o.name, o.span); });
+                // The body is resolved: its locals keep what resolving gave them (mut, reference, kind).
+                ast::Cloner cl([&](const Symbol& o) {
+                    Symbol* copy  = origin.make(o.kind, o.name, o.span);
+                    Module* owner = copy->module;
+                    *copy         = o;
+                    copy->module  = owner;
+                    copy->type    = nullptr;
+                    copy->ct_value.reset();
+                    return copy;
+                });
                 c.wrapped = cl.block(body);
             }
             return false;

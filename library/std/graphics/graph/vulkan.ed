@@ -333,6 +333,8 @@ namespace std::graphics::graph {
         u64 pool = 0;
         std::darray<std::static_str> names = default;
         bool pending = false;
+        // The trace clock when the frame was recorded: the GPU ran it later.
+        u64 recorded_ns = 0;
     }
 
     template<std::graphics::api A, type C>
@@ -434,6 +436,7 @@ namespace std::graphics::graph {
                     f.vkCmdWriteTimestamp2(command_buffer, vk::VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, pool, 0);
                 }
                 timing_slots[slot].pending = true;
+                timing_slots[slot].recorded_ns = std::trace::now_ns();
                 timed = true;
             }
 
@@ -527,6 +530,11 @@ namespace std::graphics::graph {
         std::darray<u64> imported_buffer_addresses_frame = default;
         std::darray<timing_slot> timing_slots = default;
         std::darray<pass_timing> latest_timings = default;
+        // The GPU clock's distance to the trace clock (nanoseconds), and the largest seen in this
+        // window of frames.
+        std::option<f64> gpu_offset = std::none;
+        f64 offset_window = -1.0e300;
+        u32 offset_frames = 0;
 
         void retire_image(native_image& n) {
             for (view_entry v : n.views) {
@@ -938,6 +946,30 @@ namespace std::graphics::graph {
                 latest_timings.push(pass_timing{
                     .name = timing_slots[slot].names[i],
                     .milliseconds = cast::round<f64>(ticks) * period / 1000000.0 });
+            }
+            if (std::trace::enabled()) { this.trace_passes(slot, stamps, period); }
+        }
+
+        // The frame's passes as GPU zones of std::trace. The GPU's clock becomes the trace clock by
+        // an offset: a frame can't start on the GPU before it was recorded, so the largest
+        // (recorded - first timestamp) of recent frames is where the GPU clock is (exact for a
+        // frame the GPU started at once, a bound for the others).
+        void trace_passes(usize slot, std::darray<u64>& stamps, f64 period) mut {
+            f64 first = cast::round<f64>(stamps[0]) * period;
+            f64 seen = cast::round<f64>(timing_slots[slot].recorded_ns) - first;
+            if (this.gpu_offset.is_none() || seen > this.gpu_offset.expect("is_some")) { this.gpu_offset = std::some(seen); }
+            if (seen > this.offset_window) { this.offset_window = seen; }
+            this.offset_frames += 1;
+            if (this.offset_frames >= 512) {   // the clocks drift apart: start over from the last window's
+                this.gpu_offset = std::some(this.offset_window);
+                this.offset_window = -1.0e300;
+                this.offset_frames = 0;
+            }
+            f64 offset = this.gpu_offset.expect("is_some");
+            for (usize i : 0..timing_slots[slot].names.length()) {
+                f64 from = cast::round<f64>(stamps[i]) * period + offset;
+                f64 to = cast::round<f64>(stamps[i + 1]) * period + offset;
+                std::trace::gpu_zone(timing_slots[slot].names[i], cast::saturate<u64>(from), cast::saturate<u64>(to.max(from)), 0);
             }
         }
     }

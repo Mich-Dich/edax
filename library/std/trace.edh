@@ -1,0 +1,179 @@
+// The Edax standard library: module std::trace. Records what a program does, and when: zones
+// (a scope's begin and end on its thread), frames, counters, messages, GPU work and the heap.
+//
+//     void update(mut world& w) {
+//         std::trace::zone z = std::trace::begin();             // a zone named after the function
+//         {
+//             std::trace::zone physics = std::trace::begin("physics");
+//             step(mut w);
+//         }
+//         std::trace::counter("bodies", cast<f64>(w.bodies()));
+//     }
+//
+//     @std::trace::profile                                      // the whole function is a zone
+//     void load_level(std::str name) { ... }
+//
+//     std::trace::frame();                                      // once per frame, at its end
+//
+// Two switches:
+// - **The build** compiles tracing in or out per target (`-Dtracing=off`, `std::trace::set_mode`),
+//   even per file. Compiled out, a zone is nothing: no code, no data, no check.
+// - **The program** starts and stops recording while it runs (`enable()`, `disable()`, or
+//   EDAX_TRACE=1 at start). Compiled in but not recording, a zone costs one load and one branch.
+//
+// Recording writes 16-byte records into a ring buffer of the thread (no lock, no allocation, no
+// system call; the time is the CPU's time-stamp counter). A collector (`std::trace::capture`)
+// takes them out, usually once a frame. Plugins and the program share one recording: every copy
+// of the standard library in the process finds the first one's (EDAX_TRACE_HUB).
+
+namespace std::trace {
+    // ---- the build switch -------------------------------------------------------------------------
+
+    // Whether tracing is compiled into the code of the file `where` is in: the file's setting
+    // (`set_mode` with a pattern), then `-Dtracing=`, then the target's (`set_mode`), else on in
+    // every mode but `release` (`release_with_debug_info`, for profiling, keeps it).
+    compile_time bool compiled_at(std::call_site where);
+    // Whether tracing is compiled into the calling file: `if compile_time (std::trace::compiled())`.
+    compile_time bool compiled(implicit compile_time std::call_site where);
+
+    // Whether the target counts heap allocations while recording: `-Dtrace_allocations=`, then
+    // `set_allocations`, else when tracing is compiled into the target. edaxc then sends
+    // std::raw::allocate, reallocate and free through std's heap functions, which count them.
+    compile_time bool allocations_compiled(implicit compile_time std::call_site where);
+
+    // build.ed: tracing compiled in or out of target `t`.
+    compile_time void set_mode(mut std::build::graph& g, std::build::target t, bool on);
+    // build.ed: tracing in or out of the files of `t` that match `pattern`.
+    compile_time void set_mode(mut std::build::graph& g, std::build::target t, std::static_str pattern, bool on);
+    // build.ed: whether `t` counts heap allocations while recording.
+    compile_time void set_allocations(mut std::build::graph& g, std::build::target t, bool on);
+    // build.ed: declares `-Dtracing=on|off` and `-Dtrace_allocations=on|off` for `t`.
+    compile_time void add_options(mut std::build::graph& g, std::build::target t);
+    // The two options as given on the command line (declared once by `read_options`), to apply to
+    // several targets: a program and the plugins it builds as dependencies, which don't see the
+    // command line's -D options themselves.
+    //
+    //     std::trace::build_options tracing = std::trace::read_options(mut g);
+    //     tracing.apply(mut g, engine);
+    //     tracing.apply(mut g, plugin);
+    struct build_options {
+        std::option<bool> mode = std::none;
+        std::option<bool> allocations = std::none;
+
+        compile_time void apply(mut std::build::graph& g, std::build::target t);
+    }
+
+    compile_time build_options read_options(mut std::build::graph& g);
+
+    // ---- the run-time switch ------------------------------------------------------------------------
+
+    // Whether the process records now.
+    bool enabled();
+    // Starts recording, in the program and in every plugin. Threads get their buffers when they
+    // first record something.
+    void enable();
+    // Stops recording. Zones that are open still record their end.
+    void disable();
+
+    // ---- recording --------------------------------------------------------------------------------
+
+    // A zone: from `begin` to the end of the variable's scope, on this thread. Zones nest.
+    class zone {
+    public:
+        ~zone();
+    }
+
+    // A zone named after the calling function.
+    zone begin(implicit compile_time std::call_site where);
+    // A zone called `name`.
+    zone begin(compile_time std::static_str name, implicit compile_time std::call_site where);
+    // A zone called `name`, a text known only at run time (an ECS system's name, a render pass's,
+    // `intern(...)` of a plugin's): keyed by the text's address.
+    zone begin_named(std::static_str name, implicit compile_time std::call_site where);
+    // The zone of a wrapped function (`@std::trace::profile`): `name`, else `function`. Its site's
+    // file is the function's namespace (the wrap block can't see where the function is).
+    zone begin_function(compile_time std::static_str name, compile_time std::static_str function, compile_time std::static_str namespace_name,
+                        implicit compile_time std::call_site where);
+
+    // The end of a frame (the timeline's frames are between two of them).
+    void frame(implicit compile_time std::call_site where);
+    // The end of a frame of another kind ("render", "physics"): marks of their own.
+    void frame(compile_time std::static_str name, implicit compile_time std::call_site where);
+
+    // A value over time: one sample now.
+    void counter(compile_time std::static_str name, f64 value, implicit compile_time std::call_site where);
+    // The same, named at run time.
+    void counter_named(std::static_str name, f64 value, implicit compile_time std::call_site where);
+
+    // A text at this moment, on this thread (copied; the first 1024 bytes).
+    void message(std::str text, implicit compile_time std::call_site where);
+
+    // Work on the GPU from `begin_ns` to `end_ns` (the trace clock, `now_ns()`), on GPU lane
+    // `lane` (a queue): what std::graphics::graph::vulkan_graph records per pass.
+    void gpu_zone(std::static_str name, u64 begin_ns, u64 end_ns, u32 lane, implicit compile_time std::call_site where);
+
+    // A run-time text that lives as long as the process (also after the plugin that made it is
+    // unloaded), for `begin_named`. The same text gives the same address. Interning takes a lock:
+    // do it once, when the name is made, not per zone.
+    std::static_str intern(std::str text);
+
+    // The trace clock: nanoseconds of CLOCK_MONOTONIC (std::time::instant).
+    u64 now_ns();
+
+    // Wraps the function in a zone: `@std::trace::profile` (named after the function) or
+    // `@std::trace::profile{ .name = "load level" }`.
+    annotation(std::meta::target::function)
+    struct profile {
+        std::static_str name = "";
+        wrap {
+            std::trace::zone z = std::trace::begin_function(annotation.name, annotated.name, annotated.namespace_name);
+            if compile_time (annotated.result == void) {
+                std::meta::wrapped_body();
+            } else {
+                return std::meta::wrapped_body();
+            }
+        }
+    }
+
+    // ---- what the allocator calls ---------------------------------------------------------------------
+
+    // `bytes` were allocated or freed on this thread (std's heap functions call these when
+    // `allocations_compiled()`).
+    void heap_allocated(usize bytes);
+    void heap_freed(usize bytes);
+
+    // ---- reading what was recorded ----------------------------------------------------------------
+
+    // What a collector gets from `drain`: every record of every thread since the last drain, in
+    // order per thread. Times are on the trace clock (nanoseconds). The texts of `site` stay valid
+    // only during the call: a collector copies what it keeps.
+    interface reader {
+        // A thread that records (`thread_id` is the operating system's id).
+        void on_thread(u64 thread_id, std::str name) mut;
+        // What `key` stands for, before its first use on a thread.
+        void on_site(u64 key, std::str name, std::str function, std::str file, u32 line) mut;
+        void on_begin(u64 thread_id, u64 time, u64 key) mut;
+        void on_end(u64 thread_id, u64 time) mut;
+        void on_frame(u64 thread_id, u64 time, u64 key) mut;
+        void on_counter(u64 thread_id, u64 time, u64 key, f64 value) mut;
+        void on_message(u64 thread_id, u64 time, u64 key, std::str text) mut;
+        void on_gpu(u64 start, u64 stop, u64 key, u32 lane) mut;
+        // The thread's heap totals since recording started (they only grow).
+        void on_heap(u64 thread_id, u64 allocated_bytes, u64 freed_bytes, u64 allocations, u64 frees) mut;
+    }
+
+    // Takes out what every thread recorded and gives it to `r`. One collector at a time; the
+    // threads keep recording meanwhile.
+    void drain(mut reader& r);
+
+    // Records lost because a thread's buffer was full (a collector didn't drain in time).
+    u64 dropped();
+
+    // The ring buffer of each thread that starts recording from now on: `slots` records of 16 bytes,
+    // a power of two (default 65536: 1 MiB).
+    void set_buffer_slots(u64 slots);
+
+    // A library is about to be unloaded (std::plugin_library calls this): the texts its records
+    // point at are copied, and its threads' buffers are freed once drained.
+    void release_library(std::raw_ptr<u8> base);
+}

@@ -216,6 +216,7 @@ EDAX_DIAG(E4252, error,   "'else' after a call that doesn't return 'bool'")
 EDAX_DIAG(E4253, error,   "a list literal becomes a std::array or a std::span")
 EDAX_DIAG(E4254, error,   "'else' after a call to a function that is not '@std::check_result'")
 EDAX_DIAG(E4255, error,   "a raw SIMD intrinsic needs a CPU feature the build's CPU level doesn't have")
+EDAX_DIAG(E4256, error,   "a std::format_args parameter takes an f-string or a text literal")
 
 // --- ownership and references ---------------------------------------------------------------
 EDAX_DIAG(E5001, error,   "value of a non-copy type would be copied implicitly")

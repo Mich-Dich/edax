@@ -1,0 +1,142 @@
+// The Edax standard library: module std::trace::capture. Collects what std::trace recorded into
+// lanes of zones (one per thread and GPU queue), frames, counters and messages, keeps the newest
+// seconds of it, and computes what a profiler shows: statistics per zone, Chrome's trace format.
+//
+//     mut std::trace::capture c = std::trace::capture::make(std::trace::capture_options{});
+//     std::trace::enable();
+//     while (running) {
+//         update();
+//         std::trace::frame();
+//         c.collect();                                          // once a frame
+//     }
+//     std::filesystem::write_text(path, c.to_chrome_json());   // for ui.perfetto.dev
+//
+// Loaded for programs that name std::trace::capture or std::ui::profiler.
+
+namespace std::trace {
+    struct capture_options {
+        // Zones, frames, counters and messages that ended longer than this before the newest
+        // record go.
+        f64 keep_seconds = 10.0;
+        // At most this many zones in all lanes; the oldest go first.
+        usize max_zones = 4000000;
+    }
+
+    // What a key stands for: a zone's or counter's name and where it is recorded.
+    struct site_info {
+        std::string name = default;
+        std::string function = default;
+        std::string file = default;
+        u32 line = 0;
+        // A hash of the name: the same name always gets the same colour.
+        u64 hue = 0;
+    }
+
+    // A finished zone: from `start` to `stop` (the trace clock, nanoseconds).
+    struct zone_span {
+        u64 start = 0;
+        u64 stop = 0;
+        // The time not spent in zones nested in it.
+        u64 own = 0;
+        // An index into `capture.sites()`.
+        u32 site = 0;
+        // 0 for a zone that isn't nested in another.
+        u32 depth = 0;
+    }
+
+    // The zones of one thread, or of one GPU queue, in the order they ended.
+    struct lane {
+        // The operating system's thread id, or the GPU queue.
+        u64 id = 0;
+        std::string name = default;
+        bool gpu = false;
+        std::darray<zone_span> zones = default;
+        // The deepest nesting and the longest zone seen: a view culls with them.
+        u32 depth = 0;
+        u64 longest = 0;
+
+        // The index of the first zone that ends at or after `time` (zones.length() when none).
+        usize first_ending_after(u64 time);
+    }
+
+    struct frame_mark {
+        u64 time = 0;
+        u32 site = 0;
+    }
+
+    struct counter_point {
+        u64 time = 0;
+        f64 value = 0.0;
+    }
+
+    struct counter_series {
+        u32 site = 0;
+        std::darray<counter_point> points = default;
+        f64 low = 0.0;
+        f64 high = 0.0;
+    }
+
+    struct message_item {
+        u64 time = 0;
+        u64 thread = 0;
+        u32 site = 0;
+        std::string text = default;
+    }
+
+    // How a site's zones did in a stretch of time.
+    struct zone_stats {
+        u32 site = 0;
+        u64 count = 0;
+        // Durations: all of them, and without nested zones.
+        u64 total = 0;
+        u64 own = 0;
+        u64 shortest = 0;
+        u64 longest = 0;
+    }
+
+    // `default` is a capture with the default options.
+    class capture : std::trace::reader {
+    public:
+        static capture make(capture_options options);
+
+        // Takes what was recorded since the last call (std::trace::drain) and lets old data go.
+        // Also samples the heap: the counters "heap: bytes" (allocated minus freed since recording
+        // started) and "heap: allocations" (per collect).
+        void collect() mut;
+        // Forgets everything collected (the sites stay known).
+        void clear() mut;
+
+        std::span<lane> lanes();
+        std::span<frame_mark> frames();
+        std::span<counter_series> counters();
+        std::span<message_item> messages();
+        std::span<site_info> sites();
+        // The site `index` (a zone_span's, frame_mark's or counter_series's `site`).
+        site_info& site(u32 index);
+        // The earliest and the newest time collected; both 0 while empty.
+        u64 first_time();
+        u64 last_time();
+        // Zones collected so far (in all lanes), and records lost by full buffers.
+        usize zone_count();
+        u64 dropped();
+
+        // Statistics of the zones of the CPU lanes that start in `from..to`, most total time first.
+        std::darray<zone_stats> stats(u64 from, u64 to);
+        // The frame marks named "frame": the durations between them, newest last.
+        std::darray<f64> frame_milliseconds(usize at_most);
+
+        // Everything in Chrome's trace event format (JSON): ui.perfetto.dev and chrome://tracing open it.
+        std::string to_chrome_json();
+
+        // std::trace::reader: what `collect` gets.
+        void on_thread(u64 thread_id, std::str name) mut override;
+        void on_site(u64 key, std::str name, std::str function, std::str file, u32 line) mut override;
+        void on_begin(u64 thread_id, u64 time, u64 key) mut override;
+        void on_end(u64 thread_id, u64 time) mut override;
+        void on_frame(u64 thread_id, u64 time, u64 key) mut override;
+        void on_counter(u64 thread_id, u64 time, u64 key, f64 value) mut override;
+        void on_message(u64 thread_id, u64 time, u64 key, std::str text) mut override;
+        void on_gpu(u64 start, u64 stop, u64 key, u32 lane_index) mut override;
+        void on_heap(u64 thread_id, u64 allocated_bytes, u64 freed_bytes, u64 allocations, u64 frees) mut override;
+    }
+}

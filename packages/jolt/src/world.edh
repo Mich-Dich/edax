@@ -1,0 +1,796 @@
+
+import std;
+import jolt_c;
+import shape;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace jolt {
+
+    // CONSTANTS =======================================================================================================
+
+    // Every object layer, for a query's `layers`
+    compile_time u64 all_layers = 0xffffffffffffffff;
+
+    // The most object layers a world has
+    compile_time u32 max_layers = 64;
+
+    // The most broadphase layers a world has
+    compile_time u32 max_broadphase_layers = 16;
+
+    // Whether world positions are f64: Jolt built with `-Djolt_double_precision=true`
+    compile_time bool double_precision = jc::JC_DOUBLE_PRECISION == 1;
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // The number type of world positions: f64 with `-Djolt_double_precision=true` (worlds of many kilometres stay
+    // precise), else f32
+    compile_time type real = if (jolt::double_precision) { f64 } else { f32 };
+
+    // A world position (bodies, characters, contacts, hits, rays, joints): `std::math::vec3<jolt::real>`, so plain
+    // `std::math::vec3` unless the package is built with double precision. Directions, velocities, sizes and shapes'
+    // own spaces stay `std::math::vec3`
+    compile_time type rvec3 = std::math::vec3<jolt::real>;
+
+
+    // A body of a world. Ids are reused after a body is removed, with another sequence number, so an old id doesn't
+    // name the new body
+    struct body_id {
+
+        u32                                         value = 0xffffffff;
+
+        // No body: what a joint's `b` is when it attaches `a` to the world, and a query's `ignore` by default
+        static jolt::body_id none();
+
+        bool is_none();
+
+        bool operator==(jolt::body_id& other) = default;
+
+        // Prints as `body 12:1`: the index, then the sequence number that tells a reused index apart
+        void format(mut std::formatter& out);
+    }
+
+
+    // A joint of a world (0 is none)
+    struct joint_id {
+
+        u32                                         value = 0;
+
+        bool operator==(jolt::joint_id& other) = default;
+    }
+
+
+    // A character of a world (0 is none)
+    struct character_id {
+
+        u32                                         value = 0;
+
+        bool operator==(jolt::character_id& other) = default;
+    }
+
+
+    // A vehicle of a world (0 is none)
+    struct vehicle_id {
+
+        u32                                         value = 0;
+
+        bool operator==(jolt::vehicle_id& other) = default;
+    }
+
+
+    // A ragdoll of a world (0 is none)
+    struct ragdoll_id {
+
+        u32                                         value = 0;
+
+        bool operator==(jolt::ragdoll_id& other) = default;
+    }
+
+
+    // A table of collision sub groups of a world (`world.add_group_filter`; 0 is none)
+    struct group_filter_id {
+
+        u32                                         value = 0;
+
+        bool operator==(jolt::group_filter_id& other) = default;
+    }
+
+
+    // How a body moves
+    enum motion : u8 {
+        // never (level geometry): the cheapest
+        still,
+        // only as the game moves it (`move_kinematic`), pushing dynamic bodies away; nothing pushes it
+        kinematic,
+        // by forces, gravity and collisions
+        dynamic,
+    }
+
+
+    // How collisions of a moving body are found
+    enum quality : u8 {
+        // at the end of each step: fast bodies may pass through thin walls
+        discrete,
+        // also along the way (continuous collision detection): for bullets and fast, small bodies
+        continuous,
+    }
+
+
+    enum contact_kind : u8 {
+        // two bodies started touching in the last step
+        added,
+        // they still touch (only with `world_settings.report_persisted`)
+        persisted,
+        // they stopped touching (`point`, `normal` and `depth` are 0)
+        removed,
+    }
+
+
+    // How the friction or restitution of two touching bodies make the contact's
+    enum combine : u8 {
+        // sqrt(a * b): Jolt's default for friction
+        geometric,
+        average,
+        min,
+        // Jolt's default for restitution: the bouncier body wins
+        max,
+        multiply,
+    }
+
+
+    // What a character stands on
+    enum ground : u8 {
+        on_ground,
+        // a slope steeper than its `max_slope`: it slides down
+        on_steep_ground,
+        // touching something that doesn't hold it up (a wall)
+        not_supported,
+        in_air,
+    }
+
+
+    // A ray from `origin` along `direction`, as far as `direction` is long
+    struct ray {
+
+        jolt::rvec3                                 origin = default;
+        std::math::vec3                             direction = default;
+        // the object layers it hits (bit per layer)
+        u64                                         layers = jolt::all_layers;
+        jolt::body_id                               ignore = default;
+    }
+
+
+    // Where a ray or a swept shape hit a body
+    struct hit {
+
+        jolt::body_id                               body = default;
+        // of the way: 0 at the start, 1 at the end
+        f32                                         fraction = 0.0;
+        jolt::rvec3                                 point = default;
+        // the surface's normal there
+        std::math::vec3                             normal = default;
+    }
+
+
+    // Where a body is and how it is turned
+    struct placement {
+
+        jolt::rvec3                                 position = default;
+        std::math::quat                             rotation = default;
+    }
+
+
+    // Two bodies that touched in the last step (`world.contacts()`)
+    struct contact {
+
+        jolt::contact_kind                          kind = jolt::contact_kind::added;
+        jolt::body_id                               a = default;
+        jolt::body_id                               b = default;
+        // on the surface of a
+        jolt::rvec3                                 point = default;
+        // from a towards b
+        std::math::vec3                             normal = default;
+        f32                                         depth = 0.0;
+        // one of them is a sensor: nothing was pushed apart
+        bool                                        sensor = false;
+    }
+
+
+    // A body's collision group. Bodies of different groups (or without a filter) collide as their layers say; bodies of
+    // the same group collide only when `filter` lets their sub groups collide (the parts of one ragdoll or vehicle)
+    struct group {
+
+        jolt::group_filter_id                       filter = default;
+        u32                                         id = 0;
+        u32                                         sub_group = 0;
+    }
+
+
+    // What `world.debug_draw` draws
+    struct debug_draw_settings {
+
+        bool                                        shapes = true;
+        // the shapes as lines instead of triangles
+        bool                                        wireframe = true;
+        bool                                        bounds = false;
+        bool                                        center_of_mass = false;
+        bool                                        velocity = false;
+        bool                                        constraints = false;
+        bool                                        constraint_limits = false;
+        bool                                        soft_bodies = false;
+        // where the camera is: far shapes are drawn with less detail
+        jolt::rvec3                                 camera = default;
+    }
+
+
+    struct debug_line {
+
+        jolt::rvec3                                 from = default;
+        jolt::rvec3                                 to = default;
+        std::math::color                            color = default;
+    }
+
+
+    struct debug_triangle {
+
+        jolt::rvec3                                 a = default;
+        jolt::rvec3                                 b = default;
+        jolt::rvec3                                 c = default;
+        std::math::color                            color = default;
+    }
+
+
+    // How big a world is and how it steps
+    view struct world_settings {
+
+        jolt::layers&                               layers;
+        std::math::vec3                             gravity = std::math::vec3::make(0.0, -9.81, 0.0);
+        // the most bodies it holds at once
+        u32                                         max_bodies = 10240;
+        // the most pairs of bodies whose bounds overlap in one step
+        u32                                         max_body_pairs = 65536;
+        // the most touching pairs in one step
+        u32                                         max_contact_constraints = 10240;
+        // worker threads besides the one that calls `step`; none: one less than the CPUs, 0: single threaded
+        std::option<u32>                            threads = std::none;
+        // memory each step works in
+        u32                                         temp_bytes = 10 * 1024 * 1024;
+        // also report contacts that stay from one step to the next (many: one per touching pair and step)
+        bool                                        report_persisted = false;
+        jolt::combine                               friction_combine = jolt::combine::geometric;
+        jolt::combine                               restitution_combine = jolt::combine::max;
+        // the game's pool: the step's jobs run on its threads instead of the world's own (`threads` is unused); the
+        // thread that calls `step` runs jobs too while it waits. The world keeps the pool alive
+        std::option<std::shared_ptr<std::thread_pool>> pool = std::none;
+    }
+
+
+    // A body to add: its shape, where it is, how it moves and its material
+    view struct body_desc {
+
+        jolt::shape&                                shape;
+        jolt::rvec3                                 position = default;
+        std::math::quat                             rotation = default;
+        jolt::motion                                motion = jolt::motion::dynamic;
+        u16                                         layer = 0;
+        std::math::vec3                             linear_velocity = default;
+        std::math::vec3                             angular_velocity = default;
+        f32                                         friction = 0.2;
+        // bounciness: 0 stops, 1 bounces back as fast
+        f32                                         restitution = 0.0;
+        f32                                         linear_damping = 0.05;
+        f32                                         angular_damping = 0.05;
+        f32                                         gravity_factor = 1.0;
+        // kg; 0: from the shape's volume at 1000 kg/m³
+        f32                                         mass = 0.0;
+        // multiplies the inertia around the body's own x, y and z (dynamic bodies): below 1 it turns more easily
+        // around that axis (a boat that rolls but holds its heading)
+        std::math::vec3                             inertia_scale = std::math::vec3::make(1.0, 1.0, 1.0);
+        jolt::quality                               quality = jolt::quality::discrete;
+        // only reports contacts (trigger volumes), nothing collides with it
+        bool                                        sensor = false;
+        bool                                        allow_sleeping = true;
+        // added awake (a dynamic body starts falling at once)
+        bool                                        awake = true;
+        // anything the game wants back from a body (an entity)
+        u64                                         user_data = 0;
+        jolt::group                                 group = default;
+    }
+
+
+    // Cloth or a balloon: a triangle mesh whose vertices move on their own, held together by its edges. It is a body
+    // (the body functions work on it); `world.soft_body_vertices` reads where its vertices are
+    view struct soft_body_desc {
+
+        // in its own space
+        std::span<std::math::vec3>                  vertices = [];
+        // three indices into `vertices` per triangle
+        std::span<u32>                              triangles = [];
+        // vertices that don't move (a flag's edge on its pole)
+        std::span<u32>                              pinned = [];
+        jolt::rvec3                                 position = default;
+        std::math::quat                             rotation = default;
+        // kg per vertex
+        f32                                         vertex_mass = 0.1;
+        // how much the edges stretch (0: not at all)
+        f32                                         compliance = 0.0;
+        // how easily it bends; none: it folds freely
+        std::option<f32>                            bend_compliance = std::some(0.0001f32);
+        // the pressure inside a closed mesh (a balloon; 0: none)
+        f32                                         pressure = 0.0;
+        f32                                         friction = 0.2;
+        f32                                         restitution = 0.0;
+        f32                                         linear_damping = 0.1;
+        f32                                         gravity_factor = 1.0;
+        // solver iterations: more is stiffer and slower
+        u32                                         iterations = 5;
+        u16                                         layer = 0;
+        u64                                         user_data = 0;
+    }
+
+
+    // A wheel of a vehicle, in the chassis' space
+    struct wheel {
+
+        // where its suspension is attached
+        std::math::vec3                             position = default;
+        f32                                         radius = 0.3;
+        f32                                         width = 0.1;
+        // how long the suspension is, raised and dropped (m)
+        f32                                         suspension_min = 0.3;
+        f32                                         suspension_max = 0.5;
+        // its spring: frequency (Hz) and damping ratio
+        f32                                         suspension_frequency = 1.5;
+        f32                                         suspension_damping = 0.5;
+        // how far it steers (0: it doesn't)
+        std::math::radians                          max_steer = std::math::deg(0.0);
+        // Nm
+        f32                                         max_brake_torque = 1500.0;
+        // Nm, usually only on the rear wheels
+        f32                                         max_hand_brake_torque = 0.0;
+        // the engine drives it; driven wheels are paired into differentials in order (0 with 1, 2 with 3)
+        bool                                        driven = false;
+    }
+
+
+    // A car, truck or motorbike: wheels with suspension on a dynamic chassis body, an engine and an automatic gearbox
+    view struct vehicle_desc {
+
+        jolt::body_id                               body = default;
+        std::span<jolt::wheel>                      wheels = [];
+        // in the chassis' space
+        std::math::vec3                             up = std::math::vec3::unit_y();
+        std::math::vec3                             forward = std::math::vec3::unit_z();
+        // Nm
+        f32                                         engine_torque = 500.0;
+        f32                                         min_rpm = 1000.0;
+        f32                                         max_rpm = 6000.0;
+        // it doesn't tilt further than this (180°: no limit)
+        std::math::radians                          max_pitch_roll = std::math::deg(180.0);
+        // the layer whose bodies the wheels drive on
+        u16                                         layer = 0;
+    }
+
+
+    // What the driver does: `forward` -1..1 (negative: reverse), `right` -1..1, `brake` and `hand_brake` 0..1
+    struct vehicle_input {
+
+        f32                                         forward = 0.0;
+        f32                                         right = 0.0;
+        f32                                         brake = 0.0;
+        f32                                         hand_brake = 0.0;
+    }
+
+
+    struct engine_state {
+
+        f32                                         rpm = 0.0;
+        // 0: neutral, negative: reverse
+        i32                                         gear = 0;
+    }
+
+
+    // A part of a ragdoll: a body, and how it hangs on its parent
+    view struct ragdoll_part {
+
+        jolt::shape&                                shape;
+        jolt::rvec3                                 position = default;
+        std::math::quat                             rotation = default;
+        // the index of its parent part (before it); none: the root (the pelvis)
+        std::option<usize>                          parent = std::none;
+        // where it joins its parent (world space), and the axis it twists around, from the parent towards it
+        jolt::rvec3                                 joint = default;
+        std::math::vec3                             twist_axis = std::math::vec3::unit_y();
+        // how far it swings away from the twist axis
+        std::math::radians                          swing = std::math::deg(45.0);
+        std::math::radians                          twist_min = std::math::deg(-30.0);
+        std::math::radians                          twist_max = std::math::deg(30.0);
+        // kg; 0: from its shape
+        f32                                         mass = 0.0;
+    }
+
+
+    // A ragdoll: one dynamic body per part, swing-twist joints between them; parents and children don't collide
+    view struct ragdoll_desc {
+
+        std::span<jolt::ragdoll_part>               parts = [];
+        u16                                         layer = 0;
+        u64                                         user_data = 0;
+    }
+
+
+    // a and b keep the transform they have to each other (welded); b none: a is fixed in the world
+    struct fixed_joint {
+
+        jolt::body_id                               a = default;
+        jolt::body_id                               b = default;
+    }
+
+
+    // a and b share `point` (world space) and turn freely around it (a ball joint, a chain link)
+    struct point_joint {
+
+        jolt::body_id                               a = default;
+        jolt::body_id                               b = default;
+        jolt::rvec3                                 point = default;
+    }
+
+
+    // a and b share `point` and turn around `axis` (a door, a wheel); with limits only between the two angles
+    struct hinge_joint {
+
+        jolt::body_id                               a = default;
+        jolt::body_id                               b = default;
+        jolt::rvec3                                 point = default;
+        std::math::vec3                             axis = std::math::vec3::unit_y();
+        std::option<(std::math::radians, std::math::radians)> limits = std::none;
+    }
+
+
+    // a and b slide along `axis` and don't turn (a drawer, a piston); with limits only between the two distances
+    struct slider_joint {
+
+        jolt::body_id                               a = default;
+        jolt::body_id                               b = default;
+        std::math::vec3                             axis = std::math::vec3::unit_x();
+        std::option<(f32, f32)>                     limits = std::none;
+    }
+
+
+    // `point_a` on a and `point_b` on b (world space) stay between `min` and `max` apart (a rope: min 0); negative:
+    // the distance they have now
+    struct distance_joint {
+
+        jolt::body_id                               a = default;
+        jolt::body_id                               b = default;
+        jolt::rvec3                                 point_a = default;
+        jolt::rvec3                                 point_b = default;
+        f32                                         min = -1.0;
+        f32                                         max = -1.0;
+        // a soft limit: a spring of this frequency (Hz; 0: rigid) and damping (0 to 1) pulls them back between
+        // min and max (a buoy on its line)
+        f32                                         spring_frequency = 0.0;
+        f32                                         spring_damping = 0.0;
+    }
+
+
+    // A character moved by its own collision code (a player or an NPC): it slides along walls, walks up stairs and
+    // slopes up to `max_slope`, sticks to the floor going down, and pushes dynamic bodies with up to `max_strength`
+    // newtons. It isn't a body: other bodies and queries don't see it
+    view struct character_desc {
+
+        jolt::shape&                                shape;
+        jolt::rvec3                                 position = default;
+        std::math::quat                             rotation = default;
+        std::math::vec3                             up = std::math::vec3::unit_y();
+        std::math::radians                          max_slope = std::math::deg(50.0);
+        f32                                         mass = 70.0;
+        f32                                         max_strength = 100.0;
+        // how far it stays away from walls
+        f32                                         padding = 0.02;
+        // the highest stair it walks up (0: none)
+        f32                                         step_up = 0.4;
+        // how far down it follows the floor when walking down (0: it flies off ramps)
+        f32                                         stick_down = 0.5;
+        // whose layers it collides with
+        u16                                         layer = 0;
+    }
+
+
+    // What a character stands on (`world.character_ground`)
+    struct ground_info {
+
+        jolt::ground                                state = jolt::ground::in_air;
+        std::math::vec3                             normal = default;
+        // of what it stands on (a moving platform): add it to the character's own velocity
+        std::math::vec3                             velocity = default;
+        jolt::body_id                               body = default;
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The bit of `layer` in a query's `layers`
+    u64 layer_bit(u16 layer);
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // Which object layers collide, and which broadphase layer each is in. Layers are numbers below `count()` (up to
+    // 64): a game names them with constants (`compile_time u16 moving = 1;`). Bodies on layers that don't collide pass
+    // through each other at no cost. Broadphase layers (up to 16) group layers into separate trees: static level
+    // geometry in one and moving bodies in another is the usual split, so the moving tree stays small
+    class layers {
+    public:
+
+        // `count` layers that collide with nothing, all in broadphase layer 0
+        static jolt::layers make(u32 count);
+
+        // `count` layers that all collide with each other, all in broadphase layer 0
+        static jolt::layers all(u32 count);
+
+        // Layers `a` and `b` collide (both ways; `a == b`: bodies of that layer collide with each other)
+        void collide(u16 a, u16 b) mut;
+
+        // Layers `a` and `b` don't collide
+        void separate(u16 a, u16 b) mut;
+
+        // Layer `layer` is in broadphase layer `broadphase` (below max_broadphase_layers)
+        void set_broadphase(u16 layer, u8 broadphase) mut;
+
+        bool collides(u16 a, u16 b);
+
+        u32 count();
+
+        // The layers `layer` collides with, as a query's `layers`
+        u64 mask_of(u16 layer);
+
+        // The table as jolt_c takes it
+        std::span<u64> collision_masks();
+
+        std::span<u8> broadphase_layers();
+
+        u32 broadphase_count();
+    }
+
+
+    // A physics world: its bodies, joints and characters, stepped by `step`. Bodies, joints and characters are ids
+    // into it; a call with an id that isn't in the world panics, as an index out of bounds does (`contains` asks
+    // first). Contacts are collected while it steps and read afterwards, so no code of the game runs on Jolt's
+    // threads
+    class world {
+    public:
+
+        static std::result<jolt::world, jolt::error> make(jolt::world_settings settings);
+
+        // Moves the world on by `seconds` (a fixed step, like 1 / 60, keeps it stable); `collision_steps` splits it
+        // further (more for fast bodies at low rates)
+        void step(f32 seconds) mut;
+
+        void step(f32 seconds, u32 collision_steps) mut;
+
+        // Rebuilds the broadphase after many bodies were added at once (after loading a level, before the first step)
+        void optimize() mut;
+
+        std::math::vec3 gravity();
+
+        void set_gravity(std::math::vec3 value) mut;
+
+        u32 body_count();
+
+        // The bodies that aren't asleep
+        u32 active_body_count();
+
+        // -- bodies --
+
+        std::result<jolt::body_id, jolt::error> add(jolt::body_desc desc) mut;
+
+        // Removes a body, the joints on it and the vehicle it is the chassis of (not a ragdoll's body: that panics)
+        void remove(jolt::body_id body) mut;
+
+        bool contains(jolt::body_id body);
+
+        jolt::placement placement(jolt::body_id body);
+
+        jolt::rvec3 position(jolt::body_id body);
+
+        std::math::quat rotation(jolt::body_id body);
+
+        std::math::vec3 linear_velocity(jolt::body_id body);
+
+        std::math::vec3 angular_velocity(jolt::body_id body);
+
+        jolt::rvec3 center_of_mass(jolt::body_id body);
+
+        // kg; 0 for still and kinematic bodies
+        f32 mass(jolt::body_id body);
+
+        // How fast the body's point at `at` (world space) moves: its velocity plus its turning
+        std::math::vec3 point_velocity(jolt::body_id body, jolt::rvec3 at);
+
+        jolt::motion motion(jolt::body_id body);
+
+        u16 layer(jolt::body_id body);
+
+        u64 user_data(jolt::body_id body);
+
+        // Whether it is awake (moving bodies fall asleep when they come to rest)
+        bool is_active(jolt::body_id body);
+
+        // Puts a body somewhere else (a teleport: for kinematic bodies, `move_kinematic` pushes what is in the way)
+        void set_placement(jolt::body_id body, jolt::placement to, bool wake) mut;
+
+        void set_velocity(jolt::body_id body, std::math::vec3 linear, std::math::vec3 angular) mut;
+
+        // A kinematic body moves to `to` over the next `seconds` (its velocity is set so it gets there)
+        void move_kinematic(jolt::body_id body, jolt::placement to, f32 seconds) mut;
+
+        // Forces and torques act during the next step; impulses change the velocity at once. `at`: a world point,
+        // which also turns the body
+        void add_force(jolt::body_id body, std::math::vec3 force) mut;
+
+        void add_force(jolt::body_id body, std::math::vec3 force, jolt::rvec3 at) mut;
+
+        void add_torque(jolt::body_id body, std::math::vec3 torque) mut;
+
+        void add_impulse(jolt::body_id body, std::math::vec3 impulse) mut;
+
+        void add_impulse(jolt::body_id body, std::math::vec3 impulse, jolt::rvec3 at) mut;
+
+        void add_angular_impulse(jolt::body_id body, std::math::vec3 impulse) mut;
+
+        void wake_up(jolt::body_id body) mut;
+
+        void put_to_sleep(jolt::body_id body) mut;
+
+        // A kinematic or dynamic body changes how it moves (one added as `still` stays still)
+        void set_motion(jolt::body_id body, jolt::motion to) mut;
+
+        // `update_mass`: the mass comes from the new shape
+        void set_shape(jolt::body_id body, jolt::shape& shape, bool update_mass) mut;
+
+        void set_layer(jolt::body_id body, u16 to) mut;
+
+        void set_friction(jolt::body_id body, f32 friction) mut;
+
+        void set_restitution(jolt::body_id body, f32 restitution) mut;
+
+        void set_gravity_factor(jolt::body_id body, f32 factor) mut;
+
+        void set_user_data(jolt::body_id body, u64 data) mut;
+
+        void set_group(jolt::body_id body, jolt::group to) mut;
+
+        // The placements of many bodies at once, added to `out` in their order (for copying them to the renderer or
+        // the ECS); a body that isn't in the world gets the default placement. Returns how many were in it
+        usize placements(std::span<jolt::body_id> bodies, mut std::darray<jolt::placement>& out);
+
+        // -- contacts --
+
+        // The contacts of the last step: added first, then persisted, then removed, each sorted by body
+        std::span<jolt::contact> contacts();
+
+        // -- queries --
+
+        // The nearest body the ray hits
+        std::option<jolt::hit> cast_ray(jolt::ray r);
+
+        // Every body the ray hits (the nearest hit on each), nearest first, added to `out`
+        void cast_ray_all(jolt::ray r, mut std::darray<jolt::hit>& out);
+
+        // The bodies `shape` overlaps at `where`, added to `out` (each once, by id)
+        void overlap(jolt::shape& shape, jolt::placement where, u64 layers, jolt::body_id ignore,
+            mut std::darray<jolt::body_id>& out);
+
+        // The bodies whose bounds overlap `box` (only the broadphase: fast, but not exact), added to `out`
+        void overlap_bounds(std::math::aabb box, u64 layers, mut std::darray<jolt::body_id>& out);
+
+        // `shape` swept from `from` along `direction` (as far as it is long): the first body it touches
+        std::option<jolt::hit> cast_shape(jolt::shape& shape, jolt::placement from, std::math::vec3 direction,
+            u64 layers, jolt::body_id ignore);
+
+        // -- joints --
+
+        std::result<jolt::joint_id, jolt::error> add_joint(jolt::fixed_joint desc) mut;
+
+        std::result<jolt::joint_id, jolt::error> add_joint(jolt::point_joint desc) mut;
+
+        std::result<jolt::joint_id, jolt::error> add_joint(jolt::hinge_joint desc) mut;
+
+        std::result<jolt::joint_id, jolt::error> add_joint(jolt::slider_joint desc) mut;
+
+        std::result<jolt::joint_id, jolt::error> add_joint(jolt::distance_joint desc) mut;
+
+        void remove_joint(jolt::joint_id joint) mut;
+
+        // A disabled joint holds nothing until it is enabled again
+        void set_joint_enabled(jolt::joint_id joint, bool enabled) mut;
+
+        // -- characters --
+
+        std::result<jolt::character_id, jolt::error> add_character(jolt::character_desc desc) mut;
+
+        void remove_character(jolt::character_id character) mut;
+
+        // Moves the character by its velocity for `seconds`: it slides along what it hits, walks stairs and sticks to
+        // the floor. Gravity isn't added: the game adds it to the velocity (when the character isn't on the ground)
+        void move_character(jolt::character_id character, f32 seconds) mut;
+
+        std::math::vec3 character_velocity(jolt::character_id character);
+
+        void set_character_velocity(jolt::character_id character, std::math::vec3 velocity) mut;
+
+        jolt::placement character_placement(jolt::character_id character);
+
+        void set_character_placement(jolt::character_id character, jolt::placement to) mut;
+
+        jolt::ground_info character_ground(jolt::character_id character);
+
+        // A new shape when it fits where the character is (standing up from crouching); false when something is in
+        // the way
+        bool set_character_shape(jolt::character_id character, jolt::shape& shape) mut;
+
+        // -- collision groups --
+
+        // A table of `sub_groups` sub groups that all collide with each other
+        jolt::group_filter_id add_group_filter(u32 sub_groups) mut;
+
+        // Whether sub groups `a` and `b` of a table collide
+        void set_group_collision(jolt::group_filter_id filter, u32 a, u32 b, bool collide) mut;
+
+        // -- soft bodies --
+
+        std::result<jolt::body_id, jolt::error> add_soft_body(jolt::soft_body_desc desc) mut;
+
+        // The vertices of a soft body in world space, added to `out`
+        void soft_body_vertices(jolt::body_id body, mut std::darray<jolt::rvec3>& out);
+
+        // -- vehicles --
+
+        std::result<jolt::vehicle_id, jolt::error> add_vehicle(jolt::vehicle_desc desc) mut;
+
+        // Removes the vehicle (its chassis stays a body); removing the chassis removes the vehicle too
+        void remove_vehicle(jolt::vehicle_id vehicle) mut;
+
+        void set_vehicle_input(jolt::vehicle_id vehicle, jolt::vehicle_input input) mut;
+
+        // Where its wheels are, added to `out` in order (for a wheel model with its axle along x)
+        void vehicle_wheels(jolt::vehicle_id vehicle, mut std::darray<jolt::placement>& out);
+
+        jolt::engine_state vehicle_engine(jolt::vehicle_id vehicle);
+
+        // -- ragdolls --
+
+        std::result<jolt::ragdoll_id, jolt::error> add_ragdoll(jolt::ragdoll_desc desc) mut;
+
+        // Removes the ragdoll and its bodies (its bodies aren't removed one by one)
+        void remove_ragdoll(jolt::ragdoll_id ragdoll) mut;
+
+        // Its bodies in part order, added to `out`
+        void ragdoll_bodies(jolt::ragdoll_id ragdoll, mut std::darray<jolt::body_id>& out);
+
+        // -- state --
+
+        // The state of every body, joint, vehicle and character: for rollback, replays or a save. It restores only
+        // into a world with the same bodies, joints and characters, added in the same order
+        std::darray<u8> save_state() mut;
+
+        std::result<void, jolt::error> restore_state(std::span<u8> state) mut;
+
+        // -- debug drawing --
+
+        // Jolt's own drawing of the world (shapes, bounds, velocities, joints), as lines and triangles added to the
+        // lists, for any renderer
+        void debug_draw(jolt::debug_draw_settings settings, mut std::darray<jolt::debug_line>& lines,
+            mut std::darray<jolt::debug_triangle>& triangles) mut;
+
+        // Destroys its bodies, joints, characters, vehicles and ragdolls
+        ~world();
+    }
+}

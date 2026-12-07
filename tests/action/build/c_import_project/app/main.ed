@@ -14,18 +14,24 @@ i32 main() {
     square.tag[0] = 5;
     circle.tag[0] = 7;
     std::array<sh::shape, 2> list = [square, circle];
-    sh::shape_visitor visit = [](std::raw_ptr<sh::shape> s, std::raw_ptr<mut u8> user) {
+    // a C function pointer may be null: `std::option<std::fn_ptr<...>>`, laid out as a plain pointer
+    sh::shape_visitor visit = std::some([](std::raw_ptr<sh::shape> s, std::raw_ptr<mut u8> user) {
         unsafe {
             if (std::raw::read(s).kind == sh::shape_kind::SHAPE_SQUARE) {
                 return 1i32;
             }
         }
         return 0;
-    };
+    });
     unsafe {
         std::println(f"{sh::shapes_count()} shapes, scale {sh::shapes_scale()}");
         std::println(f"areas {sh::shape_area(&square)} {sh::shape_area(&circle)}");
         std::println(f"squares: {sh::shapes_visit(cast::reinterpret<std::raw_ptr<sh::shape>>(&list), 2, visit, nullptr)}");
+        sh::shape_hooks unset = sh::shape_hooks{ .calls = 3 };     // on_shape defaults to std::none: NULL in C
+        sh::shape_hooks set = sh::shape_hooks{ .on_shape = visit, .calls = 3 };
+        std::raw_ptr<sh::shape> first = cast::reinterpret<std::raw_ptr<sh::shape>>(&list);
+        std::println(f"hooks: {sh::shapes_run_hooks(first, 2, unset)} {sh::shapes_run_hooks(first, 2, set)}");
+        std::println(f"hook back: {sh::shapes_hook_of(&unset).is_none()} {sh::shapes_hook_of(&set).is_some()}");
         std::raw_ptr<mut sh::registry> r = sh::registry_make();
         sh::registry_add(r, square);
         sh::registry_add(r, circle);

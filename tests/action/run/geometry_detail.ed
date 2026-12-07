@@ -1,0 +1,75 @@
+// RUN: edaxc run %s
+// std::geometry's detail selection: projected sizes and errors, level selection, screen sizes from
+// errors, backface cones and the cluster cut of a two-level hierarchy (one piece of surface drawn
+// exactly once at every distance).
+import std;
+
+struct vertex {
+    std::math::vec3 position = default;
+}
+
+void check(bool ok, std::str what) {
+    if (!ok) { std::println(f"FAILED: {what}"); }
+    run_time check (ok) else "a check failed";
+}
+
+bool near(f32 a, f32 b) { return std::math::abs(a - b) < 0.0001; }
+
+i32 main() {
+    std::geometry::view_metrics view = std::geometry::view_metrics::perspective(std::math::vec3::make(0.0, 0.0, 0.0), std::math::deg(90.0), 0.1, 1080.0);
+    check(near(view.projection_scale, 1.0), "cot(45°) is 1");
+    std::math::sphere<f32> s = std::math::sphere<f32>::make(std::math::vec3::make(0.0, 0.0, -10.0), 1.0);
+    check(near(std::geometry::projected_size(s, view), 0.1), "a unit sphere at 10 is a tenth of the height");
+    check(near(std::geometry::projected_error(s, 0.9, view), 0.05), "an error 0.9 at 9 is 0.05");
+    check(std::geometry::projected_error(s, f32::max, view) == f32::max, "never replaced");
+
+    std::array<f32, 3> sizes = [1.0, 0.25, 0.05];
+    check(std::geometry::select_level(sizes.as_span(), 0.5, 0.01).value_or(9) == 0, "big: level 0");
+    check(std::geometry::select_level(sizes.as_span(), 0.25, 0.01).value_or(9) == 1, "at 0.25: level 1");
+    check(std::geometry::select_level(sizes.as_span(), 0.1, 0.01).value_or(9) == 1, "0.1: level 1");
+    check(std::geometry::select_level(sizes.as_span(), 0.02, 0.01).value_or(9) == 2, "0.02: the last level");
+    check(std::geometry::select_level(sizes.as_span(), 0.005, 0.01).is_none(), "under the cull size: none");
+    check(std::math::abs(std::geometry::screen_size_for_error(0.001, 1.0) - 1.85185) < 0.001, "an error of 0.1% of the radius shows 1 px at 1.85");
+    check(std::math::abs(std::geometry::screen_size_for_error(0.01, 2.0) - 0.37037) < 0.001, "1% at 2 px: 0.37");
+
+    // a flat square facing +z: a cone of 0 degrees; seen from behind it can be skipped
+    std::array<vertex, 4> quad = [vertex{ .position = std::math::vec3::make(-1.0, -1.0, 0.0) },
+        vertex{ .position = std::math::vec3::make(1.0, -1.0, 0.0) }, vertex{ .position = std::math::vec3::make(1.0, 1.0, 0.0) },
+        vertex{ .position = std::math::vec3::make(-1.0, 1.0, 0.0) }];
+    std::array<u32, 6> two = [0, 1, 2, 0, 2, 3];
+    std::geometry::cone c = std::geometry::cone_of(quad.as_span(), two.as_span(), [](vertex& v) { return v.position; });
+    check(near(c.axis.z, 1.0) && near(c.cutoff, 0.0), "a flat square's cone");
+    std::math::sphere<f32> b = std::math::sphere<f32>::make(std::math::vec3::make(0.0, 0.0, 0.0), 1.5);
+    check(std::geometry::facing_away(c, b, std::math::vec3::make(0.0, 0.0, -10.0)), "seen from behind");
+    check(!std::geometry::facing_away(c, b, std::math::vec3::make(0.0, 0.0, 10.0)), "seen from the front");
+
+    // two fine clusters (error 0) replaced by one coarse cluster (error 0.1) that nothing replaces
+    std::math::sphere<f32> group = std::math::sphere<f32>::make(std::math::vec3::make(0.0, 0.0, 0.0), 1.0);
+    std::array<std::geometry::cut_cluster, 3> clusters = [
+        std::geometry::cut_cluster{ .own = group, .own_error = 0.0, .parent = group, .parent_error = 0.1, .triangles = 100 },
+        std::geometry::cut_cluster{ .own = group, .own_error = 0.0, .parent = group, .parent_error = 0.1, .triangles = 100 },
+        std::geometry::cut_cluster{ .own = group, .own_error = 0.1, .parent = group, .parent_error = f32::max, .triangles = 50 }];
+    f32 threshold = 1.0 / 1080.0;
+    // the hierarchy over them: a root, the fine group (replaced at error 0.1) and the coarse one (never replaced)
+    std::array<std::geometry::cut_node, 3> nodes = [
+        std::geometry::cut_node{ .bounds = group, .error = f32::max, .first = 1, .count = 2, .leaf = false },
+        std::geometry::cut_node{ .bounds = group, .error = 0.1, .first = 0, .count = 2, .leaf = true },
+        std::geometry::cut_node{ .bounds = group, .error = f32::max, .first = 2, .count = 1, .leaf = true }];
+    mut usize last_triangles = 1000;
+    for (u32 step : 0..12) {
+        f32 distance = 2.0 + cast::round<f32>(step) * 20.0;
+        std::geometry::view_metrics far = std::geometry::view_metrics::perspective(std::math::vec3::make(0.0, 0.0, distance), std::math::deg(60.0), 0.1, 1080.0);
+        std::geometry::cut_measure m = std::geometry::measure_cut(clusters.as_span(), far, threshold);
+        check(m.triangles == 200 || m.triangles == 50, "one version of the surface");
+        check(m.triangles <= last_triangles, "never more triangles farther away");
+        std::darray<usize> all = std::geometry::collect_cut(clusters.as_span(), far, threshold);
+        std::darray<usize> down = std::geometry::traverse_cut(nodes.as_span(), clusters.as_span(), 0, far, threshold);
+        check(all.length() == down.length(), "the hierarchy finds the same clusters");
+        for (usize i : 0..all.length().min(down.length())) { check(all[i] == down[i], "the same clusters"); }
+        last_triangles = m.triangles;
+    }
+    std::println(f"near {std::geometry::collect_cut(clusters.as_span(), std::geometry::view_metrics::perspective(std::math::vec3::make(0.0, 0.0, 2.0), std::math::deg(60.0), 0.1, 1080.0), threshold).length()} clusters, far {last_triangles} triangles");
+    check(!near(std::geometry::level_color(0).x, std::geometry::level_color(1).x) || !near(std::geometry::level_color(0).y, std::geometry::level_color(1).y), "levels differ");
+    std::println("ok");
+    return 0;
+}

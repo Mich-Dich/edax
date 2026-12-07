@@ -1,0 +1,5 @@
+exit: 0
+--- stdout
+imported: [hello jobs]
+std::asset import jobs: all checks passed
+--- stderr

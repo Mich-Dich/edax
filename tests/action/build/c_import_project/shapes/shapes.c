@@ -12,6 +12,11 @@ int shapes_visit(const struct shape* list, size_t n, shape_visitor visit, void* 
     for (size_t i = 0; i < n; ++i) total += visit(&list[i], user);
     return total;
 }
+int shapes_run_hooks(const struct shape* list, size_t n, struct shape_hooks hooks) {
+    if (!hooks.on_shape) return -1;
+    return hooks.calls * shapes_visit(list, n, hooks.on_shape, 0);
+}
+shape_visitor shapes_hook_of(const struct shape_hooks* hooks) { return hooks->on_shape; }
 registry* registry_make(void) { registry* r = malloc(sizeof *r); r->n = 0; return r; }
 void registry_add(registry* r, struct shape s) { r->n += s.tag[0]; }
 int registry_size(const registry* r) { return r->n; }

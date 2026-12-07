@@ -1,0 +1,26 @@
+// RUN: edaxc run %s
+// std::option<std::fn_ptr<F>> is one pointer, std::none being null (C's nullable function
+// pointer, what g.import_c_headers makes of one); std::some(lambda) converts the lambda.
+import std;
+
+struct hooks {
+    std::option<std::fn_ptr<i32(i32)>> on_event = default;
+    u32 calls = 0;
+}
+
+i32 run(hooks h, i32 x) {
+    return match (h.on_event) {
+        std::some(call) => call(x),
+        std::none => -1,
+    };
+}
+
+i32 main() {
+    hooks none = default;
+    hooks some = hooks{ .on_event = std::some([](i32 x) -> i32 { return x * 10; }) };
+    mut std::option<std::fn_ptr<i32(i32)>> later = std::none;
+    later = std::some([](i32 x) -> i32 { return x + 1; });
+    std::println(f"{run(none, 4)} {run(some, 4)} {run(hooks{ .on_event = later }, 4)}");
+    std::println(f"size {std::size_of<std::option<std::fn_ptr<i32(i32)>>>()} = {std::size_of<std::fn_ptr<i32(i32)>>()}");
+    return 0;
+}

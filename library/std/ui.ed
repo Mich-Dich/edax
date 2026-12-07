@@ -3143,6 +3143,7 @@ namespace std::ui {
                 .label = this.label.clone(), .group = this.group.clone(), .tooltip = this.tooltip.clone(), .unit = this.unit.clone(),
                 .has_range = this.has_range, .min = this.min, .max = this.max, .step = this.step, .hidden = this.hidden,
                 .read_only = this.read_only, .widget = this.widget, .flatten = this.flatten, .is_number = this.is_number,
+                .is_color = this.is_color, .linear_color = this.linear_color,
             };
         }
     }

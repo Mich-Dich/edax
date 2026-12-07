@@ -52,7 +52,7 @@ options:
   --progress=automatic|live|lines|quiet
                                     build.ed builds: live lines on a terminal, a line per finished
                                     target otherwise (automatic), or only diagnostics and the last line
-  --details=sources,units,commands,packages,toolchain,timings|all|none
+  --details=sources,units,commands,packages,package_warnings,toolchain,timings|all|none
                                     what the console shows under the targets (build.log has it all)
   --no-log-file                     don't write build/<mode>/.edax/logs/build.log
   --stop-on-error                   don't start other targets after one fails

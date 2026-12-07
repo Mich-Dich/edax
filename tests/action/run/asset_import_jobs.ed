@@ -1,0 +1,109 @@
+// RUN: edaxc run %s
+// std::asset import jobs: begin_import on the registry's thread, run() on a worker thread with its
+// progress watched, finish_import back on the registry's thread; inspecting a source through a
+// factory_ref; a factory whose code is forgotten while a ref to it is kept.
+import std;
+
+@std::asset::kind{ .name = "test.note", .extension = "tnote" }
+struct note {
+    std::string text = default;
+}
+
+struct note_factory : std::asset::factory {
+    std::darray<std::asset::binding> bindings() override {
+        return std::darray<std::asset::binding>::from([std::asset::binding{ .extension = std::string::from("txt"),
+            .kind = std::string::from("test.note") }]);
+    }
+
+    std::darray<u8> default_options(std::str kind) override { return std::darray<u8>{}; }
+
+    std::result<void, std::asset::failure> import(std::filesystem::path& source, std::str kind, std::span<u8> options,
+        mut std::asset::writer& out) mut override {
+        std::string text = std::filesystem::read_text(source).expect("read");
+        out.report(0.5, "Upper casing");
+        out.write("value", note{ .text = std::format(f"[{text.as_str()}]") });
+        return std::ok();
+    }
+
+    std::darray<std::asset::source_fact> inspect(std::filesystem::path& source, std::str kind) mut override {
+        std::string text = std::filesystem::read_text(source).expect("read");
+        mut std::darray<std::asset::source_fact> facts = default;
+        facts.push(std::asset::source_fact{ .label = std::string::from("Letters"),
+            .value = std::format(f"{text.length()}"), .group = std::string::from("Text") });
+        return facts;
+    }
+}
+
+void remove_tree(std::filesystem::path& dir) {
+    std::filesystem::walk_options o = std::filesystem::walk_options{ .order = std::filesystem::walk_order::breadth_first };
+    match (std::filesystem::walk_all(dir, o)) {
+        std::ok(all) => {
+            mut usize i = all.length();
+            while (i > 0) {
+                i -= 1;
+                _ = std::filesystem::remove(all[i].path);
+            }
+        },
+        std::error(_) => {},
+    }
+    _ = std::filesystem::remove(dir);
+}
+
+void check(bool ok, std::str what) {
+    if (!ok) { std::panic(f"failed: {what}"); }
+}
+
+std::exit_code main() {
+    i64 stamp = std::time::wall_time::now().unix_nanoseconds();
+    std::filesystem::path root = std::filesystem::temp_dir() / std::format(f"edax-import-jobs-{stamp}").as_str();
+    std::filesystem::path source = root / "source.txt";
+    _ = std::filesystem::create_directories(root);
+    _ = std::filesystem::write_text(source, "hello jobs");
+    mut std::asset::registry assets = std::asset::registry::make(root / "content", false).expect("made");
+    assets.register_kind<note>();
+    assets.register_factory(note_factory{});
+
+    // inspect through a factory_ref, on a worker thread
+    std::darray<std::asset::import_choice> ways = assets.imports_for(source);
+    check(ways.length() == 1, "one way");
+    std::asset::factory_ref factory = assets.factory_of(ways[0]).expect("a ref");
+    std::filesystem::path seen = source.clone();
+    std::thread::handle<usize> inspector = std::thread::spawn([move factory, move seen]() {
+        std::darray<std::asset::source_fact> facts = factory.inspect(seen, "test.note").expect("inspected");
+        return facts.length();
+    });
+    check(inspector.join() == 1, "one fact");
+
+    // begin, run on a worker, finish
+    mut std::asset::import_job job = assets.begin_import(source, "test.note", "notes/hello.tnote", std::none).expect("begun");
+    check(!job.ran(), "not run yet");
+    std::shared_ptr<std::mutex<std::asset::import_progress>> progress = job.progress();
+    std::thread::handle<std::asset::import_job> worker = std::thread::spawn([mut running = move job]() {
+        running.run();
+        return std::take(mut running);
+    });
+    mut std::asset::import_job done = worker.join();
+    check(done.ran(), "ran");
+    {
+        std::mutex_guard<std::asset::import_progress> p = (*progress).lock();
+        check((*p).fraction == 1.0 && (*p).step.as_str() == "Done", "progress at the end");
+    }
+    std::uuid id = assets.finish_import(move done).expect("finished");
+    std::asset::ref<note> loaded = assets.load<note>("notes/hello.tnote").expect("loaded");
+    check(loaded.asset() == id, "the id");
+    check(assets.get(loaded).expect("value").text.as_str() == "[hello jobs]", "the factory's work");
+    std::string text = assets.get(loaded).expect("value").text.clone();
+    std::println(f"imported: {text}");
+
+    // a job that fails keeps its failure for finish_import
+    _ = std::filesystem::write_text(root / "gone.txt", "x");
+    mut std::asset::import_job lost = assets.begin_import(root / "gone.txt", "test.note", "notes/gone.tnote", std::none).expect("begun");
+    _ = std::filesystem::remove(root / "gone.txt");
+    lost.run();
+    check(assets.finish_import(move lost).is_error(), "a source gone meanwhile");
+    check(assets.begin_import(root / "missing.txt", "test.note", "x.tnote", std::none).is_error(), "no source");
+
+    remove_tree(root);
+    std::println("std::asset import jobs: all checks passed");
+    return std::exit_code::success;
+}

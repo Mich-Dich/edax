@@ -24,7 +24,7 @@ unsafe {
 - **Without a body**, an `extern(std::build::language::c)` function is **imported**: it is defined in C and is always `unsafe` to call.
 - **With a body**, it is **exported**: it is Edax code that C can call under its plain name (`int is_even(int)` for `extern(std::build::language::c) bool is_even(i32 x) { ... }`). Edax code calls it like any function, without `unsafe`. A header can declare it and the source define it, as for any function (see [Headers, Sources and Modules](../organization/modules.md)).
 - An `extern` block applies its modifiers (`private`, `unsafe`) to every declaration inside; it holds only function declarations.
-- Their parameters and results are numbers, `bool`, `char`, simple enums, `std::raw_ptr`, `std::fn_ptr` (C callbacks) and structs whose fields are all of these. Structs have C's layout (see [Structs](../user-types/structs.md)) and are passed by value following the platform's C calling convention.
+- Their parameters and results are numbers, `bool`, `char`, simple enums, `std::raw_ptr`, `std::fn_ptr` and `std::option<std::fn_ptr>` (C callbacks; a `std::fn_ptr` is never null, so a callback C may leave out or return as NULL is the option, which is one pointer with `std::none` as NULL) and structs whose fields are all of these. Structs have C's layout (see [Structs](../user-types/structs.md)) and are passed by value following the platform's C calling convention.
 - `text.as_ptr()` gives the bytes of a `std::str` as a `std::raw_ptr<u8>`. A `std::str` is not NUL-terminated; a literal for C is written `c"..."` (see [Lexical Structure](../basics/lexical.md)), which is.
 - `extern` only accepts `std::build::language::c`. C++ is reached through generated C wrappers (below), never through C++'s own ABI.
 - If a foreign function can throw a C++ exception, it must be wrapped so the exception can't cross into Edax. Letting one through aborts the program.
@@ -52,7 +52,7 @@ unsafe {
 | `enum` | A simple enum with the underlying type GCC and Clang give it: `i32`, else `u32`, else `i64` or `u64`, the first that holds every value |
 | `typedef` | A `compile_time type` alias (see [Metaprogramming](../compile-time/metaprogramming.md)) |
 | `#define` of a number or string literal | A `compile_time` constant |
-| Function pointer type | `std::fn_ptr<R(A...)>` |
+| Function pointer type | `std::option<std::fn_ptr<R(A...)>>`: C's may be NULL, Edax's `std::fn_ptr` never is. Fields default to `std::none` (NULL); a lambda is passed as `std::some([](...) { ... })` |
 | Function-like macro, `inline` function, bit field | Not translated; listed in the step's report with the reason |
 | What uses a type that isn't translated (a function taking a callback type that passes a struct by value) | Not translated either; the report names the type |
 

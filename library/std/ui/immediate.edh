@@ -163,6 +163,10 @@ namespace std::ui::immediate {
         bool wants_mouse();
         // Whether the UI uses the keyboard (text is being typed, or the keyboard moves the focus).
         bool wants_keyboard();
+        // Whether a text field has the caret: typing goes there (keys that only move a focus don't count).
+        bool typing_text();
+        // Ends typing and drops the keyboard focus (the game took the keys: a camera flies).
+        void drop_focus() mut;
 
         // The text copied and cut in text fields (until std::windowing has a clipboard, only
         // within the program).
@@ -222,9 +226,17 @@ namespace std::ui::immediate {
         std::string     clipboard = default;
         std::string     number_text = default;
         f32             caret_phase = 0.0;
+        // Tab while a number was typed: the field it left takes `tab_text` this frame, and the field the focus
+        // moved to starts typing too (`type_on`), so a vector is entered number, Tab, number, Tab, number.
+        u64             tab_from = 0;
+        std::string     tab_text = default;
+        bool            type_on = false;
         // Dragging numbers: where the press was and the value then.
         std::ui::vec2   press_at = default;
         f64             drag_start = 0.0;
+        // The number field clicked last (without dragging) and when (the clock): a second click on it soon after types
+        u64             last_click_widget = 0;
+        f64             last_click_at = -1.0;
         // The combo or menu whose list is open, and whether it is a menu (hovering another menu's
         // button then opens that one).
         u64             open_popup = 0;
@@ -252,6 +264,8 @@ namespace std::ui::immediate {
         // area this frame, a window's size when its resize started.
         std::option<std::ui::length> next_width = std::none;
         bool            scroll_used = false;
+        // While set (scope.set_inert), widgets are drawn but don't respond (no hover, press, focus).
+        bool            inert = false;
         std::ui::vec2   resize_from = default;
         // Keys and text taken by a std::ui::routing router since the last frame; added to the
         // next frame's input.
@@ -345,6 +359,10 @@ namespace std::ui::immediate {
         std::ui::rect allocate(std::ui::vec2 size) mut;
         // Hover, press and click of the widget `widget` at `r`.
         response interact(u64 widget, std::ui::rect r) mut;
+        // Makes the widgets that follow, in any scope, inert (`on`) or live again: they are still
+        // drawn, but take no hover, presses, focus or typing (a form locked while its work runs).
+        // Returns the state before, to put back: `bool was = w.set_inert(true); ... w.set_inert(was);`
+        bool set_inert(bool on) mut;
         // A value of the widget moving to `target` (0 to 1) with the theme's `motion.normal`;
         // `slot` tells a widget's values apart.
         f32 animate(u64 widget, u32 slot, f32 target) mut;
@@ -420,6 +438,11 @@ namespace std::ui::immediate {
         scope popup_at(std::str name, std::ui::rect anchor, f32 wide, bool flip, implicit compile_time std::call_site where) mut;
         // Closes the open popup, menu or combo list: after a choice made in a popup_at scope.
         void close_popup() mut;
+        // A colour swatch the program placed at `swatch`; a click opens a colour picker under it: a
+        // saturation and brightness square, a hue bar, an alpha bar (`alpha`) and the colour as hex.
+        // `linear`: `value` is linear light, shown and picked as sRGB. Returns whether it changed.
+        bool color_picker(std::str name, std::ui::rect swatch, mut std::ui::color& value, bool alpha, bool linear,
+                          implicit compile_time std::call_site where) mut;
 
         // A line of text, in the body style; `muted` in text_muted; `heading` in the title style.
         void text(std::format_args message) mut;
@@ -438,12 +461,13 @@ namespace std::ui::immediate {
         bool toggle(std::str label, mut bool& value, implicit compile_time std::call_site where) mut;
         bool boolean(std::str label, mut bool& value, implicit compile_time std::call_site where) mut;
 
-        // A number dragged over [min, max]; true in the frames `value` changed.
+        // A number dragged over [min, max]; a click on the shown number (or Enter) types it. True in the frames
+        // `value` changed.
         template<type T>
         bool slider(std::str label, mut T& value, T min, T max, implicit compile_time std::call_site where) mut;
 
-        // A number in a field: dragged sideways (`speed` per pixel), or typed after a click; arrows
-        // change it by `speed` * 10. `number` keeps it in [min, max] and shows how far it is.
+        // A number in a field: dragged sideways (`speed` per pixel, a tenth with Shift), or typed after a double click
+        // (or Enter); arrows change it by `speed` * 10. `number` keeps it in [min, max] and shows how far it is.
         template<type T>
         bool drag(std::str label, mut T& value, f64 speed, implicit compile_time std::call_site where) mut;
         template<type T>

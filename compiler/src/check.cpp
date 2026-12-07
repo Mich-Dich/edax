@@ -1670,6 +1670,7 @@ private:
             return;
         }
         if (some_reference(e, t)) return;
+        if (some_callable(e, t)) return;
         if (e.type->is(Kind::void_) && !t->is(Kind::void_) && !t->is_unknown()) {
             Span end = Span{e.span.file, e.span.end > 0 ? e.span.end - 1 : 0, e.span.end};
             error(DiagCode::E4010, e.kind == ExprKind::block ? end : e.span,
@@ -1738,6 +1739,25 @@ private:
         } else if (want->is_mut) {
             require_mutable(p, arg, "refer mutably to");
         }
+        auto it = t->symbol->members.find("some");
+        if (it != t->symbol->members.end()) pe.symbol = it->second.front();
+        e.type = t;
+        return true;
+    }
+
+    // `std::some(lambda)` where a `std::option<std::fn_ptr<F>>` (or `std::function`) is expected: the
+    // lambda converts as it would on its own (a C callback that may be null: spec 13, 18). True when
+    // `e` was such a call and is now typed `t`.
+    bool some_callable(Expr& e, const Type* t) {
+        if (e.kind != ExprKind::call || !is_std_instance(t, "option") || t->symbol->template_args.size() != 1) return false;
+        const Type* want = t->symbol->template_args[0];
+        if (!want->is(Kind::fn_ptr) && !want->is(Kind::function)) return false;
+        auto& c = e.as<CallExpr>();
+        if (c.callee->kind != ExprKind::path || c.args.size() != 1) return false;
+        auto& pe = c.callee->as<PathExpr>();
+        if (!pe.symbol || pe.symbol->kind != SymbolKind::alternative || pe.symbol->name != "some") return false;
+        if (!lambda_fits(types::strip_ref(c.args[0]->type), want)) return false;
+        coerce(*c.args[0], want);
         auto it = t->symbol->members.find("some");
         if (it != t->symbol->members.end()) pe.symbol = it->second.front();
         e.type = t;
@@ -4890,9 +4910,41 @@ private:
                 return 0;
             }
             if (at == tc_.untyped_float() && p->is_float()) return 0;
+            if (at == tc_.untyped_list()) return literal_cost(arg, p);
             return -1;
         }
         return assign_cost(at, param);
+    }
+
+    // Cost of passing a list literal `[a, b]` or an untyped tuple `(a, b)` to `param`, or -1: the most any
+    // element costs, as `settle_list` / `settle_tuple` coerce element by element.
+    int literal_cost(const Expr& arg, const Type* param) {
+        int cost = 0;
+        auto element = [&](const Expr& x, const Type* t) {
+            int c = arg_cost(x, t);
+            if (c < 0) return false;
+            cost = std::max(cost, c);
+            return true;
+        };
+        if (arg.kind == ExprKind::list) {
+            std::optional<std::uint64_t> count;
+            const Type*                  e = list_element(param, count);
+            const auto&                  xs = arg.as<ListExpr>().elements;
+            if (!e || (count && *count != xs.size())) return -1;
+            for (const ExprPtr& x : xs) {
+                if (!element(*x, e)) return -1;
+            }
+            return cost;
+        }
+        if (arg.kind == ExprKind::tuple) {
+            const auto& xs = arg.as<TupleExpr>().elements;
+            if (!param->is(Kind::tuple) || param->args.size() != xs.size()) return -1;
+            for (std::size_t i = 0; i < xs.size(); ++i) {
+                if (!element(*xs[i], param->args[i])) return -1;
+            }
+            return cost;
+        }
+        return -1;
     }
 
     static const Expr& strip_marker(const Expr& e) {
@@ -5863,6 +5915,12 @@ private:
         const Type* s = t;
         if (s->is(Kind::reference)) {
             error(DiagCode::E4140, span, "references have no default value", "no default");
+            return;
+        }
+        if (s->is(Kind::fn_ptr)) {   // never null (spec 13): a missing function is `std::none`
+            Diagnostic& d = error(DiagCode::E4140, span, "a 'std::fn_ptr' has no default value: it is never null", "no default");
+            note(d, std::format("a function that may be missing is a 'std::option<{}>', whose default is 'std::none'",
+                                types::to_string(s)));
             return;
         }
         if (!s->is(Kind::user)) return;

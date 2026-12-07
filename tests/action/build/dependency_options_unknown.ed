@@ -1,0 +1,2 @@
+// RUN: edaxc build --root=%S/dependency_options_project/bad --out-dir=%t
+// An option the dependency's build.ed doesn't declare is an error.

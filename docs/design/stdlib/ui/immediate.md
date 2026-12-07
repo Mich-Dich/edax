@@ -87,6 +87,7 @@ Own widgets are methods of the program's own interface, implemented for `im::sco
 | `s.make_id(key, where)` | The widget's id under this scope |
 | `s.available_width()`, `s.allocate(size)` | The width left; reserves space and returns the rectangle |
 | `s.interact(id, rect)` | Hover, press, click and the animated `hover`/`press` (an `im::response`) |
+| `s.set_inert(on)` | Widgets that follow are drawn but take no hover, press, focus or typing (a form locked while its work runs); returns the state before, to put back. Reset every frame |
 | `s.animate(id, slot, target)` | A value easing to `target` (0 to 1) with `motion.normal` |
 | `s.state(id)` | The widget's `widget_state` between frames |
 | `s.storage(id)` | The widget's `widget_storage` (numbers, text, points) between frames; its buffers are reused |

@@ -84,7 +84,33 @@ namespace std::graphics::vulkan {
         bool memory_budget = false;
         bool debug_utils = false;
         bool swapchain = false;
+        // Pipelines can rasterize triangles as lines or points (graphics_pipeline_desc.polygon).
+        bool wireframe = false;
+        // Pipelines can clamp depth instead of clipping it (graphics_pipeline_desc.depth_clamp): shadow
+        // maps catch casters between the light and the view.
+        bool depth_clamp = false;
+        // Geometry shaders, and with them gl_PrimitiveID in fragment shaders.
+        bool geometry_shader = false;
+        // Indirect draws: several commands per call (multiDrawIndirect), commands with a first
+        // instance other than 0 (gl_InstanceIndex picks per-draw data), the count read from a buffer
+        // (vkCmdDrawIndexedIndirectCount), and the most commands one call may draw.
+        bool multi_draw_indirect = false;
+        bool indirect_first_instance = false;
+        bool indirect_count = false;
+        u32 max_draw_indirect_count = 1;
     }
+
+    // A VkDrawIndexedIndirectCommand as the GPU reads it (20 bytes): what compute shaders write for
+    // vkCmdDrawIndexedIndirect and vkCmdDrawIndexedIndirectCount (`indexed_command_size` apart).
+    struct draw_indexed_command {
+        u32 index_count = 0;
+        u32 instance_count = 0;
+        u32 first_index = 0;
+        i32 vertex_offset = 0;
+        u32 first_instance = 0;
+    }
+
+    compile_time u64 indexed_command_size = 20;
 
     // A semaphore a submission waits for or signals. `value` is for timeline semaphores (0 for
     // binary ones), `stages` the VkPipelineStageFlags2 that wait or signal.

@@ -1,0 +1,207 @@
+
+import std;
+import jolt_c;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace jolt {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The failure jolt_c left for this thread
+    private jolt::error last_error() {
+
+        mut usize length = 0;
+        std::raw_ptr<u8> text = unsafe { jc::jc_last_error(mut &length) };
+        return jolt::error{ .message = std::string::from(unsafe { std::raw::str_from(text, length) }) };
+    }
+
+
+    // A shape jolt_c made (one reference), or its error
+    private std::result<jolt::shape, jolt::error> made(std::raw_ptr<mut jc::jc_shape> handle) {
+
+        if (!handle) { return std::error(jolt::last_error()); }
+        return std::ok(jolt::shape{ .handle = handle });
+    }
+
+
+    private jc::jc_vec3 c_vec(std::math::vec3 v) { return jc::jc_vec3{ .x = v.x, .y = v.y, .z = v.z }; }
+
+
+    private jc::jc_quat c_quat(std::math::quat q) { return jc::jc_quat{ .x = q.x, .y = q.y, .z = q.z, .w = q.w }; }
+
+
+    private std::math::vec3 vec_of(jc::jc_vec3 v) { return std::math::vec3::make(v.x, v.y, v.z); }
+
+
+    // vec3 has jc_vec3's layout (three f32, no padding)
+    private std::raw_ptr<jc::jc_vec3> c_vecs(std::span<std::math::vec3> list) {
+
+        return unsafe { cast::reinterpret<std::raw_ptr<jc::jc_vec3>>(list.as_ptr()) };
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    struct error {
+
+        void format(mut std::formatter& out) { out.write(this.message.as_str()); }
+    }
+
+
+    class shape {
+    public:
+
+        static std::result<jolt::shape, jolt::error> make(jolt::sphere desc) {
+
+            return jolt::made(unsafe { jc::jc_shape_sphere(desc.radius) });
+        }
+
+
+        static std::result<jolt::shape, jolt::error> make(jolt::box desc) {
+
+            return jolt::made(unsafe { jc::jc_shape_box(jolt::c_vec(desc.half_extent), desc.convex_radius) });
+        }
+
+
+        static std::result<jolt::shape, jolt::error> make(jolt::capsule desc) {
+
+            return jolt::made(unsafe { jc::jc_shape_capsule(desc.half_height, desc.radius) });
+        }
+
+
+        static std::result<jolt::shape, jolt::error> make(jolt::tapered_capsule desc) {
+
+            return jolt::made(unsafe { jc::jc_shape_tapered_capsule(desc.half_height, desc.top_radius,
+                desc.bottom_radius) });
+        }
+
+
+        static std::result<jolt::shape, jolt::error> make(jolt::cylinder desc) {
+
+            return jolt::made(unsafe { jc::jc_shape_cylinder(desc.half_height, desc.radius, desc.convex_radius) });
+        }
+
+
+        static std::result<jolt::shape, jolt::error> make(jolt::convex_hull desc) {
+
+            return jolt::made(unsafe { jc::jc_shape_convex_hull(jolt::c_vecs(desc.points), desc.points.length(),
+                desc.convex_radius) });
+        }
+
+
+        static std::result<jolt::shape, jolt::error> make(jolt::mesh desc) {
+
+            return jolt::made(unsafe { jc::jc_shape_mesh(jolt::c_vecs(desc.vertices), desc.vertices.length(),
+                desc.indices.as_ptr(), desc.indices.length()) });
+        }
+
+
+        static std::result<jolt::shape, jolt::error> make(jolt::height_field desc) {
+
+            usize side = cast<usize>(desc.side);
+            if (desc.samples.length() != side * side) {
+                return std::error(jolt::error{ .message = std::format(
+                    f"a height field of side {desc.side} needs {side * side} samples, not {desc.samples.length()}") });
+            }
+            return jolt::made(unsafe { jc::jc_shape_height_field(desc.samples.as_ptr(), desc.side,
+                jolt::c_vec(desc.offset), jolt::c_vec(desc.scale)) });
+        }
+
+
+        static std::result<jolt::shape, jolt::error> make(jolt::plane desc) {
+
+            return jolt::made(unsafe { jc::jc_shape_plane(jolt::c_vec(desc.normal), desc.distance,
+                desc.half_extent) });
+        }
+
+
+        static std::result<jolt::shape, jolt::error> make(jolt::compound desc) {
+
+            mut std::darray<std::raw_ptr<jc::jc_shape>> shapes = std::darray<std::raw_ptr<jc::jc_shape>>
+                ::with_capacity(desc.parts.length());
+            mut std::darray<jc::jc_vec3> positions = std::darray<jc::jc_vec3>::with_capacity(desc.parts.length());
+            mut std::darray<jc::jc_quat> rotations = std::darray<jc::jc_quat>::with_capacity(desc.parts.length());
+            for (jolt::part& p : desc.parts) {
+                shapes.push(p.shape.raw());
+                positions.push(jolt::c_vec(p.position));
+                rotations.push(jolt::c_quat(p.rotation));
+            }
+            return jolt::made(unsafe { jc::jc_shape_compound(shapes.as_span().as_ptr(),
+                positions.as_span().as_ptr(), rotations.as_span().as_ptr(), desc.parts.length()) });
+        }
+
+
+        std::result<jolt::shape, jolt::error> scaled(std::math::vec3 scale) {
+
+            return jolt::made(unsafe { jc::jc_shape_scaled(this.handle, jolt::c_vec(scale)) });
+        }
+
+
+        std::result<jolt::shape, jolt::error> moved(std::math::vec3 position, std::math::quat rotation) {
+
+            return jolt::made(unsafe { jc::jc_shape_moved(this.handle, jolt::c_vec(position),
+                jolt::c_quat(rotation)) });
+        }
+
+
+        std::result<jolt::shape, jolt::error> with_center_of_mass(std::math::vec3 offset) {
+
+            return jolt::made(unsafe { jc::jc_shape_offset_center_of_mass(this.handle, jolt::c_vec(offset)) });
+        }
+
+
+        jolt::shape clone() {
+
+            unsafe { jc::jc_shape_add_ref(this.handle); }
+            return jolt::shape{ .handle = this.handle };
+        }
+
+
+        std::math::aabb bounds() {
+
+            mut jc::jc_vec3 low = default;
+            mut jc::jc_vec3 high = default;
+            unsafe { jc::jc_shape_bounds(this.handle, mut &low, mut &high); }
+            return std::math::aabb{ .min = jolt::vec_of(low), .max = jolt::vec_of(high) };
+        }
+
+
+        std::math::vec3 center_of_mass() { return jolt::vec_of(unsafe { jc::jc_shape_center_of_mass(this.handle) }); }
+
+
+        f32 volume() { return unsafe { jc::jc_shape_volume(this.handle) }; }
+
+
+        std::raw_ptr<jc::jc_shape> raw() { return this.handle; }
+
+
+        ~shape() {
+
+            unsafe { jc::jc_shape_release(this.handle); }
+        }
+
+    private:
+
+        std::raw_ptr<mut jc::jc_shape>              handle;
+    }
+}

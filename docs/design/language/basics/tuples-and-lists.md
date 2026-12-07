@@ -40,6 +40,7 @@ g.add_arguments(step, [shader.text, "-o", spirv.text]);             // a std::sp
 
   Without a context it's an error (`auto x = [1, 2];`).
 - All elements must have the element type `T` after literal typing.
+- **Overloads:** a list literal (and an untyped tuple inside it) fits a parameter when the parameter is a `std::span<T>` or `std::array<T, N>` with the right count, and every element fits `T`: `g.dependency(source, [("jolt_double_precision", "true")])` picks the overload whose parameter is a `std::span<(std::static_str, std::static_str)>`.
 - **No hidden allocation:** a list literal never becomes a `std::darray`. Write `std::darray<u32>::from([1, 2, 3])`, which says that it allocates, just as `std::string::from("...")` does for text (see [Strings](../../stdlib/text/strings.md)).
 - `[]` is the empty list; it needs a context too.
 - **Lambdas:** a `[...]` directly followed by `(` is a lambda's capture list (see [Lambdas](../functions/lambdas.md)); anything else is a list literal.

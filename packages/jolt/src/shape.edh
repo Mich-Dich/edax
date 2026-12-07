@@ -1,0 +1,181 @@
+
+import std;
+import jolt_c;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace jolt {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // Why a shape, world, body, joint or character couldn't be made: Jolt's text, or the package's
+    struct error {
+
+        std::string                                 message = default;
+
+        // Prints the message
+        void format(mut std::formatter& out);
+    }
+
+
+    // A ball around the shape's origin
+    struct sphere {
+
+        f32                                         radius = 0.5;
+    }
+
+
+    // A box around the origin. `convex_radius` rounds its edges (collision is faster and more stable with it); it is
+    // capped at the smallest half extent
+    struct box {
+
+        std::math::vec3                             half_extent = std::math::vec3::splat(0.5);
+        f32                                         convex_radius = 0.05;
+    }
+
+
+    // A capsule along y: a cylinder `2 * half_height` high with half spheres of `radius` on both ends (characters)
+    struct capsule {
+
+        f32                                         half_height = 0.5;
+        f32                                         radius = 0.3;
+    }
+
+
+    // A capsule along y whose top and bottom spheres differ
+    struct tapered_capsule {
+
+        f32                                         half_height = 0.5;
+        f32                                         top_radius = 0.2;
+        f32                                         bottom_radius = 0.4;
+    }
+
+
+    // A cylinder along y
+    struct cylinder {
+
+        f32                                         half_height = 0.5;
+        f32                                         radius = 0.5;
+        f32                                         convex_radius = 0.05;
+    }
+
+
+    // The convex hull of points (rocks, crates, simplified meshes for dynamic bodies)
+    view struct convex_hull {
+
+        std::span<std::math::vec3>                  points = [];
+        f32                                         convex_radius = 0.05;
+    }
+
+
+    // A triangle mesh (level geometry): three indices into `vertices` per triangle. Only static and kinematic bodies
+    // can use it, as it has no inside
+    view struct mesh {
+
+        std::span<std::math::vec3>                  vertices = [];
+        std::span<u32>                              indices = [];
+    }
+
+
+    // Terrain: `side` x `side` heights, row by row (x fastest). Sample (x, z) is at `offset + scale * (x, height, z)`;
+    // `side` is even and at least 4. Only for static and kinematic bodies
+    view struct height_field {
+
+        std::span<f32>                              samples = [];
+        u32                                         side = 0;
+        std::math::vec3                             offset = default;
+        std::math::vec3                             scale = std::math::vec3::one();
+    }
+
+
+    // A ground plane: the points p with `dot(normal, p) + distance == 0`, solid below; `half_extent` bounds it (for
+    // the broadphase). Only for static and kinematic bodies
+    struct plane {
+
+        std::math::vec3                             normal = std::math::vec3::unit_y();
+        f32                                         distance = 0.0;
+        f32                                         half_extent = 1000.0;
+    }
+
+
+    // One shape of a compound, rotated and then moved
+    view struct part {
+
+        jolt::shape&                                shape;
+        std::math::vec3                             position = default;
+        std::math::quat                             rotation = default;
+    }
+
+
+    // Several shapes as one (a table from a top and four legs); the compound keeps its own references to them
+    view struct compound {
+
+        std::span<jolt::part>                       parts = [];
+    }
+
+    // STATIC VARIABLES ================================================================================================
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // TEMPLATE DECLARATION ============================================================================================
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // A collision shape: one reference to a Jolt shape. Shapes are shared: bodies, compounds and characters keep their
+    // own references, so a shape can be destroyed as soon as nothing new is made from it. `clone()` is another
+    // reference to the same shape (no copy of its data)
+    class shape {
+    public:
+
+        static std::result<jolt::shape, jolt::error> make(jolt::sphere desc);
+
+        static std::result<jolt::shape, jolt::error> make(jolt::box desc);
+
+        static std::result<jolt::shape, jolt::error> make(jolt::capsule desc);
+
+        static std::result<jolt::shape, jolt::error> make(jolt::tapered_capsule desc);
+
+        static std::result<jolt::shape, jolt::error> make(jolt::cylinder desc);
+
+        static std::result<jolt::shape, jolt::error> make(jolt::convex_hull desc);
+
+        static std::result<jolt::shape, jolt::error> make(jolt::mesh desc);
+
+        static std::result<jolt::shape, jolt::error> make(jolt::height_field desc);
+
+        static std::result<jolt::shape, jolt::error> make(jolt::plane desc);
+
+        static std::result<jolt::shape, jolt::error> make(jolt::compound desc);
+
+        // This shape scaled per axis (spheres and capsules only uniformly)
+        std::result<jolt::shape, jolt::error> scaled(std::math::vec3 scale);
+
+        // This shape rotated, then moved: a body's shape away from its origin
+        std::result<jolt::shape, jolt::error> moved(std::math::vec3 position, std::math::quat rotation);
+
+        // This shape with its center of mass moved by `offset` (a car that doesn't roll over)
+        std::result<jolt::shape, jolt::error> with_center_of_mass(std::math::vec3 offset);
+
+        // Another reference to the same shape
+        jolt::shape clone();
+
+        // Its bounds in its own space
+        std::math::aabb bounds();
+
+        std::math::vec3 center_of_mass();
+
+        // Its volume in m³: the mass of a body without an own mass is 1000 kg per m³
+        f32 volume();
+
+        // The Jolt shape, for the package's other modules and for C++ code
+        std::raw_ptr<jc::jc_shape> raw();
+
+        ~shape();
+    }
+}

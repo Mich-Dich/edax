@@ -1,0 +1,11 @@
+// RUN: edaxc check %s
+// A std::fn_ptr is never null, so it has no default; a function that may be missing is a
+// std::option<std::fn_ptr<...>>, whose default is std::none.
+import std;
+struct hooks {
+    std::fn_ptr<i32(i32)> on_event = default;
+    std::option<std::fn_ptr<i32(i32)>> on_close = default;
+}
+void main() {
+    std::fn_ptr<i32(i32)> f = default;
+}

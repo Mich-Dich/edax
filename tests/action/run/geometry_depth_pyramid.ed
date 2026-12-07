@@ -1,0 +1,54 @@
+// RUN: edaxc run %s
+// std::geometry::depth_pyramid: levels of odd sizes keep the farthest depth under them, and spheres
+// behind a wall are hidden, in front of it or beside it not (the occlusion test a renderer's culling
+// shader makes).
+import std;
+
+void check(bool ok, std::str what) {
+    if (!ok) { std::println(f"FAILED: {what}"); }
+    run_time check (ok) else "a check failed";
+}
+
+// The depth (0 near, 1 far) of a point `distance` in front of the eye with this projection
+f32 depth_at(std::math::mat4 projection, f32 distance) {
+    std::math::vec4 clip = projection * std::math::vec4::make(0.0, 0.0, -distance, 1.0);
+    return clip.z / clip.w;
+}
+
+i32 main() {
+    // odd sizes: 37 × 23, one far texel in the corner must reach the top
+    mut std::darray<f32> odd = default;
+    for (u32 i : 0..37 * 23) { odd.push(0.25); }
+    odd[37 * 23 - 1] = 0.9;
+    std::geometry::depth_pyramid p = std::geometry::depth_pyramid::build(odd.as_span(), 37, 23);
+    check(p.levels == 7, "37 × 23 down to 1 × 1 in 7 levels");
+    check(p.level_width(1) == 19 && p.level_height(1) == 12, "level 1 is 19 × 12");
+    check(p.at(p.levels - 1, 0, 0) == 0.9, "the farthest depth reaches the top");
+    check(p.at(1, 18, 11) == 0.9 && p.at(1, 0, 0) == 0.25, "the corner texel's level 1");
+
+    // a wall 5 in front of the eye over the left half of a 64 × 64 view, nothing on the right
+    std::math::mat4 projection = std::math::perspective(std::math::deg(60.0), 1.0, 0.1, 100.0);
+    std::math::mat4 view = std::math::look_at(std::math::vec3::make(0.0, 0.0, 0.0), std::math::vec3::make(0.0, 0.0, -1.0), std::math::vec3::make(0.0, 1.0, 0.0));
+    std::math::mat4 vp = projection * view;
+    f32 wall = depth_at(projection, 5.0);
+    mut std::darray<f32> depth = default;
+    for (u32 y : 0..64) { for (u32 x : 0..64) { depth.push(if (x < 32) { wall } else { 1.0 }); } }
+    std::geometry::depth_pyramid z = std::geometry::depth_pyramid::build(depth.as_span(), 64, 64);
+    std::math::vec3 eye = std::math::vec3::make(0.0, 0.0, 0.0);
+    // which side is left in the image follows the projection: find it from a point's x
+    std::math::vec4 probe = vp * std::math::vec4::make(-1.0, 0.0, -10.0, 1.0);
+    f32 side = if (probe.x / probe.w < 0.0) { -1.0 } else { 1.0 };
+    std::math::sphere<f32> behind = std::math::sphere<f32>::make(std::math::vec3::make(side * 3.0, 0.0, -20.0), 1.0);
+    std::math::sphere<f32> before = std::math::sphere<f32>::make(std::math::vec3::make(side * 1.0, 0.0, -3.0), 0.5);
+    std::math::sphere<f32> beside = std::math::sphere<f32>::make(std::math::vec3::make(-side * 3.0, 0.0, -20.0), 1.0);
+    std::math::sphere<f32> across = std::math::sphere<f32>::make(std::math::vec3::make(0.0, 0.0, -20.0), 2.0);
+    std::math::sphere<f32> around_eye = std::math::sphere<f32>::make(std::math::vec3::make(0.0, 0.0, -0.5), 1.0);
+    check(z.hides(behind, vp, eye, 0.1), "behind the wall: hidden");
+    check(!z.hides(before, vp, eye, 0.1), "in front of the wall: seen");
+    check(!z.hides(beside, vp, eye, 0.1), "beside the wall: seen");
+    check(!z.hides(across, vp, eye, 0.1), "half behind the wall: seen");
+    check(!z.hides(around_eye, vp, eye, 0.1), "around the eye: seen");
+    std::println(f"levels {z.levels}, wall depth {wall:.3}");
+    std::println("ok");
+    return 0;
+}

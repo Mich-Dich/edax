@@ -243,6 +243,9 @@ namespace std::ui::dock {
         // over the host's content. `start` is its first layout; a workspace that has the dockspace
         // already (read with from_text) keeps its own. Nested dockspaces may hold others.
         void nest(std::str name, std::str host, dock::layout start) mut;
+        // The layout of the nested dockspace `name`, to change (a window added to a saved layout
+        // where it belongs); none when there is no such dockspace.
+        std::option<mut dock::layout&> edit_nested(std::str name) mut;
         // The window may only be docked in the dockspace `space` (the main one's name, or a nested
         // one's): drop targets elsewhere are not offered, a window seen first is added there. It can
         // still float. "" lifts the rule. Rules are not saved: a program states them at start.

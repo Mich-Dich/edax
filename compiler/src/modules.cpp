@@ -521,8 +521,11 @@ private:
                                                       display_path(mount->folder), mount->origin), std::nullopt});
                 return nullptr;
             }
-        } else if (ctx == own_) {
-            for (const std::string& extra : extra_roots_) {   // a dependency's module (spec 25)
+        } else {
+            // A dependency's module (spec 25), or the C headers a linked C target imports
+            // (g.import_c_headers): also for the files of a mounted project, whose library links
+            // that C target.
+            for (const std::string& extra : extra_roots_) {
                 fs::path h = base / rel;
                 h += ".edh";
                 fs::path e = fs::path(extra) / rel;

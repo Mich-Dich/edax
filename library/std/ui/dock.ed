@@ -985,6 +985,16 @@ namespace std::ui::dock {
             this.dirty = true;
         }
 
+        std::option<mut dock::layout&> edit_nested(std::str name) mut {
+            for (usize i : 0..this.nested.length()) {
+                if (this.nested[i].name.as_str() == name) {
+                    this.dirty = true;
+                    return std::some(mut this.nested[i].layout);
+                }
+            }
+            return std::none;
+        }
+
         void restrict(std::str window, std::str space) mut {
             for (usize i : 0..this.rules.length()) {
                 if (this.rules[i].window.as_str() == window) {
@@ -1497,7 +1507,8 @@ namespace std::ui::dock {
             std::ui::immediate::response resp = ctx.respond(id, tab, window, s.bar, false);
             std::ui::immediate::response close_resp = ctx.respond(std::hash_combine(id, 0x636c), close, window, s.bar, false);
             bool on_close = close_resp.state.hovered;
-            if (close_resp.clicked && !changed) {
+            // its close button, or the middle button anywhere on the tab (as browsers do), closes it
+            if ((close_resp.clicked || (resp.state.hovered && ctx.in.middle_pressed)) && !changed) {
                 ws.now.close(name);
                 ws.dirty = true;
                 changed = true;

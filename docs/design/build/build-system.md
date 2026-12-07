@@ -73,6 +73,7 @@ g.add_include_dirs(vma, ["vendor/VulkanMemoryAllocator/include"], std::build::vi
 g.define(vma, "VMA_STATIC_VULKAN_FUNCTIONS", "0");
 ```
 - `visibility::shared` means "applies to the target and to everything that links it", like CMake's `PUBLIC`; `visibility::own` keeps it to the target (`PRIVATE`); `visibility::users` applies only to what links it (`INTERFACE`). (`public`/`private` are keywords, so the alternatives have other names.)
+- `.whole = true` links every object file of a static library into what links it, also one that nothing refers to: code that registers itself as it is loaded (`__attribute__((constructor))`, a C++ static initializer), which a linker would otherwise leave out (`--whole-archive`).
 - Methods that take several values take a list: a list literal (see [Built-in Types and Conversions](../language/basics/types.md)) or what `g.glob` returns.
 - **Edax calling C and C++:** `g.import_c_headers` turns C headers into a Edax header, and `g.wrap_cpp` makes C++ classes usable from Edax through generated C wrappers (see [C and C++ Interop](../language/interop/c-interop.md)).
 
@@ -168,7 +169,8 @@ g.output_dir(terrain, "{build}/launcher/{mode}/plugins");      // optional: wher
 ```
 - `g.depends_on(t, first)` builds `first` whenever `t` is built (also with `edaxc run t`), and before it. When `first` fails, `t` isn't built (`not built: needs ...`). A cycle is an error.
 - A dependency's targets keep the output folders of its own `build.ed` (relative to its own folder; `{build}` is this build's directory) unless this `build.ed` sets one with `g.output_dir`.
-- A dependency's `build.ed` doesn't see this build's `-D` options. This `build.ed` passes values on with `g.set(g.target_of(...), name, value)`, which applies to that target as if its own `build.ed` had set it (how `std::trace::read_options(mut g).apply(mut g, plugin)` turns tracing off in the plugins a program builds).
+- A dependency's `build.ed` doesn't see this build's `-D` options. Its own options (`g.option`) are given where it is named, as `-D` would give them to a build of its own: `g.dependency(std::build::local{ .path = "../edax/packages/jolt" }, [("jolt_double_precision", "true")])`. A name its `build.ed` doesn't read is an error (`the build.ed of '...' has no option '...'`). A project is evaluated once per build, so the first `build.ed` that names it decides its options.
+- Settings of single targets: this `build.ed` passes values on with `g.set(g.target_of(...), name, value)`, which applies to that target as if its own `build.ed` had set it (how `std::trace::read_options(mut g).apply(mut g, plugin)` turns tracing off in the plugins a program builds).
 - `edaxc build` without target names also builds the programs and plugins this `build.ed` names with `g.target_of`. A `build.ed` above several projects can build them all:
   ```edax
   std::build::project core     = g.dependency(std::build::local{ .path = "core" });
@@ -203,6 +205,7 @@ g.mount(renderer, "shaders", "../../shared/shader_types");   // a plain folder: 
 - **A file is one module whatever it's called:** the engine names a file `plugin_system::i_plugin` and a plugin names the same file `engine::plugin_system::i_plugin`; it is one module, with the same types.
 - **Projects may import each other's modules:** the engine can build its plugins first (`g.depends_on`) while the plugins import the engine's modules. Each project's `build.ed` is read once.
 - **Imported modules are compiled into the target that imports them** (like the standard library into each plugin). Interfaces, structs and templates (a plugin API) are what imports are for; state that has to be shared at run time belongs in a shared library that both link.
+- **A library around C code:** when the exported files import a C module of their own project (a C target with `g.import_c_headers`, linked by the project's library), the importing target links that library (`g.link(t, g.target_of(project, "name"))`) and the files find their C module as they do at home. This is how `packages/jolt` is used: `g.import_modules(game, jolt, "jolt")` for the Edax API and `g.link(game, g.target_of(jolt, "jolt"))` for Jolt's code.
 - **A file on its own** (`edaxc check file.ed`, the editor's completion and go to definition) gets the module roots of the target in the nearest `build.ed` whose `.modules` folder holds it. `--modules=DIR` and `--mount=NAME=DIR` give them by hand.
 - Errors name the folder and where the mount was declared: "cannot find module 'engine::util::nope': looked for ../../core/src/util/nope.edh; 'engine' is the folder ../../core/src (g.import_modules in build.ed, exported by ../../core/build.ed)".
 

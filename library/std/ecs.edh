@@ -308,6 +308,10 @@ namespace std::ecs {
         // `C` must be @std::ecs::tracked.
         template<type C>
         std::span<std::ecs::entity> removed();
+        // The entities that got, changed or lost a component after tick `since` (changes of tracked
+        // components, every add and remove; not destroyed entities), each once. For tools that
+        // watch a whole world (an editor's undo).
+        std::darray<std::ecs::entity> changed_entities(u32 since) mut;
         // Ends a frame: a new tick, events older than one frame dropped, `removed` lists emptied.
         void update() mut;
 
@@ -329,6 +333,35 @@ namespace std::ecs {
         std::darray<std::ecs::moved_entity> merge(std::ecs::world other) mut;
         // Destroys these entities (dead handles are skipped); their children lose their parent.
         void destroy_all(std::span<std::ecs::entity> list) mut;
+        // load_entities for putting back what was saved from this world (an editor's undo): handles
+        // inside components to entities that weren't saved stay as they are (load_entities makes
+        // them null), except those in `renamed` (entities that were made again under another
+        // handle), which follow it.
+        std::result<std::ecs::load_report, std::archive::error> load_entities_in_place(mut std::archive::reader& in,
+                                                                                    std::span<std::ecs::moved_entity> renamed) mut;
+        // Makes `e`'s components that can be saved exactly the first entity of what save_entities
+        // wrote: the ones it lacks are added, the others replaced, the ones the data doesn't have
+        // removed (components that aren't saved, such as transient ones, stay). Handles inside
+        // follow `renamed` and otherwise stay as they are. An editor's undo of a change.
+        std::result<void, std::archive::error> restore_entity(std::ecs::entity e, mut std::archive::reader& in,
+                                                              std::span<std::ecs::moved_entity> renamed) mut;
+        // A world without entities that knows this world's component types (with their code): a place to put
+        // entities together before they come over, or to compare them. Its entities are numbered from 0 in the
+        // order they are made (generation 0)
+        std::ecs::world empty_like() mut;
+        // The components of `e` that can be saved, each as its persist name's hash and its bytes, as save_entities
+        // writes them (handles to entities inside as they are); the stored data of types the world doesn't know as
+        // it is. The hierarchy (parent, children) is left out
+        std::darray<std::ecs::stored_component> components_of(std::ecs::entity e);
+        // Adds the component `value` holds (one of components_of's) to `e`, or replaces the one it has. Handles to
+        // entities inside follow `renamed` and become null otherwise. A type the world doesn't know is kept as
+        // stored data
+        std::result<void, std::archive::error> set_component(std::ecs::entity e, std::ecs::stored_component& value,
+                                                             std::span<std::ecs::moved_entity> renamed) mut;
+        // Removes the component of `e` saved under `name_hash` (stored data too); whether it had one
+        bool remove_component(std::ecs::entity e, u64 name_hash) mut;
+        // The hash a registered component type is saved under, by its type name (component_names' names)
+        std::option<u64> persist_hash_named(std::str type_name);
 
         // ---- component types and code ----
         // Registers `C` with the code of the binary that calls it, and turns stored data of `C`

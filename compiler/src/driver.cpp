@@ -115,7 +115,7 @@ constexpr std::string_view usage_text =
     "  --progress=automatic|live|lines|quiet\n"
     "                                    build.ed builds: live lines on a terminal, a line per finished\n"
     "                                    target otherwise (automatic), or only diagnostics and the last line\n"
-    "  --details=sources,units,commands,packages,toolchain,timings|all|none\n"
+    "  --details=sources,units,commands,packages,package_warnings,toolchain,timings|all|none\n"
     "                                    what the console shows under the targets (build.log has it all)\n"
     "  --no-log-file                     don't write build/<mode>/.edax/logs/build.log\n"
     "  --stop-on-error                   don't start other targets after one fails\n"
@@ -377,11 +377,11 @@ std::optional<ExitCode> parse_options(std::span<const std::string_view> args, Op
                 std::size_t      comma = list.find(',');
                 std::string_view d     = list.substr(0, comma);
                 if (d == "all") {
-                    for (const char* x : {"sources", "units", "commands", "packages", "toolchain", "timings"}) opts.details.insert(x);
-                } else if (d == "sources" || d == "units" || d == "commands" || d == "packages" || d == "toolchain" || d == "timings") {
+                    for (const char* x : {"sources", "units", "commands", "packages", "package_warnings", "toolchain", "timings"}) opts.details.insert(x);
+                } else if (d == "sources" || d == "units" || d == "commands" || d == "packages" || d == "package_warnings" || d == "toolchain" || d == "timings") {
                     opts.details.insert(std::string(d));
                 } else if (d != "none") {
-                    return usage_error(s, std::format("'{}': the details are sources, units, commands, packages, toolchain, timings, all or none", d));
+                    return usage_error(s, std::format("'{}': the details are sources, units, commands, packages, package_warnings, toolchain, timings, all or none", d));
                 }
                 list = comma == std::string_view::npos ? std::string_view{} : list.substr(comma + 1);
             }
@@ -1650,6 +1650,21 @@ std::string build_c_target(const Options& opts, const std::filesystem::path& roo
         int                      status = 0;
         std::size_t              unit   = 0;
         std::string              object;
+        bool                     foreign = false;   // a source of a fetched package: its warnings aren't the project's
+    };
+    // The folders packages were fetched into: their sources are someone else's code, whose warnings the project can't
+    // fix (a package's own files beside them, such as its C interface, aren't in these folders)
+    std::vector<fs::path> package_dirs;
+    for (const ct::BuildDependency& d : g.dependencies) {
+        if (d.is_package && !d.dir.empty()) package_dirs.push_back(fs::absolute(d.dir, ec).lexically_normal());
+    }
+    auto in_package = [&](const fs::path& src) {
+        fs::path file = fs::absolute(src, ec).lexically_normal();
+        for (const fs::path& dir : package_dirs) {
+            auto [end, _] = std::mismatch(dir.begin(), dir.end(), file.begin(), file.end());
+            if (end == dir.end()) return true;
+        }
+        return false;
     };
     std::vector<Job> jobs;   // the objects that are out of date: compiled in parallel
     for (std::size_t i = 0; i < t.sources.size(); ++i) {
@@ -1738,7 +1753,7 @@ std::string build_c_target(const Options& opts, const std::filesystem::path& roo
         std::vector<std::string> with_deps = cmd;
         for (std::string a : {std::string("-MMD"), std::string("-MF"), deps.string()}) with_deps.push_back(a);
         std::ofstream(recorded.string() + ".pending", std::ios::binary) << command_line;
-        jobs.push_back(Job{with_deps, t.sources[i], {}, 0, i, obj.string()});
+        jobs.push_back(Job{with_deps, t.sources[i], {}, 0, i, obj.string(), in_package(src)});
     }
     for (const Job& j : jobs) show_command(j.cmd);
     {
@@ -1756,12 +1771,22 @@ std::string build_c_target(const Options& opts, const std::filesystem::path& roo
         }
         for (std::thread& th : pool) th.join();
     }
+    std::size_t hidden = 0;   // warnings of package sources, in build.log only
     for (const Job& j : jobs) {   // the compilers' warnings are shown, and counted
         if (j.status != 0 || j.output.empty()) continue;
+        if (j.foreign && !(g_report && g_report->shows(t.name, "package_warnings"))) {
+            for (std::size_t at = 0; (at = j.output.find("warning:", at)) != std::string::npos; at += 8) ++hidden;
+            if (g_report) g_report->log_only(j.output);
+            continue;
+        }
         s.err << j.output;
         std::size_t warnings = 0;
         for (std::size_t at = 0; (at = j.output.find("warning:", at)) != std::string::npos; at += 8) ++warnings;
         if (item) g_report->add_diagnostics(*item, 0, warnings);
+    }
+    if (hidden > 0 && g_report) {
+        g_report->log_only(std::format("    {} warning{} in the sources of packages, not shown (--details=package_warnings shows them)",
+                                       hidden, hidden == 1 ? "" : "s"));
     }
     for (const Job& j : jobs) {
         if (j.status == 0) continue;
@@ -2666,6 +2691,45 @@ std::string fetch_package(const std::filesystem::path& root, const std::filesyst
     return dir.string();
 }
 
+// The options a build.ed gives a project it names (`g.dependency(source, [("name", "value")])`), by the
+// project's folder: the first build.ed that names it decides, as the project is evaluated once.
+std::map<std::string, std::map<std::string, std::string>>& dependency_options() {
+    static std::map<std::string, std::map<std::string, std::string>> options;
+    return options;
+}
+
+std::string project_key(const std::filesystem::path& dir) {
+    std::error_code ec;
+    return std::filesystem::weakly_canonical(std::filesystem::absolute(dir, ec), ec).generic_string();
+}
+
+// The options of a dependency's build: what the build.ed naming it gave (never the command line's -D,
+// which are the main project's).
+Options dependency_build_options(const Options& opts, const std::filesystem::path& dir) {
+    Options dep_opts = opts;
+    dep_opts.defines.clear();
+    auto it = dependency_options().find(project_key(dir));
+    if (it != dependency_options().end()) dep_opts.defines = it->second;
+    return dep_opts;
+}
+
+// Whether every option given to a dependency is one its build.ed declares.
+bool dependency_options_known(const EvaluatedBuild& b, const Options& dep_opts, DriverStreams& s) {
+    for (const auto& [name, value] : dep_opts.defines) {
+        bool known = false;
+        for (const ct::BuildOption& o : b.graph.options) known = known || o.name == name;
+        if (!known) {
+            std::error_code       ec;
+            std::filesystem::path shown = b.root.lexically_relative(std::filesystem::current_path(ec));
+            if (ec || shown.empty() || shown.generic_string().starts_with("..")) shown = b.root.filename();
+            s.err << std::format("edaxc: error: the build.ed of '{}' has no option '{}'\n", shown.generic_string(),
+                name);
+            return false;
+        }
+    }
+    return true;
+}
+
 bool evaluate_build(EvaluatedBuild& b, const Options& opts, const std::filesystem::path& out, DriverStreams& s,
                     std::map<std::string, std::string>& lock, std::vector<std::string>& lock_errors) {
     namespace fs = std::filesystem;
@@ -2743,6 +2807,11 @@ bool evaluate_build(EvaluatedBuild& b, const Options& opts, const std::filesyste
     if (!diags.has_errors()) check_types(b.program, b.sources, diags);
     diags.sort_by_location();
     render_all(s.err, diags, b.sources, opts.render);
+    for (const ct::BuildDependency& d : b.graph.dependencies) {   // the options it gives the projects it names
+        if (d.is_package || d.options.empty() || d.dir.empty()) continue;
+        std::map<std::string, std::string> given(d.options.begin(), d.options.end());
+        dependency_options().emplace(project_key(d.dir), std::move(given));
+    }
     return !diags.has_errors();
 }
 
@@ -2783,9 +2852,9 @@ struct ModuleRoots {
         }
         EvaluatedBuild& b = builds.emplace_back();
         b.root            = key;
-        Options dep_opts  = opts;
-        dep_opts.defines.clear();
-        if (!evaluate_build(b, dep_opts, out / "deps-build" / std::filesystem::path(key).filename(), s, lock, lock_errors)) {
+        Options dep_opts  = dependency_build_options(opts, key);
+        if (!evaluate_build(b, dep_opts, out / "deps-build" / std::filesystem::path(key).filename(), s, lock, lock_errors) ||
+            !dependency_options_known(b, dep_opts, s)) {
             error = std::format("the build.ed of '{}' has errors", shown(key));
             return nullptr;
         }
@@ -3005,9 +3074,11 @@ ExitCode run_project(const Options& opts, DriverStreams& s) {
         }
         EvaluatedBuild& dep = builds.emplace_back();
         dep.root = dep_root;
-        Options dep_opts = opts;
-        dep_opts.defines.clear();
-        if (!evaluate_build(dep, dep_opts, out / "deps-build" / dep_root.filename(), s, lock, lock_errors)) return ExitCode::compile_error;
+        Options dep_opts = dependency_build_options(opts, dep_root);
+        if (!evaluate_build(dep, dep_opts, out / "deps-build" / dep_root.filename(), s, lock, lock_errors) ||
+            !dependency_options_known(dep, dep_opts, s)) {
+            return ExitCode::compile_error;
+        }
         std::size_t offset = graph.targets.size();
         std::string dep_project = fs::weakly_canonical(dep_root, ec).filename().string();
         {
@@ -3472,7 +3543,12 @@ ExitCode run_project(const Options& opts, DriverStreams& s) {
                     }
                     if (wraps.count(l) && !wraps[l].empty() && std::find(roots.begin(), roots.end(), wraps[l]) == roots.end()) roots.push_back(wraps[l]);
                     if (!archives.count(l)) archives[l] = build_c_target(opts, root, out, graph, used, own_optimization(used), lto, s, failed, &commands);
-                    if (!archives[l].empty()) libs.push_back(archives[l]);
+                    if (!archives[l].empty()) {
+                        // c_target.whole: objects nothing refers to (self-registering code) are linked too
+                        if (used.whole && !used.shared) libs.push_back("-Wl,--whole-archive");
+                        libs.push_back(archives[l]);
+                        if (used.whole && !used.shared) libs.push_back("-Wl,--no-whole-archive");
+                    }
                     libs.insert(libs.end(), used.prebuilt.begin(), used.prebuilt.end());   // cmake_external's outputs
                     // C++ code needs its runtime: the program is linked by the C compiler driver.
                     if (used.language == "cpp" && !archives[l].empty()) libs.push_back("-lstdc++");

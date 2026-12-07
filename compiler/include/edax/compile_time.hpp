@@ -90,6 +90,7 @@ struct BuildTarget {
     std::string                              root;             // Edax: the main .ed file
     std::string                              language = "c";   // C targets: "c" or "cpp"
     bool                                     shared = false;   // C targets: a shared library (g.add_shared_library)
+    bool                                     whole = false;    // C targets: every object linked (c_target.whole)
     std::string                              standard;          // "c17", "cpp20", ...
     std::vector<std::size_t>                 links;             // targets this one links
     std::vector<std::string>                 sources;           // C targets

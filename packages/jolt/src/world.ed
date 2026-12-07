@@ -1,0 +1,1090 @@
+
+import std;
+import jolt_c;
+import shape;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+namespace jolt {
+
+    // CONSTANTS =======================================================================================================
+
+    // MACROS ==========================================================================================================
+
+    // TYPES ===========================================================================================================
+
+    // STATIC VARIABLES ================================================================================================
+
+    // INTERNAL TEMPLATE DECLARATION ===================================================================================
+
+    // INTERNAL FUNCTION DECLARATION ===================================================================================
+
+    // INTERNAL TEMPLATE IMPLEMENTATION ================================================================================
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // The failure jolt_c left for this thread
+    private jolt::error last_error() {
+
+        mut usize length = 0;
+        std::raw_ptr<u8> text = unsafe { jc::jc_last_error(mut &length) };
+        return jolt::error{ .message = std::string::from(unsafe { std::raw::str_from(text, length) }) };
+    }
+
+
+    private jc::jc_vec3 c_vec(std::math::vec3 v) { return jc::jc_vec3{ .x = v.x, .y = v.y, .z = v.z }; }
+
+
+    private jc::jc_quat c_quat(std::math::quat q) { return jc::jc_quat{ .x = q.x, .y = q.y, .z = q.z, .w = q.w }; }
+
+
+    private std::math::vec3 vec_of(jc::jc_vec3 v) { return std::math::vec3::make(v.x, v.y, v.z); }
+
+
+    private std::math::quat quat_of(jc::jc_quat q) { return std::math::quat::make(q.x, q.y, q.z, q.w); }
+
+
+    private jc::jc_rvec3 c_rvec(jolt::rvec3 v) { return jc::jc_rvec3{ .x = v.x, .y = v.y, .z = v.z }; }
+
+
+    private jolt::rvec3 rvec_of(jc::jc_rvec3 v) { return jolt::rvec3::make(v.x, v.y, v.z); }
+
+
+    // vec3 has jc_vec3's layout (three f32, no padding)
+    private std::raw_ptr<jc::jc_vec3> c_vecs(std::span<std::math::vec3> list) {
+
+        return unsafe { cast::reinterpret<std::raw_ptr<jc::jc_vec3>>(list.as_ptr()) };
+    }
+
+
+    private u8 flag(bool b) { return if (b) { 1 } else { 0 }; }
+
+
+    private u8 c_motion(jolt::motion m) {
+
+        return match (m) {
+            jolt::motion::still => jc::JC_MOTION_STATIC,
+            jolt::motion::kinematic => jc::JC_MOTION_KINEMATIC,
+            jolt::motion::dynamic => jc::JC_MOTION_DYNAMIC,
+        };
+    }
+
+
+    // What a getter of jolt_c answered: a panic when the id isn't in the world
+    private void found(u8 answer, std::str what, u32 id) {
+
+        if (answer == 0) { std::panic(f"jolt: {what} {id} isn't in this world"); }
+    }
+
+
+    // A joint jolt_c made (0: its error)
+    private std::result<jolt::joint_id, jolt::error> joint_made(u32 id) {
+
+        if (id == 0) { return std::error(jolt::last_error()); }
+        return std::ok(jolt::joint_id{ .value = id });
+    }
+
+
+    private jc::jc_joint_settings joint_settings(jolt::body_id a, jolt::body_id b, u8 kind) {
+
+        return jc::jc_joint_settings{ .body_a = a.value, .body_b = b.value, .kind = kind };
+    }
+
+
+    private u8 c_combine(jolt::combine c) {
+
+        return match (c) {
+            jolt::combine::geometric => jc::JC_COMBINE_GEOMETRIC,
+            jolt::combine::average => jc::JC_COMBINE_AVERAGE,
+            jolt::combine::min => jc::JC_COMBINE_MIN,
+            jolt::combine::max => jc::JC_COMBINE_MAX,
+            jolt::combine::multiply => jc::JC_COMBINE_MULTIPLY,
+        };
+    }
+
+
+    // 0xAABBGGRR, as Jolt's colors
+    private std::math::color color_of(u32 c) {
+
+        return std::math::color{ .r = cast<f32>(cast::truncate<u8>(c)) / 255.0,
+            .g = cast<f32>(cast::truncate<u8>(c >> 8)) / 255.0, .b = cast<f32>(cast::truncate<u8>(c >> 16)) / 255.0,
+            .a = cast<f32>(cast::truncate<u8>(c >> 24)) / 255.0 };
+    }
+
+
+    // A job of a step, for a task on the game's pool
+    private struct pool_job : unsafe std::sendable, unsafe std::shareable {
+
+        std::raw_ptr<mut jc::jc_job>                job;
+    }
+
+
+    private jolt::hit hit_of(jc::jc_ray_hit h) {
+
+        return jolt::hit{ .body = jolt::body_id{ .value = h.body }, .fraction = h.fraction,
+            .point = jolt::rvec_of(h.point), .normal = jolt::vec_of(h.normal) };
+    }
+
+    // TEMPLATE IMPLEMENTATION =========================================================================================
+
+    // FUNCTION IMPLEMENTATION =========================================================================================
+
+    u64 layer_bit(u16 layer) { return 1u64 << cast<u64>(layer); }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    struct body_id {
+
+        static jolt::body_id none() { return jolt::body_id{}; }
+
+
+        bool is_none() { return this.value == 0xffffffff; }
+
+
+        void format(mut std::formatter& out) {
+
+            if (this.is_none()) {
+                out.write("no body");
+            } else {
+                // Jolt's id: the index in the low 23 bits, the sequence number above
+                out.write(std::format(f"body {this.value & 0x7fffff}:{(this.value >> 23) & 0xff}").as_str());
+            }
+        }
+    }
+
+
+    class layers {
+    public:
+
+        static jolt::layers make(u32 count) {
+
+            run_time check (count >= 1 && count <= jolt::max_layers) else "jolt::layers: 1 to 64 layers";
+            mut jolt::layers made = jolt::layers{ .masks = default, .broadphase_of = default, .broadphase_used = 1 };
+            for (u32 l : 0..count) {
+                made.masks.push(0);
+                made.broadphase_of.push(0);
+            }
+            return move made;
+        }
+
+
+        static jolt::layers all(u32 count) {
+
+            mut jolt::layers made = jolt::layers::make(count);
+            u64 every = if (count == 64) { jolt::all_layers } else { (1u64 << cast<u64>(count)) - 1 };
+            for (usize l : 0..made.masks.length()) { made.masks[l] = every; }
+            return move made;
+        }
+
+
+        void collide(u16 a, u16 b) mut {
+
+            this.require(a);
+            this.require(b);
+            this.masks[cast<usize>(a)] = this.masks[cast<usize>(a)] | jolt::layer_bit(b);
+            this.masks[cast<usize>(b)] = this.masks[cast<usize>(b)] | jolt::layer_bit(a);
+        }
+
+
+        void separate(u16 a, u16 b) mut {
+
+            this.require(a);
+            this.require(b);
+            this.masks[cast<usize>(a)] = this.masks[cast<usize>(a)] & ~jolt::layer_bit(b);
+            this.masks[cast<usize>(b)] = this.masks[cast<usize>(b)] & ~jolt::layer_bit(a);
+        }
+
+
+        void set_broadphase(u16 layer, u8 broadphase) mut {
+
+            this.require(layer);
+            run_time check (cast<u32>(broadphase) < jolt::max_broadphase_layers)
+                else "jolt::layers: at most 16 broadphase layers";
+            this.broadphase_of[cast<usize>(layer)] = broadphase;
+            if (cast<u32>(broadphase) + 1 > this.broadphase_used) { this.broadphase_used = cast<u32>(broadphase) + 1; }
+        }
+
+
+        bool collides(u16 a, u16 b) {
+
+            this.require(a);
+            this.require(b);
+            return (this.masks[cast<usize>(a)] & jolt::layer_bit(b)) != 0;
+        }
+
+
+        u32 count() { return cast::truncate<u32>(this.masks.length()); }
+
+
+        u64 mask_of(u16 layer) {
+
+            this.require(layer);
+            return this.masks[cast<usize>(layer)];
+        }
+
+
+        std::span<u64> collision_masks() { return this.masks.as_span(); }
+
+
+        std::span<u8> broadphase_layers() { return this.broadphase_of.as_span(); }
+
+
+        u32 broadphase_count() { return this.broadphase_used; }
+
+    private:
+
+        // per layer, the layers it collides with
+        std::darray<u64>                            masks;
+        // per layer, its broadphase layer
+        std::darray<u8>                             broadphase_of;
+        // the broadphase layers used: one more than the highest
+        u32                                         broadphase_used;
+
+
+        void require(u16 layer) {
+
+            if (cast<usize>(layer) >= this.masks.length()) {
+                std::panic(f"jolt::layers: layer {layer} of {this.masks.length()}");
+            }
+        }
+    }
+
+
+    class world {
+    public:
+
+        static std::result<jolt::world, jolt::error> make(jolt::world_settings settings) {
+
+            usize cpus = std::thread::available_parallelism();
+            u32 threads = settings.threads.value_or(if (cpus > 1) { cast::truncate<u32>(cpus - 1) } else { 0 });
+            mut jc::jc_world_settings c = jc::jc_world_settings{ .max_bodies = settings.max_bodies,
+                .max_body_pairs = settings.max_body_pairs, .max_contact_constraints = settings.max_contact_constraints,
+                .body_mutexes = 0, .temp_bytes = settings.temp_bytes, .threads = threads,
+                .gravity = jolt::c_vec(settings.gravity), .layer_count = settings.layers.count(),
+                .collides = settings.layers.collision_masks().as_ptr(),
+                .broadphase_of = settings.layers.broadphase_layers().as_ptr(),
+                .broadphase_count = settings.layers.broadphase_count(),
+                .report_persisted = jolt::flag(settings.report_persisted),
+                .friction_combine = jolt::c_combine(settings.friction_combine),
+                .restitution_combine = jolt::c_combine(settings.restitution_combine) };
+            std::option<std::shared_ptr<std::thread_pool>> pool = match (settings.pool) {
+                std::some(p) => std::some(p.clone()),
+                std::none => std::none,
+            };
+            match (pool) {
+                std::some(p) => {
+                    std::thread_pool& threads_of_game = *p;
+                    c.job_context = unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(&threads_of_game) };
+                    c.job_concurrency = cast::truncate<u32>(threads_of_game.thread_count()) + 1;
+                    // called on Jolt's side for each job that is ready: a task on the pool runs it
+                    c.queue_job = std::some([](std::raw_ptr<mut u8> on, std::raw_ptr<mut jc::jc_job> job) -> void {
+                        std::thread_pool& runner = unsafe { *cast::reinterpret<std::raw_ptr<std::thread_pool>>(on) };
+                        jolt::pool_job ready = jolt::pool_job{ .job = job };
+                        runner.spawn([ready]() -> void { unsafe { jc::jc_job_run(ready.job); } }).detach();
+                    });
+                },
+                std::none => {},
+            }
+            std::raw_ptr<mut jc::jc_world> handle = unsafe { jc::jc_world_create(&c) };
+            if (!handle) { return std::error(jolt::last_error()); }
+            return std::ok(jolt::world{ .handle = handle, .last_contacts = default, .pool = move pool });
+        }
+
+
+        void step(f32 seconds) mut { this.step(seconds, 1); }
+
+
+        void step(f32 seconds, u32 collision_steps) mut {
+
+            _ = unsafe { jc::jc_world_step(this.handle, seconds, collision_steps) };
+            this.last_contacts.clear();
+            mut usize count = 0;
+            std::raw_ptr<jc::jc_contact> first = unsafe { jc::jc_world_contacts(this.handle, mut &count) };
+            std::span<jc::jc_contact> list = unsafe { std::span<jc::jc_contact>::from_raw(first, count) };
+            for (jc::jc_contact& c : list) {
+                jolt::contact_kind kind = if (c.kind == jc::JC_CONTACT_ADDED) { jolt::contact_kind::added }
+                    else if (c.kind == jc::JC_CONTACT_PERSISTED) { jolt::contact_kind::persisted }
+                    else { jolt::contact_kind::removed };
+                this.last_contacts.push(jolt::contact{ .kind = kind, .a = jolt::body_id{ .value = c.body_a },
+                    .b = jolt::body_id{ .value = c.body_b }, .point = jolt::rvec_of(c.point),
+                    .normal = jolt::vec_of(c.normal), .depth = c.depth, .sensor = c.sensor != 0 });
+            }
+        }
+
+
+        void optimize() mut {
+
+            unsafe { jc::jc_world_optimize(this.handle); }
+        }
+
+
+        std::math::vec3 gravity() { return jolt::vec_of(unsafe { jc::jc_world_gravity(this.handle) }); }
+
+
+        void set_gravity(std::math::vec3 value) mut {
+
+            unsafe { jc::jc_world_set_gravity(this.handle, jolt::c_vec(value)); }
+        }
+
+
+        u32 body_count() { return unsafe { jc::jc_world_body_count(this.handle) }; }
+
+
+        u32 active_body_count() { return unsafe { jc::jc_world_active_body_count(this.handle) }; }
+
+
+        std::result<jolt::body_id, jolt::error> add(jolt::body_desc desc) mut {
+
+            jc::jc_body_settings c = jc::jc_body_settings{ .shape = desc.shape.raw(),
+                .position = jolt::c_rvec(desc.position), .rotation = jolt::c_quat(desc.rotation),
+                .linear_velocity = jolt::c_vec(desc.linear_velocity),
+                .angular_velocity = jolt::c_vec(desc.angular_velocity), .user_data = desc.user_data,
+                .friction = desc.friction, .restitution = desc.restitution, .linear_damping = desc.linear_damping,
+                .angular_damping = desc.angular_damping, .gravity_factor = desc.gravity_factor, .mass = desc.mass,
+                .inertia_scale = jolt::c_vec(desc.inertia_scale),
+                .layer = desc.layer, .motion = jolt::c_motion(desc.motion),
+                .quality = if (desc.quality == jolt::quality::continuous) { jc::JC_QUALITY_LINEAR_CAST }
+                    else { jc::JC_QUALITY_DISCRETE },
+                .sensor = jolt::flag(desc.sensor), .allow_sleeping = jolt::flag(desc.allow_sleeping),
+                .activate = jolt::flag(desc.awake), .group_filter = desc.group.filter.value, .group = desc.group.id,
+                .sub_group = desc.group.sub_group };
+            u32 id = unsafe { jc::jc_body_create(this.handle, &c) };
+            if (id == jc::JC_NO_BODY) { return std::error(jolt::last_error()); }
+            return std::ok(jolt::body_id{ .value = id });
+        }
+
+
+        void remove(jolt::body_id body) mut {
+
+            run_time check (this.contains(body)) else "jolt: the body isn't in this world";
+            if (unsafe { jc::jc_body_destroy(this.handle, body.value) } == 0) {
+                std::panic(f"jolt: {body}: {jolt::last_error()}");
+            }
+        }
+
+
+        bool contains(jolt::body_id body) { return unsafe { jc::jc_body_exists(this.handle, body.value) } != 0; }
+
+
+        jolt::placement placement(jolt::body_id body) {
+
+            mut jc::jc_rvec3 at = default;
+            mut jc::jc_quat turn = default;
+            jolt::found(unsafe { jc::jc_body_transform(this.handle, body.value, mut &at, mut &turn) },
+                "body", body.value);
+            return jolt::placement{ .position = jolt::rvec_of(at), .rotation = jolt::quat_of(turn) };
+        }
+
+
+        jolt::rvec3 position(jolt::body_id body) { return this.placement(body).position; }
+
+
+        std::math::quat rotation(jolt::body_id body) { return this.placement(body).rotation; }
+
+
+        std::math::vec3 linear_velocity(jolt::body_id body) {
+
+            mut jc::jc_vec3 linear = default;
+            mut jc::jc_vec3 angular = default;
+            jolt::found(unsafe { jc::jc_body_velocity(this.handle, body.value, mut &linear, mut &angular) }, "body",
+                body.value);
+            return jolt::vec_of(linear);
+        }
+
+
+        std::math::vec3 angular_velocity(jolt::body_id body) {
+
+            mut jc::jc_vec3 linear = default;
+            mut jc::jc_vec3 angular = default;
+            jolt::found(unsafe { jc::jc_body_velocity(this.handle, body.value, mut &linear, mut &angular) }, "body",
+                body.value);
+            return jolt::vec_of(angular);
+        }
+
+
+        jolt::rvec3 center_of_mass(jolt::body_id body) {
+
+            mut jc::jc_rvec3 at = default;
+            jolt::found(unsafe { jc::jc_body_center_of_mass(this.handle, body.value, mut &at) }, "body",
+                body.value);
+            return jolt::rvec_of(at);
+        }
+
+
+        f32 mass(jolt::body_id body) {
+
+            mut f32 kg = 0.0;
+            jolt::found(unsafe { jc::jc_body_mass(this.handle, body.value, mut &kg) }, "body", body.value);
+            return kg;
+        }
+
+
+        std::math::vec3 point_velocity(jolt::body_id body, jolt::rvec3 at) {
+
+            mut jc::jc_vec3 v = default;
+            jolt::found(unsafe { jc::jc_body_point_velocity(this.handle, body.value, jolt::c_rvec(at), mut &v) }, "body",
+                body.value);
+            return jolt::vec_of(v);
+        }
+
+
+        jolt::motion motion(jolt::body_id body) {
+
+            mut u8 m = 0;
+            jolt::found(unsafe { jc::jc_body_motion(this.handle, body.value, mut &m) }, "body", body.value);
+            return if (m == jc::JC_MOTION_DYNAMIC) { jolt::motion::dynamic }
+                else if (m == jc::JC_MOTION_KINEMATIC) { jolt::motion::kinematic } else { jolt::motion::still };
+        }
+
+
+        u16 layer(jolt::body_id body) {
+
+            mut u16 l = 0;
+            jolt::found(unsafe { jc::jc_body_layer(this.handle, body.value, mut &l) }, "body", body.value);
+            return l;
+        }
+
+
+        u64 user_data(jolt::body_id body) {
+
+            mut u64 data = 0;
+            jolt::found(unsafe { jc::jc_body_user_data(this.handle, body.value, mut &data) }, "body", body.value);
+            return data;
+        }
+
+
+        bool is_active(jolt::body_id body) {
+
+            mut u8 active = 0;
+            jolt::found(unsafe { jc::jc_body_is_active(this.handle, body.value, mut &active) }, "body", body.value);
+            return active != 0;
+        }
+
+
+        void set_placement(jolt::body_id body, jolt::placement to, bool wake) mut {
+
+            jolt::found(unsafe { jc::jc_body_set_transform(this.handle, body.value, jolt::c_rvec(to.position),
+                jolt::c_quat(to.rotation), jolt::flag(wake)) }, "body", body.value);
+        }
+
+
+        void set_velocity(jolt::body_id body, std::math::vec3 linear, std::math::vec3 angular) mut {
+
+            jolt::found(unsafe { jc::jc_body_set_velocity(this.handle, body.value, jolt::c_vec(linear),
+                jolt::c_vec(angular)) }, "body", body.value);
+        }
+
+
+        void move_kinematic(jolt::body_id body, jolt::placement to, f32 seconds) mut {
+
+            jolt::found(unsafe { jc::jc_body_move_kinematic(this.handle, body.value, jolt::c_rvec(to.position),
+                jolt::c_quat(to.rotation), seconds) }, "body", body.value);
+        }
+
+
+        void add_force(jolt::body_id body, std::math::vec3 force) mut {
+
+            jolt::found(unsafe { jc::jc_body_add_force(this.handle, body.value, jolt::c_vec(force)) }, "body",
+                body.value);
+        }
+
+
+        void add_force(jolt::body_id body, std::math::vec3 force, jolt::rvec3 at) mut {
+
+            jolt::found(unsafe { jc::jc_body_add_force_at(this.handle, body.value, jolt::c_vec(force),
+                jolt::c_rvec(at)) }, "body", body.value);
+        }
+
+
+        void add_torque(jolt::body_id body, std::math::vec3 torque) mut {
+
+            jolt::found(unsafe { jc::jc_body_add_torque(this.handle, body.value, jolt::c_vec(torque)) }, "body",
+                body.value);
+        }
+
+
+        void add_impulse(jolt::body_id body, std::math::vec3 impulse) mut {
+
+            jolt::found(unsafe { jc::jc_body_add_impulse(this.handle, body.value, jolt::c_vec(impulse)) }, "body",
+                body.value);
+        }
+
+
+        void add_impulse(jolt::body_id body, std::math::vec3 impulse, jolt::rvec3 at) mut {
+
+            jolt::found(unsafe { jc::jc_body_add_impulse_at(this.handle, body.value, jolt::c_vec(impulse),
+                jolt::c_rvec(at)) }, "body", body.value);
+        }
+
+
+        void add_angular_impulse(jolt::body_id body, std::math::vec3 impulse) mut {
+
+            jolt::found(unsafe { jc::jc_body_add_angular_impulse(this.handle, body.value, jolt::c_vec(impulse)) },
+                "body", body.value);
+        }
+
+
+        void wake_up(jolt::body_id body) mut {
+
+            jolt::found(unsafe { jc::jc_body_activate(this.handle, body.value) }, "body", body.value);
+        }
+
+
+        void put_to_sleep(jolt::body_id body) mut {
+
+            jolt::found(unsafe { jc::jc_body_deactivate(this.handle, body.value) }, "body", body.value);
+        }
+
+
+        void set_motion(jolt::body_id body, jolt::motion to) mut {
+
+            run_time check (this.contains(body)) else "jolt: the body isn't in this world";
+            if (unsafe { jc::jc_body_set_motion(this.handle, body.value, jolt::c_motion(to), 1) } == 0) {
+                std::panic(f"jolt: {body}: {jolt::last_error()}");
+            }
+        }
+
+
+        void set_shape(jolt::body_id body, jolt::shape& shape, bool update_mass) mut {
+
+            jolt::found(unsafe { jc::jc_body_set_shape(this.handle, body.value, shape.raw(), jolt::flag(update_mass),
+                1) }, "body", body.value);
+        }
+
+
+        void set_layer(jolt::body_id body, u16 to) mut {
+
+            jolt::found(unsafe { jc::jc_body_set_layer(this.handle, body.value, to) }, "body (or layer)",
+                body.value);
+        }
+
+
+        void set_friction(jolt::body_id body, f32 friction) mut {
+
+            jolt::found(unsafe { jc::jc_body_set_friction(this.handle, body.value, friction) }, "body", body.value);
+        }
+
+
+        void set_restitution(jolt::body_id body, f32 restitution) mut {
+
+            jolt::found(unsafe { jc::jc_body_set_restitution(this.handle, body.value, restitution) }, "body",
+                body.value);
+        }
+
+
+        void set_gravity_factor(jolt::body_id body, f32 factor) mut {
+
+            jolt::found(unsafe { jc::jc_body_set_gravity_factor(this.handle, body.value, factor) }, "body",
+                body.value);
+        }
+
+
+        void set_user_data(jolt::body_id body, u64 data) mut {
+
+            jolt::found(unsafe { jc::jc_body_set_user_data(this.handle, body.value, data) }, "body", body.value);
+        }
+
+
+        void set_group(jolt::body_id body, jolt::group to) mut {
+
+            run_time check (this.contains(body)) else "jolt: the body isn't in this world";
+            if (unsafe { jc::jc_body_set_group(this.handle, body.value, to.filter.value, to.id, to.sub_group) } == 0) {
+                std::panic(f"jolt: {body}: {jolt::last_error()}");
+            }
+        }
+
+
+        usize placements(std::span<jolt::body_id> bodies, mut std::darray<jolt::placement>& out) {
+
+            if (bodies.is_empty()) { return 0; }
+            mut std::darray<jc::jc_rvec3> positions = std::darray<jc::jc_rvec3>::with_capacity(bodies.length());
+            mut std::darray<jc::jc_quat> rotations = std::darray<jc::jc_quat>::with_capacity(bodies.length());
+            positions.resize(bodies.length(), jc::jc_rvec3{});
+            rotations.resize(bodies.length(), jc::jc_quat{ .w = 1.0 });
+            // body_id is one u32, as jolt_c's ids
+            std::raw_ptr<u32> ids = unsafe { cast::reinterpret<std::raw_ptr<u32>>(bodies.as_ptr()) };
+            usize found_count = unsafe { jc::jc_bodies_transforms(this.handle, ids, bodies.length(),
+                mut &positions[0], mut &rotations[0]) };
+            for (usize i : 0..bodies.length()) {
+                out.push(jolt::placement{ .position = jolt::rvec_of(positions[i]),
+                    .rotation = jolt::quat_of(rotations[i]) });
+            }
+            return found_count;
+        }
+
+
+        std::span<jolt::contact> contacts() { return this.last_contacts.as_span(); }
+
+
+        std::option<jolt::hit> cast_ray(jolt::ray r) {
+
+            mut jc::jc_ray_hit h = default;
+            if (unsafe { jc::jc_world_cast_ray(this.handle, jolt::c_rvec(r.origin), jolt::c_vec(r.direction),
+                r.layers, r.ignore.value, mut &h) } == 0) {
+
+                return std::none;
+            }
+            return std::some(jolt::hit_of(h));
+        }
+
+
+        void cast_ray_all(jolt::ray r, mut std::darray<jolt::hit>& out) {
+
+            mut usize room = 64;
+            while (true) {
+                mut std::darray<jc::jc_ray_hit> hits = std::darray<jc::jc_ray_hit>::with_capacity(room);
+                hits.resize(room, jc::jc_ray_hit{});
+                usize count = unsafe { jc::jc_world_cast_ray_all(this.handle, jolt::c_rvec(r.origin),
+                    jolt::c_vec(r.direction), r.layers, r.ignore.value, mut &hits[0], room) };
+                if (count < room) {
+                    for (usize i : 0..count) { out.push(jolt::hit_of(hits[i])); }
+                    return;
+                }
+                room = room * 4;
+            }
+        }
+
+
+        void overlap(jolt::shape& shape, jolt::placement where, u64 layers, jolt::body_id ignore,
+            mut std::darray<jolt::body_id>& out) {
+
+            mut usize room = 64;
+            while (true) {
+                mut std::darray<u32> ids = std::darray<u32>::with_capacity(room);
+                ids.resize(room, 0);
+                usize count = unsafe { jc::jc_world_overlap(this.handle, shape.raw(), jolt::c_rvec(where.position),
+                    jolt::c_quat(where.rotation), layers, ignore.value, mut &ids[0], room) };
+                if (count < room) {
+                    for (usize i : 0..count) { out.push(jolt::body_id{ .value = ids[i] }); }
+                    return;
+                }
+                room = room * 4;
+            }
+        }
+
+
+        void overlap_bounds(std::math::aabb box, u64 layers, mut std::darray<jolt::body_id>& out) {
+
+            mut usize room = 64;
+            while (true) {
+                mut std::darray<u32> ids = std::darray<u32>::with_capacity(room);
+                ids.resize(room, 0);
+                usize count = unsafe { jc::jc_world_overlap_bounds(this.handle, jolt::c_vec(box.min),
+                    jolt::c_vec(box.max), layers, mut &ids[0], room) };
+                if (count < room) {
+                    for (usize i : 0..count) { out.push(jolt::body_id{ .value = ids[i] }); }
+                    return;
+                }
+                room = room * 4;
+            }
+        }
+
+
+        std::option<jolt::hit> cast_shape(jolt::shape& shape, jolt::placement from, std::math::vec3 direction,
+            u64 layers, jolt::body_id ignore) {
+
+            mut jc::jc_ray_hit h = default;
+            if (unsafe { jc::jc_world_cast_shape(this.handle, shape.raw(), jolt::c_rvec(from.position),
+                jolt::c_quat(from.rotation), jolt::c_vec(direction), layers, ignore.value, mut &h) } == 0) {
+
+                return std::none;
+            }
+            return std::some(jolt::hit_of(h));
+        }
+
+
+        std::result<jolt::joint_id, jolt::error> add_joint(jolt::fixed_joint desc) mut {
+
+            jc::jc_joint_settings c = jolt::joint_settings(desc.a, desc.b, jc::JC_JOINT_FIXED);
+            return jolt::joint_made(unsafe { jc::jc_joint_create(this.handle, &c) });
+        }
+
+
+        std::result<jolt::joint_id, jolt::error> add_joint(jolt::point_joint desc) mut {
+
+            mut jc::jc_joint_settings c = jolt::joint_settings(desc.a, desc.b, jc::JC_JOINT_POINT);
+            c.point = jolt::c_rvec(desc.point);
+            return jolt::joint_made(unsafe { jc::jc_joint_create(this.handle, &c) });
+        }
+
+
+        std::result<jolt::joint_id, jolt::error> add_joint(jolt::hinge_joint desc) mut {
+
+            mut jc::jc_joint_settings c = jolt::joint_settings(desc.a, desc.b, jc::JC_JOINT_HINGE);
+            c.point = jolt::c_rvec(desc.point);
+            c.axis = jolt::c_vec(desc.axis);
+            match (desc.limits) {
+                std::some(range) => {
+                    (std::math::radians low, std::math::radians high) = range;
+                    c.min = cast<f32>(low);
+                    c.max = cast<f32>(high);
+                    c.limited = 1;
+                },
+                std::none => {},
+            }
+            return jolt::joint_made(unsafe { jc::jc_joint_create(this.handle, &c) });
+        }
+
+
+        std::result<jolt::joint_id, jolt::error> add_joint(jolt::slider_joint desc) mut {
+
+            mut jc::jc_joint_settings c = jolt::joint_settings(desc.a, desc.b, jc::JC_JOINT_SLIDER);
+            c.axis = jolt::c_vec(desc.axis);
+            match (desc.limits) {
+                std::some(range) => {
+                    (f32 low, f32 high) = range;
+                    c.min = low;
+                    c.max = high;
+                    c.limited = 1;
+                },
+                std::none => {},
+            }
+            return jolt::joint_made(unsafe { jc::jc_joint_create(this.handle, &c) });
+        }
+
+
+        std::result<jolt::joint_id, jolt::error> add_joint(jolt::distance_joint desc) mut {
+
+            mut jc::jc_joint_settings c = jolt::joint_settings(desc.a, desc.b, jc::JC_JOINT_DISTANCE);
+            c.point = jolt::c_rvec(desc.point_a);
+            c.point_b = jolt::c_rvec(desc.point_b);
+            c.min = desc.min;
+            c.max = desc.max;
+            c.spring_frequency = desc.spring_frequency;
+            c.spring_damping = desc.spring_damping;
+            return jolt::joint_made(unsafe { jc::jc_joint_create(this.handle, &c) });
+        }
+
+
+        void remove_joint(jolt::joint_id joint) mut {
+
+            jolt::found(unsafe { jc::jc_joint_destroy(this.handle, joint.value) }, "joint", joint.value);
+        }
+
+
+        void set_joint_enabled(jolt::joint_id joint, bool enabled) mut {
+
+            jolt::found(unsafe { jc::jc_joint_set_enabled(this.handle, joint.value, jolt::flag(enabled)) }, "joint",
+                joint.value);
+        }
+
+
+        std::result<jolt::character_id, jolt::error> add_character(jolt::character_desc desc) mut {
+
+            jc::jc_character_settings c = jc::jc_character_settings{ .shape = desc.shape.raw(),
+                .position = jolt::c_rvec(desc.position), .rotation = jolt::c_quat(desc.rotation),
+                .up = jolt::c_vec(desc.up), .max_slope = cast<f32>(desc.max_slope), .mass = desc.mass,
+                .max_strength = desc.max_strength, .padding = desc.padding, .step_up = desc.step_up,
+                .stick_down = desc.stick_down, .layer = desc.layer };
+            u32 id = unsafe { jc::jc_character_create(this.handle, &c) };
+            if (id == 0) { return std::error(jolt::last_error()); }
+            return std::ok(jolt::character_id{ .value = id });
+        }
+
+
+        void remove_character(jolt::character_id character) mut {
+
+            jolt::found(unsafe { jc::jc_character_destroy(this.handle, character.value) }, "character",
+                character.value);
+        }
+
+
+        void move_character(jolt::character_id character, f32 seconds) mut {
+
+            jolt::found(unsafe { jc::jc_character_update(this.handle, character.value, seconds) }, "character",
+                character.value);
+        }
+
+
+        std::math::vec3 character_velocity(jolt::character_id character) {
+
+            mut jc::jc_vec3 velocity = default;
+            jolt::found(unsafe { jc::jc_character_velocity(this.handle, character.value, mut &velocity) },
+                "character", character.value);
+            return jolt::vec_of(velocity);
+        }
+
+
+        void set_character_velocity(jolt::character_id character, std::math::vec3 velocity) mut {
+
+            jolt::found(unsafe { jc::jc_character_set_velocity(this.handle, character.value, jolt::c_vec(velocity)) },
+                "character", character.value);
+        }
+
+
+        jolt::placement character_placement(jolt::character_id character) {
+
+            mut jc::jc_rvec3 at = default;
+            mut jc::jc_quat turn = default;
+            jolt::found(unsafe { jc::jc_character_transform(this.handle, character.value, mut &at,
+                mut &turn) }, "character", character.value);
+            return jolt::placement{ .position = jolt::rvec_of(at), .rotation = jolt::quat_of(turn) };
+        }
+
+
+        void set_character_placement(jolt::character_id character, jolt::placement to) mut {
+
+            jolt::found(unsafe { jc::jc_character_set_transform(this.handle, character.value,
+                jolt::c_rvec(to.position), jolt::c_quat(to.rotation)) }, "character", character.value);
+        }
+
+
+        jolt::ground_info character_ground(jolt::character_id character) {
+
+            mut u8 state = 0;
+            mut jc::jc_vec3 normal = default;
+            mut jc::jc_vec3 velocity = default;
+            mut u32 body = 0;
+            jolt::found(unsafe { jc::jc_character_ground(this.handle, character.value, mut &state, mut &normal,
+                mut &velocity, mut &body) }, "character", character.value);
+            jolt::ground g = if (state == jc::JC_GROUND_ON_GROUND) { jolt::ground::on_ground }
+                else if (state == jc::JC_GROUND_ON_STEEP_GROUND) { jolt::ground::on_steep_ground }
+                else if (state == jc::JC_GROUND_NOT_SUPPORTED) { jolt::ground::not_supported }
+                else { jolt::ground::in_air };
+            return jolt::ground_info{ .state = g, .normal = jolt::vec_of(normal), .velocity = jolt::vec_of(velocity),
+                .body = jolt::body_id{ .value = body } };
+        }
+
+
+        bool set_character_shape(jolt::character_id character, jolt::shape& shape) mut {
+
+            run_time check (unsafe { jc::jc_character_exists(this.handle, character.value) } != 0)
+                else "jolt: the character isn't in this world";
+            return unsafe { jc::jc_character_set_shape(this.handle, character.value, shape.raw()) } != 0;
+        }
+
+
+        jolt::group_filter_id add_group_filter(u32 sub_groups) mut {
+
+            u32 id = unsafe { jc::jc_group_filter_create(this.handle, sub_groups) };
+            if (id == 0) { std::panic(f"jolt: {jolt::last_error()}"); }
+            return jolt::group_filter_id{ .value = id };
+        }
+
+
+        void set_group_collision(jolt::group_filter_id filter, u32 a, u32 b, bool collide) mut {
+
+            if (unsafe { jc::jc_group_filter_set(this.handle, filter.value, a, b, jolt::flag(collide)) } == 0) {
+                std::panic(f"jolt: {jolt::last_error()}");
+            }
+        }
+
+
+        std::result<jolt::body_id, jolt::error> add_soft_body(jolt::soft_body_desc desc) mut {
+
+            jc::jc_soft_body_settings c = jc::jc_soft_body_settings{ .vertices = jolt::c_vecs(desc.vertices),
+                .vertex_count = desc.vertices.length(), .indices = desc.triangles.as_ptr(),
+                .index_count = desc.triangles.length(), .pinned = desc.pinned.as_ptr(),
+                .pinned_count = desc.pinned.length(), .position = jolt::c_rvec(desc.position),
+                .rotation = jolt::c_quat(desc.rotation), .user_data = desc.user_data, .vertex_mass = desc.vertex_mass,
+                .compliance = desc.compliance, .bend_compliance = desc.bend_compliance.value_or(-1.0),
+                .pressure = desc.pressure, .friction = desc.friction, .restitution = desc.restitution,
+                .linear_damping = desc.linear_damping, .gravity_factor = desc.gravity_factor,
+                .iterations = desc.iterations, .layer = desc.layer };
+            u32 id = unsafe { jc::jc_soft_body_create(this.handle, &c) };
+            if (id == jc::JC_NO_BODY) { return std::error(jolt::last_error()); }
+            return std::ok(jolt::body_id{ .value = id });
+        }
+
+
+        void soft_body_vertices(jolt::body_id body, mut std::darray<jolt::rvec3>& out) {
+
+            mut usize room = 256;
+            while (true) {
+                mut std::darray<jc::jc_rvec3> vertices = std::darray<jc::jc_rvec3>::with_capacity(room);
+                vertices.resize(room, jc::jc_rvec3{});
+                usize count = unsafe { jc::jc_soft_body_vertices(this.handle, body.value, mut &vertices[0], room) };
+                if (count == 0) { std::panic(f"jolt: {body} isn't a soft body of this world"); }
+                if (count <= room) {
+                    for (usize i : 0..count) { out.push(jolt::rvec_of(vertices[i])); }
+                    return;
+                }
+                room = count;
+            }
+        }
+
+
+        std::result<jolt::vehicle_id, jolt::error> add_vehicle(jolt::vehicle_desc desc) mut {
+
+            mut std::darray<jc::jc_wheel_settings> wheels = std::darray<jc::jc_wheel_settings>
+                ::with_capacity(desc.wheels.length());
+            for (jolt::wheel& w : desc.wheels) {
+                wheels.push(jc::jc_wheel_settings{ .position = jolt::c_vec(w.position), .radius = w.radius,
+                    .width = w.width, .suspension_min = w.suspension_min, .suspension_max = w.suspension_max,
+                    .suspension_frequency = w.suspension_frequency, .suspension_damping = w.suspension_damping,
+                    .max_steer = cast<f32>(w.max_steer), .max_brake_torque = w.max_brake_torque,
+                    .max_hand_brake_torque = w.max_hand_brake_torque, .driven = jolt::flag(w.driven) });
+            }
+            if (wheels.is_empty()) {
+                return std::error(jolt::error{ .message = std::string::from("a vehicle needs wheels") });
+            }
+            jc::jc_vehicle_settings c = jc::jc_vehicle_settings{ .body = desc.body.value,
+                .wheels = wheels.as_span().as_ptr(), .wheel_count = wheels.length(), .up = jolt::c_vec(desc.up),
+                .forward = jolt::c_vec(desc.forward), .engine_torque = desc.engine_torque, .min_rpm = desc.min_rpm,
+                .max_rpm = desc.max_rpm, .max_pitch_roll = cast<f32>(desc.max_pitch_roll), .layer = desc.layer };
+            u32 id = unsafe { jc::jc_vehicle_create(this.handle, &c) };
+            if (id == 0) { return std::error(jolt::last_error()); }
+            return std::ok(jolt::vehicle_id{ .value = id });
+        }
+
+
+        void remove_vehicle(jolt::vehicle_id vehicle) mut {
+
+            jolt::found(unsafe { jc::jc_vehicle_destroy(this.handle, vehicle.value) }, "vehicle", vehicle.value);
+        }
+
+
+        void set_vehicle_input(jolt::vehicle_id vehicle, jolt::vehicle_input input) mut {
+
+            jolt::found(unsafe { jc::jc_vehicle_set_input(this.handle, vehicle.value, input.forward, input.right,
+                input.brake, input.hand_brake) }, "vehicle", vehicle.value);
+        }
+
+
+        void vehicle_wheels(jolt::vehicle_id vehicle, mut std::darray<jolt::placement>& out) {
+
+            mut usize room = 8;
+            while (true) {
+                mut std::darray<jc::jc_rvec3> positions = std::darray<jc::jc_rvec3>::with_capacity(room);
+                mut std::darray<jc::jc_quat> rotations = std::darray<jc::jc_quat>::with_capacity(room);
+                positions.resize(room, jc::jc_rvec3{});
+                rotations.resize(room, jc::jc_quat{ .w = 1.0 });
+                usize count = unsafe { jc::jc_vehicle_wheels(this.handle, vehicle.value, mut &positions[0],
+                    mut &rotations[0], room) };
+                jolt::found(if (count > 0) { 1 } else { 0 }, "vehicle", vehicle.value);
+                if (count <= room) {
+                    for (usize i : 0..count) {
+                        out.push(jolt::placement{ .position = jolt::rvec_of(positions[i]),
+                            .rotation = jolt::quat_of(rotations[i]) });
+                    }
+                    return;
+                }
+                room = count;
+            }
+        }
+
+
+        jolt::engine_state vehicle_engine(jolt::vehicle_id vehicle) {
+
+            mut f32 rpm = 0.0;
+            mut i32 gear = 0;
+            jolt::found(unsafe { jc::jc_vehicle_engine(this.handle, vehicle.value, mut &rpm, mut &gear) }, "vehicle",
+                vehicle.value);
+            return jolt::engine_state{ .rpm = rpm, .gear = gear };
+        }
+
+
+        std::result<jolt::ragdoll_id, jolt::error> add_ragdoll(jolt::ragdoll_desc desc) mut {
+
+            mut std::darray<jc::jc_ragdoll_part> parts = std::darray<jc::jc_ragdoll_part>
+                ::with_capacity(desc.parts.length());
+            for (jolt::ragdoll_part& p : desc.parts) {
+                i32 parent = match (p.parent) {
+                    std::some(i) => cast::truncate<i32>(i),
+                    std::none => -1,
+                };
+                parts.push(jc::jc_ragdoll_part{ .shape = p.shape.raw(), .position = jolt::c_rvec(p.position),
+                    .rotation = jolt::c_quat(p.rotation), .parent = parent, .joint = jolt::c_rvec(p.joint),
+                    .twist_axis = jolt::c_vec(p.twist_axis), .swing = cast<f32>(p.swing),
+                    .twist_min = cast<f32>(p.twist_min), .twist_max = cast<f32>(p.twist_max), .mass = p.mass });
+            }
+            if (parts.is_empty()) {
+                return std::error(jolt::error{ .message = std::string::from("a ragdoll needs parts") });
+            }
+            jc::jc_ragdoll_settings c = jc::jc_ragdoll_settings{ .parts = parts.as_span().as_ptr(),
+                .part_count = parts.length(), .user_data = desc.user_data, .layer = desc.layer };
+            u32 id = unsafe { jc::jc_ragdoll_create(this.handle, &c) };
+            if (id == 0) { return std::error(jolt::last_error()); }
+            return std::ok(jolt::ragdoll_id{ .value = id });
+        }
+
+
+        void remove_ragdoll(jolt::ragdoll_id ragdoll) mut {
+
+            jolt::found(unsafe { jc::jc_ragdoll_destroy(this.handle, ragdoll.value) }, "ragdoll", ragdoll.value);
+        }
+
+
+        void ragdoll_bodies(jolt::ragdoll_id ragdoll, mut std::darray<jolt::body_id>& out) {
+
+            mut usize room = 32;
+            while (true) {
+                mut std::darray<u32> ids = std::darray<u32>::with_capacity(room);
+                ids.resize(room, 0);
+                usize count = unsafe { jc::jc_ragdoll_bodies(this.handle, ragdoll.value, mut &ids[0], room) };
+                jolt::found(if (count > 0) { 1 } else { 0 }, "ragdoll", ragdoll.value);
+                if (count <= room) {
+                    for (usize i : 0..count) { out.push(jolt::body_id{ .value = ids[i] }); }
+                    return;
+                }
+                room = count;
+            }
+        }
+
+
+        std::darray<u8> save_state() mut {
+
+            mut usize size = 0;
+            std::raw_ptr<u8> data = unsafe { jc::jc_world_save_state(this.handle, mut &size) };
+            std::span<u8> bytes = unsafe { std::span<u8>::from_raw(data, size) };
+            mut std::darray<u8> copy = std::darray<u8>::with_capacity(size);
+            for (u8 b : bytes) { copy.push(b); }
+            return move copy;
+        }
+
+
+        std::result<void, jolt::error> restore_state(std::span<u8> state) mut {
+
+            if (unsafe { jc::jc_world_restore_state(this.handle, state.as_ptr(), state.length()) } == 0) {
+                return std::error(jolt::last_error());
+            }
+            return std::ok();
+        }
+
+
+        void debug_draw(jolt::debug_draw_settings settings, mut std::darray<jolt::debug_line>& lines,
+            mut std::darray<jolt::debug_triangle>& triangles) mut {
+
+            mut u32 flags = 0;
+            if (settings.shapes) { flags = flags | jc::JC_DRAW_SHAPES; }
+            if (settings.wireframe) { flags = flags | jc::JC_DRAW_WIREFRAME; }
+            if (settings.bounds) { flags = flags | jc::JC_DRAW_BOUNDS; }
+            if (settings.center_of_mass) { flags = flags | jc::JC_DRAW_CENTER_OF_MASS; }
+            if (settings.velocity) { flags = flags | jc::JC_DRAW_VELOCITY; }
+            if (settings.constraints) { flags = flags | jc::JC_DRAW_CONSTRAINTS; }
+            if (settings.constraint_limits) { flags = flags | jc::JC_DRAW_CONSTRAINT_LIMITS; }
+            if (settings.soft_bodies) { flags = flags | jc::JC_DRAW_SOFT_BODIES; }
+            unsafe { jc::jc_world_debug_draw(this.handle, flags, jolt::c_rvec(settings.camera)); }
+            mut usize count = 0;
+            std::raw_ptr<jc::jc_debug_line> first_line = unsafe { jc::jc_world_debug_lines(this.handle, mut &count) };
+            for (jc::jc_debug_line& l : unsafe { std::span<jc::jc_debug_line>::from_raw(first_line, count) }) {
+                lines.push(jolt::debug_line{ .from = jolt::rvec_of(l.from), .to = jolt::rvec_of(l.to),
+                    .color = jolt::color_of(l.color) });
+            }
+            std::raw_ptr<jc::jc_debug_triangle> first_triangle = unsafe {
+                jc::jc_world_debug_triangles(this.handle, mut &count) };
+            for (jc::jc_debug_triangle& t : unsafe { std::span<jc::jc_debug_triangle>::from_raw(first_triangle,
+                count) }) {
+
+                triangles.push(jolt::debug_triangle{ .a = jolt::rvec_of(t.a), .b = jolt::rvec_of(t.b),
+                    .c = jolt::rvec_of(t.c), .color = jolt::color_of(t.color) });
+            }
+        }
+
+
+        ~world() {
+
+            unsafe { jc::jc_world_destroy(this.handle); }
+        }
+
+    private:
+
+        std::raw_ptr<mut jc::jc_world>              handle;
+        // the contacts of the last step
+        std::darray<jolt::contact>                  last_contacts;
+        // the game's pool the steps' jobs run on: kept alive while the world is
+        std::option<std::shared_ptr<std::thread_pool>> pool;
+    }
+}

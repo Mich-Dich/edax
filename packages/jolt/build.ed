@@ -1,0 +1,62 @@
+
+import std;
+
+namespace build {
+
+    compile_time void build(mut std::build::graph& graph) {
+
+        // Jolt Physics, pinned: fetched into build/packages/JoltPhysics. Its CMakeLists.txt sits in Build/ and builds
+        // compute shaders, samples and tools, so the library is described here instead: Jolt's own sources plus the
+        // package's C interface in one C++ target, so both see the same JPH_ defines
+        std::build::package jolt = graph.package(std::build::package_spec{
+            .source = std::build::git{ .url = "https://github.com/jrouwe/JoltPhysics", .tag = "v5.7.0" },
+            .build = std::build::package_build::headers_only("") });
+        std::build::target physics = graph.add_c_library(std::build::c_target{ .name = "jolt_physics",
+            .language = std::build::language::cpp, .standard = std::build::cpp_standard::cpp17 });
+        graph.add_sources(physics, jolt.glob("Jolt/AABBTree/**/*.cpp"));
+        graph.add_sources(physics, jolt.glob("Jolt/Core/**/*.cpp"));
+        graph.add_sources(physics, jolt.glob("Jolt/Geometry/**/*.cpp"));
+        graph.add_sources(physics, jolt.glob("Jolt/Math/**/*.cpp"));
+        graph.add_sources(physics, jolt.glob("Jolt/Physics/**/*.cpp"));
+        graph.add_sources(physics, jolt.glob("Jolt/Renderer/**/*.cpp"));
+        graph.add_sources(physics, jolt.glob("Jolt/Skeleton/**/*.cpp"));
+        graph.add_sources(physics, jolt.glob("Jolt/TriangleSplitter/**/*.cpp"));
+        graph.add_sources(physics, jolt.files(["Jolt/RegisterTypes.cpp", "Jolt/Compute/ComputeSystem.cpp",
+            "Jolt/ObjectStream/SerializableObject.cpp"]));
+        graph.add_sources(physics, "c/jolt_c.cpp");
+        graph.add_include_dir(physics, jolt.at("."), std::build::visibility::own);
+        graph.add_include_dir(physics, "c", std::build::visibility::shared);
+        // world.debug_draw: Jolt's debug renderer, drawn into line and triangle lists
+        graph.define(physics, "JPH_DEBUG_RENDERER", "1");
+        // -Djolt_double_precision=true: world positions are f64 (jolt::rvec3 is vec3<f64>), for worlds of many
+        // kilometres; the C interface's jc_real follows the define
+        if (graph.option<bool>("jolt_double_precision", false, "f64 world positions (large worlds)")) {
+            graph.define(physics, "JPH_DOUBLE_PRECISION", "1");
+        }
+        // -Djolt_debug=true: Jolt in the build's mode with its asserts (slow); otherwise always optimized, as physics
+        // in an unoptimized build is too slow to play
+        if (graph.option<bool>("jolt_debug", false, "Jolt in the build's mode, with its asserts")) {
+            graph.define(physics, "JPH_ENABLE_ASSERTS", "1");
+        } else {
+            graph.set_mode(physics, std::build::mode::release);
+        }
+        graph.import_c_headers(physics, std::build::c_import{ .headers = ["jolt_c.h"], .module = "jolt_c",
+            .namespace = "jc" });
+
+        // the Edax API: other projects import it as `jolt::...` (graph.import_modules) and link the library
+        std::build::target library = graph.add_library(std::build::edax_target{ .name = "jolt", .root = "src/world.ed",
+            .modules = "src" });
+        graph.link(library, physics);
+        graph.export_modules(library, "jolt", "src");
+
+        // `edaxc test`: shapes, bodies falling and resting, contacts, queries, joints and a character
+        std::build::target tests = graph.add_test(std::build::edax_target{ .name = "jolt_test",
+            .root = "test/jolt_test.ed", .modules = "src" });
+        graph.link(tests, physics);
+
+        // a small program that drops boxes and prints where they come to rest
+        std::build::target example = graph.add_executable(std::build::edax_target{ .name = "jolt_falling_boxes",
+            .root = "example/falling_boxes.ed", .modules = "src" });
+        graph.link(example, physics);
+    }
+}

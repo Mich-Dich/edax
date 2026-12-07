@@ -99,6 +99,7 @@ namespace std::windowing {
         // Captured cursor: where the program believes the cursor is (the real one is held in the
         // middle of the window).
         position             virtual_cursor = default;
+        position             captured_from = default;  // where the cursor was when it was captured, put back after
         // OpenGL
         std::raw_ptr<mut group_state> group = nullptr;
         std::raw_ptr<mut u8> context = nullptr;
@@ -701,8 +702,14 @@ namespace std::windowing {
                 std::raw_ptr<mut platform_state> p = (*s).platform;
                 cursor_mode before = (*s).cursor_mode;
                 (*s).cursor_mode = new_mode;
-                if (before == cursor_mode::captured) {
+                if (before == cursor_mode::captured && new_mode != cursor_mode::captured) {
                     _ = (*p).x.XUngrabPointer((*p).display, 0);
+                    // the pointer waited in the middle: back to where it was taken
+                    position back = (*s).captured_from;
+                    _ = (*p).x.XWarpPointer((*p).display, 0, (*s).handle, 0, 0, 0, 0,
+                                            cast::truncate<i32>(back.x), cast::truncate<i32>(back.y));
+                    (*s).virtual_cursor = back;
+                    (*s).input.record_cursor(back);
                 }
                 match (new_mode) {
                     cursor_mode::normal => {
@@ -720,7 +727,10 @@ namespace std::windowing {
                         i64 masks = x11::button_press_mask | x11::button_release_mask | x11::pointer_motion_mask;
                         _ = (*p).x.XGrabPointer((*p).display, (*s).handle, 1, cast::truncate<u32>(masks), 1, 1,
                                                 (*s).handle, (*p).blank_cursor, 0);
-                        (*s).virtual_cursor = (*s).input.cursor();
+                        if (before != cursor_mode::captured) {
+                            (*s).virtual_cursor = (*s).input.cursor();
+                            (*s).captured_from = (*s).input.cursor();
+                        }
                         center_cursor(s);
                     },
                 }
@@ -1733,7 +1743,7 @@ namespace std::windowing {
 
     // The dialog programs to try, the desktop's own first: their command lines for `options`.
     private std::darray<std::process::command> dialog_commands(dialog_kind kind, std::str title, std::str start, std::str filter,
-                                                                std::span<file_filter> filters) {
+                                                                std::span<file_filter> filters, bool multiple) {
         bool kde = match (std::env::variable("XDG_CURRENT_DESKTOP")) {
             std::some(desktop) => desktop.as_str().contains("KDE"),
             std::none => false,
@@ -1758,6 +1768,9 @@ namespace std::windowing {
         }
         if (!title.is_empty()) {
             kdialog = kdialog.arg("--title").arg(title);
+        }
+        if (multiple && kind == dialog_kind::open_file) {
+            kdialog = kdialog.arg("--multiple").arg("--separate-output");
         }
         mut std::process::command zenity = std::process::command::make("zenity").arg("--file-selection");
         zenity = match (kind) {
@@ -1784,6 +1797,9 @@ namespace std::windowing {
         if (!title.is_empty()) {
             zenity = zenity.arg(std::format(f"--title={title}").as_str());
         }
+        if (multiple && kind == dialog_kind::open_file) {
+            zenity = zenity.arg("--multiple").arg("--separator=\n");
+        }
         mut std::darray<std::process::command> out = default;
         if (kde) {
             out.push(move kdialog);
@@ -1795,33 +1811,44 @@ namespace std::windowing {
         return out;
     }
 
+    // What a dialog program said: the state, and every file chosen (one per line of its output).
+    private struct dialog_answer {
+        dialog_state state = dialog_state::open;
+        std::darray<std::string> files = default;
+    }
+
     // Runs the first dialog program that exists and reports what the user did.
-    private dialog_state run_dialog(std::darray<std::process::command> commands) {
+    private dialog_answer run_dialog(std::darray<std::process::command> commands) {
         for (std::process::command c : commands.drain()) {
             match (c.stderr(std::process::stream::discard).run()) {
                 std::ok(done) => {
                     if (!done.status.success()) {
-                        return dialog_state::cancelled;
+                        return dialog_answer{ .state = dialog_state::cancelled };
                     }
-                    std::str path = done.stdout.as_str().trim();
-                    if (path.is_empty()) {
-                        return dialog_state::cancelled;
+                    mut std::darray<std::string> files = default;
+                    for (std::str line : done.stdout.as_str().split('\n')) {
+                        std::str path = line.trim();
+                        if (!path.is_empty()) { files.push(std::string::from(path)); }
                     }
-                    return dialog_state::chosen(std::string::from(path));
+                    if (files.is_empty()) {
+                        return dialog_answer{ .state = dialog_state::cancelled };
+                    }
+                    dialog_state chosen = dialog_state::chosen(files[0].clone());
+                    return dialog_answer{ .state = move chosen, .files = move files };
                 },
                 std::error(_) => {},   // not installed: the next one
             }
         }
-        return dialog_state::unavailable;
+        return dialog_answer{ .state = dialog_state::unavailable };
     }
 
     class file_dialog {
     public:
         static file_dialog show(dialog_options options) {
             std::darray<std::process::command> commands = dialog_commands(options.kind, options.title, options.start, options.filter,
-                                                                         options.filters);
-            std::channel<dialog_state> result = std::channel<dialog_state>::bounded(1);
-            std::channel_sender<dialog_state> sender = result.sender();
+                                                                         options.filters, options.multiple);
+            std::channel<dialog_answer> result = std::channel<dialog_answer>::bounded(1);
+            std::channel_sender<dialog_answer> sender = result.sender();
             std::thread::handle<void> worker = std::thread::spawn(std::thread::options{ .name = "file dialog" }, [mut move commands, move sender]() {
                 _ = sender.send(run_dialog(std::take(mut commands)));
             });
@@ -1831,21 +1858,28 @@ namespace std::windowing {
 
         dialog_state poll() mut {
             match (this.done) {
-                std::some(state) => return state.clone(),
+                std::some(answer) => return answer.state.clone(),
                 std::none => {},
             }
             match (this.incoming.try_receive()) {
-                std::ok(state) => {
-                    this.done = std::some(state.clone());
+                std::ok(answer) => {
+                    dialog_state state = answer.state.clone();
+                    this.done = std::some(move answer);
                     return state;
                 },
                 std::error(_) => return dialog_state::open,
             }
         }
 
+        std::darray<std::string> files() {
+            return match (this.done) {
+                std::some(answer) => answer.files.clone(),
+                std::none => std::darray<std::string>{},
+            };
+        }
+
     private:
-        std::channel_receiver<dialog_state> incoming;
-        std::option<dialog_state>           done = std::none;
+        std::channel_receiver<dialog_answer> incoming;
+        std::option<dialog_answer>           done = std::none;
     }
 }
-

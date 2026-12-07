@@ -1,0 +1,4 @@
+exit: 0
+--- stdout
+std::asset options: all checks passed
+--- stderr

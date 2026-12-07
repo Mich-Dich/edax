@@ -920,13 +920,15 @@ struct Writer {
         }
         std::string r = type(f->inner, why);
         if (r.empty()) return "";
-        std::string out = "std::fn_ptr<" + r + "(";
+        // C's function pointers may be null, Edax's `std::fn_ptr` never is: an optional one, which
+        // has the layout of a plain pointer (`std::none` is null), so fields default to `std::none`.
+        std::string out = "std::option<std::fn_ptr<" + r + "(";
         for (std::size_t i = 0; i < f->params.size(); ++i) {
             std::string p = type(f->params[i], why);
             if (p.empty()) return "";
             out += (i ? ", " : "") + p;
         }
-        return out + ")>";
+        return out + ")>>";
     }
 
     // C's size and alignment of `t` on 64-bit targets (for unions).

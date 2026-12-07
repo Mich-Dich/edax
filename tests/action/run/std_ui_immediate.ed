@@ -11,6 +11,7 @@ struct settings {
     f32   speed = 5.0;
     i32   lives = 3;
     u32   clicks = 0;
+    bool  locked = false;
 }
 
 // One frame of the test UI; returns where the "Save" button and the speed slider ended up.
@@ -36,9 +37,11 @@ struct settings {
             {
                 mut im::scope bar = w.row();
                 save = bar.allocate(ui::vec2{ .x = 0.0, .y = 0.0 });
+                bool was = bar.set_inert(s.locked);
                 if (bar.button("Save", ui::variant::primary)) {
                     s.clicks += 1;
                 }
+                _ = bar.set_inert(was);
                 _ = bar.button("Cancel");
             }
         }
@@ -64,6 +67,13 @@ void main() {
     _ = frame_of(mut ctx, mut s, ui::input{ .cursor = on_save, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
     _ = frame_of(mut ctx, mut s, ui::input{ .cursor = on_save, .mouse_released = true, .dt = 0.016 });
     std::println(f"clicks after one click on Save: {s.clicks}, wants mouse over the window {ctx.wants_mouse()}");
+
+    // Locked (set_inert): the same click does nothing
+    s.locked = true;
+    _ = frame_of(mut ctx, mut s, ui::input{ .cursor = on_save, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
+    _ = frame_of(mut ctx, mut s, ui::input{ .cursor = on_save, .mouse_released = true, .dt = 0.016 });
+    s.locked = false;
+    std::println(f"clicks after a click while locked: {s.clicks}");
 
     // Drag the speed slider to its right end.
     ui::vec2 on_track = ui::vec2{ .x = slider.x + 200.0, .y = slider.y + 15.0 };

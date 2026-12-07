@@ -1,0 +1,4 @@
+exit: 1
+--- stdout
+--- stderr
+edaxc: error: the build.ed of 'tests/action/build/dependency_options_project/physics' has no option 'drag'

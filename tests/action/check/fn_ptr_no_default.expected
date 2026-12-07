@@ -1,0 +1,18 @@
+exit: 1
+--- stdout
+--- stderr
+error[E4140]: a 'std::fn_ptr' has no default value: it is never null
+ --> tests/action/check/fn_ptr_no_default.ed:6:38
+  |
+6 |     std::fn_ptr<i32(i32)> on_event = default;
+  |                                      ^^^^^^^ no default
+  = note: a function that may be missing is a 'std::option<std::fn_ptr<i32(i32)>>', whose default is 'std::none'
+
+error[E4140]: a 'std::fn_ptr' has no default value: it is never null
+  --> tests/action/check/fn_ptr_no_default.ed:10:31
+   |
+10 |     std::fn_ptr<i32(i32)> f = default;
+   |                               ^^^^^^^ no default
+   = note: a function that may be missing is a 'std::option<std::fn_ptr<i32(i32)>>', whose default is 'std::none'
+
+2 errors, 0 warnings

@@ -51,6 +51,8 @@ namespace std::graphics::vulkan {
         premultiplied,
         // Adds: src + dst (particles, light accumulation).
         additive,
+        // Writes no colour: a pass of depth only into an attachment that has colour.
+        no_color,
     }
 
     // One vertex attribute: read from the buffer bound at `binding`, `offset` bytes into each of its
@@ -92,6 +94,11 @@ namespace std::graphics::vulkan {
         // VkCompareOp; GREATER_OR_EQUAL for reverse Z.
         i32 depth_compare = 1;
         bool depth_clamp = false;
+        // Added to every fragment's depth: `depth_bias` steps of the depth format plus `depth_bias_slope`
+        // times the triangle's depth slope (negative: towards the camera with LESS). An overlay drawn
+        // over the same triangles (a wireframe) with a small bias passes the depth test.
+        f32 depth_bias = 0.0;
+        f32 depth_bias_slope = 0.0;
         blend_mode blend = blend_mode::none;
         // The formats of the colour attachments (add_color), of depth and of stencil
         // (VK_FORMAT_UNDEFINED: none).

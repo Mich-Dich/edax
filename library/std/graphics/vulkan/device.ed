@@ -520,6 +520,7 @@ namespace std::graphics::vulkan {
             wanted.v12.timelineSemaphore = VK_TRUE;
             wanted.v12.bufferDeviceAddress = supported.v12.bufferDeviceAddress;
             wanted.v12.scalarBlockLayout = supported.v12.scalarBlockLayout;
+            wanted.v12.drawIndirectCount = supported.v12.drawIndirectCount;
             bool indexing = supported.v12.descriptorIndexing != 0 && supported.v12.runtimeDescriptorArray != 0
                 && supported.v12.descriptorBindingPartiallyBound != 0 && supported.v12.shaderSampledImageArrayNonUniformIndexing != 0
                 && supported.v12.descriptorBindingSampledImageUpdateAfterBind != 0 && supported.v12.descriptorBindingStorageImageUpdateAfterBind != 0
@@ -538,7 +539,9 @@ namespace std::graphics::vulkan {
             wanted.base.features.samplerAnisotropy = supported.base.features.samplerAnisotropy;
             wanted.base.features.shaderInt64 = supported.base.features.shaderInt64;
             wanted.base.features.multiDrawIndirect = supported.base.features.multiDrawIndirect;
+            wanted.base.features.drawIndirectFirstInstance = supported.base.features.drawIndirectFirstInstance;
             wanted.base.features.fillModeNonSolid = supported.base.features.fillModeNonSolid;
+            wanted.base.features.geometryShader = supported.base.features.geometryShader;
             wanted.base.features.depthClamp = supported.base.features.depthClamp;
             wanted.base.features.largePoints = supported.base.features.largePoints;
             wanted.base.features.wideLines = supported.base.features.wideLines;
@@ -612,6 +615,13 @@ namespace std::graphics::vulkan {
                 .memory_budget = budget,
                 .debug_utils = debug_utils,
                 .swapchain = wants_window,
+                .wireframe = wanted.base.features.fillModeNonSolid != 0,
+                .depth_clamp = wanted.base.features.depthClamp != 0,
+                .geometry_shader = wanted.base.features.geometryShader != 0,
+                .multi_draw_indirect = wanted.base.features.multiDrawIndirect != 0,
+                .indirect_first_instance = wanted.base.features.drawIndirectFirstInstance != 0,
+                .indirect_count = wanted.v12.drawIndirectCount != 0,
+                .max_draw_indirect_count = props.limits.maxDrawIndirectCount,
             };
             mut allocator_options memory_options = options.memory;
             memory_options.device_address = made_info.buffer_device_address;

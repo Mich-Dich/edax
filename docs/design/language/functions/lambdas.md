@@ -36,7 +36,7 @@ employees.retain([](employee& e) { return e.age >= 30; });
 - A lambda with **reference captures is a view type** (see [Ownership, Copies, Moves and References](../memory/ownership-and-references.md)). It can be passed down and called, but not stored in a field or returned.
 - A lambda is `std::sendable` / `std::shareable` when its captures are (see [Threads](../../stdlib/concurrency/threads.md)). `std::thread::spawn` takes any sendable lambda; one with reference captures becomes a borrowing (scoped) thread.
 - To store a callable, use `std::function<R(Args...)>`. It **always** puts the callable on the heap, and the type makes that visible.
-- Lambdas with no captures convert to `std::fn_ptr<R(Args...)>`, a plain function pointer for callbacks and FFI.
+- Lambdas with no captures convert to `std::fn_ptr<R(Args...)>`, a plain function pointer for callbacks and FFI, also inside `std::some(...)` where a `std::option<std::fn_ptr<...>>` is expected. A `std::fn_ptr` is never null and has no default; a callback that may be missing is a `std::option<std::fn_ptr<...>>` (one pointer, `std::none` being null).
 - A parameter of a callable type may be a mutable reference: `std::function<void(mut ui::painter&, ui::button_part&)>`. The call marks the argument as any call does: `skin.button(mut p, part)`. A stored callback can then change what it is given (a UI skin's painters draw into a list).
 - A `std::function` owns its callable: it is moved, never copied or cloned. A field of a callable type is called like a method: `on_click(n)` (or `this.on_click(n)`).
 

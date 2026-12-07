@@ -1,0 +1,56 @@
+
+import std;
+import shape;
+import world;
+
+
+
+// Ten boxes dropped onto a floor from different heights and angles: the world steps at 60 Hz until every box has come
+// to rest, then prints where they lie and how many contacts started on the way
+
+compile_time u16 floor_layer = 0;
+compile_time u16 box_layer = 1;
+
+
+i32 main() {
+
+    // the floor and the boxes collide, boxes with each other; the floor in its own broadphase layer
+    mut jolt::layers layers = jolt::layers::make(2);
+    layers.collide(floor_layer, box_layer);
+    layers.collide(box_layer, box_layer);
+    layers.set_broadphase(box_layer, 1);
+    mut jolt::world w = jolt::world::make(jolt::world_settings{ .layers = layers }).expect("a world");
+
+    jolt::shape ground = jolt::shape::make(jolt::plane{ .half_extent = 100.0 }).expect("a plane");
+    _ = w.add(jolt::body_desc{ .shape = ground, .motion = jolt::motion::still, .layer = floor_layer })
+        .expect("the floor");
+    jolt::shape cube = jolt::shape::make(jolt::box{ .half_extent = std::math::vec3::splat(0.5) }).expect("a box");
+    mut std::darray<jolt::body_id> boxes = default;
+    for (u16 i : 0..10) {
+        f32 k = cast<f32>(i);
+        std::math::vec3 axis = std::math::normalize_or_zero(std::math::vec3::make(1.0, k, 0.5));
+        boxes.push(w.add(jolt::body_desc{ .shape = cube, .layer = box_layer,
+            .position = jolt::rvec3::make(cast<jolt::real>(k) * 0.3 - 1.5, 2.0 + cast<jolt::real>(k) * 1.5, 0.0),
+            .rotation = std::math::quat::from_axis_angle(axis, std::math::rad(k * 0.4)), .restitution = 0.2 })
+            .expect("a box"));
+    }
+    w.optimize();
+
+    mut u32 frame = 0;
+    mut usize touches = 0;
+    while (w.active_body_count() > 0 && frame < 60 * 30) {
+        w.step(1.0 / 60.0);
+        for (jolt::contact& c : w.contacts()) {
+            if (c.kind == jolt::contact_kind::added) { touches += 1; }
+        }
+        frame += 1;
+    }
+    std::println(f"every box at rest after {frame} steps ({cast<f64>(frame) / 60.0} s), {touches} contacts started");
+
+    mut std::darray<jolt::placement> placed = default;
+    _ = w.placements(boxes.as_span(), mut placed);
+    for (usize i : 0..placed.length()) {
+        std::println(f"{boxes[i]}: {placed[i].position}");
+    }
+    return 0;
+}

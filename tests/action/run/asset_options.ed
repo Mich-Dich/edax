@@ -1,0 +1,45 @@
+// RUN: edaxc run %s
+// std::asset::option_set: import options that describe themselves, archived and read back, with defaults for what
+// the bytes don't hold and values kept in their ranges.
+import std;
+
+void check(bool ok, std::str what) {
+    if (!ok) { std::println(f"FAILED: {what}"); }
+    run_time check (ok) else "a check failed";
+}
+
+i32 main() {
+    mut std::asset::option_set o = std::asset::option_set::make();
+    o.set_group("Geometry");
+    o.add_number("scale", "Scale", "Multiplies every position", 1.0, 0.001, 1000.0);
+    o.add_flag("flip_uvs", "Flip texture coordinates", "", true);
+    std::array<std::str, 2> axes = ["Y up", "Z up"];
+    o.add_choice("up_axis", "Up axis", "", axes.as_span(), 0);
+    o.set_group("Naming");
+    o.add_text("prefix", "Prefix", "", "");
+    check(o.fields.length() == 4 && o.fields[0].group.as_str() == "Geometry" && o.fields[3].group.as_str() == "Naming",
+        "fields and groups");
+
+    std::darray<u8> bytes = o.to_bytes();
+    mut std::asset::option_set back = std::asset::option_set::from_bytes(bytes.as_span());
+    check(back.same_values(o) && back.flag("flip_uvs", false) && back.choice("up_axis", 9) == 0, "read back");
+    check(back.set("scale", std::asset::option_value::number(5000.0)) && back.number("scale", 0.0) == 1000.0,
+        "a number stays in its range");
+    check(back.set("up_axis", std::asset::option_value::choice(7)) && back.choice("up_axis", 0) == 1,
+        "a choice stays among its alternatives");
+    check(!back.set("nothing", std::asset::option_value::flag(true)), "no such option");
+    check(!back.same_values(o), "changed");
+
+    // an item's own values over the defaults
+    mut std::asset::option_set item = o.clone();
+    item.take_values(back);
+    check(item.same_values(back) && item.text("prefix", "x").is_empty(), "values taken");
+
+    // no options: every value is its fallback
+    std::asset::option_set none = std::asset::option_set::from_bytes(std::darray<u8>{}.as_span());
+    check(none.fields.is_empty() && none.number("scale", 2.5) == 2.5 && none.flag("flip_uvs", true), "fallbacks");
+    std::array<u8, 3> junk = [1, 2, 3];
+    check(std::asset::option_set::from_bytes(junk.as_span()).fields.is_empty(), "junk reads as none");
+    std::println("std::asset options: all checks passed");
+    return 0;
+}

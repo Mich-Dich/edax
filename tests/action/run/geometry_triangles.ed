@@ -1,0 +1,52 @@
+// RUN: edaxc run %s
+// std::geometry::check_triangles: a cube split per face (24 vertices) is one closed surface; a hole,
+// a doubled triangle, a degenerate one and a vertex nothing uses show up in the report.
+import std;
+
+struct vertex {
+    std::math::vec3 position = default;
+    std::math::vec3 normal = default;
+}
+
+void check(bool ok, std::str what) {
+    if (!ok) { std::println(f"FAILED: {what}"); }
+    run_time check (ok) else "a check failed";
+}
+
+std::math::vec3 corner(u32 i) {
+    return std::math::vec3::make(cast::round<f32>(i & 1), cast::round<f32>((i >> 1) & 1),
+        cast::round<f32>((i >> 2) & 1));
+}
+
+i32 main() {
+    // the six faces by their corners (0..7: x is bit 0, y bit 1, z bit 2), each face with four vertices of its own
+    std::array<u32, 24> faces = [0, 2, 3, 1, 4, 5, 7, 6, 0, 1, 5, 4, 2, 6, 7, 3, 0, 4, 6, 2, 1, 3, 7, 5];
+    mut std::darray<vertex> vertices = default;
+    mut std::darray<u32> indices = default;
+    for (u32 f : 0..6) {
+        u32 base = cast::truncate<u32>(vertices.length());
+        for (u32 k : 0..4) { vertices.push(vertex{ .position = corner(faces[cast<usize>(f * 4 + k)]) }); }
+        std::array<u32, 6> quad = [0, 1, 2, 0, 2, 3];
+        for (u32 q : quad) { indices.push(base + q); }
+    }
+    auto position = [](vertex& v) { return v.position; };
+
+    std::geometry::triangle_report closed = std::geometry::check_triangles(vertices.as_span(), indices.as_span(),
+        position);
+    check(closed.triangles == 12 && closed.open_edges == 0 && closed.non_manifold_edges == 0, "a closed cube");
+    check(closed.split_vertices == 16 && closed.degenerate == 0 && closed.duplicate == 0, "split, nothing wrong");
+
+    // a hole (the last triangle gone, and with it the only use of its face's last vertex), the first triangle again
+    // the other way round, a degenerate triangle and a vertex no triangle uses
+    indices.truncate(indices.length() - 3);
+    std::array<u32, 6> more = [2, 1, 0, 0, 0, 1];
+    for (u32 i : more) { indices.push(i); }
+    vertices.push(vertex{ .position = std::math::vec3::make(5.0, 5.0, 5.0) });
+    std::geometry::triangle_report r = std::geometry::check_triangles(vertices.as_span(), indices.as_span(),
+        position);
+    std::println(f"triangles {r.triangles} degenerate {r.degenerate} duplicate {r.duplicate} open {r.open_edges} non-manifold {r.non_manifold_edges} unused {r.unused_vertices} split {r.split_vertices}");
+    check(r.degenerate == 1 && r.duplicate == 1 && r.unused_vertices == 2, "degenerate, duplicate, unused");
+    check(r.open_edges == 3 && r.non_manifold_edges == 3, "the hole's edges and the doubled triangle's");
+    std::println("std::geometry triangles: all checks passed");
+    return 0;
+}

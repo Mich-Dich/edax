@@ -32,6 +32,8 @@ namespace std::ecs {
         u32 table = 4294967295;
         u32 row = 0;
         u32 generation = 0;
+        // The last tick a component of it was added, changed (by stamp) or removed.
+        u32 touched = 0;
     }
 
     // ---- memory ----------------------------------------------------------------------------------
@@ -99,6 +101,8 @@ namespace std::ecs {
     // Old entity handles (index and generation in one u64) and the entities they became.
     private struct entity_remap {
         std::hash_map<u64, std::ecs::entity> to = default;
+        // Handles that aren't in `to` stay as they are (else they become null).
+        bool keep = false;
     }
 
     private u64 handle_key(std::ecs::entity e) {
@@ -107,7 +111,7 @@ namespace std::ecs {
 
     private std::ecs::entity remapped(std::ecs::entity e, entity_remap& m) {
         if (e.is_null()) { return e; }
-        return m.to.get(handle_key(e)).value_or(std::ecs::entity::null());
+        return m.to.get(handle_key(e)).value_or(if (m.keep) { e } else { std::ecs::entity::null() });
     }
 
     // Whether values of T hold entity handles (in fields, darrays, arrays, options, nested structs).
@@ -661,65 +665,195 @@ namespace std::ecs {
         }
 
         std::result<std::ecs::load_report, std::archive::error> load_entities(mut std::archive::reader& in) mut {
-            if (in.read_u32()? != save_magic) { return std::error(std::archive::error::malformed); }
-            if (in.read_u32()? > save_version) { return std::error(std::archive::error::malformed); }
-            u64 total = in.read_u64()?;
-            mut std::ecs::load_report report = std::ecs::load_report{};
-            mut std::hash_map<u64, u32> by_hash = this.loadable_types();
-            u32 stored_type = this.component<std::ecs::stored_components>();
-            mut entity_remap map = entity_remap{};
-            for (u64 i : 0..total) {
-                std::ecs::entity old = std::ecs::entity{ .index = in.read_u32()?, .generation = in.read_u32()? };
-                u32 ncomp = in.read_u32()?;
-                mut std::darray<pending_value> values = default;
-                mut std::ecs::stored_components unknown = std::ecs::stored_components{};
-                mut bool failed = false;
-                for (u32 k : 0..ncomp) {
-                    u64 hash = in.read_u64()?;
-                    mut std::archive::reader part = in.read_section()?;
-                    match (by_hash.get(hash)) {
-                        std::some(c) => {
-                            component_info info = this.components[cast<usize>(c)];
-                            if (contains_component(values, c)) { continue; }
-                            block memory = unsafe { allocate_block(info.size.max(1), info.align) };
-                            bool ok = unsafe { info.load.expect("loadable")(memory.data, cast::reinterpret<std::raw_ptr<mut u8>>(mut &part)) };
-                            values.push(pending_value{ .component = c, .memory = memory });
-                            if (!ok) { failed = true; }
-                        },
-                        std::none => {
-                            mut std::archive::reader whole = part;
-                            unknown.list.push(std::ecs::stored_component{ .name_hash = hash, .bytes = std::darray<u8>::from(whole.read_bytes(whole.remaining())?) });
-                            report.stored += 1;
-                        },
-                    }
-                }
-                if (failed) {
-                    this.drop_pending(mut values);
-                    return std::error(std::archive::error::malformed);
-                }
-                mut u32 t = 0;
-                for (pending_value& v : values) { t = this.table_with(t, v.component); }
-                if (!unknown.list.is_empty()) { t = this.table_with(t, stored_type); }
-                std::ecs::entity e = this.new_entity();
-                usize row = this.place(e, t);
-                for (pending_value& v : values) {
-                    u32 col = column_index(this.tables[cast<usize>(t)], v.component);
-                    unsafe {
-                        std::raw::copy(this.cell(t, col, row), v.memory.data, this.components[cast<usize>(v.component)].size);
-                        free_block(v.memory);
-                    }
-                    this.stamp(t, col, row, true);
-                }
-                if (!unknown.list.is_empty()) {
-                    u32 col = column_index(this.tables[cast<usize>(t)], stored_type);
-                    unsafe { std::raw::write(cast::reinterpret<std::raw_ptr<mut std::ecs::stored_components>>(this.cell(t, col, row)), move unknown); }
-                    this.stamp(t, col, row, true);
-                }
-                _ = map.to.insert(handle_key(old), e);
-                report.entities.push(std::ecs::moved_entity{ .from = old, .to = e });
+            return this.load_with(mut in, entity_remap{});
+        }
+
+        std::result<std::ecs::load_report, std::archive::error> load_entities_in_place(mut std::archive::reader& in,
+                                                                                    std::span<std::ecs::moved_entity> renamed) mut {
+            mut entity_remap map = entity_remap{ .keep = true };
+            for (std::ecs::moved_entity m : renamed) { _ = map.to.insert(handle_key(m.from), m.to); }
+            return this.load_with(mut in, move map);
+        }
+
+        std::result<void, std::archive::error> restore_entity(std::ecs::entity e, mut std::archive::reader& in,
+                                                              std::span<std::ecs::moved_entity> renamed) mut {
+            if (!this.alive(e)) { return std::ok(); }
+            // the saved values, loaded into a world of their own, then moved over one by one
+            mut std::ecs::world loaded = std::ecs::world::make();
+            for (component_info& info : this.components) {
+                if (!info.forgotten) { _ = loaded.register(info); }
             }
-            this.remap_all(report.entities.as_span(), map);
-            return std::ok(move report);
+            // handles to `e` itself stay `e`
+            mut std::darray<std::ecs::moved_entity> names = std::darray<std::ecs::moved_entity>::from(renamed);
+            names.push(std::ecs::moved_entity{ .from = e, .to = e });
+            mut std::ecs::load_report report = loaded.load_entities_in_place(mut in, names.as_span())?;
+            if (report.entities.is_empty()) { return std::ok(); }
+            std::ecs::entity from = report.entities[0].to;
+            // what `e` has that can be saved and the data doesn't: removed
+            record r = this.records[cast<usize>(e.index)];
+            mut std::darray<u64> drop = default;
+            for (column& c : this.tables[cast<usize>(r.table)].columns) {
+                component_info info = this.components[cast<usize>(c.component)];
+                if (info.transient || info.forgotten || info.save.is_none()) {
+                    if (info.id != std::meta::type_id<std::ecs::stored_components>()) { continue; }
+                }
+                if (info.id == std::meta::type_id<std::ecs::parent>() || info.id == std::meta::type_id<std::ecs::children>()) { continue; }
+                if (loaded.address(from, info.id) == nullptr) { drop.push(info.id); }
+            }
+            for (u64 id : drop) { this.remove_id(e, id); }
+            // the data's values: added or replacing
+            record lr = loaded.records[cast<usize>(from.index)];
+            usize ncols = loaded.tables[cast<usize>(lr.table)].columns.length();
+            for (usize k : 0..ncols) {
+                column c = loaded.tables[cast<usize>(lr.table)].columns[k];
+                component_info info = loaded.components[cast<usize>(c.component)];
+                if (info.id == std::meta::type_id<std::ecs::parent>() || info.id == std::meta::type_id<std::ecs::children>()) { continue; }
+                unsafe { this.add_raw(e, info, c.values.data.offset(cast<usize>(lr.row) * c.size)); }
+            }
+            // the values moved: the loaded world forgets its row without dropping them
+            loaded.unplace(lr.table, cast<usize>(lr.row));
+            mut record& gone = loaded.records[cast<usize>(from.index)];
+            gone.table = no_index;
+            return std::ok();
+        }
+
+        std::ecs::world empty_like() mut {
+            mut std::ecs::world made = std::ecs::world::make();
+            for (component_info& info : this.components) {
+                if (!info.forgotten) { _ = made.register(info); }
+            }
+            return made;
+        }
+
+        std::darray<std::ecs::stored_component> components_of(std::ecs::entity e) {
+            mut std::darray<std::ecs::stored_component> out = default;
+            if (!this.alive(e)) { return out; }
+            u32 stored_type = this.lookup(std::meta::type_id<std::ecs::stored_components>());
+            record r = this.records[cast<usize>(e.index)];
+            usize ncols = this.tables[cast<usize>(r.table)].columns.length();
+            for (usize k : 0..ncols) {
+                column c = this.tables[cast<usize>(r.table)].columns[k];
+                component_info info = this.components[cast<usize>(c.component)];
+                std::raw_ptr<mut u8> at = unsafe { c.values.data.offset(cast<usize>(r.row) * c.size) };
+                if (c.component == stored_type) {
+                    std::ecs::stored_components& stored = unsafe { *cast::reinterpret<std::raw_ptr<std::ecs::stored_components>>(at) };
+                    for (std::ecs::stored_component& item : stored.list) {
+                        out.push(std::ecs::stored_component{ .name_hash = item.name_hash, .bytes = item.bytes.clone() });
+                    }
+                    continue;
+                }
+                if (info.transient || info.forgotten) { continue; }
+                if (info.id == std::meta::type_id<std::ecs::parent>() || info.id == std::meta::type_id<std::ecs::children>()) { continue; }
+                match (info.save) {
+                    std::some(save) => {
+                        mut std::archive::writer w = std::archive::writer::make();
+                        unsafe { save(at, cast::reinterpret<std::raw_ptr<mut u8>>(mut &w)); }
+                        out.push(std::ecs::stored_component{ .name_hash = info.persist_hash, .bytes = w.finish() });
+                    },
+                    std::none => {},
+                }
+            }
+            return out;
+        }
+
+        std::result<void, std::archive::error> set_component(std::ecs::entity e, std::ecs::stored_component& value,
+                                                             std::span<std::ecs::moved_entity> renamed) mut {
+            if (!this.alive(e)) { return std::ok(); }
+            mut std::option<u32> found = std::none;
+            for (usize c : 0..this.components.length()) {
+                component_info& info = this.components[c];
+                if (info.persist_hash == value.name_hash && info.load.is_some() && !info.forgotten) {
+                    found = std::some(cast::truncate<u32>(c));
+                    break;
+                }
+            }
+            match (found) {
+                std::some(c) => {
+                    component_info info = this.components[cast<usize>(c)];
+                    mut std::archive::reader in = std::archive::reader::of(value.bytes.as_span());
+                    block memory = unsafe { allocate_block(info.size.max(1), info.align) };
+                    bool ok = unsafe { info.load.expect("loadable")(memory.data, cast::reinterpret<std::raw_ptr<mut u8>>(mut &in)) };
+                    if (!ok) {
+                        unsafe {
+                            info.drop(memory.data, 1);
+                            free_block(memory);
+                        }
+                        return std::error(std::archive::error::malformed);
+                    }
+                    mut entity_remap map = entity_remap{};
+                    for (std::ecs::moved_entity m : renamed) { _ = map.to.insert(handle_key(m.from), m.to); }
+                    match (info.remap) {
+                        std::some(remap) => unsafe { remap(memory.data, cast::reinterpret<std::raw_ptr<u8>>(&map)); },
+                        std::none => {},
+                    }
+                    unsafe {
+                        this.add_raw(e, info, memory.data);
+                        free_block(memory);
+                    }
+                },
+                std::none => {
+                    std::ecs::stored_component copy = std::ecs::stored_component{ .name_hash = value.name_hash, .bytes = value.bytes.clone() };
+                    mut bool placed = false;
+                    match (this.find_mut<std::ecs::stored_components>(e)) {
+                        std::some(stored) => {
+                            for (mut std::ecs::stored_component& item : stored.list) {
+                                if (item.name_hash == copy.name_hash) {
+                                    item.bytes = copy.bytes.clone();
+                                    placed = true;
+                                }
+                            }
+                            if (!placed) {
+                                stored.list.push(std::ecs::stored_component{ .name_hash = copy.name_hash, .bytes = copy.bytes.clone() });
+                                placed = true;
+                            }
+                        },
+                        std::none => {},
+                    }
+                    if (!placed) {
+                        mut std::ecs::stored_components fresh = std::ecs::stored_components{};
+                        fresh.list.push(move copy);
+                        this.add(e, move fresh);
+                    }
+                },
+            }
+            return std::ok();
+        }
+
+        bool remove_component(std::ecs::entity e, u64 name_hash) mut {
+            if (!this.alive(e)) { return false; }
+            mut bool dropped = false;
+            mut bool now_empty = false;
+            match (this.find_mut<std::ecs::stored_components>(e)) {
+                std::some(stored) => {
+                    usize before = stored.list.length();
+                    stored.list.retain([name_hash](std::ecs::stored_component& item) { return item.name_hash != name_hash; });
+                    dropped = stored.list.length() != before;
+                    now_empty = stored.list.is_empty();
+                },
+                std::none => {},
+            }
+            if (now_empty) { this.remove<std::ecs::stored_components>(e); }
+            mut std::option<u64> id = std::none;
+            table& t = this.tables[cast<usize>(this.records[cast<usize>(e.index)].table)];
+            for (u32 c : t.components) {
+                component_info& info = this.components[cast<usize>(c)];
+                if (info.persist_hash == name_hash && !info.forgotten) { id = std::some(info.id); }
+            }
+            match (id) {
+                std::some(found) => {
+                    this.remove_id(e, found);
+                    dropped = true;
+                },
+                std::none => {},
+            }
+            return dropped;
+        }
+
+        std::option<u64> persist_hash_named(std::str type_name) {
+            for (component_info& info : this.components) {
+                if (!info.forgotten && info.name == type_name) { return std::some(info.persist_hash); }
+            }
+            return std::none;
         }
 
         std::darray<std::ecs::moved_entity> merge(std::ecs::world other) mut {
@@ -1198,6 +1332,33 @@ namespace std::ecs {
             unsafe { return std::span<std::ecs::entity>::from_raw(nullptr, 0); }
         }
 
+        std::darray<std::ecs::entity> changed_entities(u32 since) mut {
+            mut std::darray<std::ecs::entity> out = default;
+            mut std::hash_map<u32, bool> seen = default;
+            // adds, removes and changes through add, get_mut and touch
+            for (usize i : 0..this.records.length()) {
+                record r = this.records[i];
+                if (r.table == no_index || r.touched <= since) { continue; }
+                _ = seen.insert(cast::truncate<u32>(i), true);
+                out.push(std::ecs::entity{ .index = cast::truncate<u32>(i), .generation = r.generation });
+            }
+            // changes through each and each_table (tracked columns only)
+            for (table& tb : this.tables) {
+                for (column& c : tb.columns) {
+                    if (!c.tracked || c.latest <= since) { continue; }
+                    for (usize row : 0..tb.entities.length()) {
+                        u32 changed = unsafe { *cast::reinterpret<std::raw_ptr<u32>>(c.changed.data).offset(row) };
+                        if (changed <= since) { continue; }
+                        std::ecs::entity e = tb.entities[row];
+                        if (seen.contains(e.index)) { continue; }
+                        _ = seen.insert(e.index, true);
+                        out.push(e);
+                    }
+                }
+            }
+            return out;
+        }
+
         void update() mut {
             this.last_update = this.now;
             this.now += 1;
@@ -1495,6 +1656,70 @@ namespace std::ecs {
 
         // ---- entities ----
 
+        // load_entities with handles in `given` mapped already (and, with its `keep`, the others left as they are)
+        std::result<std::ecs::load_report, std::archive::error> load_with(mut std::archive::reader& in, entity_remap given) mut {
+            if (in.read_u32()? != save_magic) { return std::error(std::archive::error::malformed); }
+            if (in.read_u32()? > save_version) { return std::error(std::archive::error::malformed); }
+            u64 total = in.read_u64()?;
+            mut std::ecs::load_report report = std::ecs::load_report{};
+            mut std::hash_map<u64, u32> by_hash = this.loadable_types();
+            u32 stored_type = this.component<std::ecs::stored_components>();
+            mut entity_remap map = move given;
+            for (u64 i : 0..total) {
+                std::ecs::entity old = std::ecs::entity{ .index = in.read_u32()?, .generation = in.read_u32()? };
+                u32 ncomp = in.read_u32()?;
+                mut std::darray<pending_value> values = default;
+                mut std::ecs::stored_components unknown = std::ecs::stored_components{};
+                mut bool failed = false;
+                for (u32 k : 0..ncomp) {
+                    u64 hash = in.read_u64()?;
+                    mut std::archive::reader part = in.read_section()?;
+                    match (by_hash.get(hash)) {
+                        std::some(c) => {
+                            component_info info = this.components[cast<usize>(c)];
+                            if (contains_component(values, c)) { continue; }
+                            block memory = unsafe { allocate_block(info.size.max(1), info.align) };
+                            bool ok = unsafe { info.load.expect("loadable")(memory.data, cast::reinterpret<std::raw_ptr<mut u8>>(mut &part)) };
+                            values.push(pending_value{ .component = c, .memory = memory });
+                            if (!ok) { failed = true; }
+                        },
+                        std::none => {
+                            mut std::archive::reader whole = part;
+                            unknown.list.push(std::ecs::stored_component{ .name_hash = hash, .bytes = std::darray<u8>::from(whole.read_bytes(whole.remaining())?) });
+                            report.stored += 1;
+                        },
+                    }
+                }
+                if (failed) {
+                    this.drop_pending(mut values);
+                    return std::error(std::archive::error::malformed);
+                }
+                mut u32 t = 0;
+                for (pending_value& v : values) { t = this.table_with(t, v.component); }
+                if (!unknown.list.is_empty()) { t = this.table_with(t, stored_type); }
+                std::ecs::entity e = this.new_entity();
+                usize row = this.place(e, t);
+                for (pending_value& v : values) {
+                    u32 col = column_index(this.tables[cast<usize>(t)], v.component);
+                    unsafe {
+                        std::raw::copy(this.cell(t, col, row), v.memory.data, this.components[cast<usize>(v.component)].size);
+                        free_block(v.memory);
+                    }
+                    this.stamp(t, col, row, true);
+                }
+                if (!unknown.list.is_empty()) {
+                    u32 col = column_index(this.tables[cast<usize>(t)], stored_type);
+                    unsafe { std::raw::write(cast::reinterpret<std::raw_ptr<mut std::ecs::stored_components>>(this.cell(t, col, row)), move unknown); }
+                    this.stamp(t, col, row, true);
+                }
+                // a handle given already (load_entities_in_place's renamed) keeps where it points
+                if (!map.to.contains(handle_key(old))) { _ = map.to.insert(handle_key(old), e); }
+                report.entities.push(std::ecs::moved_entity{ .from = old, .to = e });
+            }
+            this.remap_all(report.entities.as_span(), map);
+            return std::ok(move report);
+        }
+
         std::ecs::entity new_entity() mut {
             this.live += 1;
             match (this.free_slots.pop()) {
@@ -1735,6 +1960,8 @@ namespace std::ecs {
 
         // Records that the value at `row` was changed now (and added, when `added`).
         void stamp(u32 t, u32 col, usize row, bool added) mut {
+            u32 index = this.tables[cast<usize>(t)].entities[row].index;
+            this.records[cast<usize>(index)].touched = this.now;
             mut column& c = this.tables[cast<usize>(t)].columns[cast<usize>(col)];
             if (!c.tracked) { return; }
             c.latest = this.now;
@@ -1746,6 +1973,7 @@ namespace std::ecs {
 
         void remove_id(std::ecs::entity e, u64 id) mut {
             if (!this.alive(e)) { return; }
+            this.records[cast<usize>(e.index)].touched = this.now;
             match (this.lookup_option(id)) {
                 std::some(c) => {
                     record r = this.records[cast<usize>(e.index)];

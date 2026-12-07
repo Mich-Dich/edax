@@ -139,10 +139,19 @@ namespace std::asset {
         std::darray<u8> bytes = default;
     }
 
+    // How far an import is: a fraction from 0 to 1 and the factory's current step ("Reading",
+    // "Building levels of detail"). Shared between the thread that imports and the one that shows it.
+    struct import_progress {
+        f32 fraction = 0.0;
+        std::string step = default;
+    }
+
     // What a handler or a factory writes: chunks by name, the asset's dependencies, its name.
     class writer {
     public:
         static std::asset::writer make();
+        // A writer whose report() calls go to `progress` (what an import job watches).
+        static std::asset::writer reporting_to(std::shared_ptr<std::mutex<std::asset::import_progress>> progress);
 
         // A value as a chunk, saved with std::archive.
         template<type T>
@@ -153,6 +162,9 @@ namespace std::asset {
         template<type T>
         void depend_on(std::asset::ref<T>& other) mut;
         void set_name(std::str name) mut;
+        // A factory tells how far it is: `fraction` of the work done (0 to 1) and the step it is in.
+        // Does nothing unless the writer reports to an import job.
+        void report(f32 fraction, std::str step) mut;
 
         std::asset::header& header();
         std::span<std::asset::chunk> chunks();
@@ -248,15 +260,121 @@ namespace std::asset {
         std::string kind = default;
     }
 
+    // The value of an import option.
+    enum option_value : u8 {
+        flag(bool),
+        number(f64),
+        text(std::string),
+        // An index into the option's `choices`.
+        choice(usize),
+    }
+
+    // An import option as tools show it: its key, label, help and group, its value, the range of a
+    // number (`min` < `max`: kept inside it) and the names of a choice's alternatives.
+    struct option_field {
+        std::string name = default;
+        std::string label = default;
+        std::string description = default;
+        std::string group = default;
+        std::asset::option_value value = std::asset::option_value::flag(false);
+        f64 min = 0.0;
+        f64 max = 0.0;
+        std::darray<std::string> choices = default;
+    }
+
+    // Import options that describe themselves, so a tool can show and edit any factory's: what a
+    // factory's default_options() archives, and what its import() reads back with the defaults it
+    // knows. Options missing from the bytes (older assets, another version) take those defaults.
+    //
+    //     std::asset::option_set o = std::asset::option_set::make();
+    //     o.add_flag("flip_uvs", "Flip texture coordinates", "", true);
+    //     return o.to_bytes();
+    //     ... in import(): bool flip = std::asset::option_set::from_bytes(options).flag("flip_uvs", true);
+    struct option_set {
+        std::darray<std::asset::option_field> fields = default;
+
+        static std::asset::option_set make();
+        // The options in `bytes` (empty, or not an option set: none).
+        static std::asset::option_set from_bytes(std::span<u8> bytes);
+        std::darray<u8> to_bytes();
+
+        // Adds an option (in the group of the last set_group, "" at first).
+        void add_flag(std::str name, std::str label, std::str description, bool value) mut;
+        void add_number(std::str name, std::str label, std::str description, f64 value, f64 min, f64 max) mut;
+        void add_text(std::str name, std::str label, std::str description, std::str value) mut;
+        void add_choice(std::str name, std::str label, std::str description, std::span<std::str> choices,
+                        usize value) mut;
+        void set_group(std::str group) mut;
+
+        std::option<std::asset::option_field&> find(std::str name);
+        // The value of `name`, or `fallback` when there is none of that type.
+        bool flag(std::str name, bool fallback);
+        f64 number(std::str name, f64 fallback);
+        std::string text(std::str name, std::str fallback);
+        usize choice(std::str name, usize fallback);
+        // Sets the value of `name` (a number kept in its range); false when there is no such option.
+        bool set(std::str name, std::asset::option_value value) mut;
+        // The values of `other` for the options both have (an item's own options over defaults).
+        void take_values(std::asset::option_set& other) mut;
+        // Whether every option has the same value as in `other`.
+        bool same_values(std::asset::option_set& other);
+
+        // Private: the group new options go into.
+        std::string current_group = default;
+    }
+
+    // One thing a factory found in a source file before importing it, as tools show it:
+    // ("Triangles", "102,400"). `group` sorts facts into blocks ("Geometry", "Materials"); `notable`
+    // marks one worth pointing out (no tangents, the file is in centimeters).
+    struct source_fact {
+        std::string label = default;
+        std::string value = default;
+        std::string group = default;
+        bool notable = false;
+    }
+
     // Turns files of other formats into assets: it reads the source and writes the asset's chunks
-    // (as the kind's handler reads them) into the writer.
+    // (as the kind's handler reads them) into the writer. A factory may run on another thread than
+    // the one that registered it (registry::begin_import), never on two at once.
     interface factory {
         std::darray<std::asset::binding> bindings();
-        // The options a source is imported with when none are given (archived bytes of the
-        // factory's own options struct; empty: it has none).
+        // The options a source is imported with when none are given: archived bytes, best an
+        // std::asset::option_set (tools can show and edit those); empty: it has none.
         std::darray<u8> default_options(std::str kind);
         std::result<void, std::asset::failure> import(std::filesystem::path& source, std::str kind,
                                                       std::span<u8> options, mut std::asset::writer& out) mut;
+        // What `source` holds, read quickly (no import): what an import dialog shows. Empty when
+        // the factory can't tell.
+        std::darray<std::asset::source_fact> inspect(std::filesystem::path& source, std::str kind) mut {
+            return std::darray<std::asset::source_fact>{};
+        }
+    }
+
+    // A registered factory that another thread can use: the import dialog inspects sources and
+    // imports through it on a worker thread. Calls wait while another thread uses the factory. Once
+    // the factory's code is forgotten (registry::forget_code) the calls fail with no_factory.
+    class factory_ref : unsafe std::sendable, unsafe std::shareable {
+    public:
+        std::result<std::darray<std::asset::source_fact>, std::asset::failure> inspect(std::filesystem::path& source,
+                                                                                       std::str kind);
+        std::result<void, std::asset::failure> import(std::filesystem::path& source, std::str kind,
+                                                      std::span<u8> options, mut std::asset::writer& out);
+        factory_ref clone();
+    }
+
+    // An import split in three, so the slow part can run on a worker thread: registry::begin_import
+    // makes it (checks the kind, the factory and the target), run() reads the source and runs the
+    // factory (any thread), registry::finish_import writes the file and loads it again (the
+    // registry's thread). progress() can be watched from any thread meanwhile.
+    class import_job : unsafe std::sendable {
+    public:
+        void run() mut;
+        // Whether run() has finished (successfully or not).
+        bool ran();
+        std::shared_ptr<std::mutex<std::asset::import_progress>> progress();
+        std::str source();
+        std::str target();
+        std::str kind();
     }
 
     // A way to import a file: the kind, and the factory (an index into the registry's).
@@ -317,6 +435,12 @@ namespace std::asset {
         std::option<std::asset::kind_info> kind_named(std::str name);
         // The ways the file `source` (any path) can be imported: by its extension.
         std::darray<std::asset::import_choice> imports_for(std::filesystem::path& source);
+        // The options the factory of `way` imports with when none are given (its default_options):
+        // what an import dialog starts from.
+        std::darray<u8> default_options(std::asset::import_choice& way);
+        // The factory of `way`, for another thread (inspecting a source, importing); none for a way
+        // that isn't the registry's.
+        std::option<std::asset::factory_ref> factory_of(std::asset::import_choice& way);
         // Every extension the factories import and as which kind, in the order the factories were
         // registered (an extension one factory imports as two kinds is there twice): what an
         // import dialog offers.
@@ -338,6 +462,10 @@ namespace std::asset {
         // The same to change: the asset is then edited, kept loaded until it is saved.
         template<type T>
         std::option<mut T&> get_mut(std::asset::ref<T>& r) mut;
+        // Puts `value` in place of the asset `r` holds: an edit (kept loaded until it is saved) and a
+        // change `reloaded`, so what was made of the asset is made again. False when `r` holds nothing.
+        template<type T>
+        bool replace(std::asset::ref<T>& r, T value) mut;
         // A new asset of the program (made, not read): it gets an id and `path`, and is written by
         // the first save(). `name` "" takes the path's stem.
         template<type T>
@@ -374,6 +502,13 @@ namespace std::asset {
         // id. Imported again to the same place, the asset keeps its id.
         std::result<std::uuid, std::asset::failure> import(std::filesystem::path& source, std::str kind, std::str to,
                                                                std::option<std::darray<u8>> options) mut;
+        // The same import in parts (see import_job): what to run on a worker thread, then hand back.
+        std::result<std::asset::import_job, std::asset::failure> begin_import(std::filesystem::path& source, std::str kind,
+                                                                               std::str to,
+                                                                               std::option<std::darray<u8>> options) mut;
+        // Writes what `job` made (its run() is done) and returns the asset's id; the job's failure
+        // when run() failed or didn't run.
+        std::result<std::uuid, std::asset::failure> finish_import(mut std::asset::import_job job) mut;
 
         // -- the catalog --
         std::span<std::asset::entry> catalog();

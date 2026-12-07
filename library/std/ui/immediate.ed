@@ -1,6 +1,87 @@
 // The Edax standard library: module std::ui::immediate (see immediate.edh).
 
 namespace std::ui::immediate {
+    // A linear light channel as sRGB, and back.
+    private f32 srgb_of(f32 c) {
+        f32 x = c.clamp(0.0, 1.0);
+        return if (x <= 0.0031308) { x * 12.92 } else { 1.055 * std::math::pow(x, 1.0 / 2.4) - 0.055 };
+    }
+
+    private f32 linear_of(f32 c) {
+        f32 x = c.clamp(0.0, 1.0);
+        return if (x <= 0.04045) { x / 12.92 } else { std::math::pow((x + 0.055) / 1.055, 2.4) };
+    }
+
+    // A fully saturated, full brightness colour of hue `h` (0 to 1).
+    private std::ui::color hue_color(f32 h) {
+        f32 x = (h - h.floor()) * 6.0;
+        f32 r = ((x - 3.0).abs() - 1.0).clamp(0.0, 1.0);
+        f32 g = (2.0 - (x - 2.0).abs()).clamp(0.0, 1.0);
+        f32 b = (2.0 - (x - 4.0).abs()).clamp(0.0, 1.0);
+        return std::ui::color{ .r = r, .g = g, .b = b, .a = 1.0 };
+    }
+
+    // Hue, saturation and value (each 0 to 1) to RGB, and back.
+    private std::ui::color rgb_of_hsv(f32 h, f32 s, f32 v, f32 a) {
+        std::ui::color pure = hue_color(h);
+        return std::ui::color{
+            .r = v * (1.0 - s + s * pure.r), .g = v * (1.0 - s + s * pure.g), .b = v * (1.0 - s + s * pure.b), .a = a,
+        };
+    }
+
+    private (f32, f32, f32) hsv_of(std::ui::color c) {
+        f32 high = c.r.max(c.g).max(c.b);
+        f32 low = c.r.min(c.g).min(c.b);
+        f32 range = high - low;
+        mut f32 h = 0.0;
+        if (range > 1.0e-6) {
+            if (high == c.r) { h = (c.g - c.b) / range / 6.0; }
+            else if (high == c.g) { h = ((c.b - c.r) / range + 2.0) / 6.0; }
+            else { h = ((c.r - c.g) / range + 4.0) / 6.0; }
+            if (h < 0.0) { h += 1.0; }
+        }
+        f32 s = if (high > 1.0e-6) { range / high } else { 0.0 };
+        return (h, s, high);
+    }
+
+    // "#RRGGBB" of a colour's channels (0 to 1).
+    private std::string hex_of(std::ui::color c) {
+        std::str digits = "0123456789ABCDEF";
+        mut std::string out = std::string::from("#");
+        std::array<f32, 3> parts = [c.r, c.g, c.b];
+        for (f32 part : parts) {
+            u32 v = cast::saturate<u32>(part.clamp(0.0, 1.0) * 255.0 + 0.5);
+            out.push_str(digits.slice(cast<usize>(v / 16), cast<usize>(v / 16) + 1));
+            out.push_str(digits.slice(cast<usize>(v % 16), cast<usize>(v % 16) + 1));
+        }
+        return out;
+    }
+
+    // The colour of "#RRGGBB" or "RRGGBB" (alpha `a`); none when it isn't one.
+    private std::option<std::ui::color> color_of_hex(std::str text, f32 a) {
+        std::str t = if (text.starts_with("#")) { text.slice(1, text.length()) } else { text };
+        if (t.length() != 6) {
+            return std::none;
+        }
+        mut std::array<f32, 3> parts = [0.0, 0.0, 0.0];
+        for (usize i : 0..3) {
+            mut u32 v = 0;
+            for (usize k : 0..2) {
+                std::str d = t.slice(i * 2 + k, i * 2 + k + 1);
+                std::str all = "0123456789abcdef";
+                std::str upper = "0123456789ABCDEF";
+                mut std::option<usize> at = all.find(d);
+                if (at.is_none()) { at = upper.find(d); }
+                match (at) {
+                    std::some(n) => { v = v * 16 + cast::truncate<u32>(n); },
+                    std::none => return std::none,
+                }
+            }
+            parts[i] = cast::round<f32>(v) / 255.0;
+        }
+        return std::some(std::ui::color{ .r = parts[0], .g = parts[1], .b = parts[2], .a = a });
+    }
+
     // The id of a widget: its scope's id, where it was called and its key.
     private u64 hash_id(u64 base, std::call_site where, std::str key) {
         mut u64 h = std::hash_combine(base, std::hash(where.file));
@@ -18,6 +99,31 @@ namespace std::ui::immediate {
         std::str sign = if (v < 0.0 && hundredths > 0) { "-" } else { "" };
         std::str pad = if (part < 10) { "0" } else { "" };
         return std::format(f"{sign}{whole}.{pad}{part}");
+    }
+
+    // `v` with two decimals, or up to four below 1 (trailing zeros dropped, two at least): 0.05, 0.035, 0.0025.
+    private std::string fine_decimals(f64 v) {
+        f64 magnitude = if (v < 0.0) { -v } else { v };
+        if (magnitude >= 1.0 || magnitude == 0.0) {
+            return two_decimals(v);
+        }
+        u64 parts = cast::saturate<u64>(magnitude * 10000.0 + 0.5);
+        if (parts >= 10000) {
+            return two_decimals(v);
+        }
+        // four digits after the point, the trailing zeros past the second dropped
+        mut u64 kept = parts;
+        mut u32 count = 4;
+        while (count > 2 && kept % 10 == 0) {
+            kept = kept / 10;
+            count -= 1;
+        }
+        mut std::string digits = std::format(f"{kept}");
+        while (digits.length() < cast<usize>(count)) {
+            digits = std::format(f"0{digits.as_str()}");
+        }
+        std::str sign = if (v < 0.0 && parts > 0) { "-" } else { "" };
+        return std::format(f"{sign}0.{digits.as_str()}");
     }
 
     // `v` rounded to a whole number, without decimals.
@@ -92,6 +198,7 @@ namespace std::ui::immediate {
             this.last_duplicates = this.duplicates;
             this.duplicates = 0;
             this.hot = 0;
+            this.inert = false;
             if (!this.in.mouse_down && !this.in.mouse_released) {
                 this.active = 0;
             }
@@ -116,6 +223,8 @@ namespace std::ui::immediate {
             if (this.in.mouse_pressed) {
                 this.focus_visible = false;
             }
+            this.tab_from = 0;
+            this.type_on = false;
             mut bool tab = false;
             mut bool backwards = false;
             for (ui::key_press k : this.in.keys) {
@@ -134,6 +243,9 @@ namespace std::ui::immediate {
                 }
                 this.focused = this.last_focus_order[at];
                 this.focus_visible = true;
+                this.tab_from = this.editing;
+                this.tab_text = std::take(mut this.number_text);
+                this.type_on = this.editing != 0;
                 this.editing = 0;
                 this.open_popup = 0;
             }
@@ -212,6 +324,14 @@ namespace std::ui::immediate {
 
         bool wants_keyboard() {
             return this.editing != 0 || (this.focused != 0 && this.focus_visible);
+        }
+
+        bool typing_text() { return this.editing != 0; }
+
+        void drop_focus() mut {
+            this.editing = 0;
+            this.focused = 0;
+            this.focus_visible = false;
         }
 
         std::str clipboard_text() {
@@ -334,6 +454,22 @@ namespace std::ui::immediate {
 
         response respond(u64 widget, std::ui::rect r, u64 window, std::ui::rect clip, bool focusable) mut {
             this.touch(widget);
+            if (this.inert) {
+                if (this.focused == widget) { this.focused = 0; }
+                if (this.active == widget) { this.active = 0; }
+                if (this.editing == widget) { this.editing = 0; }
+                f32 calm = this.look.motion.fast;
+                f32 fading = this.ease(std::hash_combine(widget, 1), 0.0, calm);
+                f32 releasing = this.ease(std::hash_combine(widget, 2), 0.0, calm);
+                this.last_item = widget;
+                this.last_item_hovered = false;
+                return response{
+                    .state = ui::interaction{ .hovered = false, .pressed = false, .focused = false, .hover = fading, .press = releasing },
+                    .clicked = false,
+                    .has_focus = false,
+                    .cursor = this.in.cursor,
+                };
+            }
             if (focusable) {
                 this.focus_order.push(widget);
             }
@@ -829,6 +965,153 @@ namespace std::ui::immediate {
             this.ctx.open_popup = 0;
         }
 
+        bool color_picker(std::str name, std::ui::rect swatch, mut std::ui::color& value, bool alpha, bool linear,
+                          implicit compile_time std::call_site where) mut {
+            if (!this.visible) {
+                return false;
+            }
+            u64 wid = this.make_id(name, where);
+            std::ui::theme t = this.ctx.look;
+            std::ui::rect clip = this.ctx.layers[this.layer_index].list.current_clip();
+            response opener = this.ctx.respond(wid, swatch, this.window, clip, false);
+            // what the eye sees: sRGB
+            std::ui::color shown = if (linear) {
+                std::ui::color{ .r = srgb_of(value.r), .g = srgb_of(value.g), .b = srgb_of(value.b), .a = value.a }
+            } else { value };
+            {
+                f32 radius = t.radius.small.min(swatch.height * 0.5);
+                mut std::ui::draw_list& list = this.ctx.layers[this.layer_index].list;
+                list.fill(swatch, shown.with_alpha(1.0), radius);
+                if (alpha && shown.a < 1.0) {
+                    std::ui::rect part = std::ui::rect{ .x = swatch.x + swatch.width * 0.5, .y = swatch.y, .width = swatch.width * 0.5, .height = swatch.height };
+                    list.fill(part, std::ui::color::white(), 0.0);
+                    list.fill(part, shown, 0.0);
+                }
+                list.stroke(swatch, if (opener.state.hovered) { t.colors.focus } else { t.colors.border }, radius, 1.0);
+            }
+            if (opener.state.hovered) {
+                this.tooltip("Pick a colour");
+            }
+            // hue, saturation and value live while the picker is open, so a grey keeps its hue
+            u64 kept_id = std::hash_combine(wid, 0x68737620);
+            std::string popup_name = std::format(f"{name} colour picker");
+            mut scope pop = this.popup_at(popup_name.as_str(), swatch, 248.0, opener.clicked);
+            if (!pop.visible) {
+                return false;
+            }
+            mut f32 h = 0.0;
+            mut f32 sat = 0.0;
+            mut f32 val = 0.0;
+            {
+                mut widget_storage& kept = this.storage(kept_id);
+                mut bool fresh = opener.clicked || kept.numbers.length() != 3;
+                if (!fresh) {
+                    std::ui::color again = rgb_of_hsv(cast::round<f32>(kept.numbers[0]), cast::round<f32>(kept.numbers[1]),
+                        cast::round<f32>(kept.numbers[2]), shown.a);
+                    fresh = (again.r - shown.r).abs() > 0.003 || (again.g - shown.g).abs() > 0.003 || (again.b - shown.b).abs() > 0.003;
+                }
+                if (fresh) {
+                    (f32 fh, f32 fs, f32 fv) = hsv_of(shown);
+                    kept.numbers = std::darray<f64>::with_capacity(3);
+                    kept.numbers.push(cast<f64>(fh));
+                    kept.numbers.push(cast<f64>(fs));
+                    kept.numbers.push(cast<f64>(fv));
+                }
+                h = cast::round<f32>(kept.numbers[0]);
+                sat = cast::round<f32>(kept.numbers[1]);
+                val = cast::round<f32>(kept.numbers[2]);
+            }
+            mut f32 a = shown.a;
+            mut bool picked = false;
+            mut std::option<std::ui::color> typed = std::none;
+            f32 wide = pop.available_width().max(120.0);
+
+            // saturation (across) and value (up)
+            std::ui::rect square = pop.allocate(std::ui::vec2{ .x = wide, .y = (wide * 0.62).round() });
+            response sq = pop.interact(std::hash_combine(wid, 1), square);
+            if (sq.state.pressed) {
+                sat = ((sq.cursor.x - square.x) / square.width).clamp(0.0, 1.0);
+                val = 1.0 - ((sq.cursor.y - square.y) / square.height).clamp(0.0, 1.0);
+                picked = true;
+            }
+            // the hue
+            std::ui::rect bar = pop.allocate(std::ui::vec2{ .x = wide, .y = 14.0 });
+            response hb = pop.interact(std::hash_combine(wid, 2), bar);
+            if (hb.state.pressed) {
+                h = ((hb.cursor.x - bar.x) / bar.width).clamp(0.0, 0.9999);
+                picked = true;
+            }
+            // the alpha
+            mut std::ui::rect alpha_bar = std::ui::rect{};
+            if (alpha) {
+                alpha_bar = pop.allocate(std::ui::vec2{ .x = wide, .y = 14.0 });
+                response ab = pop.interact(std::hash_combine(wid, 3), alpha_bar);
+                if (ab.state.pressed) {
+                    a = ((ab.cursor.x - alpha_bar.x) / alpha_bar.width).clamp(0.0, 1.0);
+                    picked = true;
+                }
+            }
+            {
+                mut std::ui::draw_list& list = pop.ctx.layers[pop.layer_index].list;
+                list.fill_gradient_x(square, std::ui::color::white(), hue_color(h), 3.0);
+                list.fill_gradient(square, std::ui::color{ .r = 0.0, .g = 0.0, .b = 0.0, .a = 0.0 }, std::ui::color::black(), 3.0);
+                std::ui::vec2 dot = std::ui::vec2{ .x = square.x + sat * square.width, .y = square.y + (1.0 - val) * square.height };
+                list.circle_stroke(dot, 6.0, std::ui::color::black(), 2.5);
+                list.circle_stroke(dot, 6.0, std::ui::color::white(), 1.5);
+                f32 seg = bar.width / 6.0;
+                for (u32 i : 0..6) {
+                    f32 fi = cast::round<f32>(i);
+                    std::ui::rect piece = std::ui::rect{ .x = bar.x + seg * fi, .y = bar.y, .width = seg + 0.5, .height = bar.height };
+                    list.fill_gradient_x(piece, hue_color(fi / 6.0), hue_color((fi + 1.0) / 6.0), 0.0);
+                }
+                list.stroke(bar, t.colors.border, 2.0, 1.0);
+                f32 hx = bar.x + h * bar.width;
+                list.fill(std::ui::rect{ .x = hx - 2.0, .y = bar.y - 2.0, .width = 4.0, .height = bar.height + 4.0 }, std::ui::color::white(), 1.5);
+                list.stroke(std::ui::rect{ .x = hx - 2.0, .y = bar.y - 2.0, .width = 4.0, .height = bar.height + 4.0 }, std::ui::color::black(), 1.5, 1.0);
+                if (alpha) {
+                    std::ui::color solid = rgb_of_hsv(h, sat, val, 1.0);
+                    list.fill(alpha_bar, std::ui::color::white(), 2.0);
+                    list.fill_gradient_x(alpha_bar, solid.with_alpha(0.0), solid, 2.0);
+                    list.stroke(alpha_bar, t.colors.border, 2.0, 1.0);
+                    f32 ax = alpha_bar.x + a * alpha_bar.width;
+                    list.fill(std::ui::rect{ .x = ax - 2.0, .y = alpha_bar.y - 2.0, .width = 4.0, .height = alpha_bar.height + 4.0 }, std::ui::color::white(), 1.5);
+                }
+            }
+            // the colour as hex, which can be typed
+            {
+                mut std::string hex = hex_of(rgb_of_hsv(h, sat, val, a));
+                mut scope hex_line = pop.id(kept_id);
+                if (hex_line.input_text("Hex", mut hex)) {
+                    typed = color_of_hex(hex.as_str(), a);
+                }
+            }
+            mut std::ui::color next = rgb_of_hsv(h, sat, val, a);
+            match (typed) {
+                std::some(c) => {
+                    next = c;
+                    (f32 th, f32 ts, f32 tv) = hsv_of(c);
+                    h = th;
+                    sat = ts;
+                    val = tv;
+                    picked = true;
+                },
+                std::none => {},
+            }
+            {
+                mut widget_storage& kept = this.storage(kept_id);
+                kept.numbers[0] = cast<f64>(h);
+                kept.numbers[1] = cast<f64>(sat);
+                kept.numbers[2] = cast<f64>(val);
+            }
+            if (!picked) {
+                return false;
+            }
+            value = if (linear) {
+                std::ui::color{ .r = linear_of(next.r), .g = linear_of(next.g), .b = linear_of(next.b), .a = next.a }
+            } else { next };
+            return true;
+        }
+
         bool menu_item(std::ui::icon symbol, std::str label, std::str shortcut, implicit compile_time std::call_site where) mut {
             if (!this.visible) {
                 return false;
@@ -854,6 +1137,12 @@ namespace std::ui::immediate {
         response interact(u64 widget, std::ui::rect r) mut {
             ui::rect clip = this.ctx.layers[this.layer_index].list.current_clip();
             return this.ctx.respond(widget, r, this.window, clip, true);
+        }
+
+        bool set_inert(bool on) mut {
+            bool was = this.ctx.inert;
+            this.ctx.inert = on;
+            return was;
         }
 
         f32 animate(u64 widget, u32 slot, f32 target) mut {
@@ -970,9 +1259,10 @@ namespace std::ui::immediate {
             mut f64 v = to_f64(value);
             f64 low = to_f64(min);
             f64 high = to_f64(max);
-            std::string shown = if compile_time (std::is_float<T>()) { two_decimals(v) } else { std::format(f"{value}") };
+            std::string shown = if compile_time (std::is_float<T>()) { fine_decimals(v) } else { std::format(f"{value}") };
             f64 step = if compile_time (std::is_float<T>()) { (high - low) / 100.0 } else { 1.0 };
-            bool changed = drag_slider(mut this, this.make_id(label, where), label, mut v, low, high, step, shown.as_str());
+            bool changed = drag_slider(mut this, this.make_id(label, where), label, mut v, low, high, step, shown.as_str(),
+                std::is_float<T>());
             if (changed) {
                 value = from_f64<T>(v);
             }
@@ -1801,7 +2091,8 @@ namespace std::ui::immediate {
     }
 
     // A slider row: label, track and knob, value; works in f64.
-    private bool drag_slider(mut scope& s, u64 wid, std::str label, mut f64& value, f64 low, f64 high, f64 step, std::str shown) {
+    private bool drag_slider(mut scope& s, u64 wid, std::str label, mut f64& value, f64 low, f64 high, f64 step, std::str shown,
+                             bool is_float) {
         std::ui::theme t = s.ctx.look;
         f32 height = t.controls.row_height * t.density;
         f32 knob = t.controls.slider.knob_size * t.density;
@@ -1810,7 +2101,39 @@ namespace std::ui::immediate {
         f32 value_width = 56.0 * t.density;
         std::ui::rect area = std::ui::rect{ .x = r.x + label_width, .y = r.y, .width = r.width - label_width - value_width, .height = height };
         std::ui::rect track = std::ui::rect{ .x = area.x + knob * 0.5, .y = r.y + ((height - knob) * 0.5).round(), .width = (area.width - knob).max(1.0), .height = knob };
+        // Typing a value: a click on the number, or Enter on the focused slider; the field covers track and number
+        u64 typed_id = std::hash_combine(wid, 7);
+        std::ui::rect typed_area = std::ui::rect{ .x = area.x, .y = r.y, .width = r.right() - area.x, .height = height };
+        if (s.ctx.editing == typed_id) {
+            response typing = s.interact(typed_id, typed_area);
+            f64 before = value;
+            mut std::string typed = std::take(mut s.ctx.number_text);
+            (bool edited, bool done) = text_field(mut s, typed_id, mut typed, typed_area, typing, false, "");
+            if (done) {
+                match (typed.as_str().trim().parse<f64>()) {
+                    std::some(v) => { value = if (is_float) { v.clamp(low, high) } else { v.round().clamp(low, high) }; },
+                    std::none => {},
+                }
+            }
+            s.ctx.number_text = move typed;
+            {
+                mut std::ui::painter p = std::ui::painter{ .list = s.ctx.layers[s.layer_index].list, .faces = s.ctx.faces, .tokens = s.ctx.look };
+                std::ui::text_style style = t.style(std::ui::text_role::body, t.colors.text);
+                f32 line = p.faces.line_height(style);
+                _ = p.text(std::ui::vec2{ .x = r.x, .y = r.y + ((height - line) * 0.5).round() }, label, style);
+            }
+            return value != before;
+        }
+        std::ui::rect number_area = std::ui::rect{ .x = area.right(), .y = r.y, .width = value_width, .height = height };
+        response number_resp = s.ctx.respond(typed_id, number_area, s.window, s.ctx.layers[s.layer_index].list.current_clip(), false);
         response resp = s.interact(wid, area);
+        if (number_resp.clicked || (resp.has_focus && s.ctx.activate)) {
+            s.ctx.number_text = fine_decimals(value);
+            s.ctx.editing = typed_id;
+            s.ctx.focused = typed_id;
+            mut std::ui::text_edit& e = s.ctx.edits.get_or_insert(typed_id, std::ui::text_edit{});
+            e.select_all(s.ctx.number_text.as_str());
+        }
         mut bool changed = false;
         if (resp.state.pressed && high > low) {
             f32 part = ((resp.cursor.x - track.x) / track.width).clamp(0.0, 1.0);
@@ -1839,7 +2162,8 @@ namespace std::ui::immediate {
             s.ctx.painters.slider_track(mut p, part);
             s.ctx.painters.slider_knob(mut p, part);
             f32 number_line = p.faces.line_height(number);
-            _ = p.text(std::ui::vec2{ .x = area.right() + t.space.s, .y = r.y + ((height - number_line) * 0.5).round() }, shown, number);
+            std::ui::text_style number_style = if (number_resp.state.hovered) { t.style(std::ui::text_role::code, t.colors.text) } else { number };
+            _ = p.text(std::ui::vec2{ .x = area.right() + t.space.s, .y = r.y + ((height - number_line) * 0.5).round() }, shown, number_style);
         }
         return changed;
     }
@@ -2094,20 +2418,39 @@ namespace std::ui::immediate {
             return value != before;
         }
 
+        // left with Tab while typed: the typed number counts
+        if (s.ctx.tab_from == wid) {
+            s.ctx.tab_from = 0;
+            match (s.ctx.tab_text.as_str().trim().parse<f64>()) {
+                std::some(v) => { value = if (bounded) { v.clamp(low, high) } else { v }; },
+                std::none => {},
+            }
+        }
         if (resp.state.pressed && s.ctx.in.mouse_pressed) {
             s.ctx.press_at = resp.cursor;
             s.ctx.drag_start = value;
         }
         f32 moved = resp.cursor.x - s.ctx.press_at.x;
         if (resp.state.pressed && moved.abs() > 3.0) {
-            value = s.ctx.drag_start + cast<f64>(moved) * speed;
+            // Shift held: ten times finer
+            f64 per_pixel = if (s.ctx.in.shift) { speed * 0.1 } else { speed };
+            value = s.ctx.drag_start + cast<f64>(moved) * per_pixel;
             if (!is_float) {
                 value = value.round();
             }
         }
-        bool typed_click = resp.clicked && s.ctx.in.mouse_released && moved.abs() <= 3.0;
-        if (typed_click || (resp.has_focus && s.ctx.activate)) {
-            s.ctx.number_text = std::string::from(if (is_float) { two_decimals(value) } else { whole_number(value) }.as_str());
+        // a double click (two clicks without dragging, close together) types a number
+        bool clicked_still = resp.clicked && s.ctx.in.mouse_released && moved.abs() <= 3.0;
+        mut bool typed_click = false;
+        if (clicked_still) {
+            typed_click = s.ctx.last_click_widget == wid && s.ctx.clock - s.ctx.last_click_at < 0.4;
+            s.ctx.last_click_widget = if (typed_click) { 0 } else { wid };
+            s.ctx.last_click_at = s.ctx.clock;
+        }
+        bool typed_on = resp.has_focus && s.ctx.type_on;
+        if (typed_on) { s.ctx.type_on = false; }
+        if (typed_click || typed_on || (resp.has_focus && s.ctx.activate)) {
+            s.ctx.number_text = std::string::from(if (is_float) { fine_decimals(value) } else { whole_number(value) }.as_str());
             s.ctx.editing = wid;
             s.ctx.focused = wid;
             mut std::ui::text_edit& e = s.ctx.edits.get_or_insert(wid, std::ui::text_edit{});
@@ -2124,7 +2467,7 @@ namespace std::ui::immediate {
         }
         changed = value != before;
 
-        std::string shown = if (is_float) { two_decimals(value) } else { whole_number(value) };
+        std::string shown = if (is_float) { fine_decimals(value) } else { whole_number(value) };
         std::ui::text_style style = t.style(std::ui::text_role::code, t.colors.text);
         {
             mut std::ui::painter p = std::ui::painter{ .list = s.ctx.layers[s.layer_index].list, .faces = s.ctx.faces, .tokens = s.ctx.look };
@@ -2305,10 +2648,12 @@ namespace std::ui::immediate {
     private std::ui::field_spec make_spec(std::str fallback, std::option<std::ui::label> label, std::option<std::ui::tooltip> tip,
                                           std::option<std::ui::range> limits, std::option<std::ui::step> step, std::option<std::ui::unit> unit,
                                           std::option<std::ui::widget> widget, std::option<std::ui::group> group,
-                                          bool read_only, bool hidden, bool flatten, bool is_number) {
+                                          bool read_only, bool hidden, bool flatten, bool is_number,
+                                          std::option<std::ui::color_field> color) {
         mut std::ui::field_spec spec = std::ui::field_spec{
             .label = std::string::from(fallback), .hidden = hidden, .read_only = read_only, .flatten = flatten, .is_number = is_number,
         };
+        match (color) { std::some(c) => { spec.is_color = true; spec.linear_color = c.linear; }, std::none => {}, }
         match (label)  { std::some(l) => { spec.label = std::string::from(l.text); },   std::none => {}, }
         match (tip)    { std::some(t) => { spec.tooltip = std::string::from(t.text); }, std::none => {}, }
         match (limits) { std::some(r) => { spec.has_range = true; spec.min = r.min; spec.max = r.max; }, std::none => {}, }
@@ -2572,7 +2917,8 @@ namespace std::ui::immediate {
                                                      f.annotation<std::ui::range>(), f.annotation<std::ui::step>(), f.annotation<std::ui::unit>(),
                                                      f.annotation<std::ui::widget>(), f.annotation<std::ui::group>(),
                                                      f.has<std::ui::read_only>(), f.has<std::ui::hidden>(), f.has<std::ui::flatten>(),
-                                                     std::ui::class_of_type<ft>() == std::ui::path_class::number);
+                                                     std::ui::class_of_type<ft>() == std::ui::path_class::number,
+                                                     f.annotation<std::ui::color_field>());
             // The context's forms, then the scopes' (inner over outer), then the call's.
             for (u32 round : 0..2) {
                 bool scoped_pass = round == 1;
@@ -2618,7 +2964,7 @@ namespace std::ui::immediate {
                 if compile_time (m.has<std::ui::action>()) {
                     if compile_time (m.parameters.length() == 0 && !m.is_static) {
                         std::string action_path = join_path(prefix, m.name);
-                        mut std::ui::field_spec visible = make_spec("", std::none, std::none, std::none, std::none, std::none, std::none, std::none, false, false, false, false);
+                        mut std::ui::field_spec visible = make_spec("", std::none, std::none, std::none, std::none, std::none, std::none, std::none, false, false, false, false, std::none);
                         rules.apply(action_path.as_str(), mut visible);
                         if (visible.hidden) {
                             continue;
@@ -2662,7 +3008,8 @@ namespace std::ui::immediate {
                                                              f.annotation<std::ui::range>(), f.annotation<std::ui::step>(), f.annotation<std::ui::unit>(),
                                                              f.annotation<std::ui::widget>(), f.annotation<std::ui::group>(),
                                                              f.has<std::ui::read_only>(), false, false,
-                                                             std::ui::class_of_type<ft>() == std::ui::path_class::number);
+                                                             std::ui::class_of_type<ft>() == std::ui::path_class::number,
+                                                             f.annotation<std::ui::color_field>());
                     rules.apply(path.as_str(), mut spec);
                     result = edit_value<ft, R>(mut s, mut f.get(mut value), spec, path.as_str(), rules, p);
                 } else {
@@ -2753,21 +3100,36 @@ namespace std::ui::immediate {
     bool edit_components(mut scope& s, std::str label, mut V& value, std::str path, std::ui::field_spec& spec) {
         (std::ui::rect area, f32 row_height) = labelled_row(mut s, label);
         std::ui::theme t = s.ctx.look;
-        bool is_color = std::is_same<V, std::math::color>();
+        bool vector_color = spec.is_color && (std::is_same<V, std::math::vec3>() || std::is_same<V, std::math::vec4>());
+        bool is_color = std::is_same<V, std::math::color>() || vector_color;
         f32 gap = 4.0;
         mut f32 x = area.x;
-        if compile_time (std::is_same<V, std::math::color>()) {
+        mut bool changed = false;
+        if (is_color) {
+            // the swatch opens a picker; a std::math::color is sRGB already, a vector says (linear by default)
             std::ui::rect swatch = std::ui::rect{ .x = area.x, .y = area.y, .width = area.height, .height = area.height };
-            f32 radius = t.radius.small.min(area.height * 0.5);
-            s.ctx.layers[s.layer_index].list.fill(swatch, value.with_alpha(1.0), radius);
-            s.ctx.layers[s.layer_index].list.stroke(swatch, t.colors.border, radius, 1.0);
+            mut std::ui::color picked = std::ui::color{ .r = 0.0, .g = 0.0, .b = 0.0, .a = 1.0 };
+            for compile_time (std::meta::field f : std::meta::fields<V>()) {
+                f32 part = cast::round<f32>(cast<f64>(f.get(value)));
+                if (f.index == 0) { picked.r = part; } else if (f.index == 1) { picked.g = part; }
+                else if (f.index == 2) { picked.b = part; } else if (f.index == 3) { picked.a = part; }
+            }
+            bool with_alpha = std::meta::fields<V>().length() > 3;
+            bool linear = vector_color && spec.linear_color;
+            std::string picker_name = std::format(f"{path} colour");
+            if (s.color_picker(picker_name.as_str(), swatch, mut picked, with_alpha, linear)) {
+                for compile_time (std::meta::field f : std::meta::fields<V>()) {
+                    f32 part = if (f.index == 0) { picked.r } else if (f.index == 1) { picked.g } else if (f.index == 2) { picked.b } else { picked.a };
+                    f.get(mut value) = part;
+                }
+                changed = true;
+            }
             x += area.height + gap;
         }
         f32 count = cast::round<f32>(std::meta::fields<V>().length());
         f32 cell = ((area.right() - x - gap * (count - 1.0)) / count).max(8.0);
         u64 base = std::hash_combine(s.id_base, std::hash(path));
         f64 speed = if (spec.step > 0.0) { spec.step } else if (is_color) { 0.005 } else { 0.05 };
-        mut bool changed = false;
         for compile_time (std::meta::field f : std::meta::fields<V>()) {
             std::ui::rect box = std::ui::rect{ .x = x + (cell + gap) * cast::round<f32>(f.index), .y = area.y, .width = cell, .height = area.height };
             mut f64 part = cast<f64>(f.get(value));

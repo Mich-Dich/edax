@@ -1,0 +1,3 @@
+// RUN: edaxc run --root=%S/module_roots_c_import_project/game --out-dir=%t game
+// A module of another project (g.import_modules) imports the C module of a C target its library links
+// (g.import_c_headers): the program that links the library finds that module too.

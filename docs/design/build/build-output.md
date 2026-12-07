@@ -61,6 +61,7 @@ A **detail** is shown under the line it belongs to. Every detail is always writt
 | `units` | Each target | `phases:` the phases after the source files, with their times |
 | `commands` | Each C/C++ target | The compiler command of each file and the archive / link command |
 | `packages` | `build.ed` | Each package or dependency, its tag and directory |
+| `package_warnings` | Each C/C++ target | The compiler's warnings in the sources of fetched packages. Without it they are in `build.log` only and not counted: they are someone else's code. Warnings in the project's own files (a package's C interface next to its `build.ed` too) and all errors are always shown |
 | `toolchain` | The first line | edaxc and LLVM versions, the C compiler and linker, the target |
 | `timings` | The last line | The 10 slowest units of the build |
 
@@ -85,7 +86,7 @@ A **detail** is shown under the line it belongs to. Every detail is always writt
 ```edax
 namespace std::build {
     enum progress : u8 { automatic, live, lines, quiet }
-    enum detail : u8 { sources, units, commands, packages, toolchain, timings }
+    enum detail : u8 { sources, units, commands, packages, package_warnings, toolchain, timings }
 
     view struct output {
         std::build::progress          progress = std::build::progress::automatic;

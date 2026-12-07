@@ -61,9 +61,9 @@ u64  wide  = std::bit_cast<u64>(bits);              // ERROR: different sizes
 ### 6. Enum layout and niches
 - A simple enum is its tag. An enum with payloads is a tag plus storage for the largest payload.
 - `enum kind : u8 { ... }` fixes the tag type, which file formats need.
-- **Niches:** `std::option<T>` takes no extra space when `T` has bit patterns that are never valid: smart pointers and references (never null), `bool`, `char`, enums with unused tag values, and `std::nonzero<u32>` / `std::nonzero<u64>` (an integer that is never 0). `std::option<std::unique_ptr<T>>` is one pointer; `std::option<entity_handle>` with a `nonzero` generation is 8 bytes.
+- **Niches:** `std::option<T>` takes no extra space when `T` has bit patterns that are never valid: smart pointers, references and `std::fn_ptr` (never null), `bool`, `char`, enums with unused tag values, and `std::nonzero<u32>` / `std::nonzero<u64>` (an integer that is never 0). `std::option<std::unique_ptr<T>>` is one pointer, and `std::option<std::fn_ptr<F>>` is C's nullable function pointer (`std::none` is null); `std::option<entity_handle>` with a `nonzero` generation is 8 bytes.
 - The rule: an enum with two alternatives, one carrying a payload with a **niche** and one carrying nothing, has no tag. The empty alternative is stored as the niche's value. Niches:
-  - references (`T&`, the object of an interface reference) and fields marked `@std::never_zero` (integers and pointers; `std::unique_ptr`, `std::shared_ptr` and `std::nonzero` use it): 0;
+  - references (`T&`, the object of an interface reference), `std::fn_ptr` and fields marked `@std::never_zero` (integers and pointers; `std::unique_ptr`, `std::shared_ptr` and `std::nonzero` use it): 0;
   - `bool`: 2; `char`: `0x110000`;
   - an enum with a tag: a tag value no alternative uses (so `std::option<std::option<u32>>` is 8 bytes, the inner option's tag says which);
   - a struct or class: the first niche of its fields.

@@ -1,0 +1,5 @@
+exit: 0
+--- stdout
+near 2 clusters, far 50 triangles
+ok
+--- stderr

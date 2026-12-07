@@ -432,6 +432,9 @@ namespace std::windowing {
         // as its working directory (zenity 4 drops the filters of a dialog given a start file),
         // so it is offered in the dialog's sidebar rather than opened.
         std::span<file_filter> filters = [];
+        // An open-file dialog that lets the user choose several files: `chosen` holds the first,
+        // file_dialog::files() every one.
+        bool multiple = false;
     }
 
     // Where a file dialog is.
@@ -461,6 +464,8 @@ namespace std::windowing {
         static file_dialog show(dialog_options options);
         // `open` until the dialog closes; then its result, the same in every later call.
         dialog_state poll() mut;
+        // Every file chosen, once poll() says `chosen` (one for a dialog without `multiple`).
+        std::darray<std::string> files();
     }
 }
 

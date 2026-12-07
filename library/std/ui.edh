@@ -1112,6 +1112,14 @@ namespace std::ui {
         std::static_str name;
     }
 
+    // A std::math::vec3 (rgb) or vec4 (rgba) field edited as a colour: a swatch that opens a colour
+    // picker, beside the channels. `linear`: the numbers are linear light (what shaders use), shown
+    // and picked as sRGB.
+    annotation(std::meta::target::field)
+    struct color_field {
+        bool linear = true;
+    }
+
     // Shown, not edited.
     annotation(std::meta::target::field)
     struct read_only { }
@@ -1293,6 +1301,9 @@ namespace std::ui {
         bool        flatten = false;
         // A number field (range_all and step_all reach it).
         bool        is_number = false;
+        // A vector edited as a colour (@ui::color_field), and whether its numbers are linear light.
+        bool        is_color = false;
+        bool        linear_color = true;
 
         field_spec clone();
     }

@@ -4,6 +4,8 @@ version 258 of 'shapes', limit 4128, pi 3.25
 2 shapes, scale 3
 areas 4.0 3.0
 squares: 1
+hooks: -1 3
+hook back: true true
 registry 12
 union 2.5
 union 42
@@ -18,6 +20,6 @@ enum high = 2147483648, wide = 4294967296, low = -4294967296
 --- stderr
 edaxc run: debug, 2 targets
  ✓ build.ed       2 targets <t>
- ✓ shapes         2 units, 1.57 KiB <t>  %t/debug/.edax/c/libshapes.a
- ✓ app            7 units, 6.01 KiB <t>  %t/debug/app
+ ✓ shapes         2 units, 1.85 KiB <t>  %t/debug/.edax/c/libshapes.a
+ ✓ app            7 units, 6.88 KiB <t>  %t/debug/app
 built 2 targets in <t> (0 up to date): 0 errors, 0 warnings   details: %t/debug/.edax/logs/build.log

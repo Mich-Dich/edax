@@ -858,6 +858,7 @@ static std::optional<std::set<std::uint64_t>> tag_patterns(const sema::Symbol* e
 std::optional<Niche> TypeContext::niche(const Type* t) {
     if (!t) return std::nullopt;
     if (t->is(Kind::reference)) return Niche{0, 8, 0};   // never null (an interface reference: its object)
+    if (t->is(Kind::fn_ptr)) return Niche{0, 8, 0};      // never null: `std::option<std::fn_ptr<F>>` is C's nullable function pointer
     if (t->is(Kind::bool_)) return Niche{0, 1, 2};        // only 0 and 1
     if (t->is(Kind::char_)) return Niche{0, 4, 0x110000};  // a Unicode scalar value is at most 0x10FFFF
     if (!t->is(Kind::user) || !t->symbol || !t->symbol->decl) return std::nullopt;

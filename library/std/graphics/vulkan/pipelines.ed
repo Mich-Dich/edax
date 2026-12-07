@@ -144,6 +144,7 @@ namespace std::graphics::vulkan {
                 .blendEnable = VK_TRUE, .srcColorBlendFactor = VK_BLEND_FACTOR_ONE, .dstColorBlendFactor = VK_BLEND_FACTOR_ONE,
                 .colorBlendOp = VK_BLEND_OP_ADD, .srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE, .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
                 .alphaBlendOp = VK_BLEND_OP_ADD, .colorWriteMask = all },
+            blend_mode::no_color => VkPipelineColorBlendAttachmentState{ .colorWriteMask = 0 },
         };
     }
 
@@ -185,7 +186,9 @@ namespace std::graphics::vulkan {
             VkPipelineViewportStateCreateInfo viewport = VkPipelineViewportStateCreateInfo{ .viewportCount = 1, .scissorCount = 1 };
             VkPipelineRasterizationStateCreateInfo raster = VkPipelineRasterizationStateCreateInfo{
                 .depthClampEnable = if (desc.depth_clamp) { VK_TRUE } else { VK_FALSE },
-                .polygonMode = desc.polygon, .cullMode = desc.cull, .frontFace = desc.front_face, .lineWidth = 1.0 };
+                .polygonMode = desc.polygon, .cullMode = desc.cull, .frontFace = desc.front_face, .lineWidth = 1.0,
+                .depthBiasEnable = if (desc.depth_bias != 0.0 || desc.depth_bias_slope != 0.0) { VK_TRUE } else { VK_FALSE },
+                .depthBiasConstantFactor = desc.depth_bias, .depthBiasSlopeFactor = desc.depth_bias_slope };
             VkPipelineMultisampleStateCreateInfo multisample = VkPipelineMultisampleStateCreateInfo{ .rasterizationSamples = desc.samples };
             VkPipelineDepthStencilStateCreateInfo depth = VkPipelineDepthStencilStateCreateInfo{
                 .depthTestEnable = if (desc.depth_test) { VK_TRUE } else { VK_FALSE },

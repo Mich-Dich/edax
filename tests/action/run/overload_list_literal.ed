@@ -1,0 +1,26 @@
+// RUN: edaxc run %s
+// A list literal picks an overload by its elements: std::span<(str, str)> or std::span<str> or std::array<T, N>.
+
+import std;
+
+struct A { i32 x; }
+struct B { i32 y; }
+
+usize pairs(A a, std::span<(std::static_str, std::static_str)> o) { return o.length(); }
+
+usize pairs(B b, std::span<(std::static_str, std::static_str)> o) { return o.length() + 10; }
+
+usize names(A a, std::span<std::static_str> o) { return o.length(); }
+
+usize names(B b, std::span<std::static_str> o) { return o.length() + 10; }
+
+usize count(std::array<i32, 2> o) { return 2; }
+
+usize count(std::array<i32, 3> o) { return 3; }
+
+i32 main() {
+
+    std::println(f"{pairs(A{ .x = 1 }, [("a", "b")])} {pairs(B{ .y = 1 }, [("a", "b"), ("c", "d")])}");
+    std::println(f"{names(B{ .y = 1 }, ["x"])} {count([1, 2])} {count([1, 2, 3])}");
+    return 0;
+}

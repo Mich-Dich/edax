@@ -1,0 +1,578 @@
+
+import std;
+import shape;
+import world;
+
+
+
+// The package on small scenes without a window: shapes, a box falling onto a floor and coming to rest, contacts,
+// layers that don't collide, queries, joints and a character walking. `edaxc test` in packages/jolt runs it
+
+compile_time u16 still_layer = 0;
+compile_time u16 moving_layer = 1;
+compile_time u16 ghost_layer = 2;
+
+
+// Three layers: still and moving collide, moving with itself, ghost with nothing; still in its own broadphase layer
+jolt::layers test_layers() {
+
+    mut jolt::layers l = jolt::layers::make(3);
+    l.collide(still_layer, moving_layer);
+    l.collide(moving_layer, moving_layer);
+    l.set_broadphase(moving_layer, 1);
+    l.set_broadphase(ghost_layer, 1);
+    return move l;
+}
+
+
+jolt::world test_world(jolt::layers& l) {
+
+    return jolt::world::make(jolt::world_settings{ .layers = l, .max_bodies = 1024, .threads = std::some(2u32) })
+        .expect("world");
+}
+
+
+// A still floor: a 100 x 1 x 100 box whose top is at y = 0
+jolt::body_id add_floor(mut jolt::world& w) {
+
+    jolt::shape floor = jolt::shape::make(jolt::box{ .half_extent = std::math::vec3::make(50.0, 0.5, 50.0) })
+        .expect("floor shape");
+    return w.add(jolt::body_desc{ .shape = floor, .position = jolt::rvec3::make(0.0, -0.5, 0.0),
+        .motion = jolt::motion::still, .layer = still_layer }).expect("floor");
+}
+
+
+void steps(mut jolt::world& w, u32 count) {
+
+    for (u32 i : 0..count) { w.step(1.0 / 60.0); }
+}
+
+
+void shapes() {
+
+    jolt::shape ball = jolt::shape::make(jolt::sphere{ .radius = 2.0 }).expect("sphere");
+    f32 expected = 4.0 / 3.0 * 3.14159265 * 8.0;
+    run_time check (std::math::abs(ball.volume() - expected) < 0.01 * expected) else "sphere volume";
+    std::math::aabb b = ball.bounds();
+    run_time check (std::math::abs(b.max.x - 2.0) < 0.001 && std::math::abs(b.min.y + 2.0) < 0.001)
+        else "sphere bounds";
+
+    run_time check (jolt::shape::make(jolt::sphere{ .radius = 0.0 }).is_error()) else "a sphere of radius 0 fails";
+    run_time check (jolt::shape::make(jolt::mesh{ .vertices = [std::math::vec3::zero()], .indices = [0, 0] })
+        .is_error()) else "a mesh with a partial triangle fails";
+
+    // a compound of two boxes: its bounds cover both
+    jolt::shape cube = jolt::shape::make(jolt::box{}).expect("box");
+    jolt::shape pair = jolt::shape::make(jolt::compound{ .parts = [
+        jolt::part{ .shape = cube, .position = std::math::vec3::make(-1.0, 0.0, 0.0) },
+        jolt::part{ .shape = cube, .position = std::math::vec3::make(1.0, 0.0, 0.0) }] }).expect("compound");
+    run_time check (std::math::abs(pair.bounds().max.x - 1.5) < 0.001) else "compound bounds";
+    jolt::shape big = cube.scaled(std::math::vec3::splat(2.0)).expect("scaled");
+    run_time check (std::math::abs(big.volume() - 8.0) < 0.01) else "scaled volume";
+    jolt::shape again = big.clone();
+    run_time check (std::math::abs(again.volume() - 8.0) < 0.01) else "a clone is the same shape";
+
+    // a convex hull of a cube's corners is the cube
+    std::array<std::math::vec3, 8> corners = [std::math::vec3::make(-1.0, -1.0, -1.0),
+        std::math::vec3::make(1.0, -1.0, -1.0), std::math::vec3::make(-1.0, 1.0, -1.0),
+        std::math::vec3::make(1.0, 1.0, -1.0), std::math::vec3::make(-1.0, -1.0, 1.0),
+        std::math::vec3::make(1.0, -1.0, 1.0), std::math::vec3::make(-1.0, 1.0, 1.0),
+        std::math::vec3::make(1.0, 1.0, 1.0)];
+    jolt::shape hull = jolt::shape::make(jolt::convex_hull{ .points = corners.as_span() }).expect("hull");
+    run_time check (std::math::abs(hull.volume() - 8.0) < 0.1) else "hull volume";
+
+    // terrain: a flat height field of 8 x 8 samples
+    mut std::darray<f32> heights = default;
+    heights.resize(64, 0.0);
+    jolt::shape terrain = jolt::shape::make(jolt::height_field{ .samples = heights.as_span(), .side = 8 })
+        .expect("height field");
+    run_time check (std::math::abs(terrain.bounds().max.x - 7.0) < 0.001) else "height field bounds";
+    run_time check (jolt::shape::make(jolt::height_field{ .samples = heights.as_span(), .side = 6 }).is_error())
+        else "a height field whose samples don't fit its side fails";
+}
+
+
+void falling_box() {
+
+    jolt::layers l = test_layers();
+    mut jolt::world w = test_world(l);
+    jolt::body_id floor = add_floor(mut w);
+    jolt::shape cube = jolt::shape::make(jolt::box{}).expect("box");
+    jolt::body_id box = w.add(jolt::body_desc{ .shape = cube, .position = jolt::rvec3::make(0.0, 5.0, 0.0),
+        .layer = moving_layer, .user_data = 42 }).expect("box");
+    run_time check (w.body_count() == 2 && w.contains(box) && w.user_data(box) == 42) else "bodies";
+    run_time check (std::math::abs(w.center_of_mass(box).y - 5.0) < 0.001) else "center of mass";
+
+    // the first touch is an added contact between the floor and the box
+    mut bool touched = false;
+    for (u32 i : 0..240) {
+        w.step(1.0 / 60.0);
+        for (jolt::contact& c : w.contacts()) {
+            bool pair = (c.a == floor && c.b == box) || (c.a == box && c.b == floor);
+            if (c.kind == jolt::contact_kind::added && pair) { touched = true; }
+        }
+    }
+    run_time check (touched) else "the box touched the floor";
+    jolt::real y = w.position(box).y;
+    // Jolt lets resting bodies sink up to its penetration slop (2 cm)
+    run_time check (std::math::abs(y - 0.5) < 0.03) else "the box rests on the floor";
+    run_time check (std::math::length(w.linear_velocity(box)) < 0.01) else "the box is at rest";
+    run_time check (w.motion(box) == jolt::motion::dynamic && w.motion(floor) == jolt::motion::still)
+        else "motion";
+    steps(mut w, 120);
+    run_time check (!w.is_active(box)) else "the box fell asleep";
+
+    // an impulse wakes it and throws it up
+    w.add_impulse(box, std::math::vec3::make(0.0, 5000.0, 0.0));
+    run_time check (w.is_active(box) && w.linear_velocity(box).y > 1.0) else "an impulse";
+
+    // a ghost falls through the floor: its layer collides with nothing
+    jolt::body_id ghost = w.add(jolt::body_desc{ .shape = cube, .position = jolt::rvec3::make(5.0, 2.0, 0.0),
+        .layer = ghost_layer }).expect("ghost");
+    steps(mut w, 60);
+    run_time check (w.position(ghost).y < -1.0) else "the ghost fell through";
+
+    // placements of many bodies at once, a removed body among them
+    w.remove(ghost);
+    run_time check (!w.contains(ghost)) else "removed";
+    std::array<jolt::body_id, 3> asked = [floor, box, ghost];
+    mut std::darray<jolt::placement> got = default;
+    usize present = w.placements(asked.as_span(), mut got);
+    run_time check (present == 2 && std::math::abs(got[0].position.y + 0.5) < 0.001
+        && got[2].position == jolt::rvec3::zero()) else "placements";
+}
+
+
+void queries() {
+
+    jolt::layers l = test_layers();
+    mut jolt::world w = test_world(l);
+    jolt::body_id floor = add_floor(mut w);
+    jolt::shape ball = jolt::shape::make(jolt::sphere{ .radius = 1.0 }).expect("sphere");
+    jolt::body_id a = w.add(jolt::body_desc{ .shape = ball, .position = jolt::rvec3::make(0.0, 3.0, 0.0),
+        .motion = jolt::motion::kinematic, .layer = moving_layer }).expect("a");
+    jolt::body_id b = w.add(jolt::body_desc{ .shape = ball, .position = jolt::rvec3::make(0.0, 6.0, 0.0),
+        .motion = jolt::motion::kinematic, .layer = moving_layer }).expect("b");
+    w.optimize();
+
+    // straight down from above: b first, at its top
+    jolt::ray down = jolt::ray{ .origin = jolt::rvec3::make(0.0, 10.0, 0.0),
+        .direction = std::math::vec3::make(0.0, -20.0, 0.0) };
+    jolt::hit first = w.cast_ray(down).expect("a hit");
+    run_time check (first.body == b && std::math::abs(first.point.y - 7.0) < 0.01 && first.normal.y > 0.99)
+        else "ray hits b's top";
+    mut std::darray<jolt::hit> all = default;
+    w.cast_ray_all(down, mut all);
+    run_time check (all.length() == 3 && all[0].body == b && all[1].body == a && all[2].body == floor)
+        else "ray hits b, a and the floor";
+
+    // only the still layer: the floor
+    jolt::hit ground = w.cast_ray(jolt::ray{ .origin = down.origin, .direction = down.direction,
+        .layers = jolt::layer_bit(still_layer) }).expect("the floor");
+    run_time check (ground.body == floor && std::math::abs(ground.point.y) < 0.01) else "ray on a layer";
+    run_time check (w.cast_ray(jolt::ray{ .origin = jolt::rvec3::make(100.0, 10.0, 0.0),
+        .direction = std::math::vec3::make(0.0, -20.0, 0.0) }).is_none()) else "a ray past everything";
+    jolt::hit skipped = w.cast_ray(jolt::ray{ .origin = down.origin, .direction = down.direction, .ignore = b })
+        .expect("a");
+    run_time check (skipped.body == a) else "ignore";
+
+    // a sphere of radius 1 at y = 4.5 overlaps a and b, not the floor
+    mut std::darray<jolt::body_id> near = default;
+    w.overlap(ball, jolt::placement{ .position = jolt::rvec3::make(0.0, 4.5, 0.0) }, jolt::all_layers,
+        jolt::body_id::none(), mut near);
+    run_time check (near.length() == 2) else "overlap";
+    mut std::darray<jolt::body_id> boxed = default;
+    w.overlap_bounds(std::math::aabb{ .min = std::math::vec3::make(-0.5, 2.5, -0.5),
+        .max = std::math::vec3::make(0.5, 3.5, 0.5) }, jolt::all_layers, mut boxed);
+    run_time check (boxed.length() == 1 && boxed[0] == a) else "overlap bounds";
+
+    // a sphere swept from the side at y = 3 hits a
+    jolt::shape small = jolt::shape::make(jolt::sphere{ .radius = 0.25 }).expect("small");
+    jolt::hit swept = w.cast_shape(small, jolt::placement{ .position = jolt::rvec3::make(-5.0, 3.0, 0.0) },
+        std::math::vec3::make(10.0, 0.0, 0.0), jolt::all_layers, jolt::body_id::none()).expect("swept");
+    run_time check (swept.body == a && std::math::abs(swept.fraction - 0.375) < 0.01) else "cast shape";
+}
+
+
+void joints() {
+
+    jolt::layers l = test_layers();
+    mut jolt::world w = test_world(l);
+    jolt::shape cube = jolt::shape::make(jolt::box{ .half_extent = std::math::vec3::splat(0.25) }).expect("box");
+
+    // a box hanging from the world on a rope of 2 m swings below its anchor
+    jolt::body_id weight = w.add(jolt::body_desc{ .shape = cube, .position = jolt::rvec3::make(2.0, 10.0, 0.0),
+        .layer = moving_layer }).expect("weight");
+    _ = w.add_joint(jolt::distance_joint{ .a = weight, .point_a = jolt::rvec3::make(2.0, 10.0, 0.0),
+        .point_b = jolt::rvec3::make(0.0, 10.0, 0.0), .min = 0.0, .max = 2.0 }).expect("rope");
+    steps(mut w, 120);
+    jolt::real reach = std::math::length(w.position(weight) - jolt::rvec3::make(0.0, 10.0, 0.0));
+    run_time check (reach < 2.05 && w.position(weight).y < 10.0) else "the rope holds";
+
+    // a box welded to the world doesn't fall; removing the joint lets it
+    jolt::body_id held = w.add(jolt::body_desc{ .shape = cube, .position = jolt::rvec3::make(-3.0, 5.0, 0.0),
+        .layer = moving_layer }).expect("held");
+    jolt::joint_id weld = w.add_joint(jolt::fixed_joint{ .a = held }).expect("weld");
+    steps(mut w, 60);
+    run_time check (std::math::abs(w.position(held).y - 5.0) < 0.05) else "the weld holds";
+    w.remove_joint(weld);
+    steps(mut w, 60);
+    run_time check (w.position(held).y < 4.0) else "without the weld it falls";
+
+    // a door on a hinge turns only within its limits
+    jolt::body_id door = w.add(jolt::body_desc{ .shape = cube, .position = jolt::rvec3::make(10.0, 5.0, 0.0),
+        .gravity_factor = 0.0, .layer = moving_layer }).expect("door");
+    _ = w.add_joint(jolt::hinge_joint{ .a = door, .point = jolt::rvec3::make(10.0, 5.0, 0.0),
+        .limits = std::some((std::math::deg(-10.0), std::math::deg(10.0))) }).expect("hinge");
+    w.add_angular_impulse(door, std::math::vec3::make(0.0, 50.0, 0.0));
+    steps(mut w, 60);
+    std::math::quat turned = w.rotation(door);
+    run_time check (std::math::abs(turned.x) < 0.01 && std::math::abs(turned.z) < 0.01
+        && std::math::abs(turned.y) < 0.1) else "the hinge turns around y, within its limits";
+
+    // removing a body removes its joints too
+    w.remove(weight);
+    steps(mut w, 10);
+}
+
+
+void character() {
+
+    jolt::layers l = test_layers();
+    mut jolt::world w = test_world(l);
+    _ = add_floor(mut w);
+    // a stair of 0.3 m from x = 3 on
+    jolt::shape stair = jolt::shape::make(jolt::box{ .half_extent = std::math::vec3::make(1.0, 0.15, 5.0) })
+        .expect("stair");
+    _ = w.add(jolt::body_desc{ .shape = stair, .position = jolt::rvec3::make(4.0, 0.15, 0.0),
+        .motion = jolt::motion::still, .layer = still_layer }).expect("stair");
+    w.optimize();
+    jolt::shape capsule = jolt::shape::make(jolt::capsule{ .half_height = 0.6, .radius = 0.3 }).expect("capsule");
+    jolt::shape standing = capsule.moved(std::math::vec3::make(0.0, 0.9, 0.0), std::math::quat::identity())
+        .expect("standing capsule");
+    jolt::character_id player = w.add_character(jolt::character_desc{ .shape = standing,
+        .position = jolt::rvec3::make(0.0, 1.0, 0.0), .layer = moving_layer }).expect("character");
+
+    // it falls onto the floor
+    for (u32 i : 0..60) {
+        std::math::vec3 v = w.character_velocity(player);
+        w.set_character_velocity(player, v + w.gravity() * (1.0 / 60.0));
+        w.move_character(player, 1.0 / 60.0);
+    }
+    jolt::ground_info g = w.character_ground(player);
+    jolt::real standing_y = w.character_placement(player).position.y;
+    run_time check (g.state == jolt::ground::on_ground && std::math::abs(standing_y) < 0.05)
+        else "the character stands on the floor";
+
+    // it walks 5 m along x, up the stair
+    for (u32 i : 0..120) {
+        mut std::math::vec3 v = std::math::vec3::make(2.5, 0.0, 0.0);
+        if (w.character_ground(player).state != jolt::ground::on_ground) {
+            v.y = w.character_velocity(player).y - 9.81 / 60.0;
+        }
+        w.set_character_velocity(player, v);
+        w.move_character(player, 1.0 / 60.0);
+    }
+    jolt::rvec3 at = w.character_placement(player).position;
+    run_time check (at.x > 4.0 && std::math::abs(at.y - 0.3) < 0.05) else "the character walked up the stair";
+    w.remove_character(player);
+}
+
+
+void groups_and_materials() {
+
+    jolt::layers l = test_layers();
+    mut jolt::world w = jolt::world::make(jolt::world_settings{ .layers = l, .threads = std::some(2u32),
+        .restitution_combine = jolt::combine::min }).expect("world");
+    _ = add_floor(mut w);
+
+    // two boxes of one group whose sub groups don't collide fall into each other; a third of another group lands on
+    // the second
+    jolt::group_filter_id parts = w.add_group_filter(2);
+    w.set_group_collision(parts, 0, 1, false);
+    jolt::shape cube = jolt::shape::make(jolt::box{}).expect("box");
+    jolt::body_id lower = w.add(jolt::body_desc{ .shape = cube, .position = jolt::rvec3::make(0.0, 0.5, 0.0),
+        .layer = moving_layer, .group = jolt::group{ .filter = parts, .id = 1, .sub_group = 0 } }).expect("lower");
+    jolt::body_id upper = w.add(jolt::body_desc{ .shape = cube, .position = jolt::rvec3::make(0.0, 2.0, 0.0),
+        .layer = moving_layer, .group = jolt::group{ .filter = parts, .id = 1, .sub_group = 1 } }).expect("upper");
+    jolt::body_id other = w.add(jolt::body_desc{ .shape = cube, .position = jolt::rvec3::make(0.2, 4.0, 0.0),
+        .layer = moving_layer, .group = jolt::group{ .filter = parts, .id = 2, .sub_group = 1 } }).expect("other");
+    steps(mut w, 120);
+    run_time check (std::math::abs(w.position(upper).y - 0.5) < 0.05) else "same group, no collision: it sank in";
+    run_time check (w.position(other).y > 1.3) else "another group collides";
+    run_time check (std::math::abs(w.position(lower).y - 0.5) < 0.05) else "the lower box rests";
+
+    // restitution `min`: a bouncy ball on a floor without bounce doesn't bounce
+    jolt::shape ball = jolt::shape::make(jolt::sphere{ .radius = 0.25 }).expect("ball");
+    jolt::body_id bouncy = w.add(jolt::body_desc{ .shape = ball, .position = jolt::rvec3::make(10.0, 3.0, 0.0),
+        .layer = moving_layer, .restitution = 1.0 }).expect("ball");
+    mut jolt::real highest_after_landing = 0.0;
+    mut bool landed = false;
+    for (u32 i : 0..120) {
+        w.step(1.0 / 60.0);
+        jolt::real y = w.position(bouncy).y;
+        if (y < 0.3) { landed = true; }
+        if (landed && y > highest_after_landing) { highest_after_landing = y; }
+    }
+    run_time check (landed && highest_after_landing < 0.5) else "min restitution: no bounce";
+}
+
+
+void state() {
+
+    jolt::layers l = test_layers();
+    mut jolt::world w = test_world(l);
+    _ = add_floor(mut w);
+    jolt::shape cube = jolt::shape::make(jolt::box{}).expect("box");
+    jolt::body_id box = w.add(jolt::body_desc{ .shape = cube, .position = jolt::rvec3::make(0.0, 8.0, 0.0),
+        .layer = moving_layer }).expect("box");
+    steps(mut w, 20);
+    std::darray<u8> saved = w.save_state();
+    jolt::real then = w.position(box).y;
+    steps(mut w, 20);
+    jolt::real later = w.position(box).y;
+    w.restore_state(saved.as_span()).expect("restore");
+    run_time check (w.position(box).y == then) else "restored the position";
+    steps(mut w, 20);
+    run_time check (std::math::abs(w.position(box).y - later) < 0.0001) else "the same steps again: the same place";
+    std::array<u8, 3> junk = [1, 2, 3];
+    run_time check (w.restore_state(junk.as_span()).is_error()) else "a broken state fails";
+}
+
+
+void debug_drawing() {
+
+    jolt::layers l = test_layers();
+    mut jolt::world w = test_world(l);
+    _ = add_floor(mut w);
+    mut std::darray<jolt::debug_line> lines = default;
+    mut std::darray<jolt::debug_triangle> triangles = default;
+    w.debug_draw(jolt::debug_draw_settings{}, mut lines, mut triangles);
+    run_time check (lines.length() >= 12) else "a wireframe box: at least 12 lines";
+    // a box's lines stay within its bounds
+    for (jolt::debug_line& line : lines) {
+        run_time check (std::math::abs(line.from.x) <= 50.01 && line.from.y <= 0.01 && line.from.y >= -1.01)
+            else "lines on the floor box";
+    }
+    lines.clear();
+    w.debug_draw(jolt::debug_draw_settings{ .wireframe = false }, mut lines, mut triangles);
+    run_time check (triangles.length() >= 12) else "a solid box: at least 12 triangles";
+}
+
+
+void soft_body() {
+
+    jolt::layers l = test_layers();
+    mut jolt::world w = test_world(l);
+    _ = add_floor(mut w);
+    // a 5 x 5 cloth, pinned at two corners, 2 m up
+    mut std::darray<std::math::vec3> vertices = default;
+    mut std::darray<u32> triangles = default;
+    for (u16 z : 0..5) {
+        for (u16 x : 0..5) {
+            vertices.push(std::math::vec3::make(cast<f32>(x) * 0.25 - 0.5, 0.0, cast<f32>(z) * 0.25 - 0.5));
+        }
+    }
+    for (u32 z : 0..4) {
+        for (u32 x : 0..4) {
+            u32 i = z * 5 + x;
+            triangles.push(i);
+            triangles.push(i + 5);
+            triangles.push(i + 1);
+            triangles.push(i + 1);
+            triangles.push(i + 5);
+            triangles.push(i + 6);
+        }
+    }
+    std::array<u32, 2> pinned = [0, 4];
+    jolt::body_id cloth = w.add_soft_body(jolt::soft_body_desc{ .vertices = vertices.as_span(),
+        .triangles = triangles.as_span(), .pinned = pinned.as_span(), .position = jolt::rvec3::make(0.0, 2.0, 0.0),
+        .layer = moving_layer }).expect("cloth");
+    steps(mut w, 90);
+    mut std::darray<jolt::rvec3> now = default;
+    w.soft_body_vertices(cloth, mut now);
+    run_time check (now.length() == 25) else "25 vertices";
+    run_time check (std::math::abs(now[0].y - 2.0) < 0.001 && std::math::abs(now[4].y - 2.0) < 0.001)
+        else "the pinned corners stay";
+    run_time check (now[24].y < 1.7 && now[24].y > 0.5) else "the far corner hangs down, held by the cloth";
+    run_time check (jolt::shape::make(jolt::box{}).is_ok() && w.add_soft_body(jolt::soft_body_desc{
+        .vertices = vertices.as_span(), .triangles = pinned.as_span() }).is_error()) else "a partial triangle fails";
+}
+
+
+void vehicle() {
+
+    jolt::layers l = test_layers();
+    mut jolt::world w = test_world(l);
+    _ = add_floor(mut w);
+    jolt::shape chassis_shape = jolt::shape::make(jolt::box{ .half_extent = std::math::vec3::make(0.9, 0.2, 2.0) })
+        .expect("chassis");
+    jolt::body_id chassis = w.add(jolt::body_desc{ .shape = chassis_shape,
+        .position = jolt::rvec3::make(0.0, 1.0, 0.0), .layer = moving_layer, .mass = 1500.0,
+        .allow_sleeping = false }).expect("chassis");
+    std::array<jolt::wheel, 4> wheels = [
+        jolt::wheel{ .position = std::math::vec3::make(-0.9, -0.1, 1.4), .max_steer = std::math::deg(30.0),
+            .driven = true },
+        jolt::wheel{ .position = std::math::vec3::make(0.9, -0.1, 1.4), .max_steer = std::math::deg(30.0),
+            .driven = true },
+        jolt::wheel{ .position = std::math::vec3::make(-0.9, -0.1, -1.4), .max_hand_brake_torque = 4000.0 },
+        jolt::wheel{ .position = std::math::vec3::make(0.9, -0.1, -1.4), .max_hand_brake_torque = 4000.0 }];
+    jolt::vehicle_id car = w.add_vehicle(jolt::vehicle_desc{ .body = chassis, .wheels = wheels.as_span(),
+        .layer = moving_layer }).expect("car");
+    steps(mut w, 60);
+    jolt::real resting = w.position(chassis).y;
+    run_time check (resting > 0.3 && resting < 1.0) else "the car stands on its wheels";
+    w.set_vehicle_input(car, jolt::vehicle_input{ .forward = 1.0 });
+    steps(mut w, 180);
+    jolt::rvec3 at = w.position(chassis);
+    run_time check (at.z > 5.0 && std::math::abs(at.x) < 1.0) else "it drove forward (+z)";
+    run_time check (w.vehicle_engine(car).gear >= 1 && w.vehicle_engine(car).rpm > 500.0) else "in gear";
+    mut std::darray<jolt::placement> placed = default;
+    w.vehicle_wheels(car, mut placed);
+    run_time check (placed.length() == 4 && std::math::abs(placed[0].position.y - 0.3) < 0.1)
+        else "the wheels touch the ground";
+    w.remove(chassis);
+    run_time check (w.body_count() == 1) else "removing the chassis removes the vehicle";
+}
+
+
+void ragdoll() {
+
+    jolt::layers l = test_layers();
+    mut jolt::world w = test_world(l);
+    _ = add_floor(mut w);
+    // a chain of three capsules standing up: it falls over and lies on the floor
+    jolt::shape segment = jolt::shape::make(jolt::capsule{ .half_height = 0.2, .radius = 0.1 }).expect("segment");
+    std::array<jolt::ragdoll_part, 3> parts = [
+        jolt::ragdoll_part{ .shape = segment, .position = jolt::rvec3::make(0.0, 0.4, 0.0) },
+        jolt::ragdoll_part{ .shape = segment, .position = jolt::rvec3::make(0.0, 1.0, 0.0),
+            .parent = std::some(0usize), .joint = jolt::rvec3::make(0.0, 0.7, 0.0) },
+        jolt::ragdoll_part{ .shape = segment, .position = jolt::rvec3::make(0.0, 1.6, 0.0),
+            .parent = std::some(1usize), .joint = jolt::rvec3::make(0.0, 1.3, 0.0) }];
+    jolt::ragdoll_id doll = w.add_ragdoll(jolt::ragdoll_desc{ .parts = parts.as_span(), .layer = moving_layer })
+        .expect("ragdoll");
+    mut std::darray<jolt::body_id> bodies = default;
+    w.ragdoll_bodies(doll, mut bodies);
+    run_time check (bodies.length() == 3 && w.body_count() == 4) else "a body per part";
+    w.add_impulse(bodies[2], std::math::vec3::make(20.0, 0.0, 0.0));
+    steps(mut w, 240);
+    run_time check (w.position(bodies[2]).y < 0.5) else "it fell over";
+    // the parts stay joined: each part's joint end is close to its parent's
+    run_time check (std::math::length(w.position(bodies[2]) - w.position(bodies[1])) < 0.7) else "still joined";
+    w.remove_ragdoll(doll);
+    run_time check (w.body_count() == 1) else "removing the ragdoll removes its bodies";
+}
+
+
+void on_a_pool() {
+
+    std::shared_ptr<std::thread_pool> pool = std::shared_ptr<std::thread_pool>::make(std::thread_pool::make(
+        std::thread_pool::options{ .threads = 2 }));
+    jolt::layers l = test_layers();
+    mut jolt::world w = jolt::world::make(jolt::world_settings{ .layers = l, .pool = std::some(pool.clone()) })
+        .expect("world");
+    _ = add_floor(mut w);
+    jolt::shape cube = jolt::shape::make(jolt::box{ .half_extent = std::math::vec3::splat(0.25) }).expect("box");
+    mut std::darray<jolt::body_id> boxes = default;
+    for (u32 i : 0..50) {
+        jolt::real k = cast<jolt::real>(cast::truncate<u16>(i));
+        boxes.push(w.add(jolt::body_desc{ .shape = cube, .layer = moving_layer,
+            .position = jolt::rvec3::make((k - 25.0) * 0.6, 1.0 + k * 0.1, 0.0) }).expect("box"));
+    }
+    steps(mut w, 120);
+    for (jolt::body_id b : boxes.as_span()) {
+        run_time check (std::math::abs(w.position(b).y - 0.25) < 0.05) else "every box landed (jobs on the pool)";
+    }
+}
+
+
+// Far from the origin: with `-Djolt_double_precision=true` a box 1,000 km away rests as precisely as one at the
+// origin (with f32 positions, 1,000,000.3 is stored as 1,000,000.3125)
+void far_away() {
+
+    jolt::layers l = test_layers();
+    mut jolt::world w = test_world(l);
+    jolt::real far = 1000000.0;
+    jolt::shape floor = jolt::shape::make(jolt::box{ .half_extent = std::math::vec3::make(5.0, 0.5, 5.0) })
+        .expect("floor");
+    _ = w.add(jolt::body_desc{ .shape = floor, .position = jolt::rvec3::make(far, -0.5, far),
+        .motion = jolt::motion::still, .layer = still_layer }).expect("floor");
+    jolt::shape cube = jolt::shape::make(jolt::box{}).expect("box");
+    jolt::body_id box = w.add(jolt::body_desc{ .shape = cube, .position = jolt::rvec3::make(far + 0.3, 3.0, far),
+        .layer = moving_layer }).expect("box");
+    steps(mut w, 180);
+    jolt::rvec3 at = w.position(box);
+    run_time check (std::math::abs(at.y - 0.5) < 0.05) else "the box rests on the far floor";
+    if (jolt::double_precision) {
+        run_time check (std::math::abs(at.x - (far + 0.3)) < 0.001) else "f64: the box stays where it fell";
+        jolt::hit h = w.cast_ray(jolt::ray{ .origin = jolt::rvec3::make(far + 0.3, 10.0, far),
+            .direction = std::math::vec3::make(0.0, -20.0, 0.0) }).expect("a hit");
+        run_time check (h.body == box && std::math::abs(h.point.x - (far + 0.3)) < 0.001) else "f64: precise hits";
+    }
+}
+
+
+// A body's mass, the velocity of its points, a scaled inertia and a soft rope
+void mass_and_springs() {
+
+    jolt::layers l = test_layers();
+    mut jolt::world w = test_world(l);
+    jolt::shape slab = jolt::shape::make(jolt::box{ .half_extent = std::math::vec3::make(2.0, 0.25, 1.0) }).expect("slab");
+
+    // 350 kg, spinning at 1 rad/s around y: a point 2 m along x moves 2 m/s along -z
+    jolt::body_id hull = w.add(jolt::body_desc{ .shape = slab, .position = jolt::rvec3::make(0.0, 5.0, 0.0),
+        .gravity_factor = 0.0, .mass = 350.0, .layer = moving_layer,
+        .angular_velocity = std::math::vec3::make(0.0, 1.0, 0.0), .angular_damping = 0.0 }).expect("hull");
+    run_time check (std::math::abs(w.mass(hull) - 350.0) < 0.01) else "mass";
+    std::math::vec3 tip = w.point_velocity(hull, jolt::rvec3::make(2.0, 5.0, 0.0));
+    run_time check (std::math::abs(tip.z + 2.0) < 0.001 && std::math::abs(tip.x) < 0.001) else "point velocity";
+    jolt::body_id floor = add_floor(mut w);
+    run_time check (w.mass(floor) == 0.0) else "a still body has no mass";
+
+    // the same torque turns a body with a quarter of the inertia around x four times as fast
+    jolt::body_id plain = w.add(jolt::body_desc{ .shape = slab, .position = jolt::rvec3::make(10.0, 5.0, 0.0),
+        .gravity_factor = 0.0, .mass = 100.0, .layer = moving_layer }).expect("plain");
+    jolt::body_id light = w.add(jolt::body_desc{ .shape = slab, .position = jolt::rvec3::make(20.0, 5.0, 0.0),
+        .gravity_factor = 0.0, .mass = 100.0, .inertia_scale = std::math::vec3::make(0.25, 1.0, 1.0),
+        .layer = moving_layer }).expect("light");
+    run_time check (std::math::abs(w.mass(light) - 100.0) < 0.01) else "the mass stays with a scaled inertia";
+    w.add_angular_impulse(plain, std::math::vec3::make(10.0, 0.0, 0.0));
+    w.add_angular_impulse(light, std::math::vec3::make(10.0, 0.0, 0.0));
+    f32 ratio = w.angular_velocity(light).x / w.angular_velocity(plain).x;
+    run_time check (std::math::abs(ratio - 4.0) < 0.01) else "a quarter of the inertia turns four times as fast";
+
+    // a weight on a soft rope (2 Hz) stretches past its length and swings back; on a rigid one it doesn't
+    jolt::shape cube = jolt::shape::make(jolt::box{ .half_extent = std::math::vec3::splat(0.25) }).expect("box");
+    jolt::body_id soft = w.add(jolt::body_desc{ .shape = cube, .position = jolt::rvec3::make(-10.0, 10.0, 0.0),
+        .layer = moving_layer }).expect("soft");
+    _ = w.add_joint(jolt::distance_joint{ .a = soft, .point_a = jolt::rvec3::make(-10.0, 10.0, 0.0),
+        .point_b = jolt::rvec3::make(-10.0, 10.0, 0.0), .min = 0.0, .max = 1.0, .spring_frequency = 2.0,
+        .spring_damping = 0.1 }).expect("soft rope");
+    mut jolt::real lowest = 10.0;
+    for (u32 i : 0..120) {
+        w.step(1.0 / 60.0);
+        lowest = lowest.min(w.position(soft).y);
+    }
+    run_time check (lowest < 8.9 && lowest > 7.0) else "the soft rope stretches";
+}
+
+
+i32 main() {
+
+    shapes();
+    falling_box();
+    queries();
+    joints();
+    character();
+    groups_and_materials();
+    state();
+    debug_drawing();
+    soft_body();
+    vehicle();
+    ragdoll();
+    on_a_pool();
+    far_away();
+    mass_and_springs();
+    std::println("jolt: every check passed");
+    return 0;
+}

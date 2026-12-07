@@ -82,6 +82,7 @@ The header can be read without the chunks: `reader::parse_header(bytes)`, which 
 | `load_id<T>(id)` | The asset with that id, wherever its file is (the root is scanned again once when the catalog doesn't know it) |
 | `resolve(mut r)` | Binds a reference read back from a file |
 | `get(r)` / `get_mut(r)` | The value; `get_mut` marks the asset **edited** |
+| `replace(r, value)` | Puts `value` in place of the asset: marks it **edited** and reports a change `reloaded`, so what was made of it is made again (a mesh editor applying an optimization) |
 | `add(value, path, name)` | A new asset of the program: an id, a path, edited, not written yet (`exists` when the path is taken) |
 | `save(id)` | Writes the asset with its handler; it is no longer edited |
 | `save_copy(id, path)` | Writes a copy with an id of its own (not loaded) |
@@ -105,7 +106,7 @@ Errors are `std::asset::failure`: a `std::asset::error` and a detail (usually th
 ```edax
 struct png_factory : std::asset::factory {
     std::darray<std::asset::binding> bindings() override;             // { "png", "glt.texture" }, ...
-    std::darray<u8> default_options(std::str kind) override;           // archived options struct
+    std::darray<u8> default_options(std::str kind) override;           // an option_set, as bytes
     std::result<void, std::asset::failure> import(std::filesystem::path& source, std::str kind,
                                                   std::span<u8> options, mut std::asset::writer& out) mut override;
 }
@@ -113,11 +114,27 @@ assets.register_factory(png_factory{});
 std::uuid rock = assets.import(source, "glt.texture", "textures/rock.gtex", std::none)?;
 ```
 - A factory reads a source file and writes the asset's chunks, as the kind's handler reads them, into a writer. The registry writes the header.
-- `imports_for(source)` lists the ways a file can be imported, by its extension: kind and factory.
+- `imports_for(source)` lists the ways a file can be imported, by its extension: kind and factory. `default_options(way)` gives the options that way imports with when none are given (where an import dialog starts).
 - `bindings()` lists every extension the registered factories import and as which kind, in the order they were registered: what an import dialog offers as its filters.
-- `import(source, kind, to, options)` writes the asset at `to` and returns its id. With options none, the factory's `default_options(kind)` are used. A factory's options are its own struct, saved with `std::archive`: tools show it with reflection.
+- `import(source, kind, to, options)` writes the asset at `to` and returns its id. With options none, the factory's `default_options(kind)` are used. A factory's options are archived bytes; a factory whose options tools should show and edit uses an `std::asset::option_set`.
+- **Option sets** describe themselves: each `option_field` has a key (`name`), a `label`, a `description`, a `group` and a value (`option_value`: `flag`, `number` with `min`/`max`, `text`, or `choice` among `choices`). `default_options` builds one with `add_flag`, `add_number`, `add_text`, `add_choice` (after `set_group`) and returns `to_bytes()`; `import` reads `option_set::from_bytes(options)` and asks `flag(name, fallback)`, `number`, `text`, `choice`, so options missing from older bytes take the factory's defaults. Tools edit values with `set` (numbers kept in range, choices among the alternatives), copy them over with `take_values` and compare with `same_values` (an import dialog's own options of one file against the options for all).
 - The source's path, its hash and the options are kept in the header, so a re-import can see whether the source changed and use the same options.
 - Imported again to the same place, the asset **keeps its id** (references stay valid), and a loaded asset there is read again.
+
+### Importing on a worker thread
+A large model takes seconds to import; a tool keeps drawing meanwhile by splitting the import in three:
+```edax
+mut std::asset::import_job job = assets.begin_import(source, "glt.mesh", "mesh/rock.gmesh", std::none)?;
+std::shared_ptr<std::mutex<std::asset::import_progress>> progress = job.progress();   // watched by the UI
+// on a worker thread:
+job.run();                                   // reads the source and runs the factory
+// back on the registry's thread:
+std::uuid rock = assets.finish_import(move job)?;   // writes the file, reloads it, fails with the job's failure
+```
+- `begin_import` checks the kind, the factory, the source and the target and takes the options (the defaults when none); `import` is the three steps in a row.
+- **Progress:** a factory calls `out.report(fraction, step)` on its writer ("Reading the file", "Building levels of detail"); the job's `progress()` cell holds the latest `import_progress{fraction, step}`. Reports cost nothing when the writer reports to no job.
+- **Looking before importing:** a factory may implement `inspect(source, kind)` and return `source_fact`s (label, value, group, `notable` for one worth pointing out: no tangents, a model in centimeters). The default returns none.
+- **`factory_ref`** (`registry.factory_of(way)`) lets another thread call a factory's `inspect` and `import`. Each factory sits behind a mutex: a call waits while another thread uses it, so a factory never runs on two threads at once. `bindings()` are asked once at registration, so listing the ways to import never waits.
 
 ### Lifetime, hot reload and changes
 - **References keep assets loaded.** `update()` unloads the assets nothing keeps: no reference shares them, and no group or edit holds them.
@@ -130,10 +147,11 @@ std::uuid rock = assets.import(source, "glt.texture", "textures/rock.gtex", std:
 ### Plugins
 Kinds, handlers and factories run code of whoever registered them. **`forget_code(owns)`** (`bool(std::raw_ptr<u8>)`, `std::plugin<I>::owns_code`), called before a plugin is unloaded, works like `std::ecs::world::forget_code`:
 - it drops the kinds and factories the plugin registered, and unloads their assets (their values are destroyed by the plugin's code while it is still there);
-- references to those assets stay: unbound, with their id and path. `get` gives none, and `resolve` loads them again once the kind is registered again.
+- references to those assets stay: unbound, with their id and path. `get` gives none, and `resolve` loads them again once the kind is registered again;
+- a factory a worker thread is using is waited for, then dropped on the registry's thread while its code is still loaded. Jobs and `factory_ref`s kept afterwards fail with `no_factory`.
 
 ### Threads
-A registry is used from one thread (the program's main loop); its handlers and factories run on it.
+A registry is used from one thread (the program's main loop); its handlers run on it. Factories run on it too, except an `import_job`'s `run()` and calls through a `factory_ref`, which may be on any thread (one at a time per factory).
 
 ## Example
 ```edax
@@ -163,7 +181,7 @@ assets.register_kind_with<wave>(wave_handler{});
 std::asset::ref<wave> hit = assets.load<wave>("sounds/hit.gwave")?;
 u32 rate = assets.get(hit).expect("loaded").rate;
 ```
-Tests: `tests/action/run/asset_registry.ed` and `tests/action/build/asset_plugins.ed` (a kind and a factory registered by a plugin, forgotten before it is unloaded, and registered again).
+Tests: `tests/action/run/asset_registry.ed`, `tests/action/run/asset_import_jobs.ed` (a job run on a worker thread with its progress, a source inspected through a `factory_ref`, failures kept for `finish_import`) and `tests/action/build/asset_plugins.ed` (a kind and a factory registered by a plugin, forgotten before it is unloaded, and registered again).
 
 ## Rationale
 - **Kinds are types with a name.** The C++ engine reserved id ranges and handed out type ids at run time; a hashed name needs no coordination between plugins, stays the same across runs, and is what the file stores. Two types with one name are a mistake the registry reports when the second registers.

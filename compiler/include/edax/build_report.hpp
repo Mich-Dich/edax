@@ -30,7 +30,7 @@ enum class Progress { automatic, live, lines, quiet };
 struct ReportOptions {
     Progress progress = Progress::automatic;
     // Details shown on the console for every target ("sources", "units", "commands",
-    // "packages", "toolchain", "timings"); build.log always has them all.
+    // "packages", "package_warnings", "toolchain", "timings"); build.log always has them all.
     std::set<std::string>                        details;
     std::map<std::string, std::set<std::string>> target_details;   // g.details(t, ...)
     bool                                         details_from_command_line = false;

@@ -1,6 +1,29 @@
 // The Edax standard library: module std::geometry.
 
 namespace std::geometry {
+    // A triangle by the ids of its corners' positions, smallest first.
+    private struct corner_key {
+        u32 a = 0;
+        u32 b = 0;
+        u32 c = 0;
+    }
+
+    private bool position_before(std::math::vec3<f32> p, std::math::vec3<f32> q) {
+        if (p.x != q.x) { return p.x < q.x; }
+        if (p.y != q.y) { return p.y < q.y; }
+        return p.z < q.z;
+    }
+
+    private bool corners_before(std::geometry::corner_key& p, std::geometry::corner_key& q) {
+        if (p.a != q.a) { return p.a < q.a; }
+        if (p.b != q.b) { return p.b < q.b; }
+        return p.c < q.c;
+    }
+
+    private u64 edge_key(u32 a, u32 b) {
+        return if (a < b) { (cast<u64>(a) << 32) | cast<u64>(b) } else { (cast<u64>(b) << 32) | cast<u64>(a) };
+    }
+
     // Ritter's sphere over the positions `count` and `at(i)` give.
     private template<type G>
     std::math::sphere<f32> ritter(usize count, G at) {
@@ -60,5 +83,327 @@ namespace std::geometry {
         return ritter(indices.length(), [&vertices, &indices, &position](usize i) {
             return position(vertices[cast<usize>(indices[i])]);
         });
+    }
+
+    template<type T, type F>
+    std::geometry::triangle_report check_triangles(std::span<T> vertices, std::span<u32> indices, F position) {
+        usize count = vertices.length();
+        mut std::geometry::triangle_report report = std::geometry::triangle_report{ .triangles = indices.length() / 3 };
+        // one id per position: the vertices sorted by position, equal neighbours the same id
+        mut std::darray<std::math::vec3<f32>> at = std::darray<std::math::vec3<f32>>::with_capacity(count);
+        for (T& v : vertices) { at.push(position(v)); }
+        mut std::darray<u32> order = std::darray<u32>::with_capacity(count);
+        for (usize i : 0..count) { order.push(cast::truncate<u32>(i)); }
+        order.sort_by([&at](u32& p, u32& q) { return position_before(at[cast<usize>(p)], at[cast<usize>(q)]); });
+        mut std::darray<u32> id = default;
+        id.resize(count, 0);
+        mut u32 next = 0;
+        for (usize i : 0..count) {
+            if (i > 0) {
+                std::math::vec3<f32> p = at[cast<usize>(order[i - 1])];
+                std::math::vec3<f32> q = at[cast<usize>(order[i])];
+                if (p.x == q.x && p.y == q.y && p.z == q.z) { report.split_vertices += 1; } else { next += 1; }
+            }
+            id[cast<usize>(order[i])] = next;
+        }
+        mut std::darray<bool> used = default;
+        used.resize(count, false);
+        mut std::darray<u64> edges = std::darray<u64>::with_capacity(report.triangles * 3);
+        mut std::darray<std::geometry::corner_key> corners =
+            std::darray<std::geometry::corner_key>::with_capacity(report.triangles);
+        for (usize t : 0..report.triangles) {
+            u32 i0 = indices[t * 3];
+            u32 i1 = indices[t * 3 + 1];
+            u32 i2 = indices[t * 3 + 2];
+            if (cast<usize>(i0) >= count || cast<usize>(i1) >= count || cast<usize>(i2) >= count) {
+                report.degenerate += 1;
+                continue;
+            }
+            used[cast<usize>(i0)] = true;
+            used[cast<usize>(i1)] = true;
+            used[cast<usize>(i2)] = true;
+            u32 a = id[cast<usize>(i0)];
+            u32 b = id[cast<usize>(i1)];
+            u32 c = id[cast<usize>(i2)];
+            std::math::vec3<f32> p0 = at[cast<usize>(i0)];
+            std::math::vec3<f32> area = std::math::cross(at[cast<usize>(i1)] - p0, at[cast<usize>(i2)] - p0);
+            if (a == b || b == c || a == c || std::math::length_squared(area) == 0.0) {
+                report.degenerate += 1;
+                continue;
+            }
+            edges.push(edge_key(a, b));
+            edges.push(edge_key(b, c));
+            edges.push(edge_key(c, a));
+            u32 low = a.min(b).min(c);
+            u32 high = a.max(b).max(c);
+            corners.push(std::geometry::corner_key{ .a = low, .b = a + b + c - low - high, .c = high });
+        }
+        for (bool u : used) { if (!u) { report.unused_vertices += 1; } }
+        edges.sort();
+        mut usize run = 0;
+        while (run < edges.length()) {
+            mut usize end = run + 1;
+            while (end < edges.length() && edges[end] == edges[run]) { end += 1; }
+            if (end - run == 1) { report.open_edges += 1; } else if (end - run > 2) { report.non_manifold_edges += 1; }
+            run = end;
+        }
+        corners.sort_by([](std::geometry::corner_key& p, std::geometry::corner_key& q) { return corners_before(p, q); });
+        for (usize i : 1..corners.length().max(1)) {
+            std::geometry::corner_key& p = corners[i - 1];
+            std::geometry::corner_key& q = corners[i];
+            if (p.a == q.a && p.b == q.b && p.c == q.c) { report.duplicate += 1; }
+        }
+        return report;
+    }
+
+    struct view_metrics {
+        static std::geometry::view_metrics perspective(std::math::vec3<f32> eye, std::math::radians fov, f32 near, f32 height) {
+            std::math::radians half = fov * 0.5;
+            return std::geometry::view_metrics{
+                .eye = eye,
+                .projection_scale = std::math::cos(half) / std::math::sin(half).max(0.000001),
+                .near = near,
+                .height = height
+            };
+        }
+    }
+
+    f32 projected_size(std::math::sphere<f32> s, std::geometry::view_metrics view) {
+        f32 d = std::math::length(s.center - view.eye).max(view.near);
+        return s.radius * view.projection_scale / d;
+    }
+
+    f32 projected_error(std::math::sphere<f32> s, f32 error, std::geometry::view_metrics view) {
+        if (error >= f32::max) { return f32::max; }
+        f32 d = (std::math::length(s.center - view.eye) - s.radius).max(view.near);
+        return error / d * (view.projection_scale * 0.5);
+    }
+
+    std::option<usize> select_level(std::span<f32> screen_sizes, f32 size, f32 cull_size) {
+        if (screen_sizes.is_empty() || size < cull_size) { return std::none; }
+        mut usize level = 0;
+        for (usize i : 1..screen_sizes.length()) {
+            if (size <= screen_sizes[i]) { level = i; }
+        }
+        return std::some(level);
+    }
+
+    f32 screen_size_for_error(f32 relative_error, f32 pixel_error) {
+        // an error e at a sphere of radius r and distance d shows about e / d · P/2 of the height, the
+        // sphere's size is r · P / d: so the error's pixels are H · (e / r) · size / 2, at most
+        // `pixel_error` while size <= 2 · pixel_error / (H · e / r)
+        if (relative_error <= 0.0) { return f32::max; }
+        return 2.0 * pixel_error.max(0.0) / (std::geometry::reference_height * relative_error);
+    }
+
+    template<type T, type F>
+    std::geometry::cone cone_of(std::span<T> vertices, std::span<u32> indices, F position) {
+        mut std::darray<std::math::vec3<f32>> normals = std::darray<std::math::vec3<f32>>::with_capacity(indices.length() / 3);
+        mut std::math::vec3<f32> sum = default;
+        mut usize t = 0;
+        while (t + 3 <= indices.length()) {
+            std::math::vec3<f32> a = position(vertices[cast<usize>(indices[t])]);
+            std::math::vec3<f32> b = position(vertices[cast<usize>(indices[t + 1])]);
+            std::math::vec3<f32> c = position(vertices[cast<usize>(indices[t + 2])]);
+            std::math::vec3<f32> n = std::math::cross(b - a, c - a);
+            f32 l = std::math::length(n);
+            t += 3;
+            if (l <= 0.0) { continue; }
+            std::math::vec3<f32> unit = n * (1.0 / l);
+            normals.push(unit);
+            sum = sum + unit;
+        }
+        f32 sl = std::math::length(sum);
+        if (normals.is_empty() || sl <= 0.0) { return std::geometry::cone{}; }
+        std::math::vec3<f32> axis = sum * (1.0 / sl);
+        mut f32 least = 1.0;
+        for (std::math::vec3<f32> n : normals) { least = least.min(std::math::dot(n, axis)); }
+        if (least <= 0.0) { return std::geometry::cone{ .axis = axis, .cutoff = 1.0 }; }
+        return std::geometry::cone{ .axis = axis, .cutoff = std::math::sqrt(1.0 - least * least) };
+    }
+
+    bool facing_away(std::geometry::cone cone, std::math::sphere<f32> s, std::math::vec3<f32> eye) {
+        if (cone.cutoff >= 1.0) { return false; }
+        std::math::vec3<f32> to = s.center - eye;
+        return std::math::dot(to, cone.axis) >= cone.cutoff * std::math::length(to) + s.radius;
+    }
+
+    bool in_cut(std::geometry::cut_cluster& c, std::geometry::view_metrics view, f32 threshold) {
+        bool own_fine = c.own_error <= 0.0 || std::geometry::projected_error(c.own, c.own_error, view) <= threshold;
+        bool parent_coarse = std::geometry::projected_error(c.parent, c.parent_error, view) > threshold;
+        return own_fine && parent_coarse;
+    }
+
+    std::geometry::cut_measure measure_cut(std::span<std::geometry::cut_cluster> clusters, std::geometry::view_metrics view, f32 threshold) {
+        mut std::geometry::cut_measure m = default;
+        for (std::geometry::cut_cluster& c : clusters) {
+            if (std::geometry::in_cut(c, view, threshold)) {
+                m.clusters += 1;
+                m.triangles += cast<usize>(c.triangles);
+            }
+        }
+        return m;
+    }
+
+    std::darray<usize> collect_cut(std::span<std::geometry::cut_cluster> clusters, std::geometry::view_metrics view, f32 threshold) {
+        mut std::darray<usize> out = default;
+        for (usize i : 0..clusters.length()) {
+            if (std::geometry::in_cut(clusters[i], view, threshold)) { out.push(i); }
+        }
+        return out;
+    }
+
+    std::darray<usize> traverse_cut(std::span<std::geometry::cut_node> nodes, std::span<std::geometry::cut_cluster> clusters,
+                                    u32 root, std::geometry::view_metrics view, f32 threshold) {
+        mut std::darray<usize> out = default;
+        mut std::darray<u32> stack = default;
+        if (cast<usize>(root) < nodes.length()) { stack.push(root); }
+        while (stack.pop() is std::some(at)) {
+            std::geometry::cut_node n = nodes[cast<usize>(at)];
+            bool over = n.error >= 3.0e38 || std::geometry::projected_error(n.bounds, n.error, view) > threshold;
+            if (!over) { continue; }
+            for (u32 k : 0..n.count) {
+                u32 i = n.first + k;
+                if (n.leaf) {
+                    if (cast<usize>(i) < clusters.length() && std::geometry::in_cut(clusters[cast<usize>(i)], view, threshold)) {
+                        out.push(cast<usize>(i));
+                    }
+                } else if (cast<usize>(i) < nodes.length()) {
+                    stack.push(i);
+                }
+            }
+        }
+        out.sort();
+        return out;
+    }
+
+    // ---- depth pyramid ----------------------------------------------------------------------------------
+
+    struct depth_pyramid {
+        static depth_pyramid build(std::span<f32> depth, u32 width, u32 height) {
+            mut depth_pyramid p = depth_pyramid{ .width = width.max(1), .height = height.max(1) };
+            mut u32 w = p.width;
+            mut u32 h = p.height;
+            mut u32 count = 1;
+            while (w > 1 || h > 1) {
+                w = (w + 1) / 2;
+                h = (h + 1) / 2;
+                count += 1;
+            }
+            p.levels = count;
+            for (u32 y : 0..p.height) {
+                for (u32 x : 0..p.width) {
+                    usize i = cast<usize>(y) * cast<usize>(width) + cast<usize>(x);
+                    p.depths.push(if (i < depth.length()) { depth[i] } else { 1.0 });
+                }
+            }
+            for (u32 level : 1..count) {
+                u32 lw = p.level_width(level);
+                u32 lh = p.level_height(level);
+                u32 sw = p.level_width(level - 1);
+                u32 sh = p.level_height(level - 1);
+                for (u32 y : 0..lh) {
+                    for (u32 x : 0..lw) {
+                        // the texels under it; the last row and column take the odd one left over
+                        u32 x1 = if (x == lw - 1) { sw - 1 } else { (x * 2 + 1).min(sw - 1) };
+                        u32 y1 = if (y == lh - 1) { sh - 1 } else { (y * 2 + 1).min(sh - 1) };
+                        mut f32 far = 0.0;
+                        for (u32 sy : (y * 2).min(sh - 1)..y1 + 1) {
+                            for (u32 sx : (x * 2).min(sw - 1)..x1 + 1) { far = far.max(p.at(level - 1, sx, sy)); }
+                        }
+                        p.depths.push(far);
+                    }
+                }
+            }
+            return p;
+        }
+
+        u32 level_width(u32 level) {
+            mut u32 w = width;
+            for (u32 i : 0..level) { w = (w + 1) / 2; }
+            return w.max(1);
+        }
+
+        u32 level_height(u32 level) {
+            mut u32 h = height;
+            for (u32 i : 0..level) { h = (h + 1) / 2; }
+            return h.max(1);
+        }
+
+        usize offset(u32 level) {
+            mut usize start = 0;
+            for (u32 i : 0..level) { start += cast<usize>(level_width(i)) * cast<usize>(level_height(i)); }
+            return start;
+        }
+
+        f32 at(u32 level, u32 x, u32 y) {
+            usize i = offset(level) + cast<usize>(y.min(level_height(level) - 1)) * cast<usize>(level_width(level)) + cast<usize>(x.min(level_width(level) - 1));
+            return if (i < depths.length()) { depths[i] } else { 1.0 };
+        }
+
+        bool hides(std::math::sphere<f32> s, std::math::mat4 view_projection, std::math::vec3 eye, f32 near) {
+            if (levels == 0 || std::math::length(s.center - eye) < s.radius + near) { return false; }
+            mut f32 min_x = 1.0e30;
+            mut f32 min_y = 1.0e30;
+            mut f32 max_x = -1.0e30;
+            mut f32 max_y = -1.0e30;
+            mut f32 nearest = 1.0;
+            for (u32 corner : 0..8) {
+                f32 dx = if ((corner & 1) != 0) { s.radius } else { -s.radius };
+                f32 dy = if ((corner & 2) != 0) { s.radius } else { -s.radius };
+                f32 dz = if ((corner & 4) != 0) { s.radius } else { -s.radius };
+                std::math::vec4 clip = view_projection * std::math::vec4::make(s.center.x + dx, s.center.y + dy, s.center.z + dz, 1.0);
+                if (clip.w <= 0.000001) { return false; }
+                f32 x = clip.x / clip.w;
+                f32 y = clip.y / clip.w;
+                min_x = min_x.min(x);
+                max_x = max_x.max(x);
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
+                nearest = nearest.min(clip.z / clip.w);
+            }
+            if (nearest <= 0.0) { return false; }
+            // the rectangle in level 0's texels
+            f32 fw = cast::round<f32>(width);
+            f32 fh = cast::round<f32>(height);
+            f32 x0 = ((min_x * 0.5 + 0.5).clamp(0.0, 1.0) * fw).min(fw - 1.0);
+            f32 x1 = ((max_x * 0.5 + 0.5).clamp(0.0, 1.0) * fw).min(fw - 1.0);
+            f32 y0 = ((min_y * 0.5 + 0.5).clamp(0.0, 1.0) * fh).min(fh - 1.0);
+            f32 y1 = ((max_y * 0.5 + 0.5).clamp(0.0, 1.0) * fh).min(fh - 1.0);
+            f32 span = (x1 - x0).max(y1 - y0).max(1.0);
+            u32 level = cast::saturate<u32>(std::math::ceil(std::math::log2(span))).min(levels - 1);
+            f32 scale = std::math::pow(2.0, cast::round<f32>(level));
+            u32 tx0 = cast::saturate<u32>(x0 / scale);
+            u32 tx1 = cast::saturate<u32>(x1 / scale);
+            u32 ty0 = cast::saturate<u32>(y0 / scale);
+            u32 ty1 = cast::saturate<u32>(y1 / scale);
+            f32 far = at(level, tx0, ty0).max(at(level, tx1, ty0)).max(at(level, tx0, ty1)).max(at(level, tx1, ty1));
+            return nearest > far;
+        }
+    }
+
+    // A well mixed hash of `x` (the shaders' debug colours use the same one).
+    private u32 mix(u32 x) {
+        mut u32 h = x * 747796405 + 2891336453;
+        h = ((h >> ((h >> 28) + 4)) ^ h) * 277803737;
+        return (h >> 22) ^ h;
+    }
+
+    private std::math::vec3<f32> hue(f32 h) {
+        f32 r = std::math::clamp(std::math::abs(h * 6.0 - 3.0) - 1.0, 0.0, 1.0);
+        f32 g = std::math::clamp(2.0 - std::math::abs(h * 6.0 - 2.0), 0.0, 1.0);
+        f32 b = std::math::clamp(2.0 - std::math::abs(h * 6.0 - 4.0), 0.0, 1.0);
+        return std::math::vec3<f32>::make(r, g, b);
+    }
+
+    std::math::vec3<f32> level_color(u32 level) {
+        // the golden ratio walks the hue circle: neighbours far apart
+        f32 h = cast::round<f32>(level) * 0.618034;
+        return std::geometry::hue(std::math::fract(h)) * 0.8 + std::math::vec3<f32>::make(0.1, 0.1, 0.1);
+    }
+
+    std::math::vec3<f32> cluster_color(u32 index) {
+        f32 h = cast::round<f32>(std::geometry::mix(index) & 0xffff) / 65535.0;
+        return std::geometry::hue(h) * 0.75 + std::math::vec3<f32>::make(0.15, 0.15, 0.15);
     }
 }

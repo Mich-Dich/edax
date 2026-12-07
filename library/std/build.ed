@@ -71,6 +71,10 @@ namespace std::build {
         compile_time std::build::target add_system_library(std::build::system_library lib) mut { return std::build::target{}; }
         compile_time std::build::project dependency(std::build::git source) mut { return std::build::project{}; }
         compile_time std::build::project dependency(std::build::local source) mut { return std::build::project{}; }
+        compile_time std::build::project dependency(std::build::git source,
+            std::span<(std::static_str, std::static_str)> options) mut { return std::build::project{}; }
+        compile_time std::build::project dependency(std::build::local source,
+            std::span<(std::static_str, std::static_str)> options) mut { return std::build::project{}; }
         compile_time std::span<std::build::path> glob_in(std::build::project p, std::static_str pattern) { std::compile_error("provided by edaxc"); }
         compile_time std::build::target target_of(std::build::project p, std::static_str name) { return std::build::target{}; }
         compile_time std::build::package package(std::build::package_spec spec) mut { return std::build::package{}; }

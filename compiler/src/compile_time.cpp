@@ -2326,6 +2326,8 @@ struct Evaluator::Impl {
                 const Value& std_ = field(spec, "standard");
                 t.language = lang.symbol ? lang.symbol->name : "c";
                 t.standard = std_.symbol ? std_.symbol->name : "";
+                const Value& whole = field(spec, "whole");
+                t.whole = whole.kind == Value::Kind::boolean && whole.boolean;
             } else {
                 t.root = static_text(field(spec, "root"));
                 if (t.root.empty()) failed(c.args[0]->span, "a Edax target needs a '.root' (its main .ed file)", "no root");
@@ -3002,6 +3004,12 @@ struct Evaluator::Impl {
                                  "not a commit");
             } else {
                 d.source = static_text(field(spec, "path"));
+            }
+            if (args.size() > 1) {   // its build.ed's options, as -D gives them
+                for (const Value& o : args[1].elements) {
+                    if (o.elements.size() != 2) continue;
+                    d.options.emplace_back(static_text(o.elements[0]), static_text(o.elements[1]));
+                }
             }
             if (!g->fetch) failed(c.span, "dependencies cannot be fetched here", "no fetch");
             std::string error;

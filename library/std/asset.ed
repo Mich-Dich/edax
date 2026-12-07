@@ -31,9 +31,17 @@ namespace std::asset {
         std::fn_ptr<void(std::raw_ptr<mut u8>)> drop_value;
     }
 
-    // A factory and a function of its registering code (what forget_code asks about).
+    // A registered factory behind a mutex, so worker threads can use it one at a time; none once
+    // its code was forgotten.
+    private struct factory_cell : unsafe std::sendable {
+        std::option<std::unique_ptr<std::asset::factory>> made = std::none;
+    }
+
+    // A factory, its bindings (asked once, so listing them never waits for an import), and a
+    // function of its registering code (what forget_code asks about).
     private struct factory_entry {
-        std::unique_ptr<std::asset::factory> made;
+        std::shared_ptr<std::mutex<std::asset::factory_cell>> cell;
+        std::darray<std::asset::binding> bindings = default;
         std::fn_ptr<void()> marker;
     }
 
@@ -157,6 +165,10 @@ namespace std::asset {
     public:
         static std::asset::writer make() { return std::asset::writer{}; }
 
+        static std::asset::writer reporting_to(std::shared_ptr<std::mutex<std::asset::import_progress>> progress) {
+            return std::asset::writer{ .reports = std::some(move progress) };
+        }
+
         template<type T>
         void write(std::str name, T& value) mut {
             std::darray<u8> bytes = std::archive::save(value);
@@ -186,6 +198,17 @@ namespace std::asset {
 
         void set_name(std::str name) mut { this.head.name = std::string::from(name); }
 
+        void report(f32 fraction, std::str step) mut {
+            match (this.reports) {
+                std::some(cell) => {
+                    mut std::mutex_guard<std::asset::import_progress> g = (*cell).lock();
+                    (*g).fraction = fraction.clamp(0.0, 1.0);
+                    (*g).step = std::string::from(step);
+                },
+                std::none => {},
+            }
+        }
+
         std::asset::header& header() { return this.head; }
 
         std::span<std::asset::chunk> chunks() { return this.parts.as_span(); }
@@ -197,6 +220,84 @@ namespace std::asset {
     private:
         std::asset::header head = default;
         std::darray<std::asset::chunk> parts = default;
+        std::option<std::shared_ptr<std::mutex<std::asset::import_progress>>> reports = std::none;
+    }
+
+    // ---- factories on other threads -----------------------------------------------------------------
+
+    class factory_ref {
+    public:
+        std::result<std::darray<std::asset::source_fact>, std::asset::failure> inspect(std::filesystem::path& source,
+                                                                                       std::str kind) {
+            mut std::mutex_guard<std::asset::factory_cell> g = (*this.cell).lock();
+            match (mut (*g).made) {
+                std::some(f) => return std::ok(f->inspect(source, kind)),
+                std::none => return std::error(std::asset::failure::of(std::asset::error::no_factory, source.as_str())),
+            }
+        }
+
+        std::result<void, std::asset::failure> import(std::filesystem::path& source, std::str kind,
+                                                      std::span<u8> options, mut std::asset::writer& out) {
+            mut std::mutex_guard<std::asset::factory_cell> g = (*this.cell).lock();
+            match (mut (*g).made) {
+                std::some(f) => return f->import(source, kind, options, mut out),
+                std::none => return std::error(std::asset::failure::of(std::asset::error::no_factory, source.as_str())),
+            }
+        }
+
+        factory_ref clone() { return std::asset::factory_ref{ .cell = this.cell.clone() }; }
+
+    private:
+        std::shared_ptr<std::mutex<std::asset::factory_cell>> cell =
+            std::shared_ptr<std::mutex<std::asset::factory_cell>>::make(std::mutex<std::asset::factory_cell>::make(std::asset::factory_cell{}));
+    }
+
+    class import_job {
+    public:
+        void run() mut {
+            mut std::asset::writer out = std::asset::writer::reporting_to(this.shared.clone());
+            out.report(0.0, "Reading");
+            std::filesystem::path file = std::filesystem::path::from(this.from.as_str());
+            this.source_bytes = match (std::filesystem::read_bytes(file)) {
+                std::ok(b) => move b,
+                std::error(_) => {
+                    this.outcome = std::some(std::error(std::asset::failure::of(std::asset::error::not_found, this.from.as_str())));
+                    return;
+                },
+            };
+            match (this.factory.import(file, this.kind_name.as_str(), this.options.as_span(), mut out)) {
+                std::ok(_) => {
+                    out.report(1.0, "Done");
+                    this.made = std::some(move out);
+                    this.outcome = std::some(std::ok());
+                },
+                std::error(e) => { this.outcome = std::some(std::error(move e)); },
+            }
+        }
+
+        bool ran() { return this.outcome.is_some(); }
+
+        std::shared_ptr<std::mutex<std::asset::import_progress>> progress() { return this.shared.clone(); }
+
+        std::str source() { return this.from.as_str(); }
+
+        std::str target() { return this.to.as_str(); }
+
+        std::str kind() { return this.kind_name.as_str(); }
+
+    private:
+        std::string from = default;
+        std::string kind_name = default;
+        std::string to = default;
+        std::asset::kind_info about = default;
+        std::darray<u8> options = default;
+        std::uuid id = default;
+        std::asset::factory_ref factory = default;
+        std::shared_ptr<std::mutex<std::asset::import_progress>> shared =
+            std::shared_ptr<std::mutex<std::asset::import_progress>>::make(std::mutex<std::asset::import_progress>::make(std::asset::import_progress{}));
+        std::darray<u8> source_bytes = default;
+        std::option<std::asset::writer> made = std::none;
+        std::option<std::result<void, std::asset::failure>> outcome = std::none;
     }
 
     class reader {
@@ -379,6 +480,145 @@ namespace std::asset {
         }
     }
 
+    // ---- import options ----------------------------------------------------------------------------------
+
+    private bool same_option_value(std::asset::option_value& a, std::asset::option_value& b) {
+        return match (a) {
+            std::asset::option_value::flag(x) => match (b) { std::asset::option_value::flag(y) => x == y, _ => false, },
+            std::asset::option_value::number(x) => match (b) { std::asset::option_value::number(y) => x == y, _ => false, },
+            std::asset::option_value::text(x) => match (b) { std::asset::option_value::text(y) => x == y, _ => false, },
+            std::asset::option_value::choice(x) => match (b) { std::asset::option_value::choice(y) => x == y, _ => false, },
+        };
+    }
+
+    // Adds an option to `set` in its current group.
+    private void add_option(mut std::asset::option_set& set, std::str name, std::str label, std::str description,
+                            std::asset::option_value value) {
+        set.fields.push(std::asset::option_field{ .name = std::string::from(name), .label = std::string::from(label),
+                                                  .description = std::string::from(description),
+                                                  .group = set.current_group.clone(), .value = move value });
+    }
+
+    struct option_set {
+        static std::asset::option_set make() { return std::asset::option_set{}; }
+
+        static std::asset::option_set from_bytes(std::span<u8> bytes) {
+            mut std::asset::option_set out = std::asset::option_set{};
+            if (bytes.is_empty()) { return out; }
+            match (std::archive::load(bytes, mut out)) {
+                std::ok(_) => return out,
+                std::error(_) => return std::asset::option_set{},
+            }
+        }
+
+        std::darray<u8> to_bytes() { return std::archive::save(this); }
+
+        void add_flag(std::str name, std::str label, std::str description, bool value) mut {
+            add_option(mut this, name, label, description, std::asset::option_value::flag(value));
+        }
+
+        void add_number(std::str name, std::str label, std::str description, f64 value, f64 min, f64 max) mut {
+            add_option(mut this, name, label, description, std::asset::option_value::number(value));
+            usize last = this.fields.length() - 1;
+            this.fields[last].min = min;
+            this.fields[last].max = max;
+        }
+
+        void add_text(std::str name, std::str label, std::str description, std::str value) mut {
+            add_option(mut this, name, label, description, std::asset::option_value::text(std::string::from(value)));
+        }
+
+        void add_choice(std::str name, std::str label, std::str description, std::span<std::str> choices,
+                        usize value) mut {
+            add_option(mut this, name, label, description, std::asset::option_value::choice(value));
+            usize last = this.fields.length() - 1;
+            for (std::str c : choices) { this.fields[last].choices.push(std::string::from(c)); }
+        }
+
+        void set_group(std::str group) mut { this.current_group = std::string::from(group); }
+
+        std::option<std::asset::option_field&> find(std::str name) {
+            for (std::asset::option_field& f : this.fields) {
+                if (f.name.as_str() == name) { return std::some(f); }
+            }
+            return std::none;
+        }
+
+        bool flag(std::str name, bool fallback) {
+            match (this.find(name)) {
+                std::some(f) => match (f.value) {
+                    std::asset::option_value::flag(v) => return v,
+                    _ => {},
+                },
+                std::none => {},
+            }
+            return fallback;
+        }
+
+        f64 number(std::str name, f64 fallback) {
+            match (this.find(name)) {
+                std::some(f) => match (f.value) {
+                    std::asset::option_value::number(v) => return v,
+                    _ => {},
+                },
+                std::none => {},
+            }
+            return fallback;
+        }
+
+        std::string text(std::str name, std::str fallback) {
+            match (this.find(name)) {
+                std::some(f) => match (f.value) {
+                    std::asset::option_value::text(v) => return v.clone(),
+                    _ => {},
+                },
+                std::none => {},
+            }
+            return std::string::from(fallback);
+        }
+
+        usize choice(std::str name, usize fallback) {
+            match (this.find(name)) {
+                std::some(f) => match (f.value) {
+                    std::asset::option_value::choice(v) => return v,
+                    _ => {},
+                },
+                std::none => {},
+            }
+            return fallback;
+        }
+
+        bool set(std::str name, std::asset::option_value value) mut {
+            for (mut std::asset::option_field& f : this.fields) {
+                if (f.name.as_str() != name) { continue; }
+                f.value = match (value) {
+                    std::asset::option_value::number(v) =>
+                        std::asset::option_value::number(if (f.min < f.max) { v.clamp(f.min, f.max) } else { v }),
+                    std::asset::option_value::choice(v) =>
+                        std::asset::option_value::choice(if (f.choices.is_empty()) { v } else { v.min(f.choices.length() - 1) }),
+                    _ => value.clone(),
+                };
+                return true;
+            }
+            return false;
+        }
+
+        void take_values(std::asset::option_set& other) mut {
+            for (std::asset::option_field& f : other.fields) { _ = this.set(f.name.as_str(), f.value.clone()); }
+        }
+
+        bool same_values(std::asset::option_set& other) {
+            if (this.fields.length() != other.fields.length()) { return false; }
+            for (std::asset::option_field& f : this.fields) {
+                match (other.find(f.name.as_str())) {
+                    std::some(o) => { if (!same_option_value(o.value, f.value)) { return false; } },
+                    std::none => return false,
+                }
+            }
+            return true;
+        }
+    }
+
     // ---- the registry ----------------------------------------------------------------------------------
 
     class registry {
@@ -463,7 +703,11 @@ namespace std::asset {
         template<type F : std::asset::factory>
         void register_factory(F factory) mut {
             std::unique_ptr<std::asset::factory> made = std::unique_ptr<F>::make(move factory);
-            this.factory_list.push(std::asset::factory_entry{ .made = move made, .marker = []() -> void {} });
+            std::darray<std::asset::binding> found = made->bindings();
+            std::asset::factory_cell cell = std::asset::factory_cell{ .made = std::some(move made) };
+            this.factory_list.push(std::asset::factory_entry{
+                .cell = std::shared_ptr<std::mutex<std::asset::factory_cell>>::make(std::mutex<std::asset::factory_cell>::make(move cell)),
+                .bindings = move found, .marker = []() -> void {} });
         }
 
         std::darray<std::asset::kind_info> kinds() {
@@ -489,7 +733,7 @@ namespace std::asset {
             std::string ext = std::asset::lower(source.extension());
             mut std::darray<std::asset::import_choice> out = default;
             for (usize i : 0..this.factory_list.length()) {
-                for (std::asset::binding& b : this.factory_list[i].made->bindings()) {
+                for (std::asset::binding& b : this.factory_list[i].bindings) {
                     if (b.extension.as_str() == ext.as_str()) {
                         out.push(std::asset::import_choice{ .kind = b.kind.clone(), .factory = i });
                     }
@@ -498,10 +742,24 @@ namespace std::asset {
             return out;
         }
 
+        std::darray<u8> default_options(std::asset::import_choice& way) {
+            if (way.factory >= this.factory_list.length()) { return std::darray<u8>{}; }
+            mut std::mutex_guard<std::asset::factory_cell> g = (*this.factory_list[way.factory].cell).lock();
+            match (mut (*g).made) {
+                std::some(f) => return f->default_options(way.kind.as_str()),
+                std::none => return std::darray<u8>{},
+            }
+        }
+
+        std::option<std::asset::factory_ref> factory_of(std::asset::import_choice& way) {
+            if (way.factory >= this.factory_list.length()) { return std::none; }
+            return std::some(std::asset::factory_ref{ .cell = this.factory_list[way.factory].cell.clone() });
+        }
+
         std::darray<std::asset::binding> bindings() {
             mut std::darray<std::asset::binding> out = default;
             for (std::asset::factory_entry& f : this.factory_list) {
-                for (std::asset::binding b : f.made->bindings()) {
+                for (std::asset::binding& b : f.bindings) {
                     mut bool known = false;
                     for (std::asset::binding& o : out) {
                         if (o.extension.as_str() == b.extension.as_str() && o.kind.as_str() == b.kind.as_str()) {
@@ -579,6 +837,23 @@ namespace std::asset {
             if (!at) { return std::none; }
             this.mark_edited(cast<usize>(t.slot));
             unsafe { return std::some(*cast::reinterpret<std::raw_ptr<mut T>>(at)); }
+        }
+
+        template<type T>
+        bool replace(std::asset::ref<T>& r, T value) mut {
+            std::asset::token t = match (r.token_value()) {
+                std::some(v) => v,
+                std::none => return false,
+            };
+            compile_time u64 key = std::asset::key_of<T>();
+            std::raw_ptr<mut u8> at = this.value_at(t, key);
+            if (!at) { return false; }
+            usize slot = cast<usize>(t.slot);
+            this.mark_edited(slot);
+            unsafe { *cast::reinterpret<std::raw_ptr<mut T>>(at) = move value; }
+            this.changes.push(std::asset::change{ .asset = this.slots[slot].header.id, .kind = key,
+                                                  .what = std::asset::change_kind::reloaded });
+            return true;
         }
 
         template<type T>
@@ -829,6 +1104,14 @@ namespace std::asset {
 
         std::result<std::uuid, std::asset::failure> import(std::filesystem::path& source, std::str kind, std::str to,
                                                                std::option<std::darray<u8>> options) mut {
+            mut std::asset::import_job job = this.begin_import(source, kind, to, move options)?;
+            job.run();
+            return this.finish_import(move job);
+        }
+
+        std::result<std::asset::import_job, std::asset::failure> begin_import(std::filesystem::path& source, std::str kind,
+                                                                               std::str to,
+                                                                               std::option<std::darray<u8>> options) mut {
             std::asset::kind_info about = match (this.kind_named(kind)) {
                 std::some(k) => move k,
                 std::none => return std::error(std::asset::failure::of(std::asset::error::unknown_kind, kind)),
@@ -841,13 +1124,13 @@ namespace std::asset {
                 std::some(i) => i,
                 std::none => return std::error(std::asset::failure::of(std::asset::error::no_factory, source.as_str())),
             };
-            std::darray<u8> source_bytes = match (std::filesystem::read_bytes(source)) {
-                std::ok(b) => move b,
-                std::error(_) => return std::error(std::asset::failure::of(std::asset::error::not_found, source.as_str())),
-            };
+            if (!std::filesystem::exists(source)) {
+                return std::error(std::asset::failure::of(std::asset::error::not_found, source.as_str()));
+            }
+            std::asset::import_choice way = std::asset::import_choice{ .kind = std::string::from(kind), .factory = f };
             std::darray<u8> used_options = match (options) {
                 std::some(o) => o.clone(),
-                std::none => this.factory_list[f].made->default_options(kind),
+                std::none => this.default_options(way),
             };
             // imported to the same place again: the asset keeps its id
             mut std::uuid kept_id = std::uuid::time_ordered();
@@ -859,17 +1142,37 @@ namespace std::asset {
                     }
                 },
             }
-            mut std::asset::writer out = std::asset::writer::make();
-            this.factory_list[f].made->import(source, kind, used_options.as_span(), mut out)?;
-            std::asset::header head = std::asset::header{
+            return std::ok(std::asset::import_job{
+                .from = std::string::from(source.as_str()),
+                .kind_name = std::string::from(kind),
+                .to = std::string::from(to),
+                .about = move about,
+                .options = move used_options,
                 .id = kept_id,
-                .kind = about.key,
-                .kind_name = about.name.clone(),
-                .kind_version = about.version,
+                .factory = std::asset::factory_ref{ .cell = this.factory_list[f].cell.clone() },
+            });
+        }
+
+        std::result<std::uuid, std::asset::failure> finish_import(mut std::asset::import_job job) mut {
+            match (std::take(mut job.outcome)) {
+                std::some(r) => { (move r)?; },
+                std::none => return std::error(std::asset::failure::of(std::asset::error::handler,
+                                                                       "the import didn't run")),
+            }
+            std::asset::writer out = match (std::take(mut job.made)) {
+                std::some(w) => move w,
+                std::none => return std::error(std::asset::failure::of(std::asset::error::handler, job.from.as_str())),
+            };
+            std::str to = job.to.as_str();
+            std::asset::header head = std::asset::header{
+                .id = job.id,
+                .kind = job.about.key,
+                .kind_name = job.about.name.clone(),
+                .kind_version = job.about.version,
                 .name = if (out.header().name.is_empty()) { std::asset::stem_of(to) } else { out.header().name.clone() },
-                .source = std::string::from(source.as_str()),
-                .source_hash = std::asset::fnv1a(source_bytes.as_span()),
-                .import_options = used_options.clone(),
+                .source = std::string::from(job.from.as_str()),
+                .source_hash = std::asset::fnv1a(job.source_bytes.as_span()),
+                .import_options = job.options.clone(),
                 .dependencies = out.header().dependencies.clone(),
             };
             std::darray<u8> bytes = std::asset::file_bytes(head, out.chunks());
@@ -879,7 +1182,7 @@ namespace std::asset {
                 std::some(at) => { _ = this.reload(at); },
                 std::none => {},
             }
-            return std::ok(kept_id);
+            return std::ok(job.id);
         }
 
         // -- the catalog --
@@ -1028,6 +1331,13 @@ namespace std::asset {
                 std::asset::kind_entry entry = this.kind_list.swap_remove(k);
                 (entry.drop_handler)(entry.handler);
                 gone += 1;
+            }
+            // a factory a worker thread is using is waited for, then dropped here (its code is still loaded)
+            for (std::asset::factory_entry& f : this.factory_list) {
+                if (owns(unsafe { cast::reinterpret<std::raw_ptr<u8>>(f.marker) })) {
+                    mut std::mutex_guard<std::asset::factory_cell> g = (*f.cell).lock();
+                    (*g).made = std::none;
+                }
             }
             this.factory_list.retain([&owns](std::asset::factory_entry& f) {
                 return !owns(unsafe { cast::reinterpret<std::raw_ptr<u8>>(f.marker) });

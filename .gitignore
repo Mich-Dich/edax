@@ -10,7 +10,7 @@ compile_commands.json
 *.swp
 .DS_Store
 example/build/
-example/build/
+packages/*/build/
 
 */exercise.ed
 course/**/build/

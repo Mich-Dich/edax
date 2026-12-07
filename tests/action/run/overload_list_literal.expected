@@ -1,0 +1,5 @@
+exit: 0
+--- stdout
+1 12
+11 2 3
+--- stderr

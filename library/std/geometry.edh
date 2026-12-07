@@ -10,6 +10,24 @@
 // bounds of one part (a submesh) of a vertex buffer that several parts share.
 
 namespace std::geometry {
+    // What the triangles of an index list say about the surface they make. Vertices at one position
+    // count as one there: a seam of normals or texture coordinates splits vertices, not the surface.
+    struct triangle_report {
+        usize triangles = 0;
+        // Triangles with two corners at one position, or without area.
+        usize degenerate = 0;
+        // Triangles over the same three positions as an earlier one (in either winding).
+        usize duplicate = 0;
+        // Edges of one triangle only: borders and holes (0 for a closed surface).
+        usize open_edges = 0;
+        // Edges of three triangles or more.
+        usize non_manifold_edges = 0;
+        // Vertices no triangle uses.
+        usize unused_vertices = 0;
+        // Vertices at the position of another one (split for normals, texture coordinates, ...).
+        usize split_vertices = 0;
+    }
+
     // The smallest axis-aligned box around the positions; `std::math::aabb::empty()` for none.
     template<type T, type F>
     std::math::aabb<f32> bounds(std::span<T> vertices, F position);
@@ -25,4 +43,147 @@ namespace std::geometry {
     // The same around the vertices `indices` name.
     template<type T, type F>
     std::math::sphere<f32> bounding_sphere_of(std::span<T> vertices, std::span<u32> indices, F position);
+
+    // The report of the triangle list `indices` (three per triangle; a last partial one is left out)
+    // over `vertices`. O(n log n): positions, edges and triangles are sorted, nothing is hashed.
+    template<type T, type F>
+    std::geometry::triangle_report check_triangles(std::span<T> vertices, std::span<u32> indices, F position);
+
+    // SCREEN METRICS AND DETAIL SELECTION -----------------------------------------------------------
+    // What renderers decide per object or per cluster, and what tools draw as curves: the same
+    // functions a renderer's shaders are written after (GLSL twins keep the same constants).
+
+    // The screen height level-of-detail screen sizes and pixel errors are measured against.
+    compile_time f32 reference_height = 1080.0;
+
+    // A point of view as the selection sees it: the eye, the projection's vertical scale
+    // (`projection[1][1]`, cot(fov / 2)), the near plane's distance and the viewport's height in
+    // pixels.
+    struct view_metrics {
+        std::math::vec3<f32> eye = default;
+        f32 projection_scale = 1.0;
+        f32 near = 0.1;
+        f32 height = 1080.0;
+
+        // The metrics of a perspective view from `eye` with a vertical field of view `fov`.
+        static std::geometry::view_metrics perspective(std::math::vec3<f32> eye, std::math::radians fov, f32 near, f32 height);
+    }
+
+    // The sphere's projected diameter as a fraction of the viewport's height (`r · P11 / d`, the
+    // distance clamped to the near plane): 1 fills the screen's height. Level-of-detail screen sizes
+    // are compared with it.
+    f32 projected_size(std::math::sphere<f32> s, std::geometry::view_metrics view);
+
+    // The projected size of an error of `error` units at the sphere (simplification error of a mesh
+    // or a cluster group), as a fraction of the viewport's height: `error / max(d - r, near) ·
+    // (P11 / 2)`. Multiply by the height for pixels. Rotation invariant, like meshoptimizer's
+    // clusterlod.
+    f32 projected_error(std::math::sphere<f32> s, f32 error, std::geometry::view_metrics view);
+
+    // The level drawn at `size`. `screen_sizes` has one entry per level, descending: the size at and
+    // below which level i takes over (level 0's entry isn't read: it is drawn above level 1's). The
+    // answer is the highest level i with `size <= screen_sizes[i]`, and `none` below `cull_size` (0:
+    // never culled), too small to draw.
+    std::option<usize> select_level(std::span<f32> screen_sizes, f32 size, f32 cull_size);
+
+    // The screen size at and below which a level with `relative_error` (its error divided by the
+    // mesh's sphere radius) shows at most `pixel_error` pixels at the reference height: where the
+    // level can take over. `f32::max` for no error.
+    f32 screen_size_for_error(f32 relative_error, f32 pixel_error);
+
+    // A backface cone: the normals of a cluster's triangles lie within it. `cutoff >= 1`: no cone
+    // (the cluster faces too many ways to be skipped from any side).
+    struct cone {
+        std::math::vec3<f32> axis = default;
+        f32 cutoff = 1.0;
+    }
+
+    // The backface cone of the triangles `indices` name (meshoptimizer's spelling: the axis is the
+    // normalized mean of their normals, the cutoff `sqrt(1 - m²)` for the smallest dot product `m` of
+    // a normal with the axis; a cone over 90 degrees is none).
+    template<type T, type F>
+    std::geometry::cone cone_of(std::span<T> vertices, std::span<u32> indices, F position);
+
+    // Whether every triangle of a cluster with `cone` and bounds `s` faces away from `eye`: it can be
+    // skipped (`dot(c - eye, axis) >= cutoff · |c - eye| + r`).
+    bool facing_away(std::geometry::cone cone, std::math::sphere<f32> s, std::math::vec3<f32> eye);
+
+    // A cluster of a level-of-detail hierarchy (meshoptimizer's clusterlod) as the cut sees it: the
+    // bounds and error of the simplification it was made by (`own`, error 0 for source triangles)
+    // and of the simplification that replaces it (`parent`, an error of `f32::max` when nothing
+    // does).
+    struct cut_cluster {
+        std::math::sphere<f32> own = default;
+        f32 own_error = 0.0;
+        std::math::sphere<f32> parent = default;
+        f32 parent_error = 0.0;
+        u32 triangles = 0;
+    }
+
+    // Whether the cluster is in the cut at `threshold` (a fraction of the viewport's height): its
+    // own error is at most the threshold on screen and its replacement's is over it. Exactly one
+    // version of every piece of the surface passes.
+    bool in_cut(std::geometry::cut_cluster& c, std::geometry::view_metrics view, f32 threshold);
+
+    // What the cut at `threshold` draws of the clusters: how many and their triangles.
+    struct cut_measure {
+        usize clusters = 0;
+        usize triangles = 0;
+    }
+
+    std::geometry::cut_measure measure_cut(std::span<std::geometry::cut_cluster> clusters, std::geometry::view_metrics view, f32 threshold);
+
+    // The indices of the clusters in the cut at `threshold`.
+    std::darray<usize> collect_cut(std::span<std::geometry::cut_cluster> clusters, std::geometry::view_metrics view, f32 threshold);
+
+    // A depth pyramid (hierarchical Z, "HZB") for occlusion culling: level 0 is a depth image, every
+    // next level half as wide and high (rounded up) and holds the farthest depth of the texels under
+    // it (2 × 2, and the last row and column of an odd level with them). Depth goes from 0 (near) to
+    // 1 (far), as std::math's projections and Vulkan's depth buffers have it. The levels are stored
+    // one after the other in `depths`; a renderer's shaders build and read the same layout.
+    struct depth_pyramid {
+        u32 width = 0;
+        u32 height = 0;
+        u32 levels = 0;
+        std::darray<f32> depths = default;
+
+        // The pyramid of a `width` × `height` depth image (rows from the top).
+        static depth_pyramid build(std::span<f32> depth, u32 width, u32 height);
+        // The size of a level, where it starts in `depths`, and a texel of it.
+        u32 level_width(u32 level);
+        u32 level_height(u32 level);
+        usize offset(u32 level);
+        f32 at(u32 level, u32 x, u32 y);
+        // Whether the sphere (world space) is behind what the depths show: it is projected with
+        // `view_projection` (the matrix the depths were drawn with) to a rectangle of the image, the
+        // level where the rectangle covers at most 2 × 2 texels is read, and the sphere is hidden
+        // when its nearest depth is farther than the farthest depth there. Never hidden when the eye
+        // is in or near it, or when part of it is behind the eye. A renderer's culling shader tests
+        // the same way.
+        bool hides(std::math::sphere<f32> s, std::math::mat4 view_projection, std::math::vec3 eye, f32 near);
+    }
+
+    // A node of a hierarchy over the clusters (meshoptimizer's clodBuildHierarchy, as a renderer
+    // stores it): a sphere over everything under it and the largest error of the simplifications
+    // that replace its clusters (f32::max: some never are). An inner node's children are `count`
+    // nodes from `first`; a leaf is a group of `count` clusters from `first`.
+    struct cut_node {
+        std::math::sphere<f32> bounds = default;
+        f32 error = 0.0;
+        u32 first = 0;
+        u32 count = 0;
+        bool leaf = false;
+    }
+
+    // The clusters in the cut at `threshold`, found by going down from `root`: only into nodes whose
+    // error on screen is over the threshold (under it, everything below is replaced by something
+    // coarser), testing the clusters of the leaves reached with in_cut. The same clusters as
+    // collect_cut, sorted, with far fewer tested: the CPU twin of a renderer's hierarchy pass.
+    std::darray<usize> traverse_cut(std::span<std::geometry::cut_node> nodes, std::span<std::geometry::cut_cluster> clusters,
+                                    u32 root, std::geometry::view_metrics view, f32 threshold);
+
+    // A colour for debug views of level `level` (and of cluster `index`): distinct neighbours, the
+    // same everywhere it is drawn (shaders use the same hash).
+    std::math::vec3<f32> level_color(u32 level);
+    std::math::vec3<f32> cluster_color(u32 index);
 }

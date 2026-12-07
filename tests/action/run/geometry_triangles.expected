@@ -1,0 +1,5 @@
+exit: 0
+--- stdout
+triangles 13 degenerate 1 duplicate 1 open 3 non-manifold 3 unused 2 split 16
+std::geometry triangles: all checks passed
+--- stderr

@@ -106,6 +106,9 @@ namespace std::build {
         std::static_str name = "";
         std::build::language language = std::build::language::c;
         std::build::cpp_standard standard = std::build::cpp_standard::c17;
+        // Every object file of the library goes into what links it, also one that nothing refers to: for code that
+        // registers itself as it is loaded (`__attribute__((constructor))`), which a linker would leave out
+        bool whole = false;
     }
 
     // The C headers `g.import_c_headers` turns into a Edax module (C interop): `module` is the
@@ -318,6 +321,10 @@ namespace std::build {
         commands,
         // Each package: where it comes from and where it is.
         packages,
+        // The compiler's warnings in the sources of fetched packages (someone else's code): without
+        // it they are only in build.log and not counted. Warnings in the project's own files, and
+        // every error, are always shown.
+        package_warnings,
         // edaxc's version, the C/C++ compiler and the linker.
         toolchain,
         // The slowest units of the build, under the last line.
@@ -493,6 +500,12 @@ namespace std::build {
         // Another project: its build.ed adds its targets (`g.target_of(p, "name")`).
         compile_time std::build::project dependency(std::build::git source) mut;
         compile_time std::build::project dependency(std::build::local source) mut;
+        // The same, with the values of its build.ed's options (`g.option`), as `-D` gives them to a build of its
+        // own: `[("jolt_double_precision", "true")]`. The first build.ed that names a project sets them.
+        compile_time std::build::project dependency(std::build::git source,
+            std::span<(std::static_str, std::static_str)> options) mut;
+        compile_time std::build::project dependency(std::build::local source,
+            std::span<(std::static_str, std::static_str)> options) mut;
         // The files of a dependency matching a pattern (absolute paths): the sources of a
         // dependency that has no build.ed of its own.
         compile_time std::span<std::build::path> glob_in(std::build::project p, std::static_str pattern);

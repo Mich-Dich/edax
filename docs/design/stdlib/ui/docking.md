@@ -17,7 +17,7 @@ A dockspace arranges a program's windows in splits and tab stacks around a centr
   - Both return a `dock::space`, which borrows the frame and the workspace until its `}`.
 - **Tab stacks.**
   - A press on a tab shows it.
-  - A tab's × closes the window. The × shows on the active tab and on hovered ones.
+  - A tab's × closes the window, and so does the middle mouse button anywhere on the tab (as in browsers). The × shows on the active tab and on hovered ones.
   - The stack that holds the last-pressed window has its tab underlined.
 - **Splits** are resized by dragging the divider between their parts. A double-click returns the divider to the share the layout was made with.
 - **The central area** holds documents and stays when it is empty.
@@ -100,6 +100,7 @@ mut dock::space space = f.dockspace_in("main", mut ws, area);
 
 - **Nesting:** `ws.nest(name, host, start)` declares a dockspace inside the window `host`. The dockspace call that shows `host` lays the nested dockspace out over the host's content, above it. A nested dockspace may hold others.
   - `start` is the first layout. A workspace read with `from_text` keeps the nested layout it had.
+  - `ws.edit_nested(name)` gives the nested layout to change: a program adds a window it gained since a layout was saved where it belongs (`l.dock_next_to(window, anchor, side::left, 0.3)`), instead of starting the user's layout over.
   - The nested dockspace is shown only while its host is. Its floating stacks hide with it.
 - **One call, every window:** `space.window(name)` finds the window in whichever dockspace it is, so the program doesn't need to know where the user put it. `ws.space_of(name)` names that dockspace.
 - **Rules:** `ws.restrict(window, space)` lets the window dock only in that dockspace (by name: the main one's or a nested one's). `""` lifts the rule.

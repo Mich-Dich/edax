@@ -48,6 +48,7 @@ sum = 49
 | Look up how something works and why | [Language design](docs/design/README.md), the reference: one page per topic, with rules, examples and rationale |
 | Find the right part of the standard library | [Standard library map](docs/design/stdlib/README.md) |
 | Copy a working program | [`example/`](example/README.md) |
+| Add physics to a project (Jolt) | [`packages/jolt/`](packages/jolt/README.md) |
 | Set up the editor and debugger | [VS Code extension](editors/vscode/README.md) |
 | Recipes, FAQ, troubleshooting, roadmap | [The wiki](https://github.com/Mich-Dich/edax/wiki) |
 
@@ -83,6 +84,14 @@ Written in Edax on the `std::raw` intrinsics, and built for speed (within ~1.3x 
 | Render graph | `std::graphics::graph`: passes declare what they use; the graph culls, orders, places transient memory, inserts barriers per subresource, reuses plans; a Vulkan backend with GPU timings (`example/render_graph/`) |
 | UI | `std::ui`: an immediate-mode UI with themes, docking, plots, UIs from types, a node editor and the studio look |
 | Build | `std::build`: the API of `build.ed` |
+
+### Packages
+
+Libraries outside the standard library, for any project (`g.dependency` + `g.import_modules` + `g.link`):
+
+| Package | What's there |
+|---|---|
+| [`packages/jolt`](packages/jolt/README.md) | Rigid body physics on [Jolt Physics](https://github.com/jrouwe/JoltPhysics): shapes (primitives, convex hulls, meshes, height fields, compounds), layers and collision groups, bodies, contacts read after each step, ray / shape casts and overlaps, joints, a character controller, soft bodies, vehicles, ragdolls, saving and restoring the state, debug drawing, stepping on the game's thread pool |
 
 ### Tools
 

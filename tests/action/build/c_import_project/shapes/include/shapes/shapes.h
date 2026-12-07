@@ -43,6 +43,14 @@ typedef int (*shape_visitor)(const struct shape* s, void* user);
 size_t shapes_count(void);
 double shape_area(const struct shape* s);
 int shapes_visit(const struct shape* list, size_t n, shape_visitor visit, void* user);
+
+/* A callback that may be NULL, in a struct passed by value and as a result */
+struct shape_hooks {
+    shape_visitor on_shape;
+    int calls;
+};
+int shapes_run_hooks(const struct shape* list, size_t n, struct shape_hooks hooks);
+shape_visitor shapes_hook_of(const struct shape_hooks* hooks);
 registry* registry_make(void);
 void registry_add(registry* r, struct shape s);
 int registry_size(const registry* r);

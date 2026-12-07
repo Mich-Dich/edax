@@ -155,6 +155,11 @@ i32 main() {
 
         // edits keep an asset loaded until saved; unreferenced assets unload in update()
         assets.get_mut(shot).expect("shot").volume = 0.25;
+        // a replaced value is an edit too, and a change for what was made of it
+        _ = assets.take_changes();
+        check(assets.replace(shot, sound{ .clip = std::string::from("bang"), .volume = 0.25 }), "replaced");
+        std::darray<std::asset::change> replaced = assets.take_changes();
+        check(replaced.length() == 1 && replaced[0].what == std::asset::change_kind::reloaded, "a replace reports");
         std::uuid shot_id = shot.asset();
         shot = std::asset::ref<sound>::to(std::uuid{}, "");
         assets.update();
@@ -208,6 +213,9 @@ i32 main() {
         assets.register_kind_with<wave>(wave_handler{});
         assets.register_factory(text_factory{});
         check(assets.imports_for(source).length() == 1, "the factory imports .txt");
+        std::darray<std::asset::import_choice> ways = assets.imports_for(source);
+        check(assets.default_options(ways[0]).length() == std::archive::save(text_options{}).length(),
+            "the factory's default options");
         std::uuid imported = assets.import(source, "test.wave", "waves/abc.twave", std::none).expect("imported");
         std::asset::ref<wave> w = assets.load<wave>("waves/abc.twave").expect("loaded");
         check(assets.get(w).expect("wave").rate == 8000 && assets.get(w).expect("wave").samples.length() == 3, "imported");

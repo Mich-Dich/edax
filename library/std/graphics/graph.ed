@@ -388,6 +388,10 @@ namespace std::graphics::graph {
             return add_pass(name, pass_kind::transfer, where);
         }
 
+        pass_builder<F> ray_tracing_pass(std::static_str name, implicit std::call_site where) mut {
+            return add_pass(name, pass_kind::ray_tracing, where);
+        }
+
         std::result<void, std::string> compile(mut memory_sizer& sizer) mut {
             mut std::string problems = default;
             check_passes(mut problems);
@@ -472,6 +476,7 @@ namespace std::graphics::graph {
                     pass_kind::graphics => "graphics",
                     pass_kind::compute => "compute ",
                     pass_kind::transfer => "transfer",
+                    pass_kind::ray_tracing => "rays    ",
                 };
                 mut std::string reads = default;
                 mut std::string writes = default;

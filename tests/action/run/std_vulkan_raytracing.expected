@@ -1,0 +1,9 @@
+exit: 0
+--- stdout
+instance 64 bytes; structures made: true true
+pixel 4,4: 80 159 128 255
+pixel 4,7: 0 0 255 255
+pixel 0,0: 0 0 255 255
+compacted: true
+validation 0
+--- stderr

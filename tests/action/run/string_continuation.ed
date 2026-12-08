@@ -1,0 +1,22 @@
+// RUN: edaxc run %s
+// Adjacent string literals are one literal, to spread text over lines; the f of the first piece makes
+// every piece an f-string (holes and {{ }} in continued pieces too). Comments may stand between pieces.
+import std;
+
+i32 main() {
+
+    std::str name = "speed";
+    i32 n = 3;
+    std::println("plain " "joined");
+    std::println("plain "
+        r"raw\n " "and again");
+    std::println(f"input: the binding of {name}"
+        " is wrong: {n} times, {{braces}}"
+        // a comment between the pieces
+        f" and {name.length()} letters");
+    std::println(f"a hole with a literal: {std::format(f"{n:>3}")}"
+        " then {name == ", "} end");
+    std::string s = std::format(f"{n}" "-" "{n + 1}");
+    std::println(s.as_str());
+    return 0;
+}

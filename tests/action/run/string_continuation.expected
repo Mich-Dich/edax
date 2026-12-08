@@ -1,0 +1,8 @@
+exit: 0
+--- stdout
+plain joined
+plain raw\n and again
+input: the binding of speed is wrong: 3 times, {braces} and 5 letters
+a hole with a literal:   3 then false end
+3-4
+--- stderr

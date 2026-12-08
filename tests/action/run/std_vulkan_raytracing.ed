@@ -1,0 +1,120 @@
+// RUN: edaxc run %s
+// std::graphics::vulkan's ray tracing on a real device (lavapipe): a bottom-level structure of one
+// triangle, a top-level structure of one instance, a ray tracing pipeline with its shader binding
+// table, an 8 x 8 image traced and read back, then the bottom level compacted. Without ray tracing
+// on the machine's GPU the test reports itself skipped (exit 77).
+// The shaders' GLSL is in vulkan_shaders/ (glslangValidator -V --target-env vulkan1.3).
+import std;
+namespace vk = std::graphics::vulkan;
+compile_time std::graphics::api vk13 = std::graphics::api{ .name = std::graphics::api_name::vulkan, .version = std::version{ .major = 1, .minor = 3 } };
+
+std::exit_code main() {
+    vk::device<vk13> gpu = vk::device<vk13>::make(vk::device_options{ .validation = true, .prefer = vk::gpu_preference::software }).expect("device");
+    if (!gpu.info().ray_tracing) {
+        std::println("no ray tracing on this machine's GPU");
+        return std::exit_code::unsupported;
+    }
+    u32 inputs = vk::VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
+
+    // one triangle, and one instance of it with a custom index of 128
+    std::array<f32, 9> positions = [-0.5, -0.5, 0.0, 0.5, -0.5, 0.0, 0.0, 0.5, 0.0];
+    std::array<u32, 3> indices = [0, 1, 2];
+    mut vk::buffer<vk13> vertex_buffer = vk::buffer<vk13>::make(gpu, vk::buffer_desc{ .size = 36, .usage = inputs, .memory = vk::memory_usage::upload, .name = "vertices" }).expect("vertices");
+    vertex_buffer.write(0, positions.as_span());
+    mut vk::buffer<vk13> index_buffer = vk::buffer<vk13>::make(gpu, vk::buffer_desc{ .size = 12, .usage = inputs, .memory = vk::memory_usage::upload, .name = "indices" }).expect("indices");
+    index_buffer.write(0, indices.as_span());
+    std::array<vk::triangle_geometry, 1> parts = [vk::triangle_geometry{ .vertices = vertex_buffer.address(), .vertex_count = 3,
+                                                                         .indices = index_buffer.address(), .triangle_count = 1 }];
+    vk::build_sizes bottom = vk::bottom_sizes(gpu, parts.as_span(), vk::build_flags::fast_trace_compactable);
+    vk::acceleration_structure<vk13> blas = vk::acceleration_structure<vk13>::make(gpu, vk::structure_level::bottom, bottom.structure, "triangle").expect("blas");
+    std::array<vk::structure_instance, 1> instances = [vk::structure_instance::make([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0], blas.address(), 128, 0xff, 0, 0)];
+    mut vk::buffer<vk13> instance_buffer = vk::buffer<vk13>::make(gpu, vk::buffer_desc{ .size = 64, .usage = inputs, .memory = vk::memory_usage::upload, .name = "instances" }).expect("instances");
+    instance_buffer.write(0, instances.as_span());
+    vk::build_sizes top = vk::top_sizes(gpu, 1, vk::build_flags::fast_trace);
+    vk::acceleration_structure<vk13> tlas = vk::acceleration_structure<vk13>::make(gpu, vk::structure_level::top, top.structure, "scene").expect("tlas");
+    u64 alignment = cast<u64>(gpu.info().min_scratch_alignment);
+    u64 scratch_bytes = bottom.build_scratch.max(top.build_scratch) + alignment;
+    vk::buffer<vk13> scratch = vk::buffer<vk13>::make(gpu, vk::buffer_desc{ .size = scratch_bytes, .usage = vk::VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, .name = "scratch" }).expect("scratch");
+    u64 scratch_at = vk::align_address(scratch.address(), alignment);
+    std::println(f"instance {std::size_of<vk::structure_instance>()} bytes; structures made: {blas.size() > 0} {tlas.size() > 0}");
+
+    // the pipeline: ray generation, miss, and a triangle hit group
+    std::array<vk::set_binding, 2> bindings = [
+        vk::set_binding{ .binding = 0, .kind = vk::VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, .stages = vk::VK_SHADER_STAGE_RAYGEN_BIT_KHR },
+        vk::set_binding{ .binding = 1, .kind = vk::VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .stages = vk::VK_SHADER_STAGE_RAYGEN_BIT_KHR },
+    ];
+    vk::set_layout<vk13> set_layout = vk::set_layout<vk13>::make(gpu, bindings.as_span()).expect("set layout");
+    std::array<u64, 1> sets = [set_layout.handle()];
+    vk::pipeline_layout<vk13> layout = vk::pipeline_layout<vk13>::make(gpu, sets.as_span(), 0).expect("layout");
+    vk::shader<vk13> rgen = vk::shader<vk13>::make(gpu, std::embed("vulkan_shaders/rt_triangle.rgen.spv")).expect("rgen");
+    vk::shader<vk13> rmiss = vk::shader<vk13>::make(gpu, std::embed("vulkan_shaders/rt_triangle.rmiss.spv")).expect("rmiss");
+    vk::shader<vk13> rchit = vk::shader<vk13>::make(gpu, std::embed("vulkan_shaders/rt_triangle.rchit.spv")).expect("rchit");
+    mut vk::ray_tracing_pipeline_desc desc = vk::ray_tracing_pipeline_desc{ .layout = layout.handle() };
+    desc.stages.push(vk::ray_tracing_stage{ .module = rgen.handle(), .stage = vk::VK_SHADER_STAGE_RAYGEN_BIT_KHR });
+    desc.stages.push(vk::ray_tracing_stage{ .module = rmiss.handle(), .stage = vk::VK_SHADER_STAGE_MISS_BIT_KHR });
+    desc.stages.push(vk::ray_tracing_stage{ .module = rchit.handle(), .stage = vk::VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR });
+    desc.groups.push(vk::shader_group{ .kind = vk::group_kind::general, .general = 0 });
+    desc.groups.push(vk::shader_group{ .kind = vk::group_kind::general, .general = 1 });
+    desc.groups.push(vk::shader_group{ .kind = vk::group_kind::triangles, .closest_hit = 2 });
+    vk::pipeline<vk13> rt = vk::pipeline<vk13>::make_ray_tracing(gpu, desc, 0).expect("ray tracing pipeline");
+    mut vk::table_layout table = vk::table_layout{ .ray_generation = 0 };
+    table.miss.push(1);
+    table.hit.push(2);
+    vk::shader_binding_table<vk13> sbt = vk::shader_binding_table<vk13>::make(gpu, rt.handle(), table).expect("shader binding table");
+
+    // the image and its read-back
+    vk::gpu_image<vk13> image = vk::gpu_image<vk13>::make(gpu, vk::image_desc{ .format = vk::VK_FORMAT_R8G8B8A8_UNORM, .width = 8, .height = 8,
+        .usage = vk::VK_IMAGE_USAGE_STORAGE_BIT | vk::VK_IMAGE_USAGE_TRANSFER_SRC_BIT, .name = "traced" }).expect("image");
+    vk::buffer<vk13> readback = vk::buffer<vk13>::make(gpu, vk::buffer_desc{ .size = 8 * 8 * 4, .usage = vk::VK_BUFFER_USAGE_TRANSFER_DST_BIT, .memory = vk::memory_usage::readback, .name = "readback" }).expect("readback");
+    mut vk::descriptor_arena<vk13> arena = vk::descriptor_arena<vk13>::make(gpu).expect("arena");
+    mut vk::compaction_queries<vk13> queries = vk::compaction_queries<vk13>::make(gpu, 1).expect("queries");
+    mut vk::frames<vk13> frames = vk::frames<vk13>::make(gpu, 1).expect("frames");
+
+    vk::frame f = frames.begin();
+    vk::build_bottom(gpu, f.commands, blas, parts.as_span(), scratch_at, vk::build_flags::fast_trace_compactable);
+    vk::build_barrier(gpu, f.commands);
+    std::array<u64, 1> built = [blas.handle()];
+    queries.write(f.commands, built.as_span());
+    vk::build_top(gpu, f.commands, tlas, instance_buffer.address(), 1, scratch_at, vk::build_flags::fast_trace, false);
+    vk::build_barrier(gpu, f.commands);
+    vk::VkImageSubresourceRange all = vk::VkImageSubresourceRange{ .aspectMask = vk::VK_IMAGE_ASPECT_COLOR_BIT, .levelCount = 1, .layerCount = 1 };
+    vk::image_barrier(gpu.vk(), f.commands, image.handle(), all, vk::VK_IMAGE_LAYOUT_UNDEFINED, vk::VK_IMAGE_LAYOUT_GENERAL,
+                      vk::VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, 0, vk::VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR, vk::VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+    u64 set = arena.allocate(set_layout.handle());
+    arena.write_structure(set, 0, tlas.handle());
+    arena.write_image(set, 1, vk::VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, image.view(), 0, vk::VK_IMAGE_LAYOUT_GENERAL);
+    rt.bind(f.commands);
+    unsafe { gpu.vk().vkCmdBindDescriptorSets(f.commands, vk::VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, layout.handle(), 0, 1, &set, 0, nullptr); }
+    sbt.trace(f.commands, 8, 8, 1);
+    vk::image_barrier(gpu.vk(), f.commands, image.handle(), all, vk::VK_IMAGE_LAYOUT_GENERAL, vk::VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                      vk::VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR, vk::VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                      vk::VK_PIPELINE_STAGE_2_COPY_BIT, vk::VK_ACCESS_2_TRANSFER_READ_BIT);
+    vk::VkBufferImageCopy region = vk::VkBufferImageCopy{
+        .imageSubresource = vk::VkImageSubresourceLayers{ .aspectMask = vk::VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1 },
+        .imageExtent = vk::VkExtent3D{ .width = 8, .height = 8, .depth = 1 },
+    };
+    unsafe { gpu.vk().vkCmdCopyImageToBuffer(f.commands, image.handle(), vk::VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.handle(), 1, &region); }
+    _ = frames.end(f).expect("submit");
+    frames.wait_all();
+
+    // a pixel inside the triangle shows its barycentrics and the custom index, one outside the miss colour
+    std::darray<u8> pixels = readback.read<u8>(0, 8 * 8 * 4);
+    std::array<usize, 3> probes = [4 * 8 + 4, 7 * 8 + 4, 0];
+    for (usize p : probes) {
+        usize at = p * 4;
+        std::println(f"pixel {p % 8},{p / 8}: {pixels[at]} {pixels[at + 1]} {pixels[at + 2]} {pixels[at + 3]}");
+    }
+
+    // compaction: the structure's compacted size, a copy of that size
+    std::darray<u64> sizes = queries.read().expect("compacted sizes");
+    u64 compacted = sizes[0];
+    std::println(f"compacted: {compacted > 0 && compacted <= blas.size()}");
+    vk::acceleration_structure<vk13> small = vk::acceleration_structure<vk13>::make(gpu, vk::structure_level::bottom, compacted, "triangle (compacted)").expect("compacted");
+    vk::frame g = frames.begin();
+    vk::compact(gpu, g.commands, blas, small);
+    _ = frames.end(g).expect("submit");
+    frames.wait_all();
+    gpu.wait_idle();
+    std::println(f"validation {gpu.validation_messages()}");
+    return std::exit_code::success;
+}

@@ -109,6 +109,7 @@ namespace std::graphics::graph {
         pass_builder<std::inline_function<void(mut C&, mut vulkan_pass<A>&), 64>> pass(std::static_str name, implicit std::call_site where) mut;
         pass_builder<std::inline_function<void(mut C&, mut vulkan_pass<A>&), 64>> compute_pass(std::static_str name, implicit std::call_site where) mut;
         pass_builder<std::inline_function<void(mut C&, mut vulkan_pass<A>&), 64>> transfer_pass(std::static_str name, implicit std::call_site where) mut;
+        pass_builder<std::inline_function<void(mut C&, mut vulkan_pass<A>&), 64>> ray_tracing_pass(std::static_str name, implicit std::call_site where) mut;
 
         // Compiles the frame and records it into `command_buffer` (begun, outside rendering).
         // The error lists the frame's mistakes; nothing is recorded then.

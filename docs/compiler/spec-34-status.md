@@ -92,7 +92,7 @@ module (cross-module inlining needs no interface bodies), `bench/` compares agai
 ## Designed, not implemented
 | Item | Design page | Notes |
 |---|---|---|
-| Mid-level IR (EIR) | - (compiler internal) | Prerequisite for check removal, generators, field-precise borrows beyond calls (devirtualization shipped without it) |
+| Mid-level IR (EIR) | [eir.md](eir.md) | **partial**: E0 (structures, printer, verifier), E1 (scalars, control flow, calls of free functions, plain structs) E2 (references, methods, raw pointers, `std::str`, globals, run-time checks) E3 (ownership: moves, drops, drop elaboration, destructors, raw and number built-ins) E4 (enums with payloads, `match`, `?`, option/result methods) E5 (overflow, division and shift checks as asserts; indexing and user-defined operators) and E6 (range analysis removing proven checks) are done; functions EIR covers are generated from it. Prerequisite for check removal, generators, field-precise borrows beyond calls |
 | Byte-copy moves as a guarantee; in-place construction guarantee | performance §3–4 | Mostly true today; needs EIR to guarantee |
 | Check removal beyond LLVM (range analysis, hoisting) | performance §5 | LLVM already removes the checks of `xs[i]` for `i in 0..xs.length()`, and others after `std::assume` |
 | `std::any_of<I...>`; bounds other than sendable/shareable; `std::function` with an allocator | lambdas | |

@@ -2831,20 +2831,59 @@ private:
         lit->int_value  = t.int_value;
         lit->suffix     = std::string(t.suffix);
         lit->bool_value = t.is(TokenKind::kw_true);
-        if (t.is(TokenKind::format_string_literal)) split_format_string(*lit);
+        if (kind != ExprKind::string_literal) return lit;
+        // Adjacent string literals are one literal (`"a" "b"` is `"ab"`), to spread text over lines. The lexer
+        // lexes a plain piece after an f-string piece as an f-string piece: the first piece's `f` covers all.
+        std::vector<Span> pieces{t.span};
+        while (is_string_token(cur().kind)) {
+            Token next = advance();
+            if (!joins(t.kind, next.kind)) {
+                report(DiagCode::E2040, next.span, "these string literals can't be joined",
+                       std::format("a {} can't continue a {}", token_kind_spelling(next.kind),
+                                   token_kind_spelling(t.kind)))
+                    .notes.push_back(Note{next.is(TokenKind::format_string_literal)
+                                              ? "put the 'f' on the first piece: it makes every piece an f-string"
+                                              : "write every piece with the first piece's prefix",
+                                          std::nullopt});
+                continue;
+            }
+            pieces.push_back(next.span);
+            lit->value += next.value;
+            lit->span.end = next.span.end;
+        }
+        if (pieces.size() > 1) {
+            lit->text = std::string(file_.text().substr(lit->span.begin, lit->span.end - lit->span.begin));
+        }
+        if (t.is(TokenKind::format_string_literal)) split_format_string(*lit, pieces);
         return lit;
+    }
+
+    static bool is_string_token(TokenKind k) {
+        return k == TokenKind::string_literal || k == TokenKind::raw_string_literal ||
+               k == TokenKind::c_string_literal || k == TokenKind::format_string_literal;
+    }
+
+    // Whether a literal of kind `next` continues one that starts with `first`: plain and raw pieces mix, a C string
+    // takes plain pieces, an f-string takes its continued pieces (lexed as f-strings) but no raw or C pieces.
+    static bool joins(TokenKind first, TokenKind next) {
+        switch (first) {
+        case TokenKind::string_literal:
+        case TokenKind::raw_string_literal:
+            return next == TokenKind::string_literal || next == TokenKind::raw_string_literal;
+        case TokenKind::c_string_literal: return next == TokenKind::string_literal || next == TokenKind::c_string_literal;
+        case TokenKind::format_string_literal: return next == TokenKind::format_string_literal;
+        default: return false;
+        }
     }
 
     // --- f-strings (spec 19) --------------------------------------------------------------
 
     // Splits `f"a {x:>4} b"` into text and holes. Hole expressions are lexed and parsed from
     // the original source range, so their spans and diagnostics point into the f-string.
-    void split_format_string(LiteralExpr& lit) {
-        std::string_view src   = file_.text();
-        std::size_t      begin = lit.span.begin + 2;   // after `f"`
-        std::size_t      end   = lit.span.end - 1;     // before the closing `"`
+    void split_format_string(LiteralExpr& lit, const std::vector<Span>& pieces) {
+        std::string_view src = file_.text();
         std::string      text;
-        std::size_t      text_begin = begin;
+        std::size_t      text_begin = pieces.front().begin + 2;
         auto flush_text = [&](std::size_t at) {
             if (!text.empty()) {
                 FormatPart part;
@@ -2857,75 +2896,80 @@ private:
         auto sp = [&](std::size_t a, std::size_t b) {
             return Span{id_, static_cast<std::uint32_t>(a), static_cast<std::uint32_t>(b)};
         };
-        std::size_t i = begin;
-        while (i < end) {
-            char c = src[i];
-            if (c == '\\') {
-                i = decode_escape(src, i, end, text);
-                continue;
-            }
-            if (c == '}') {
-                if (i + 1 < end && src[i + 1] == '}') {
-                    text += '}';
+        for (const Span& piece : pieces) {
+            // after `f"` (or the `"` of a continued piece), before the closing `"`
+            std::size_t begin = piece.begin + (src[piece.begin] == '"' ? 1 : 2);
+            std::size_t end   = piece.end - 1;
+            std::size_t i = begin;
+            while (i < end) {
+                char c = src[i];
+                if (c == '\\') {
+                    i = decode_escape(src, i, end, text);
+                    continue;
+                }
+                if (c == '}') {
+                    if (i + 1 < end && src[i + 1] == '}') {
+                        text += '}';
+                        i += 2;
+                        continue;
+                    }
+                    report(DiagCode::E2030, sp(i, i + 1), "unmatched '}' in format string", "write '}}' for a literal '}'");
+                    ++i;
+                    continue;
+                }
+                if (c != '{') {
+                    text += c;
+                    ++i;
+                    continue;
+                }
+                if (i + 1 < end && src[i + 1] == '{') {
+                    text += '{';
                     i += 2;
                     continue;
                 }
-                report(DiagCode::E2030, sp(i, i + 1), "unmatched '}' in format string", "write '}}' for a literal '}'");
-                ++i;
-                continue;
-            }
-            if (c != '{') {
-                text += c;
-                ++i;
-                continue;
-            }
-            if (i + 1 < end && src[i + 1] == '{') {
-                text += '{';
-                i += 2;
-                continue;
-            }
-            // A hole: find the matching '}' and a top-level ':' that is not part of '::'.
-            flush_text(i);
-            std::size_t open = i, colon = 0, depth = 0, j = i + 1;
-            for (; j < end; ++j) {
-                char d = src[j];
-                if (d == '"' || d == '\'') {   // a string or char literal in the hole
-                    for (++j; j < end && src[j] != d; ++j) {
-                        if (src[j] == '\\') ++j;
+                // A hole: find the matching '}' and a top-level ':' that is not part of '::'.
+                flush_text(i);
+                std::size_t open = i, colon = 0, depth = 0, j = i + 1;
+                for (; j < end; ++j) {
+                    char d = src[j];
+                    if (d == '"' || d == '\'') {   // a string or char literal in the hole
+                        for (++j; j < end && src[j] != d; ++j) {
+                            if (src[j] == '\\') ++j;
+                        }
+                        continue;
                     }
-                    continue;
+                    if (d == '(' || d == '[' || d == '{') ++depth;
+                    else if ((d == ')' || d == ']' || d == '}') && depth > 0) --depth;
+                    else if (d == '}') break;
+                    else if (d == ':' && depth == 0 && colon == 0) {
+                        bool double_colon = (j + 1 < end && src[j + 1] == ':') || src[j - 1] == ':';
+                        if (!double_colon) colon = j;
+                    }
                 }
-                if (d == '(' || d == '[' || d == '{') ++depth;
-                else if ((d == ')' || d == ']' || d == '}') && depth > 0) --depth;
-                else if (d == '}') break;
-                else if (d == ':' && depth == 0 && colon == 0) {
-                    bool double_colon = (j + 1 < end && src[j + 1] == ':') || src[j - 1] == ':';
-                    if (!double_colon) colon = j;
+                if (j >= end) {
+                    report(DiagCode::E2030, sp(open, end), "'{' in format string is never closed",
+                           "missing '}'").notes.push_back(Note{"write '{{' for a literal '{'", std::nullopt});
+                    text_begin = end;
+                    i = end;
+                    break;
                 }
+                std::size_t expr_end = colon ? colon : j;
+                FormatPart  part;
+                part.span = sp(open, j + 1);
+                if (src.substr(open + 1, expr_end - open - 1).find_first_not_of(" \t") == std::string_view::npos) {
+                    report(DiagCode::E2030, part.span, "empty '{}' in format string", "no expression")
+                        .notes.push_back(Note{"write '{{}}' for literal braces", std::nullopt});
+                    part.expr = std::make_unique<SimpleExpr>(ExprKind::error, part.span);
+                } else {
+                    part.expr = parse_hole(open + 1, expr_end);
+                }
+                if (colon) part.spec = parse_format_spec(src, colon + 1, j);
+                lit.format_parts.push_back(std::move(part));
+                i          = j + 1;
+                text_begin = i;
             }
-            if (j >= end) {
-                report(DiagCode::E2030, sp(open, end), "'{' in format string is never closed",
-                       "missing '}'").notes.push_back(Note{"write '{{' for a literal '{'", std::nullopt});
-                text_begin = end;
-                i = end;
-                break;
-            }
-            std::size_t expr_end = colon ? colon : j;
-            FormatPart  part;
-            part.span = sp(open, j + 1);
-            if (src.substr(open + 1, expr_end - open - 1).find_first_not_of(" \t") == std::string_view::npos) {
-                report(DiagCode::E2030, part.span, "empty '{}' in format string", "no expression")
-                    .notes.push_back(Note{"write '{{}}' for literal braces", std::nullopt});
-                part.expr = std::make_unique<SimpleExpr>(ExprKind::error, part.span);
-            } else {
-                part.expr = parse_hole(open + 1, expr_end);
-            }
-            if (colon) part.spec = parse_format_spec(src, colon + 1, j);
-            lit.format_parts.push_back(std::move(part));
-            i          = j + 1;
-            text_begin = i;
         }
-        flush_text(end);
+        flush_text(pieces.back().end - 1);
     }
 
     // Decodes the escape at `src[i]` (a backslash) into `out`; returns the index after it.

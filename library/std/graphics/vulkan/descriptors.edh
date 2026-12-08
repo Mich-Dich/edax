@@ -93,6 +93,9 @@ namespace std::graphics::vulkan {
         void write_buffer(u64 descriptor_set, u32 binding, i32 kind, u64 buffer_handle, u64 offset, u64 range);
         // Writes an image (SAMPLED_IMAGE, STORAGE_IMAGE, COMBINED_IMAGE_SAMPLER) into `binding`.
         void write_image(u64 descriptor_set, u32 binding, i32 kind, u64 view, u64 sampler_handle, i32 image_layout);
+        // Writes a top-level acceleration structure (ACCELERATION_STRUCTURE_KHR) into `binding`; the
+        // arena has these descriptors only on a device with info().ray_tracing.
+        void write_structure(u64 descriptor_set, u32 binding, u64 structure);
 
         ~descriptor_arena();
     }

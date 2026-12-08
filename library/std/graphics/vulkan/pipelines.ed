@@ -236,6 +236,47 @@ namespace std::graphics::vulkan {
             return std::ok(pipeline<A>{ .gpu = gpu.clone(), .vk_pipeline = made, .point = VK_PIPELINE_BIND_POINT_COMPUTE });
         }
 
+        static std::result<pipeline<A>, std::string> make_ray_tracing(device<A>& gpu, ray_tracing_pipeline_desc& desc, u64 cache) {
+            if (!gpu.info().ray_tracing) {
+                return std::error(std::string::from("the device has no ray tracing (info().ray_tracing)"));
+            }
+            mut std::darray<VkPipelineShaderStageCreateInfo> stages = default;
+            for (ray_tracing_stage& s : desc.stages) {
+                stages.push(VkPipelineShaderStageCreateInfo{ .stage = s.stage, .module = s.module, .pName = c"main" });
+            }
+            mut std::darray<VkRayTracingShaderGroupCreateInfoKHR> groups = default;
+            for (shader_group& g : desc.groups) {
+                i32 kind = match (g.kind) {
+                    group_kind::general => VK_RAY_TRACING_SHADER_GROUP_TYPE_GENERAL_KHR,
+                    group_kind::triangles => VK_RAY_TRACING_SHADER_GROUP_TYPE_TRIANGLES_HIT_GROUP_KHR,
+                    group_kind::procedural => VK_RAY_TRACING_SHADER_GROUP_TYPE_PROCEDURAL_HIT_GROUP_KHR,
+                };
+                groups.push(VkRayTracingShaderGroupCreateInfoKHR{
+                    .type = kind,
+                    .generalShader = g.general,
+                    .closestHitShader = g.closest_hit,
+                    .anyHitShader = g.any_hit,
+                    .intersectionShader = g.intersection,
+                });
+            }
+            mut VkRayTracingPipelineCreateInfoKHR info_in = VkRayTracingPipelineCreateInfoKHR{
+                .stageCount = cast::truncate<u32>(stages.length()),
+                .groupCount = cast::truncate<u32>(groups.length()),
+                .maxPipelineRayRecursionDepth = desc.max_recursion.min(gpu.info().max_ray_recursion).max(1),
+                .layout = desc.layout,
+            };
+            unsafe {
+                if (!stages.is_empty()) { info_in.pStages = stages.as_span().as_ptr(); }
+                if (!groups.is_empty()) { info_in.pGroups = groups.as_span().as_ptr(); }
+            }
+            mut u64 made = 0;
+            i32 r = unsafe { gpu.vk().vkCreateRayTracingPipelinesKHR(gpu.handle(), 0, cache, 1, &info_in, nullptr, mut &made) };
+            if (r != VK_SUCCESS) {
+                return std::error(std::format(f"vkCreateRayTracingPipelinesKHR failed ({r})"));
+            }
+            return std::ok(pipeline<A>{ .gpu = gpu.clone(), .vk_pipeline = made, .point = VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR });
+        }
+
         u64 handle() { return vk_pipeline; }
         i32 bind_point() { return point; }
 

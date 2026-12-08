@@ -58,6 +58,9 @@ namespace std::graphics::vulkan {
         // How the allocator makes its blocks (device_address and memory_budget are set by the
         // device).
         allocator_options memory = allocator_options{};
+        // Ray tracing (acceleration structures, ray tracing pipelines, ray queries) when the GPU has
+        // it: info().ray_tracing says whether it is on.
+        bool ray_tracing = true;
     }
 
     // What the device is and what it can do.
@@ -98,6 +101,23 @@ namespace std::graphics::vulkan {
         bool indirect_first_instance = false;
         bool indirect_count = false;
         u32 max_draw_indirect_count = 1;
+        // Ray tracing: acceleration structures and ray tracing pipelines (VK_KHR_acceleration_structure,
+        // VK_KHR_ray_tracing_pipeline), and ray queries in any shader (VK_KHR_ray_query).
+        bool ray_tracing = false;
+        bool ray_query = false;
+        // A shader group's handle in a shader binding table: its size, the alignment of a record (the
+        // handle and its data) and of a table's start, and a record's largest stride.
+        u32 shader_group_handle_size = 0;
+        u32 shader_group_handle_alignment = 0;
+        u32 shader_group_base_alignment = 0;
+        u32 max_shader_group_stride = 0;
+        // How deep trace calls may nest (1: rays from the ray generation shader only).
+        u32 max_ray_recursion = 0;
+        // The alignment of an acceleration structure build's scratch memory.
+        u32 min_scratch_alignment = 0;
+        // The most instances a top-level structure holds and geometries a bottom-level one.
+        u64 max_instances = 0;
+        u64 max_geometries = 0;
     }
 
     // A VkDrawIndexedIndirectCommand as the GPU reads it (20 bytes): what compute shaders write for
@@ -143,6 +163,7 @@ namespace std::graphics::vulkan {
         command_pool,
         query_pool,
         swapchain_object,
+        acceleration_structure,
         // Only the memory: `handle` is 0.
         memory_only,
     }

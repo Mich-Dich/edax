@@ -1,0 +1,18 @@
+exit: 1
+--- stdout
+--- stderr
+error[E2040]: these string literals can't be joined
+ --> tests/action/check/string_continuation_errors.ed:7:27
+  |
+7 |     std::println("plain " f"then f {1}");
+  |                           ^^^^^^^^^^^^^ a format string literal can't continue a string literal
+  = note: put the 'f' on the first piece: it makes every piece an f-string
+
+error[E2040]: these string literals can't be joined
+ --> tests/action/check/string_continuation_errors.ed:8:28
+  |
+8 |     std::println(f"f {1} " r"then raw");
+  |                            ^^^^^^^^^^^ a raw string literal can't continue a format string literal
+  = note: write every piece with the first piece's prefix
+
+2 errors, 0 warnings

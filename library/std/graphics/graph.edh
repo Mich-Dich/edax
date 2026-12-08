@@ -155,6 +155,8 @@ namespace std::graphics::graph {
         graphics,
         compute,
         transfer,
+        // Ray tracing shaders (vkCmdTraceRaysKHR): their reads and writes happen in the ray tracing stage.
+        ray_tracing,
     }
 
     enum load_op : u8 {
@@ -335,6 +337,7 @@ namespace std::graphics::graph {
         pass_builder<F> pass(std::static_str name, implicit std::call_site where) mut;
         pass_builder<F> compute_pass(std::static_str name, implicit std::call_site where) mut;
         pass_builder<F> transfer_pass(std::static_str name, implicit std::call_site where) mut;
+        pass_builder<F> ray_tracing_pass(std::static_str name, implicit std::call_site where) mut;
 
         // Works out the frame's plan. The error lists every mistake (a pass reads a texture no
         // pass wrote, a range outside the texture, a pass without run()), each with where the

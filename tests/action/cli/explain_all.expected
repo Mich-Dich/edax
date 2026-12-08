@@ -59,6 +59,7 @@ E2036  error    'implicit' and 'compile_time' parameters belong to function decl
 E2037  error    implicit parameters come after every ordinary parameter
 E2038  error    a file annotation stands after the imports and before the first declaration
 E2039  error    'else' after something that isn't a call
+E2040  error    these string literals can't be joined
 E3001  error    cannot find module
 E3002  error    import cycle
 E3003  error    module has no header and cannot be imported

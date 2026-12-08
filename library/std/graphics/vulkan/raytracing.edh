@@ -1,0 +1,203 @@
+// The Edax standard library: module std::graphics::vulkan::raytracing, acceleration structures, ray
+// tracing pipelines and shader binding tables (VK_KHR_acceleration_structure, VK_KHR_ray_tracing_pipeline).
+// Only on a device with info().ray_tracing.
+//
+//     // a bottom-level structure of one mesh: its sizes, then built into a structure of that size
+//     std::array<vk::triangle_geometry, 1> parts = [vk::triangle_geometry{ .vertices = positions.address(),
+//         .vertex_count = 3, .indices = indices.address(), .triangle_count = 1 }];
+//     vk::build_sizes sizes = vk::bottom_sizes(gpu, parts.as_span(), vk::build_flags::fast_trace);
+//     vk::acceleration_structure<vk_13> blas = vk::acceleration_structure<vk_13>::make(gpu, vk::structure_level::bottom, sizes.structure, "mesh")?;
+//     vk::build_bottom(gpu, cmd, blas, parts.as_span(), scratch_address, vk::build_flags::fast_trace);
+//     vk::build_barrier(gpu, cmd);              // builds before the traces that read them
+//
+//     // a top-level structure of instances (vk::structure_instance, 64 bytes each, in a buffer)
+//     vk::build_top(gpu, cmd, tlas, instances.address(), count, scratch_address, vk::build_flags::fast_trace, false);
+//
+//     // a pipeline of ray generation, miss and hit groups, and its shader binding table
+//     vk::pipeline<vk_13> rt = vk::pipeline<vk_13>::make_ray_tracing(gpu, desc, cache)?;
+//     vk::shader_binding_table<vk_13> sbt = vk::shader_binding_table<vk_13>::make(gpu, rt.handle(), table_layout)?;
+//     sbt.trace(cmd, width, height, 1);
+//
+// Builds take device addresses (vertices, indices, instances, scratch): the buffers need
+// VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR (inputs) or
+// VK_BUFFER_USAGE_STORAGE_BUFFER_BIT (scratch); buffer<A> adds the device address usage itself.
+
+namespace std::graphics::vulkan {
+    enum structure_level : u8 {
+        bottom,
+        top,
+    }
+
+    // How a structure is built (VkBuildAccelerationStructureFlagsKHR bits).
+    enum build_flags : u8 {
+        // Faster rays, slower builds: for geometry built once.
+        fast_trace,
+        // Faster builds, slower rays: for what is rebuilt every frame.
+        fast_build,
+        // fast_trace, and it can be compacted afterwards (compacted_size, compact).
+        fast_trace_compactable,
+        // fast_build, and it can be updated (refit) instead of rebuilt when only positions change.
+        fast_build_updatable,
+    }
+
+    // The triangles of one geometry of a bottom-level structure, by device address: positions of 3
+    // floats `vertex_stride` bytes apart, u32 indices (3 per triangle; 0 for a list of vertices).
+    struct triangle_geometry {
+        u64 vertices = 0;
+        u64 vertex_stride = 12;
+        u32 vertex_count = 0;
+        u64 indices = 0;
+        u32 triangle_count = 0;
+        // Rays skip the any-hit shader of opaque geometry.
+        bool opaque = true;
+        // Hits on it run the any-hit shader once per triangle at most (masked materials that count hits).
+        bool any_hit_once = false;
+    }
+
+    // The memory a build needs: the structure's own, and the scratch of a build and of an update.
+    struct build_sizes {
+        u64 structure = 0;
+        u64 build_scratch = 0;
+        u64 update_scratch = 0;
+    }
+
+    // An instance of a top-level structure as the GPU reads it (VkAccelerationStructureInstanceKHR,
+    // 64 bytes): a 3 x 4 row-major transform, a 24-bit index of its own and an 8-bit visibility mask,
+    // a 24-bit offset into the hit groups of the shader binding table and 8 bits of flags, and the
+    // bottom-level structure's address.
+    struct structure_instance {
+        std::array<f32, 12> transform = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        u32 index_and_mask = 0xff000000;
+        u32 hit_offset_and_flags = 0;
+        u64 structure = 0;
+
+        // `rows` (the 3 x 4 transform row by row: std::math's column-major mat4x3 transposed),
+        // `custom` (gl_InstanceCustomIndexEXT, 24 bits), `mask` (rays with a cull mask that shares no
+        // bit miss it), `hit_offset` (the first hit group of its geometries), `flags`
+        // (VkGeometryInstanceFlagBitsKHR, e.g. VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR).
+        static structure_instance make(std::array<f32, 12> rows, u64 structure, u32 custom, u8 mask, u32 hit_offset, u8 flags);
+    }
+
+    template<std::graphics::api A>
+    class acceleration_structure : unsafe std::sendable, unsafe std::shareable {
+    public:
+        // A structure of `size` bytes (build_sizes.structure) in a buffer of its own, empty until built.
+        static std::result<acceleration_structure<A>, std::string> make(device<A>& gpu, structure_level level, u64 size, std::static_str name);
+        u64 handle();
+        // What instances (bottom level) and shaders (top level: accelerationStructureEXT) refer to it by.
+        u64 address();
+        u64 size();
+        structure_level level();
+        ~acceleration_structure();
+    }
+
+    // The sizes a bottom-level structure of `geometries` needs.
+    template<std::graphics::api A>
+    build_sizes bottom_sizes(device<A>& gpu, std::span<triangle_geometry> geometries, build_flags flags);
+
+    // The sizes a top-level structure of `instance_count` instances needs.
+    template<std::graphics::api A>
+    build_sizes top_sizes(device<A>& gpu, u32 instance_count, build_flags flags);
+
+    // Records building `target` from `geometries`; `scratch` is a device address aligned to
+    // info().min_scratch_alignment with build_sizes.build_scratch bytes.
+    template<std::graphics::api A>
+    void build_bottom(device<A>& gpu, u64 command_buffer, acceleration_structure<A>& target, std::span<triangle_geometry> geometries,
+                      u64 scratch, build_flags flags);
+
+    // Records building `target` from `count` instances at `instances` (vk::structure_instance, 64 bytes each,
+    // the address aligned to 16). With `update`, refits the structure as it was last built
+    // (fast_build_updatable, the same count; update_scratch bytes of scratch).
+    template<std::graphics::api A>
+    void build_top(device<A>& gpu, u64 command_buffer, acceleration_structure<A>& target, u64 instances, u32 count, u64 scratch,
+                   build_flags flags, bool update);
+
+    // A barrier between builds and what reads their structures: later builds (a top level over
+    // bottom levels built before it) and ray tracing shaders.
+    template<std::graphics::api A>
+    void build_barrier(device<A>& gpu, u64 command_buffer);
+
+    // `address` rounded up to `alignment` (a power of two): scratch addresses.
+    u64 align_address(u64 address, u64 alignment);
+
+    // Compaction: a pool of queries for the compacted sizes of structures built with
+    // fast_trace_compactable. Record write() after the builds and a build_barrier, read the sizes once
+    // the commands finished, then compact each into a structure of its size.
+    template<std::graphics::api A>
+    class compaction_queries : unsafe std::sendable, unsafe std::shareable {
+    public:
+        static std::result<compaction_queries<A>, std::string> make(device<A>& gpu, u32 capacity);
+        // Records resetting the pool and writing the compacted sizes of `structures` (handles).
+        void write(u64 command_buffer, std::span<u64> structures) mut;
+        // The sizes of the last write, in its order; none while the GPU hasn't written them.
+        std::option<std::darray<u64>> read();
+        ~compaction_queries();
+    }
+
+    // Records copying `from` into `to` (made with the compacted size) compacted.
+    template<std::graphics::api A>
+    void compact(device<A>& gpu, u64 command_buffer, acceleration_structure<A>& from, acceleration_structure<A>& to);
+
+    // ---- ray tracing pipelines ---------------------------------------------------------------------
+
+    enum group_kind : u8 {
+        // A ray generation, miss or callable shader on its own (`general`).
+        general,
+        // Triangles: a closest-hit and/or an any-hit shader.
+        triangles,
+        // Procedural geometry: an intersection shader, and hit shaders.
+        procedural,
+    }
+
+    // A shader group, by indices into the pipeline's stages (unused: VK_SHADER_UNUSED_KHR).
+    struct shader_group {
+        group_kind kind = group_kind::general;
+        u32 general = VK_SHADER_UNUSED_KHR;
+        u32 closest_hit = VK_SHADER_UNUSED_KHR;
+        u32 any_hit = VK_SHADER_UNUSED_KHR;
+        u32 intersection = VK_SHADER_UNUSED_KHR;
+    }
+
+    // A stage of a ray tracing pipeline: a shader module and what it is (VK_SHADER_STAGE_*_BIT_KHR).
+    struct ray_tracing_stage {
+        u64 module = 0;
+        u32 stage = 0;
+    }
+
+    struct ray_tracing_pipeline_desc {
+        u64 layout = 0;
+        std::darray<ray_tracing_stage> stages = default;
+        std::darray<shader_group> groups = default;
+        // How deep traceRayEXT calls nest (1: only from the ray generation shader); at most
+        // info().max_ray_recursion.
+        u32 max_recursion = 1;
+    }
+
+    // Which groups of a ray tracing pipeline a shader binding table holds, by group index: the ray
+    // generation group, then the miss groups, the hit groups and the callable groups in the order
+    // the shaders index them (traceRayEXT's miss index, an instance's hit offset + geometry index *
+    // stride + the ray's offset).
+    struct table_layout {
+        u32 ray_generation = 0;
+        std::darray<u32> miss = default;
+        std::darray<u32> hit = default;
+        std::darray<u32> callable = default;
+    }
+
+    // The shader group handles of a pipeline, `count` from `first`, info().shader_group_handle_size
+    // bytes each.
+    template<std::graphics::api A>
+    std::result<std::darray<u8>, std::string> group_handles(device<A>& gpu, u64 pipeline, u32 first, u32 count);
+
+    template<std::graphics::api A>
+    class shader_binding_table : unsafe std::sendable, unsafe std::shareable {
+    public:
+        // A table of `layout`'s groups of `pipeline` in a buffer of its own, records aligned as the
+        // device wants.
+        static std::result<shader_binding_table<A>, std::string> make(device<A>& gpu, u64 pipeline, table_layout& layout);
+        // Records vkCmdTraceRaysKHR over width x height x depth rays (the pipeline bound).
+        void trace(u64 command_buffer, u32 width, u32 height, u32 depth);
+        // The regions vkCmdTraceRaysKHR takes: ray generation, miss, hit, callable.
+        std::array<VkStridedDeviceAddressRegionKHR, 4> regions();
+    }
+}

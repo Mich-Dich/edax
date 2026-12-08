@@ -1,5 +1,6 @@
 #include "edax/ast_walk.hpp"
 #include "edax/driver.hpp"
+#include "edax/eir.hpp"
 #include "edax/build_report.hpp"
 
 #include <charconv>
@@ -79,6 +80,8 @@ constexpr std::string_view usage_text =
     "  emit-llvm <file>      print the LLVM IR the program compiles to\n"
     "  insights <file>       list what the compiler does implicitly (stack, heap, drops, moves, ...) as JSON\n"
     "  expand <file> <type>  print a type with the members its annotations generate written out\n"
+    "  dump-eir <file> [function]\n"
+    "                        the mid-level IR (EIR) of the file's functions, or why a function isn't in EIR yet\n"
     "  explain-checks <file> the run-time checks of the file's code and whether the optimizer removes\n"
     "                        them (as in a release build)\n"
     "  simd-report <file> [function]\n"
@@ -294,7 +297,7 @@ std::optional<ExitCode> parse_options(std::span<const std::string_view> args, Op
                                       DriverStreams& s) {
     bool builds = opts.command == "build" || opts.command == "run" || opts.command == "emit-llvm" || opts.command == "test";
     bool targets = builds || opts.command == "check" || opts.command == "insights" || opts.command == "simd-report" ||
-                   opts.command == "explain-checks";   // --target and --cpu
+                   opts.command == "explain-checks" || opts.command == "dump-eir";   // --target and --cpu
     for (std::size_t i = 0; i < args.size(); ++i) {
         std::string_view arg = args[i];
         if (arg == "--" && opts.command == "run") {
@@ -453,7 +456,8 @@ std::optional<ExitCode> parse_options(std::span<const std::string_view> args, Op
             return usage_error(s, std::format("unknown option '{}'", arg));
         } else if (opts.input.empty() && (arg.ends_with(".ed") || arg.ends_with(".edh") || !builds)) {
             opts.input = arg;
-        } else if ((opts.command == "expand" || opts.command == "simd-report" || opts.command == "definition") && !opts.input.empty() &&
+        } else if ((opts.command == "expand" || opts.command == "simd-report" || opts.command == "definition" ||
+                    opts.command == "dump-eir") && !opts.input.empty() &&
                    opts.targets.empty()) {
             opts.targets.emplace_back(arg);   // the type, or the function
         } else if (builds && opts.input.empty() && opts.command != "emit-llvm") {
@@ -576,14 +580,55 @@ ExitCode run_explain_checks(const Options& opts, sema::Program& program, SourceM
         rows.push_back(Row{c.where, std::stoull(c.where.substr(colon1 + 1, colon2 - colon1 - 1)), std::stoull(c.where.substr(colon2 + 1)), &c});
     }
     std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return std::tie(a.line, a.column) < std::tie(b.line, b.column); });
-    std::size_t kept = 0;
-    for (const Row& r : rows) kept += r.site->kept ? 1 : 0;
-    s.out << std::format("{}: {} run-time check{}, {} removed by the optimizer, {} kept\n", file, rows.size(), rows.size() == 1 ? "" : "s",
-                         rows.size() - kept, kept);
+    std::size_t kept = 0, proven = 0;
+    for (const Row& r : rows) {
+        kept += r.site->kept ? 1 : 0;
+        proven += !r.site->what.empty() && r.site->what[0].ends_with("(proven by EIR's range analysis)");
+    }
+    std::string removed = proven ? std::format("{} removed ({} proven by EIR, {} by the optimizer)", rows.size() - kept, proven,
+                                               rows.size() - kept - proven)
+                                 : std::format("{} removed by the optimizer", rows.size() - kept);
+    s.out << std::format("{}: {} run-time check{}, {}, {} kept\n", file, rows.size(), rows.size() == 1 ? "" : "s", removed, kept);
     for (const Row& r : rows) {
         std::string what;
         for (const std::string& w : r.site->what) what += (what.empty() ? "" : "; ") + w;
         s.out << std::format("  {:<8} {}  {}\n", r.site->kept ? "kept" : "removed", r.where, what);
+    }
+    return ExitCode::success;
+}
+
+// `edaxc dump-eir <file> [<function>]` (docs/compiler/eir.md): the EIR of the entry module's
+// functions and methods in the order they are declared, or the reason one isn't in EIR yet.
+ExitCode run_dump_eir(const Options& opts, sema::Program& program, SourceManager& sources, DriverStreams& s) {
+    if (!program.entry) return ExitCode::success;
+    std::vector<const sema::Symbol*> functions;
+    for (const sema::Symbol* item : program.entry->item_order) {
+        bool is_template = item->decl && item->decl->is_template;
+        if (item->kind == sema::SymbolKind::function && !is_template) functions.push_back(item);
+        if ((item->kind == sema::SymbolKind::struct_ || item->kind == sema::SymbolKind::class_) && !is_template) {
+            for (const sema::Symbol* m : item->member_order) {
+                if (m->kind == sema::SymbolKind::method && !(m->decl && m->decl->is_template)) functions.push_back(m);
+            }
+        }
+    }
+    bool first = true;
+    for (const sema::Symbol* f : functions) {
+        std::string name = f->parent ? f->parent->key() + "::" + f->name : f->key();
+        if (!opts.targets.empty() && name != opts.targets[0] && f->name != opts.targets[0]) continue;
+        eir::Lowered lowered = eir::lower(f, *program.types);
+        if (!first) s.out << "\n";
+        first = false;
+        if (lowered.function) {
+            s.out << eir::print(*lowered.function, name);
+            for (const std::string& problem : eir::verify(*lowered.function)) s.out << "// invalid: " << problem << "\n";
+            continue;
+        }
+        LineCol lc = sources.file(lowered.where.file).line_col(lowered.where.begin);
+        s.out << std::format("// {}: not in EIR yet: {} ({}:{})\n", name, lowered.reason, lc.line, lc.column);
+    }
+    if (first && !opts.targets.empty()) {
+        s.err << std::format("error: no function '{}' in {}\n", opts.targets[0], opts.input);
+        return ExitCode::usage_error;
     }
     return ExitCode::success;
 }
@@ -1234,6 +1279,9 @@ ExitCode run_frontend(const Options& opts, DriverStreams& s) {
     }
     if (opts.command == "explain-checks" && !diags.has_errors()) {
         return run_explain_checks(opts, program, sources, diags, s);
+    }
+    if (opts.command == "dump-eir" && !diags.has_errors()) {
+        return run_dump_eir(opts, program, sources, s);
     }
     if (opts.command == "symbols" && resolved && program.entry) {
         print_symbols(s.out, *program.entry, sources);
@@ -4568,7 +4616,7 @@ ExitCode run_driver(std::span<const std::string_view> args, DriverStreams stream
     if (command == "lex" || command == "parse" || command == "check" || command == "symbols" || command == "typed" ||
         command == "build" || command == "run" || command == "emit-llvm" || command == "test" ||
         command == "insights" || command == "expand" || command == "simd-report" || command == "definition" ||
-        command == "explain-checks") {
+        command == "explain-checks" || command == "dump-eir") {
         Options opts;
         opts.command = command;
         if (std::optional<ExitCode> failed = parse_options(args.subspan(1), opts, streams)) {

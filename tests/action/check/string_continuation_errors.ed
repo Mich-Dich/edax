@@ -1,0 +1,10 @@
+// RUN: edaxc check %s
+// Pieces that cannot join: an f only on a later piece, a raw or C piece after an f-string.
+import std;
+
+i32 main() {
+
+    std::println("plain " f"then f {1}");
+    std::println(f"f {1} " r"then raw");
+    return 0;
+}

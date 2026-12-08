@@ -80,6 +80,7 @@ EDAX_DIAG(E2036, error,   "'implicit' and 'compile_time' parameters belong to fu
 EDAX_DIAG(E2037, error,   "implicit parameters come after every ordinary parameter")
 EDAX_DIAG(E2038, error,   "a file annotation stands after the imports and before the first declaration")
 EDAX_DIAG(E2039, error,   "'else' after something that isn't a call")
+EDAX_DIAG(E2040, error,   "these string literals can't be joined")
 
 // --- modules and names ----------------------------------------------------------------------
 EDAX_DIAG(E3001, error,   "cannot find module")

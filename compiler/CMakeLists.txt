@@ -13,6 +13,9 @@ add_library(edax STATIC
     src/check.cpp
     src/compile_time.cpp
     src/ownership.cpp
+    src/eir.cpp
+    src/eir_lower.cpp
+    src/eir_ranges.cpp
     src/llvm_backend.cpp
     src/llvm_runtime.cpp
     src/lower_aggregates.cpp
@@ -38,7 +41,7 @@ set(EDAX_STD_MODULES std filesystem env build build/mode build/shaders thread ti
     math math/ease math/noise math/pack geometry image text/font ui ui/opengl ui/immediate ui/platform ui/routing ui/plot ui/debug ui/dock ui/nodes ui/styled ui/display ui/profiler
     args archive asset ecs event process hot_reload
     graphics/vulkan/memory graphics/vulkan/device graphics/vulkan/resources graphics/vulkan/frames
-    graphics/vulkan/descriptors graphics/vulkan/pipelines graphics/graph graphics/graph/vulkan graphics/layout graphics/spirv graphics/shaders
+    graphics/vulkan/descriptors graphics/vulkan/pipelines graphics/vulkan/raytracing graphics/graph graphics/graph/vulkan graphics/layout graphics/spirv graphics/shaders
     ui/vulkan)
 set(EDAX_STD_ENTRIES "")
 set(EDAX_STD_TEXTS "")

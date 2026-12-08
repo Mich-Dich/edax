@@ -201,6 +201,12 @@ void Lexer::skip_block_comment() {
 // --- main dispatch --------------------------------------------------------------------------
 
 Token Lexer::next() {
+    Token t = next_token();
+    if (!t.is(TokenKind::doc_comment)) last_kind_ = t.kind;
+    return t;
+}
+
+Token Lexer::next_token() {
     Token doc;
     if (skip_trivia(doc)) {
         return doc;
@@ -235,6 +241,7 @@ Token Lexer::next() {
         return lex_char(begin);
     }
     if (c == '"') {
+        if (last_kind_ == TokenKind::format_string_literal) return lex_string(begin, TokenKind::format_string_literal);
         return lex_string(begin, TokenKind::string_literal);
     }
     return lex_punctuation(begin);
@@ -486,7 +493,7 @@ Token Lexer::lex_char(std::size_t begin) {
 }
 
 Token Lexer::lex_string(std::size_t begin, TokenKind kind) {
-    pos_ += kind == TokenKind::string_literal ? 1 : 2;   // `"` or `r"` / `f"`
+    pos_ += peek() == '"' ? 1 : 2;   // `"` (also an f-string's continued piece) or `r"` / `f"` / `c"`
     bool        raw = kind == TokenKind::raw_string_literal;
     std::string value;
     // An f-string's holes may contain string and char literals: `f"{name:<8} {join(a, ", ")}"`.

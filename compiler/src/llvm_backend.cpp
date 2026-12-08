@@ -8,8 +8,10 @@
 
 #include "edax/ast_printer.hpp"
 #include "edax/compile_time.hpp"
+#include "edax/eir.hpp"
 #include "edax/types.hpp"
 
+#include <iostream>
 #include <fstream>
 #include <functional>
 #include <regex>
@@ -2227,47 +2229,52 @@ private:
             const auto* subst = sema::substitution_of(s);
             cur_subst_        = subst;
             result_           = f->result ? result_type(*f, subst) : nullptr;
-            llvm::BasicBlock* entry = llvm::BasicBlock::Create(ctx_, "entry", fn);
-            b_.SetInsertPoint(entry);
-            open_scope();
-            unsigned offset = 0;
-            this_owned_.reset();
-            if (has_self(s)) {
-                self_   = fn->getArg(0);
-                offset  = 1;
-                if (options_.debug_variables && dib_ && s->parent) {   // `this`, for the debugger
-                    llvm::AllocaInst* this_slot = entry_alloca(self_->getType(), "this");
-                    b_.CreateStore(self_, this_slot);
-                    debug_variable(this_slot, "this", tc_.reference(tc_.user(s->parent), true), s->span, 1, true);
+            std::optional<eir::Function> lowered = eir_of(s);
+            if (lowered) {
+                gen_eir_body(*lowered, fn);
+            } else {
+                llvm::BasicBlock* entry = llvm::BasicBlock::Create(ctx_, "entry", fn);
+                b_.SetInsertPoint(entry);
+                open_scope();
+                unsigned offset = 0;
+                this_owned_.reset();
+                if (has_self(s)) {
+                    self_   = fn->getArg(0);
+                    offset  = 1;
+                    if (options_.debug_variables && dib_ && s->parent) {   // `this`, for the debugger
+                        llvm::AllocaInst* this_slot = entry_alloca(self_->getType(), "this");
+                        b_.CreateStore(self_, this_slot);
+                        debug_variable(this_slot, "this", tc_.reference(tc_.user(s->parent), true), s->span, 1, true);
+                    }
+                    const types::Type* st = s->parent ? tc_.user(s->parent) : nullptr;
+                    if (f->is_move && st && needs_drop(st)) {   // a consuming method destroys what is left of `this` (spec 06)
+                        llvm::AllocaInst* flag = entry_alloca(llvm::Type::getInt1Ty(ctx_), "df_this");
+                        b_.CreateStore(llvm::ConstantInt::getTrue(ctx_), flag);
+                        scopes_.back().locals.push_back(OwnedLocal{self_, flag, drop_function(st)});
+                        this_owned_ = OwnedLocal{self_, flag, drop_function(st), nullptr, st};   // `return this;` moves it out
+                    }
                 }
-                const types::Type* st = s->parent ? tc_.user(s->parent) : nullptr;
-                if (f->is_move && st && needs_drop(st)) {   // a consuming method destroys what is left of `this` (spec 06)
-                    llvm::AllocaInst* flag = entry_alloca(llvm::Type::getInt1Ty(ctx_), "df_this");
-                    b_.CreateStore(llvm::ConstantInt::getTrue(ctx_), flag);
-                    scopes_.back().locals.push_back(OwnedLocal{self_, flag, drop_function(st)});
-                    this_owned_ = OwnedLocal{self_, flag, drop_function(st), nullptr, st};   // `return this;` moves it out
+                for (std::size_t i = 0; i < f->params.size(); ++i) {
+                    const Param& p = f->params[i];
+                    cur_           = p.span;
+                    llvm::Argument*   a    = fn->getArg(static_cast<unsigned>(i) + offset);
+                    llvm::AllocaInst* slot = entry_alloca(a->getType(), p.name);
+                    b_.CreateStore(a, slot);
+                    if (!p.symbol) continue;
+                    locals_[p.symbol] = slot;
+                    const types::Type* pt = tc_.lower(*p.type, subst);
+                    if (inspect_) slot_info_[slot] = SlotInfo{p.name, types::to_string(pt), "parameter"};
+                    debug_variable(slot, p.name, pt, p.span, static_cast<unsigned>(i + 1 + offset));
+                    if (needs_drop(pt)) own(p.symbol, slot, pt, true);
                 }
-            }
-            for (std::size_t i = 0; i < f->params.size(); ++i) {
-                const Param& p = f->params[i];
-                cur_           = p.span;
-                llvm::Argument*   a    = fn->getArg(static_cast<unsigned>(i) + offset);
-                llvm::AllocaInst* slot = entry_alloca(a->getType(), p.name);
-                b_.CreateStore(a, slot);
-                if (!p.symbol) continue;
-                locals_[p.symbol] = slot;
-                const types::Type* pt = tc_.lower(*p.type, subst);
-                if (inspect_) slot_info_[slot] = SlotInfo{p.name, types::to_string(pt), "parameter"};
-                debug_variable(slot, p.name, pt, p.span, static_cast<unsigned>(i + 1 + offset));
-                if (needs_drop(pt)) own(p.symbol, slot, pt, true);
-            }
-            llvm::Value* v = gen_block(*f->body, result_ && result_->is(Kind::reference));
-            if (!terminated()) {
-                record_drops(0);
-                destroy_from(0);
-                if (fn->getReturnType()->isVoidTy()) b_.CreateRetVoid();
-                else if (v) b_.CreateRet(v);
-                else b_.CreateUnreachable();
+                llvm::Value* v = gen_block(*f->body, result_ && result_->is(Kind::reference));
+                if (!terminated()) {
+                    record_drops(0);
+                    destroy_from(0);
+                    if (fn->getReturnType()->isVoidTy()) b_.CreateRetVoid();
+                    else if (v) b_.CreateRet(v);
+                    else b_.CreateUnreachable();
+                }
             }
             scopes_.clear();
             record_frame(fn, s, *f->body);
@@ -2278,6 +2285,327 @@ private:
         inspect_          = false;
         site_arg_         = nullptr;
         options_.insights = saved_insights;
+    }
+
+    // --- EIR (docs/compiler/eir.md) -----------------------------------------------------------
+    //
+    // A function EIR can express is generated from it, the others from the AST. EDAX_EIR=off
+    // generates every function from the AST; EDAX_EIR=report prints which path each one took.
+
+    enum class EirMode { on, off, report };
+
+    static EirMode eir_mode() {
+        static const EirMode mode = [] {
+            const char*      v = std::getenv("EDAX_EIR");
+            std::string_view m = v ? v : "";
+            return m == "off" || m == "0" ? EirMode::off : m == "report" ? EirMode::report : EirMode::on;
+        }();
+        return mode;
+    }
+
+    // The EIR of `s`, when it is generated from EIR. Insights describe what the AST backend does, and
+    // loop tagging (must_vectorize) is not in EIR yet.
+    std::optional<eir::Function> eir_of(const Symbol* s) {
+        EirMode mode = eir_mode();
+        if (mode == EirMode::off) return std::nullopt;
+        std::string reason = inspect_ ? "insights" : must_vectorize_ ? "@std::simd::must_vectorize" : "";
+        std::optional<eir::Function> out;
+        if (reason.empty()) {
+            static const bool prove = !std::getenv("EDAX_EIR_PROVE") || std::string_view(std::getenv("EDAX_EIR_PROVE")) != "off";
+            eir::Modes        modes{mode_setting("overflow") == "wrap", mode_setting("shifts") == "mask", prove};
+            eir::Lowered      lowered = eir::lower(s, tc_, modes);
+            if (!lowered.function) {
+                reason = lowered.reason;
+            } else if (std::vector<std::string> problems = eir::verify(*lowered.function); !problems.empty()) {
+                reason = "invalid EIR";
+                std::cerr << std::format("edaxc: internal error: the EIR of {} is invalid: {}\n{}", display_name(s), problems.front(),
+                                         eir::print(*lowered.function, display_name(s)));
+            } else if (eir_limit_reached()) {
+                reason = "EDAX_EIR_LIMIT";
+            } else {
+                out = std::move(lowered.function);
+                for (const eir::ProvenCheck& c : out->proven) {   // for explain-checks
+                    LineCol lc = sources_.file(c.span.file).line_col(c.span.begin);
+                    eir_proven_.push_back({std::format("{}:{}:{}", sources_.file(c.span.file).path(), lc.line, lc.column), c.what});
+                }
+            }
+        }
+        if (mode == EirMode::report) {
+            std::string how = "AST (" + reason + ")";
+            if (out) {   // and how many of its checks the range analysis proved
+                std::size_t kept = 0;
+                for (const eir::Block& b : out->blocks) {
+                    for (const eir::Statement& st : b.statements) kept += st.kind == eir::Statement::Kind::assert_;
+                }
+                std::size_t all = kept + out->proven.size();
+                how             = all ? std::format("EIR ({} of {} checks proven)", out->proven.size(), all) : "EIR";
+            }
+            std::cerr << std::format("eir: {}: {}\n", display_name(s), how);
+        }
+        return out;
+    }
+
+    // EDAX_EIR_LIMIT=n: only the first n functions EIR covers are generated from it (for finding the
+    // function whose EIR code is wrong by bisection).
+    bool eir_limit_reached() {
+        static const long limit = [] {
+            const char* v = std::getenv("EDAX_EIR_LIMIT");
+            return v ? std::strtol(v, nullptr, 10) : -1;
+        }();
+        return limit >= 0 && eir_count_++ >= limit;
+    }
+    long eir_count_ = 0;
+
+public:
+    // The checks EIR's range analysis proved, as explain-checks lists them: where, and what.
+    std::vector<std::pair<std::string, std::string>> eir_proven_;
+
+private:
+
+    struct EirFrame {
+        const eir::Function*            fn = nullptr;
+        std::vector<llvm::AllocaInst*>  slots;    // per local (null for a void result)
+        std::vector<llvm::BasicBlock*>  blocks;   // per EIR block
+    };
+    EirFrame eir_;
+
+    // The body of `fn` from its EIR: a stack slot per local (SROA makes registers of them), an LLVM
+    // block per EIR block. Parameters are stored and described for the debugger as on the AST path.
+    void gen_eir_body(const eir::Function& ef, llvm::Function* fn) {
+        eir_ = EirFrame{&ef, std::vector<llvm::AllocaInst*>(ef.locals.size(), nullptr), {}};
+        llvm::BasicBlock* entry = llvm::BasicBlock::Create(ctx_, "entry", fn);
+        b_.SetInsertPoint(entry);
+        open_scope();
+        for (std::size_t i = 1; i <= ef.param_count; ++i) {
+            const eir::Local& l    = ef.locals[i];
+            cur_                   = l.span;
+            llvm::Argument*   a    = fn->getArg(static_cast<unsigned>(i - 1));
+            llvm::AllocaInst* slot = entry_alloca(a->getType(), l.name);
+            b_.CreateStore(a, slot);
+            eir_.slots[i] = slot;
+            if (l.is_this) {
+                self_ = a;
+                debug_variable(slot, "this", l.type, l.span, 1, true);
+            }
+            if (!l.symbol) continue;
+            locals_[l.symbol] = slot;
+            debug_variable(slot, l.name, l.type, l.span, static_cast<unsigned>(i));
+        }
+        for (std::size_t i = 0; i < ef.locals.size(); ++i) {
+            const eir::Local& l = ef.locals[i];
+            if ((i >= 1 && i <= ef.param_count) || l.type->is(Kind::void_)) continue;
+            eir_.slots[i] = entry_alloca(lower_type(l.type), i == 0 ? "result" : l.name.empty() ? "tmp" : l.name);
+            if (l.symbol) locals_[l.symbol] = eir_.slots[i];
+        }
+        eir_.blocks.assign(ef.blocks.size(), nullptr);
+        b_.CreateBr(eir_block(0));
+        for (std::size_t b = 0; b < ef.blocks.size(); ++b) {
+            b_.SetInsertPoint(eir_block(static_cast<eir::BlockId>(b)));
+            for (const eir::Statement& st : ef.blocks[b].statements) gen_eir_statement(st);
+            gen_eir_terminator(ef.blocks[b].terminator);
+        }
+        eir_ = EirFrame{};
+    }
+
+    // The LLVM block of EIR block `b`, made when first needed: blocks then follow each other as the
+    // AST backend's do (a check's blocks between the statements' blocks), and LLVM lays the code out
+    // the same.
+    llvm::BasicBlock* eir_block(eir::BlockId b) {
+        if (!eir_.blocks[b]) {
+            const std::string& label = eir_.fn->blocks[b].label;
+            eir_.blocks[b]           = llvm::BasicBlock::Create(ctx_, label.empty() ? std::format("bb{}", b) : label, cur_fn_);
+        }
+        return eir_.blocks[b];
+    }
+
+    void gen_eir_statement(const eir::Statement& st) {
+        cur_ = st.span;
+        debug_at(st.span);
+        switch (st.kind) {
+        case eir::Statement::Kind::storage_live: {
+            const eir::Local& l = eir_.fn->locals[st.local];
+            debug_variable(eir_.slots[st.local], l.name, l.type, l.span);
+            return;
+        }
+        case eir::Statement::Kind::assign: {
+            llvm::Value* v = eir_rvalue(st.value);
+            b_.CreateStore(v, eir_place(st.place));
+            return;
+        }
+        case eir::Statement::Kind::eval: eir_rvalue(st.value); return;
+        case eir::Statement::Kind::check: check_failure(eir_rvalue(st.value), const_cast<Check&>(*st.check)); return;
+        case eir::Statement::Kind::assert_: gen_eir_assert(st); return;
+        case eir::Statement::Kind::panic:
+            if (st.message) panic_with(const_cast<Expr&>(*st.message), st.value.span);
+            else check(llvm::ConstantInt::getFalse(ctx_), st.value.span, st.text);
+            if (terminated()) open_dead_block();   // the `unreachable` that follows goes somewhere
+            return;
+        case eir::Statement::Kind::drop: {
+            llvm::Value*    addr = eir_place(st.place);
+            llvm::Function* drop = drop_function(st.place.type);
+            if (st.if_flag) drop_if(eir_.slots[st.local], drop, addr);
+            else b_.CreateCall(drop, {addr});
+            return;
+        }
+        }
+    }
+
+    void gen_eir_terminator(const eir::Terminator& t) {
+        cur_ = t.span;
+        debug_at(t.span);
+        switch (t.kind) {
+        case eir::Terminator::Kind::goto_: b_.CreateBr(eir_block(t.target)); return;
+        case eir::Terminator::Kind::branch: {
+            llvm::Value* c = eir_operand(t.condition);
+            b_.CreateCondBr(c, eir_block(t.target), eir_block(t.otherwise));
+            return;
+        }
+        case eir::Terminator::Kind::return_:
+            if (!eir_.fn->returns_value()) b_.CreateRetVoid();
+            else b_.CreateRet(b_.CreateLoad(lower_type(eir_.fn->result()), eir_.slots[0]));
+            return;
+        case eir::Terminator::Kind::none:
+        case eir::Terminator::Kind::unreachable: b_.CreateUnreachable(); return;
+        }
+    }
+
+    // An assert of EIR: the check arith would make, with the same message and values.
+    void gen_eir_assert(const eir::Statement& st) {
+        const eir::Rvalue&        v = st.value;
+        std::vector<llvm::Value*> ops;
+        for (const eir::Operand& o : v.operands) ops.push_back(eir_operand(o));
+        const types::Type* t = v.operand_type;
+        bool               s = t->is_signed;
+        switch (st.assert_kind) {
+        case eir::Statement::AssertKind::overflow:
+            if (ops.size() == 2) {   // `-a`
+                check(ops[0], v.span, overflow_message(v.span, "-", t->name), {part(": -("), part(ops[1], true), part(")")});
+            } else {
+                check(ops[0], v.span, overflow_message(v.span, st.text.c_str(), t->name),
+                      {part(": "), part(ops[1], s), part(std::format(" {} ", st.text)), part(ops[2], s)});
+            }
+            return;
+        case eir::Statement::AssertKind::division_by_zero: check(ops[0], v.span, division_by_zero_message(v.span, st.text.c_str())); return;
+        case eir::Statement::AssertKind::shift_range: {
+            const types::Type* rt    = v.rhs_type;
+            llvm::Value*       count = shift_count(ops[0], rt);
+            std::string        text  = snippet(v.span);
+            check(b_.CreateICmpULT(count, llvm::ConstantInt::get(count->getType(), static_cast<std::uint64_t>(t->bits))), v.span,
+                  text.empty() ? std::format("shift count out of range for {}", t->name)
+                               : std::format("shift count out of range for {} in '{}'", t->name, text),
+                  {part(": "), part(count, rt && rt->is_signed), part(std::format(" (must be below {})", t->bits))});
+            return;
+        }
+        }
+    }
+
+    // A shift count as a 128-bit value: a negative one is out of range too.
+    llvm::Value* shift_count(llvm::Value* b, const types::Type* rt) {
+        llvm::Type* i128 = llvm::Type::getInt128Ty(ctx_);
+        return rt && rt->is_signed ? b_.CreateSExtOrTrunc(b, i128) : b_.CreateZExtOrTrunc(b, i128);
+    }
+
+    // An integer operation whose checks EIR's asserts already made: arith's code without them.
+    llvm::Value* unchecked_arith(TokenKind op, const types::Type* t, llvm::Value* a, llvm::Value* b, const types::Type* rt) {
+        bool s = t->is_signed;
+        switch (op) {
+        case TokenKind::slash: return s ? b_.CreateSDiv(a, b) : b_.CreateUDiv(a, b);
+        case TokenKind::percent: {
+            if (!s) return b_.CreateURem(a, b);
+            llvm::Value* minus_one = llvm::ConstantInt::getAllOnesValue(b->getType());   // MIN % -1 is 0
+            llvm::Value* is_m1     = b_.CreateICmpEQ(b, minus_one);
+            llvm::Value* safe      = b_.CreateSelect(is_m1, llvm::ConstantInt::get(b->getType(), 1), b);
+            return b_.CreateSelect(is_m1, llvm::ConstantInt::get(b->getType(), 0), b_.CreateSRem(a, safe));
+        }
+        case TokenKind::shl:
+        case TokenKind::shr: {
+            llvm::Value* amount = b_.CreateZExtOrTrunc(shift_count(b, rt), a->getType());
+            if (op == TokenKind::shl) return b_.CreateShl(a, amount);
+            return s ? b_.CreateAShr(a, amount) : b_.CreateLShr(a, amount);
+        }
+        default: return arith(op, t, a, b, rt, cur_);
+        }
+    }
+
+    // The values of a builtin's expressions that EIR computed: gen_expr gives them instead of
+    // generating the expressions again.
+    std::map<const Expr*, llvm::Value*> presets_;
+
+    // A builtin call (EIR's `builtin`): the AST backend's code for the call, reading the receiver's
+    // and the arguments' values from `ops`.
+    llvm::Value* gen_eir_builtin(const CallExpr& c, const std::vector<llvm::Value*>& ops) {
+        std::size_t i = 0;
+        if (c.callee->kind == ExprKind::member) presets_[c.callee->as<MemberExpr>().object.get()] = ops[i++];
+        for (const ExprPtr& a : c.args) presets_[a.get()] = ops[i++];
+        llvm::Value* v = gen_expr(const_cast<CallExpr&>(c));
+        presets_.clear();
+        return v;
+    }
+
+    llvm::Value* eir_place(const eir::Place& p) {
+        llvm::Value*       at   = p.global ? static_cast<llvm::Value*>(global_of(p.global)) : eir_.slots[p.local];
+        const types::Type* type = p.global ? p.global_type : eir_.fn->locals[p.local].type;
+        for (const eir::Projection& pr : p.projections) {
+            switch (pr.kind) {
+            case eir::Projection::Kind::element: at = b_.CreateStructGEP(lower_type(type), at, pr.index); break;
+            case eir::Projection::Kind::deref: at = b_.CreateLoad(ptr_type(), at); break;
+            case eir::Projection::Kind::field: at = field_address(pr.field, at); break;
+            case eir::Projection::Kind::payload: at = payload_address(pr.field->parent, at); break;
+            }
+            type = pr.type;
+        }
+        return at;
+    }
+
+    llvm::Value* eir_operand(const eir::Operand& o) {
+        if (o.kind == eir::Operand::Kind::ref) return eir_place(o.place);
+        if (o.kind != eir::Operand::Kind::constant) return b_.CreateLoad(lower_type(o.place.type), eir_place(o.place));
+        if (o.constant.expr) return gen_expr(const_cast<Expr&>(*o.constant.expr));   // a literal or the checker's value: no effects
+        llvm::Type* t = lower_type(o.constant.type);
+        if (o.constant.bits == 0) return llvm::Constant::getNullValue(t);   // also a null raw pointer
+        return llvm::ConstantInt::get(t, wide(o.constant.bits, t->getIntegerBitWidth()));
+    }
+
+    llvm::Value* eir_rvalue(const eir::Rvalue& r) {
+        std::vector<llvm::Value*> ops;
+        for (const eir::Operand& o : r.operands) ops.push_back(eir_operand(o));
+        cur_ = r.span;
+        switch (r.kind) {
+        case eir::Rvalue::Kind::use: return ops[0];
+        case eir::Rvalue::Kind::binary:
+            if (r.unchecked) return unchecked_arith(r.op, r.operand_type, ops[0], ops[1], r.rhs_type);
+            return scalar_binary(r.op, r.operand_type, ops[0], ops[1], r.rhs_type, r.span);
+        case eir::Rvalue::Kind::checked: {   // the overflow intrinsic arith uses: { wrapped, overflowed }
+            using I                = llvm::Intrinsic::ID;
+            bool                s  = r.operand_type->is_signed;
+            I                   add = s ? llvm::Intrinsic::sadd_with_overflow : llvm::Intrinsic::uadd_with_overflow;
+            I                   sub = s ? llvm::Intrinsic::ssub_with_overflow : llvm::Intrinsic::usub_with_overflow;
+            I                   mul = s ? llvm::Intrinsic::smul_with_overflow : llvm::Intrinsic::umul_with_overflow;
+            llvm::Intrinsic::ID id  = r.op == TokenKind::plus ? add : r.op == TokenKind::minus ? sub : mul;
+            return b_.CreateCall(intrinsic_declaration(mod_.get(), id, {ops[0]->getType()}), {ops[0], ops[1]});
+        }
+        case eir::Rvalue::Kind::unary:
+            if (r.unary_op == UnaryOp::negate && r.unchecked && r.operand_type->is_integer()) {
+                return b_.CreateSub(llvm::ConstantInt::get(ops[0]->getType(), 0), ops[0]);
+            }
+            if (r.unary_op == UnaryOp::negate) return negate_value(ops[0], r.operand_type, r.span);
+            return b_.CreateNot(ops[0]);   // logical_not (of a bool) and bit_not
+        case eir::Rvalue::Kind::aggregate: {
+            std::map<std::string, llvm::Value*> given;
+            for (std::size_t i = 0; i < r.fields.size(); ++i) given[r.fields[i]->name] = ops[i];
+            return build_struct(r.type->symbol, given);
+        }
+        case eir::Rvalue::Kind::default_: return default_value(r.type, r.span);
+        case eir::Rvalue::Kind::cast: return cast_scalar(ops[0], r.operand_type, r.type, r.cast);
+        case eir::Rvalue::Kind::builtin: return gen_eir_builtin(*r.builtin_call, ops);
+        case eir::Rvalue::Kind::tag_is: return b_.CreateICmpEQ(load_tag(r.alternative->parent, ops[0]), tag_constant(r.alternative));
+        case eir::Rvalue::Kind::alternative: return alternative_value(r.alternative, ops.empty() ? nullptr : ops[0]);
+        case eir::Rvalue::Kind::call: {
+            llvm::Value* v = finish_call(r.callee, body_decl(r.callee), std::move(ops), r.span, true);   // a reference result: its address
+            return r.type->is(Kind::void_) || r.type->is(Kind::never) ? nullptr : v;
+        }
+        }
+        unsupported(r.span, "this EIR value");
     }
 
     // A function with run_time entry checks reports its caller's line when a check fails (spec 23).
@@ -2716,6 +3044,9 @@ private:
 
     // The value of `e`, or null for an expression of type void or never.
     llvm::Value* gen_expr(Expr& e) {
+        if (!presets_.empty()) {   // an argument of a builtin EIR computed (gen_eir_builtin)
+            if (auto it = presets_.find(&e); it != presets_.end()) return it->second;
+        }
         if (e.conversion != Expr::Conversion::none && !converting_.count(&e)) {
             converting_.insert(&e);
             llvm::Value* v = implicit_conversion(e);
@@ -2917,12 +3248,7 @@ private:
                 auto* lit = llvm::cast<llvm::ConstantInt>(int_literal(u.operand->as<LiteralExpr>(), t));
                 return llvm::ConstantInt::get(ctx_, llvm::APInt(lit->getBitWidth(), 0) - lit->getValue());
             }
-            llvm::Value* a = gen_expr(*u.operand);
-            if (t && t->is_float()) return b_.CreateFNeg(a);
-            if (!t || !t->is_integer()) unsupported(u.span, "'-' on this type");
-            llvm::Value* minimum = llvm::ConstantInt::get(ctx_, llvm::APInt::getSignedMinValue(static_cast<unsigned>(t->bits)));
-            check(b_.CreateICmpNE(a, minimum), u.span, overflow_message(u.span, "-", t->name), {part(": -("), part(a, true), part(")")});
-            return b_.CreateSub(llvm::ConstantInt::get(a->getType(), 0), a);
+            return negate_value(gen_expr(*u.operand), t, u.span);
         }
         if (u.op == UnaryOp::logical_not) return b_.CreateNot(truth(*u.operand));
         if (u.op == UnaryOp::bit_not) return b_.CreateNot(gen_expr(*u.operand));
@@ -2932,6 +3258,15 @@ private:
         if (u.op == UnaryOp::deref) return b_.CreateLoad(lower_type(t), gen_expr(*u.operand));
         if (u.op == UnaryOp::move || u.op == UnaryOp::mut_marker) return gen_expr(*u.operand);
         unsupported(u.span, "this unary operator");
+    }
+
+    // `-a` on a number of type `t`: an integer's minimum has no negation (spec 16).
+    llvm::Value* negate_value(llvm::Value* a, const types::Type* t, Span span) {
+        if (t && t->is_float()) return b_.CreateFNeg(a);
+        if (!t || !t->is_integer()) unsupported(span, "'-' on this type");
+        llvm::Value* minimum = llvm::ConstantInt::get(ctx_, llvm::APInt::getSignedMinValue(static_cast<unsigned>(t->bits)));
+        check(b_.CreateICmpNE(a, minimum), span, overflow_message(span, "-", t->name), {part(": -("), part(a, true), part(")")});
+        return b_.CreateSub(llvm::ConstantInt::get(a->getType(), 0), a);
     }
 
     // A condition: a `bool`, or a raw pointer, which is true when it is not null (spec 02, 13).
@@ -2982,45 +3317,52 @@ private:
         }
         llvm::Value*       a  = gen_expr(*bx.lhs);
         llvm::Value*       b  = gen_expr(*bx.rhs);
-        switch (bx.op) {
+        return scalar_binary(bx.op, lt, a, b, bx.rhs->type, bx.span);
+    }
+
+    // `a op b` on the values of two operands that are not vectors, tuples or user types (`lt` is
+    // the left one's type, `rt` the right one's): comparisons, then arith. EIR's binary operations
+    // are generated by it too.
+    llvm::Value* scalar_binary(TokenKind op, const types::Type* lt, llvm::Value* a, llvm::Value* b, const types::Type* rt, Span span) {
+        switch (op) {
         case TokenKind::spaceship: {   // std::ordering: -1, 0 or 1
             llvm::Type* i8   = llvm::Type::getInt8Ty(ctx_);
-            llvm::Value* lo  = compare_op(TokenKind::less, a, b, lt, bx.span);
-            llvm::Value* hi  = compare_op(TokenKind::greater, a, b, lt, bx.span);
+            llvm::Value* lo  = compare_op(TokenKind::less, a, b, lt, span);
+            llvm::Value* hi  = compare_op(TokenKind::greater, a, b, lt, span);
             return b_.CreateSelect(lo, llvm::ConstantInt::getSigned(i8, -1),
                                    b_.CreateSelect(hi, llvm::ConstantInt::get(i8, 1), llvm::ConstantInt::get(i8, 0)));
         }
         case TokenKind::eq_eq:
         case TokenKind::bang_eq: {
-            bool eq = bx.op == TokenKind::eq_eq;
+            bool eq = op == TokenKind::eq_eq;
             if (lt && lt->is_float()) return eq ? b_.CreateFCmpOEQ(a, b) : b_.CreateFCmpUNE(a, b);
             if (is_str(lt)) return str_equal(a, b, eq);
             if (a->getType()->isIntegerTy() || a->getType()->isPointerTy()) return eq ? b_.CreateICmpEQ(a, b) : b_.CreateICmpNE(a, b);
-            unsupported(bx.span, "comparing these values");
+            unsupported(span, "comparing these values");
         }
         case TokenKind::less:
         case TokenKind::less_eq:
         case TokenKind::greater:
         case TokenKind::greater_eq: {
             if (lt && lt->is_float()) {
-                switch (bx.op) {
+                switch (op) {
                 case TokenKind::less: return b_.CreateFCmpOLT(a, b);
                 case TokenKind::less_eq: return b_.CreateFCmpOLE(a, b);
                 case TokenKind::greater: return b_.CreateFCmpOGT(a, b);
                 default: return b_.CreateFCmpOGE(a, b);
                 }
             }
-            if (is_str(lt)) return compare_op(bx.op, a, b, lt, bx.span);   // byte-wise, like memcmp (spec 19)
-            if (!lt || !(lt->is_integer() || lt->is(Kind::char_))) unsupported(bx.span, "comparing these values");
+            if (is_str(lt)) return compare_op(op, a, b, lt, span);   // byte-wise, like memcmp (spec 19)
+            if (!lt || !(lt->is_integer() || lt->is(Kind::char_))) unsupported(span, "comparing these values");
             bool s = lt->is_integer() ? lt->is_signed : false;
-            switch (bx.op) {
+            switch (op) {
             case TokenKind::less: return s ? b_.CreateICmpSLT(a, b) : b_.CreateICmpULT(a, b);
             case TokenKind::less_eq: return s ? b_.CreateICmpSLE(a, b) : b_.CreateICmpULE(a, b);
             case TokenKind::greater: return s ? b_.CreateICmpSGT(a, b) : b_.CreateICmpUGT(a, b);
             default: return s ? b_.CreateICmpSGE(a, b) : b_.CreateICmpUGE(a, b);
             }
         }
-        default: return arith(bx.op, lt, a, b, bx.rhs->type, bx.span);
+        default: return arith(op, lt, a, b, rt, span);
         }
     }
 
@@ -4477,6 +4819,12 @@ private:
                 if (inspect_) record_copy(*in[i], pt);
             }
         }
+        return finish_call(s, f, std::move(args), span, want_address, indirect, &speculate, call_ast);
+    }
+
+    // The call itself, once the arguments are values (EIR's calls start here).
+    llvm::Value* finish_call(const Symbol* s, const FunctionDecl* f, std::vector<llvm::Value*> args, Span span, bool want_address = false,
+                             llvm::Value* indirect = nullptr, const Speculation* speculate = nullptr, const CallExpr* call_ast = nullptr) {
         bool            imported = f->is_extern && !f->body;
         if (imported) {   // C's bool is a byte
             for (std::size_t i = 0; i < args.size(); ++i) {
@@ -4491,14 +4839,14 @@ private:
             std::vector<llvm::Value*> with_site = args;
             with_site.push_back(loc_global(span));
             call = b_.CreateCall(site_variant_of(s), with_site);
-        } else if (indirect && speculate.guard) {   // guarded direct call, the dynamic call for other classes
+        } else if (indirect && speculate && speculate->guard) {   // guarded direct call, the dynamic call for other classes
             llvm::Function*   fn     = cur_fn_ ? cur_fn_ : b_.GetInsertBlock()->getParent();
             llvm::BasicBlock* direct = llvm::BasicBlock::Create(ctx_, "hint.direct", fn);
             llvm::BasicBlock* other  = llvm::BasicBlock::Create(ctx_, "hint.dynamic", fn);
             llvm::BasicBlock* done   = llvm::BasicBlock::Create(ctx_, "hint.done", fn);
-            b_.CreateCondBr(speculate.guard, direct, other, llvm::MDBuilder(ctx_).createBranchWeights(15, 1));
+            b_.CreateCondBr(speculate->guard, direct, other, llvm::MDBuilder(ctx_).createBranchWeights(15, 1));
             b_.SetInsertPoint(direct);
-            llvm::Value* a = b_.CreateCall(speculate.direct->getFunctionType(), speculate.direct, args);
+            llvm::Value* a = b_.CreateCall(speculate->direct->getFunctionType(), speculate->direct, args);
             b_.CreateBr(done);
             b_.SetInsertPoint(other);
             llvm::Value* d = b_.CreateCall(function_type(s), indirect, args);
@@ -6563,6 +6911,11 @@ private:
             }
             return out;
         }
+        return cast_scalar(v, from, to, variant);
+    }
+
+    // `cast<to>(v)` and its variants on a value that is not a vector (EIR's casts too).
+    llvm::Value* cast_scalar(llvm::Value* v, const types::Type* from, const types::Type* to, const std::string& variant) {
         if (variant == "reinterpret") {
             if (to->is(Kind::pointer) || from->is(Kind::pointer)) return convert(v, from, to);
             return b_.CreateBitCast(v, lower_type(to));
@@ -6586,9 +6939,13 @@ private:
     // `run_time check (c) else msg;` (and the run-time part of `compile_time run_time`): panics
     // with the message at the check when the condition is false. Compile-time checks and checks
     // of other build modes generate nothing.
-    void run_time_check(Check& c, Span span) {
+    void run_time_check(Check& c, Span) {
         if (!c.run_active || !c.condition) return;
-        llvm::Value*      ok   = truth(*c.condition);
+        check_failure(truth(*c.condition), c);
+    }
+
+    // The failure path of a run-time check whose condition is `ok` (EIR's checks too).
+    void check_failure(llvm::Value* ok, Check& c) {
         llvm::BasicBlock* fail = llvm::BasicBlock::Create(ctx_, "check.failed", cur_fn_);
         llvm::BasicBlock* pass = llvm::BasicBlock::Create(ctx_, "check.ok", cur_fn_);
         b_.CreateCondBr(ok, pass, fail);
@@ -6610,7 +6967,6 @@ private:
                        in_std || text == "false" ? std::string() : std::format("\nnote: the check `{}` failed", text));
         }
         b_.SetInsertPoint(pass);
-        (void)span;
     }
 
     // --- compile-time values (spec 15, 26) ---------------------------------------------------
@@ -9244,6 +9600,9 @@ std::vector<CheckSite> explain_checks(sema::Program& program, const SourceManage
             if (!w.empty()) site.what.push_back(w);
         }
         out.push_back(std::move(site));
+    }
+    for (const auto& [where, what] : gen.eir_proven_) {   // never generated: proven before LLVM saw them
+        out.push_back(CheckSite{where, {what + " (proven by EIR's range analysis)"}, false});
     }
     return out;
 }

@@ -1,0 +1,411 @@
+// The Edax standard library: module std::graphics::vulkan::raytracing (see graphics/vulkan/raytracing.edh).
+
+namespace std::graphics::vulkan {
+    private u32 vk_build_flags(build_flags flags) {
+        return match (flags) {
+            build_flags::fast_trace => VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR,
+            build_flags::fast_build => VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR,
+            build_flags::fast_trace_compactable => VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR
+                | VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT_KHR,
+            build_flags::fast_build_updatable => VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR
+                | VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR,
+        };
+    }
+
+    u64 align_address(u64 address, u64 alignment) {
+        if (alignment <= 1) {
+            return address;
+        }
+        return (address + alignment - 1) & ~(alignment - 1);
+    }
+
+    // ---- instances ---------------------------------------------------------------------------------
+
+    struct structure_instance {
+        static structure_instance make(std::array<f32, 12> rows, u64 structure, u32 custom, u8 mask, u32 hit_offset, u8 flags) {
+            mut structure_instance out = structure_instance{ .transform = rows, .structure = structure };
+            out.index_and_mask = (custom & 0xffffff) | (cast<u32>(mask) << 24);
+            out.hit_offset_and_flags = (hit_offset & 0xffffff) | (cast<u32>(flags) << 24);
+            return out;
+        }
+    }
+
+    // ---- geometry descriptions ---------------------------------------------------------------------
+
+    // The C unions of addresses (8 bytes) and geometry data (64 bytes) are byte arrays in the bindings:
+    // their members are written through a pointer of the member's type.
+    private VkDeviceOrHostAddressConstKHR const_address(u64 address) { return std::bit_cast<VkDeviceOrHostAddressConstKHR>(address); }
+
+    private VkDeviceOrHostAddressKHR mut_address(u64 address) { return std::bit_cast<VkDeviceOrHostAddressKHR>(address); }
+
+    private VkAccelerationStructureGeometryDataKHR geometry_data_of(VkAccelerationStructureGeometryTrianglesDataKHR t) {
+        mut VkAccelerationStructureGeometryDataKHR d = VkAccelerationStructureGeometryDataKHR{};
+        unsafe { *cast::reinterpret<std::raw_ptr<mut VkAccelerationStructureGeometryTrianglesDataKHR>>(mut &d) = t; }
+        return d;
+    }
+
+    private VkAccelerationStructureGeometryDataKHR instance_data_of(VkAccelerationStructureGeometryInstancesDataKHR i) {
+        mut VkAccelerationStructureGeometryDataKHR d = VkAccelerationStructureGeometryDataKHR{};
+        unsafe { *cast::reinterpret<std::raw_ptr<mut VkAccelerationStructureGeometryInstancesDataKHR>>(mut &d) = i; }
+        return d;
+    }
+
+    private VkAccelerationStructureGeometryKHR triangles_of(triangle_geometry g) {
+        VkAccelerationStructureGeometryTrianglesDataKHR t = VkAccelerationStructureGeometryTrianglesDataKHR{
+            .vertexFormat = VK_FORMAT_R32G32B32_SFLOAT,
+            .vertexData = const_address(g.vertices),
+            .vertexStride = g.vertex_stride,
+            .maxVertex = if (g.vertex_count > 0) { g.vertex_count - 1 } else { 0 },
+            .indexType = if (g.indices != 0) { VK_INDEX_TYPE_UINT32 } else { VK_INDEX_TYPE_NONE_KHR },
+            .indexData = const_address(g.indices),
+        };
+        mut u32 flags = 0;
+        if (g.opaque) { flags |= VK_GEOMETRY_OPAQUE_BIT_KHR; }
+        if (g.any_hit_once) { flags |= VK_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT_KHR; }
+        return VkAccelerationStructureGeometryKHR{
+            .geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR,
+            .geometry = geometry_data_of(t),
+            .flags = flags,
+        };
+    }
+
+    private VkAccelerationStructureGeometryKHR instances_of(u64 address) {
+        VkAccelerationStructureGeometryInstancesDataKHR i = VkAccelerationStructureGeometryInstancesDataKHR{
+            .arrayOfPointers = VK_FALSE,
+            .data = const_address(address),
+        };
+        return VkAccelerationStructureGeometryKHR{
+            .geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR,
+            .geometry = instance_data_of(i),
+        };
+    }
+
+    private template<std::graphics::api A>
+    build_sizes sizes_of(device<A>& gpu, i32 level, std::span<VkAccelerationStructureGeometryKHR> geometries, std::span<u32> counts,
+                         build_flags flags) {
+        mut VkAccelerationStructureBuildGeometryInfoKHR info_in = VkAccelerationStructureBuildGeometryInfoKHR{
+            .type = level,
+            .flags = vk_build_flags(flags),
+            .mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR,
+            .geometryCount = cast::truncate<u32>(geometries.length()),
+        };
+        if (geometries.length() > 0) {
+            unsafe { info_in.pGeometries = geometries.as_ptr(); }
+        }
+        mut VkAccelerationStructureBuildSizesInfoKHR out = VkAccelerationStructureBuildSizesInfoKHR{};
+        unsafe {
+            gpu.vk().vkGetAccelerationStructureBuildSizesKHR(gpu.handle(), VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &info_in,
+                                                             counts.as_ptr(), mut &out);
+        }
+        return build_sizes{ .structure = out.accelerationStructureSize, .build_scratch = out.buildScratchSize,
+                            .update_scratch = out.updateScratchSize };
+    }
+
+    template<std::graphics::api A>
+    build_sizes bottom_sizes(device<A>& gpu, std::span<triangle_geometry> geometries, build_flags flags) {
+        mut std::darray<VkAccelerationStructureGeometryKHR> described = std::darray<VkAccelerationStructureGeometryKHR>::with_capacity(geometries.length());
+        mut std::darray<u32> counts = std::darray<u32>::with_capacity(geometries.length());
+        for (triangle_geometry& g : geometries) {
+            described.push(triangles_of(g));
+            counts.push(g.triangle_count);
+        }
+        return sizes_of(gpu, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, described.as_span(), counts.as_span(), flags);
+    }
+
+    template<std::graphics::api A>
+    build_sizes top_sizes(device<A>& gpu, u32 instance_count, build_flags flags) {
+        std::array<VkAccelerationStructureGeometryKHR, 1> described = [instances_of(0)];
+        std::array<u32, 1> counts = [instance_count];
+        return sizes_of(gpu, VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, described.as_span(), counts.as_span(), flags);
+    }
+
+    private template<std::graphics::api A>
+    void record_build(device<A>& gpu, u64 command_buffer, i32 level, u64 target, u64 source, std::span<VkAccelerationStructureGeometryKHR> geometries,
+                      std::span<u32> counts, u64 scratch, build_flags flags, bool update) {
+        mut VkAccelerationStructureBuildGeometryInfoKHR info_in = VkAccelerationStructureBuildGeometryInfoKHR{
+            .type = level,
+            .flags = vk_build_flags(flags),
+            .mode = if (update) { VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR } else { VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR },
+            .srcAccelerationStructure = source,
+            .dstAccelerationStructure = target,
+            .geometryCount = cast::truncate<u32>(geometries.length()),
+            .scratchData = mut_address(scratch),
+        };
+        mut std::darray<VkAccelerationStructureBuildRangeInfoKHR> ranges = std::darray<VkAccelerationStructureBuildRangeInfoKHR>::with_capacity(counts.length());
+        for (u32 c : counts) {
+            ranges.push(VkAccelerationStructureBuildRangeInfoKHR{ .primitiveCount = c });
+        }
+        if (geometries.length() > 0) {
+            unsafe { info_in.pGeometries = geometries.as_ptr(); }
+        }
+        std::raw_ptr<VkAccelerationStructureBuildRangeInfoKHR> first_range = unsafe { ranges.as_span().as_ptr() };
+        std::array<std::raw_ptr<VkAccelerationStructureBuildRangeInfoKHR>, 1> range_lists = [first_range];
+        unsafe { gpu.vk().vkCmdBuildAccelerationStructuresKHR(command_buffer, 1, &info_in, range_lists.as_span().as_ptr()); }
+    }
+
+    template<std::graphics::api A>
+    void build_bottom(device<A>& gpu, u64 command_buffer, acceleration_structure<A>& target, std::span<triangle_geometry> geometries,
+                      u64 scratch, build_flags flags) {
+        mut std::darray<VkAccelerationStructureGeometryKHR> described = std::darray<VkAccelerationStructureGeometryKHR>::with_capacity(geometries.length());
+        mut std::darray<u32> counts = std::darray<u32>::with_capacity(geometries.length());
+        for (triangle_geometry& g : geometries) {
+            described.push(triangles_of(g));
+            counts.push(g.triangle_count);
+        }
+        record_build(gpu, command_buffer, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, target.handle(), 0, described.as_span(),
+                     counts.as_span(), scratch, flags, false);
+    }
+
+    template<std::graphics::api A>
+    void build_top(device<A>& gpu, u64 command_buffer, acceleration_structure<A>& target, u64 instances, u32 count, u64 scratch,
+                   build_flags flags, bool update) {
+        std::array<VkAccelerationStructureGeometryKHR, 1> described = [instances_of(instances)];
+        std::array<u32, 1> counts = [count];
+        u64 source = if (update) { target.handle() } else { 0 };
+        record_build(gpu, command_buffer, VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, target.handle(), source, described.as_span(),
+                     counts.as_span(), scratch, flags, update);
+    }
+
+    template<std::graphics::api A>
+    void build_barrier(device<A>& gpu, u64 command_buffer) {
+        VkMemoryBarrier2 barrier = VkMemoryBarrier2{
+            .srcStageMask = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+            .srcAccessMask = VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR,
+            .dstStageMask = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR
+                | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+            .dstAccessMask = VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR,
+        };
+        VkDependencyInfo dependency = VkDependencyInfo{ .memoryBarrierCount = 1, .pMemoryBarriers = &barrier };
+        unsafe { gpu.vk().vkCmdPipelineBarrier2(command_buffer, &dependency); }
+    }
+
+    template<std::graphics::api A>
+    void compact(device<A>& gpu, u64 command_buffer, acceleration_structure<A>& from, acceleration_structure<A>& to) {
+        VkCopyAccelerationStructureInfoKHR info_in = VkCopyAccelerationStructureInfoKHR{
+            .src = from.handle(),
+            .dst = to.handle(),
+            .mode = VK_COPY_ACCELERATION_STRUCTURE_MODE_COMPACT_KHR,
+        };
+        unsafe { gpu.vk().vkCmdCopyAccelerationStructureKHR(command_buffer, &info_in); }
+    }
+
+    // ---- acceleration structures -------------------------------------------------------------------
+
+    template<std::graphics::api A>
+    class acceleration_structure {
+    public:
+        static std::result<acceleration_structure<A>, std::string> make(device<A>& gpu, structure_level level, u64 size, std::static_str name) {
+            if (!gpu.info().ray_tracing) {
+                return std::error(std::string::from("the device has no ray tracing (info().ray_tracing)"));
+            }
+            buffer<A> storage = buffer<A>::make(gpu, buffer_desc{
+                .size = size,
+                .usage = VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR,
+                .memory = memory_usage::gpu_only,
+                .name = name,
+            })?;
+            i32 kind = match (level) {
+                structure_level::bottom => VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
+                structure_level::top => VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
+            };
+            VkAccelerationStructureCreateInfoKHR info_in = VkAccelerationStructureCreateInfoKHR{
+                .buffer = storage.handle(),
+                .offset = 0,
+                .size = size,
+                .type = kind,
+            };
+            mut u64 made = 0;
+            i32 r = unsafe { gpu.vk().vkCreateAccelerationStructureKHR(gpu.handle(), &info_in, nullptr, mut &made) };
+            if (r != VK_SUCCESS) {
+                return std::error(std::format(f"vkCreateAccelerationStructureKHR failed ({r}) for '{name}'"));
+            }
+            if (name.length() > 0) {
+                gpu.set_name(VK_OBJECT_TYPE_ACCELERATION_STRUCTURE_KHR, made, name);
+            }
+            VkAccelerationStructureDeviceAddressInfoKHR address_info = VkAccelerationStructureDeviceAddressInfoKHR{ .accelerationStructure = made };
+            u64 where = unsafe { gpu.vk().vkGetAccelerationStructureDeviceAddressKHR(gpu.handle(), &address_info) };
+            return std::ok(acceleration_structure<A>{ .gpu = gpu.clone(), .storage = move storage, .vk_structure = made,
+                                                      .device_address = where, .bytes = size, .made_level = level });
+        }
+
+        u64 handle() { return vk_structure; }
+        u64 address() { return device_address; }
+        u64 size() { return bytes; }
+        structure_level level() { return made_level; }
+
+        ~acceleration_structure() {
+            // retired before the buffer (dropped after this body), so it goes first
+            gpu.retire(retired_kind::acceleration_structure, vk_structure, allocation{});
+        }
+
+    private:
+        device<A> gpu;
+        buffer<A> storage;
+        u64 vk_structure;
+        u64 device_address;
+        u64 bytes;
+        structure_level made_level;
+    }
+
+    // ---- compaction --------------------------------------------------------------------------------
+
+    template<std::graphics::api A>
+    class compaction_queries {
+    public:
+        static std::result<compaction_queries<A>, std::string> make(device<A>& gpu, u32 capacity) {
+            VkQueryPoolCreateInfo info_in = VkQueryPoolCreateInfo{
+                .queryType = VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR,
+                .queryCount = capacity.max(1),
+            };
+            mut u64 made = 0;
+            i32 r = unsafe { gpu.vk().vkCreateQueryPool(gpu.handle(), &info_in, nullptr, mut &made) };
+            if (r != VK_SUCCESS) {
+                return std::error(std::format(f"vkCreateQueryPool failed ({r}) for compaction"));
+            }
+            return std::ok(compaction_queries<A>{ .gpu = gpu.clone(), .pool = made, .capacity = capacity.max(1), .written = 0 });
+        }
+
+        void write(u64 command_buffer, std::span<u64> structures) mut {
+            u32 count = cast::truncate<u32>(structures.length()).min(capacity);
+            unsafe {
+                gpu.vk().vkCmdResetQueryPool(command_buffer, pool, 0, capacity);
+                if (count > 0) {
+                    gpu.vk().vkCmdWriteAccelerationStructuresPropertiesKHR(command_buffer, count, structures.as_ptr(),
+                        VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR, pool, 0);
+                }
+            }
+            written = count;
+        }
+
+        std::option<std::darray<u64>> read() {
+            if (written == 0) {
+                return std::some(std::darray<u64>{});
+            }
+            mut std::darray<u64> sizes = default;
+            sizes.resize(cast<usize>(written), 0);
+            i32 r = unsafe {
+                gpu.vk().vkGetQueryPoolResults(gpu.handle(), pool, 0, written, cast<usize>(written) * 8,
+                    cast::reinterpret<std::raw_ptr<mut u8>>(mut &sizes[0]), 8, VK_QUERY_RESULT_64_BIT)
+            };
+            if (r != VK_SUCCESS) {
+                return std::none;
+            }
+            return std::some(move sizes);
+        }
+
+        ~compaction_queries() {
+            gpu.retire(retired_kind::query_pool, pool, allocation{});
+        }
+
+    private:
+        device<A> gpu;
+        u64 pool;
+        u32 capacity;
+        u32 written;
+    }
+
+    // ---- shader binding tables ---------------------------------------------------------------------
+
+    template<std::graphics::api A>
+    std::result<std::darray<u8>, std::string> group_handles(device<A>& gpu, u64 pipeline, u32 first, u32 count) {
+        usize size = cast<usize>(gpu.info().shader_group_handle_size) * cast<usize>(count);
+        mut std::darray<u8> out = default;
+        out.resize(size.max(1), 0);
+        i32 r = unsafe {
+            gpu.vk().vkGetRayTracingShaderGroupHandlesKHR(gpu.handle(), pipeline, first, count, size,
+                                                          cast::reinterpret<std::raw_ptr<mut u8>>(mut &out[0]))
+        };
+        if (r != VK_SUCCESS) {
+            return std::error(std::format(f"vkGetRayTracingShaderGroupHandlesKHR failed ({r})"));
+        }
+        out.truncate(size);
+        return std::ok(move out);
+    }
+
+    template<std::graphics::api A>
+    class shader_binding_table {
+    public:
+        static std::result<shader_binding_table<A>, std::string> make(device<A>& gpu, u64 pipeline, table_layout& layout) {
+            gpu_info& info = gpu.info();
+            if (!info.ray_tracing) {
+                return std::error(std::string::from("the device has no ray tracing (info().ray_tracing)"));
+            }
+            u64 handle_size = cast<u64>(info.shader_group_handle_size);
+            u64 record = align_address(handle_size, cast<u64>(info.shader_group_handle_alignment));
+            u64 base = cast<u64>(info.shader_group_base_alignment).max(1);
+            // each region starts at a multiple of the base alignment; ray generation's stride is its size
+            u64 generation_size = align_address(record, base);
+            u64 miss_size = align_address(record * cast<u64>(layout.miss.length()), base);
+            u64 hit_size = align_address(record * cast<u64>(layout.hit.length()), base);
+            u64 callable_size = align_address(record * cast<u64>(layout.callable.length()), base);
+            u64 total = generation_size + miss_size + hit_size + callable_size;
+
+            // every group's handle once; the table copies the ones it lists
+            mut u32 groups = layout.ray_generation + 1;
+            for (u32 g : layout.miss) { groups = groups.max(g + 1); }
+            for (u32 g : layout.hit) { groups = groups.max(g + 1); }
+            for (u32 g : layout.callable) { groups = groups.max(g + 1); }
+            std::darray<u8> handles = group_handles(gpu, pipeline, 0, groups)?;
+
+            mut buffer<A> table = buffer<A>::make(gpu, buffer_desc{
+                .size = total + base,
+                .usage = VK_BUFFER_USAGE_SHADER_BINDING_TABLE_BIT_KHR,
+                .memory = memory_usage::upload,
+                .name = "shader binding table",
+            })?;
+            // the buffer's address rounded up to the base alignment: the table starts there
+            u64 start = align_address(table.address(), base) - table.address();
+            mut std::darray<u8> bytes = default;
+            bytes.resize(cast::truncate<usize>(total + base), 0);
+            mut u64 at = start;
+            usize hs = cast::truncate<usize>(handle_size);
+            auto put = [hs](mut std::darray<u8>& into, std::darray<u8>& from, u64 offset, u32 group) {
+                usize src = cast<usize>(group) * hs;
+                for (usize i : 0..hs) { into[cast::truncate<usize>(offset) + i] = from[src + i]; }
+            };
+            put(mut bytes, handles, at, layout.ray_generation);
+            at += generation_size;
+            for (usize i : 0..layout.miss.length()) { put(mut bytes, handles, at + cast<u64>(i) * record, layout.miss[i]); }
+            at += miss_size;
+            for (usize i : 0..layout.hit.length()) { put(mut bytes, handles, at + cast<u64>(i) * record, layout.hit[i]); }
+            at += hit_size;
+            for (usize i : 0..layout.callable.length()) { put(mut bytes, handles, at + cast<u64>(i) * record, layout.callable[i]); }
+            table.write(0, bytes.as_span());
+
+            u64 address = table.address() + start;
+            std::array<VkStridedDeviceAddressRegionKHR, 4> made_regions = [
+                VkStridedDeviceAddressRegionKHR{ .deviceAddress = address, .stride = generation_size, .size = generation_size },
+                VkStridedDeviceAddressRegionKHR{
+                    .deviceAddress = if (layout.miss.is_empty()) { 0 } else { address + generation_size },
+                    .stride = record,
+                    .size = miss_size,
+                },
+                VkStridedDeviceAddressRegionKHR{
+                    .deviceAddress = if (layout.hit.is_empty()) { 0 } else { address + generation_size + miss_size },
+                    .stride = record,
+                    .size = hit_size,
+                },
+                VkStridedDeviceAddressRegionKHR{
+                    .deviceAddress = if (layout.callable.is_empty()) { 0 } else { address + generation_size + miss_size + hit_size },
+                    .stride = record,
+                    .size = callable_size,
+                },
+            ];
+            return std::ok(shader_binding_table<A>{ .gpu = gpu.clone(), .table = move table, .made_regions = made_regions });
+        }
+
+        void trace(u64 command_buffer, u32 width, u32 height, u32 depth) {
+            unsafe {
+                gpu.vk().vkCmdTraceRaysKHR(command_buffer, &made_regions[0], &made_regions[1], &made_regions[2], &made_regions[3],
+                                           width, height, depth);
+            }
+        }
+
+        std::array<VkStridedDeviceAddressRegionKHR, 4> regions() { return made_regions; }
+
+    private:
+        device<A> gpu;
+        buffer<A> table;
+        std::array<VkStridedDeviceAddressRegionKHR, 4> made_regions;
+    }
+}

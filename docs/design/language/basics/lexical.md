@@ -83,6 +83,21 @@ The SIMD vector types `<number type>x<lanes>` (`f32x8`, `u8x32`, `i64x4`, ...) a
 
 Unsuffixed literals take their type from context (see [Built-in Types and Conversions](types.md)).
 
+### Text over several lines
+A string literal ends on its line. To spread text over lines, write pieces next to each other: **adjacent string literals are one literal**, joined by the compiler (nothing happens at run time).
+- The first piece's prefix decides: plain and raw pieces mix (each piece keeps its own escape rule), and a C string takes plain pieces.
+- **The `f` of the first piece makes every piece an f-string:** holes, specs and `{{` / `}}` work in the continued pieces without writing `f` again. Writing `f` on a later piece is allowed but changes nothing.
+- `f` on a later piece only, or a raw or C piece after an f-string, is an error (E2040). A hole ends in its own piece.
+- Comments may stand between the pieces.
+
+```edax
+std::error(problem) => std::log::error(f"input: the binding of {std::type_name<T>()}.{f.name}"
+    " is wrong: {problem.as_str()}"),
+
+std::static_str usage = "usage: edaxc run <file>\n"
+    "       edaxc build [target]\n";
+```
+
 ### Statements, `;` and braces
 - `;` ends **statements** and **declarations without a body** (`void f();` in a header).
 - A `}` that closes a type, function, block or control-flow statement is **never** followed by `;`.
@@ -111,4 +126,5 @@ void log(std::str message);    // header declaration: ';' ends it
 ## Rationale
 - **No `;` after types:** C needs it for `struct x {...} instance;`. Edax doesn't have that form, so the `;` only causes errors when it's forgotten.
 - **Mandatory braces:** this rules out goto-fail-style bugs where an unbraced second line looks like part of the `if`. It's also required for `if` to work as an expression (see [Control Flow](control-flow.md)).
+- **Adjacent literals instead of `+` or `\` at the line end:** joining happens at compile time, so an f-string stays one non-allocating `std::format_args` and `+` keeps meaning arithmetic or a run-time concatenation. Coming from C and C++, nothing is new. One `f` for all pieces because a line break in the middle of a message shouldn't silently print `{x}` literally.
 - **Contextual keywords:** words like `open` and `implicit` are useful as names elsewhere (`std::file::open`), so they're reserved only where they mean something.

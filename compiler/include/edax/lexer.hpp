@@ -19,7 +19,9 @@ public:
     // Lexes only the bytes [begin, end) of the file; spans stay absolute (f-string holes).
     Lexer(const SourceFile& file, FileId id, DiagnosticEngine& diags, std::size_t begin, std::size_t end);
 
-    // Next token. After the end of input it keeps returning `eof`.
+    // Next token. After the end of input it keeps returning `eof`. A `"..."` right after an f-string piece
+    // (only whitespace and comments between) is lexed as an f-string piece too: the parser joins adjacent
+    // string literals, and the `f` of the first piece covers them all.
     Token next();
 
     // All tokens up to and including `eof`.
@@ -36,6 +38,7 @@ private:
     void  skip_block_comment();
     void  check_utf8_at_cursor();
 
+    Token next_token();
     Token lex_identifier(std::size_t begin);
     Token lex_number(std::size_t begin);
     Token lex_char(std::size_t begin);
@@ -51,6 +54,8 @@ private:
     std::string_view  text_;
     DiagnosticEngine& diags_;
     std::size_t       pos_ = 0;
+    // the kind of the last token returned (doc comments aside): a plain string after an f-string continues it
+    TokenKind         last_kind_ = TokenKind::eof;
 };
 
 // Convenience: lex a whole file.

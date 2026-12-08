@@ -49,6 +49,7 @@ namespace std::graphics::graph {
             pass_kind::graphics => vk::VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | vk::VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
             pass_kind::compute => vk::VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
             pass_kind::transfer => vk::VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+            pass_kind::ray_tracing => vk::VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR,
         };
     }
 
@@ -99,9 +100,10 @@ namespace std::graphics::graph {
     private u64 read_stages(u64 reads) {
         mut u64 out = 0;
         for (u32 a : 0..14) {
-            for (u32 k : 0..3) {
+            for (u32 k : 0..4) {
                 if ((reads & (1u64 << cast<u64>(a * 4 + k))) != 0) {
-                    pass_kind kind = if (k == 0) { pass_kind::graphics } else if (k == 1) { pass_kind::compute } else { pass_kind::transfer };
+                    pass_kind kind = if (k == 0) { pass_kind::graphics } else if (k == 1) { pass_kind::compute }
+                        else if (k == 2) { pass_kind::transfer } else { pass_kind::ray_tracing };
                     out |= stages_of(1u32 << a, kind);
                 }
             }
@@ -412,6 +414,9 @@ namespace std::graphics::graph {
         }
         pass_builder<std::inline_function<void(mut C&, mut vulkan_pass<A>&), 64>> transfer_pass(std::static_str name, implicit std::call_site where) mut {
             return core.transfer_pass(name, where);
+        }
+        pass_builder<std::inline_function<void(mut C&, mut vulkan_pass<A>&), 64>> ray_tracing_pass(std::static_str name, implicit std::call_site where) mut {
+            return core.ray_tracing_pass(name, where);
         }
 
         std::result<void, std::string> execute(u64 command_buffer, mut C& context) mut {

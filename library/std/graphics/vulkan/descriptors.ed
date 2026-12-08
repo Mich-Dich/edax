@@ -232,6 +232,17 @@ namespace std::graphics::vulkan {
             unsafe { gpu.vk().vkUpdateDescriptorSets(gpu.handle(), 1, &w, 0, nullptr); }
         }
 
+        void write_structure(u64 descriptor_set, u32 binding, u64 structure) {
+            VkWriteDescriptorSetAccelerationStructureKHR structures = VkWriteDescriptorSetAccelerationStructureKHR{
+                .accelerationStructureCount = 1, .pAccelerationStructures = &structure };
+            mut VkWriteDescriptorSet w = VkWriteDescriptorSet{
+                .dstSet = descriptor_set, .dstBinding = binding, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR };
+            unsafe {
+                w.pNext = cast::reinterpret<std::raw_ptr<u8>>(&structures);
+                gpu.vk().vkUpdateDescriptorSets(gpu.handle(), 1, &w, 0, nullptr);
+            }
+        }
+
         ~descriptor_arena() {
             for (u64 p : pools) {
                 gpu.retire(retired_kind::descriptor_pool, p, allocation{});
@@ -244,15 +255,18 @@ namespace std::graphics::vulkan {
         usize current = 0;
 
         std::result<u64, std::string> new_pool() {
-            std::array<VkDescriptorPoolSize, 6> sizes = [
+            std::array<VkDescriptorPoolSize, 7> sizes = [
                 VkDescriptorPoolSize{ .type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .descriptorCount = arena_descriptors },
                 VkDescriptorPoolSize{ .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = arena_descriptors },
                 VkDescriptorPoolSize{ .type = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, .descriptorCount = arena_descriptors },
                 VkDescriptorPoolSize{ .type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .descriptorCount = arena_descriptors },
                 VkDescriptorPoolSize{ .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = arena_descriptors },
                 VkDescriptorPoolSize{ .type = VK_DESCRIPTOR_TYPE_SAMPLER, .descriptorCount = arena_descriptors },
+                VkDescriptorPoolSize{ .type = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, .descriptorCount = arena_descriptors },
             ];
-            VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{ .maxSets = arena_sets, .poolSizeCount = 6, .pPoolSizes = &sizes[0] };
+            // acceleration structures only where the device can make them
+            u32 kinds = if (gpu.info().ray_tracing) { 7 } else { 6 };
+            VkDescriptorPoolCreateInfo pool_info = VkDescriptorPoolCreateInfo{ .maxSets = arena_sets, .poolSizeCount = kinds, .pPoolSizes = &sizes[0] };
             mut u64 made = 0;
             i32 r = unsafe { gpu.vk().vkCreateDescriptorPool(gpu.handle(), &pool_info, nullptr, mut &made) };
             if (r != VK_SUCCESS) {

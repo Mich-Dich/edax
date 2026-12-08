@@ -135,9 +135,12 @@ namespace std::graphics::vulkan {
         // `cache` is a VkPipelineCache or 0.
         static std::result<pipeline<A>, std::string> make_graphics(device<A>& gpu, graphics_pipeline_desc desc, u64 cache);
         static std::result<pipeline<A>, std::string> make_compute(device<A>& gpu, u64 layout, u64 compute_shader, std::static_str entry, u64 cache);
+        // A ray tracing pipeline (info().ray_tracing; see std::graphics::vulkan::raytracing): every
+        // stage's entry point is "main".
+        static std::result<pipeline<A>, std::string> make_ray_tracing(device<A>& gpu, ray_tracing_pipeline_desc& desc, u64 cache);
 
         u64 handle();
-        // VK_PIPELINE_BIND_POINT_GRAPHICS or _COMPUTE.
+        // VK_PIPELINE_BIND_POINT_GRAPHICS, _COMPUTE or _RAY_TRACING_KHR.
         i32 bind_point();
         void bind(u64 command_buffer);
         ~pipeline();

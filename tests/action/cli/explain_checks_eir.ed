@@ -1,0 +1,39 @@
+// RUN: edaxc explain-checks %s
+// edaxc explain-checks with EIR's range analysis (docs/compiler/eir.md, "Check removal"): the checks it
+// proves never reach LLVM; count_up's is left to the optimizer, which removes it too.
+
+import std;
+
+u32 next_index(u32 i, u32 n) {
+    if (i < n) { return i + 1; }
+    return 0;
+}
+
+u64 sum_squares(u32 n) {
+    mut u64 total = 0;
+    for (u32 i : 0..n) {
+        u64 x = cast<u64>(i);
+        total +%= x * x;
+    }
+    return total;
+}
+
+u8 low(u8 x) { return (x & 15) + (x & 15); }
+
+i32 halve(i32 a) { return a / 2; }
+
+u32 shift(u32 x, u32 k) {
+    if (k < 32) { return x << k; }
+    return 0;
+}
+
+u32 count_up(u32 n) {
+    mut u32 c = 0;
+    for (u32 i : 0..n) { c += 1; }
+    return c;
+}
+
+i32 main() {
+    std::println(f"{next_index(3, 9)} {sum_squares(10)} {low(200)} {halve(-7)} {shift(1, 3)} {count_up(5)}");
+    return 0;
+}

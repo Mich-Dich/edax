@@ -16,6 +16,8 @@ commands:
   emit-llvm <file>      print the LLVM IR the program compiles to
   insights <file>       list what the compiler does implicitly (stack, heap, drops, moves, ...) as JSON
   expand <file> <type>  print a type with the members its annotations generate written out
+  dump-eir <file> [function]
+                        the mid-level IR (EIR) of the file's functions, or why a function isn't in EIR yet
   explain-checks <file> the run-time checks of the file's code and whether the optimizer removes
                         them (as in a release build)
   simd-report <file> [function]

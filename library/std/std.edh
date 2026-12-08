@@ -72,6 +72,7 @@ namespace std {
     enum exit_code : u8 {
         success = 0,
         failure = 1,
+        unsupported = 77,                        // this machine can't run it (no GPU feature, ...): tests report SKIP
     }
 
     // A version number, major.minor.patch: of a graphics API (std::graphics::api), a library, a

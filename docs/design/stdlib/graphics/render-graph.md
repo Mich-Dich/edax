@@ -59,7 +59,7 @@ match (chain.begin_frame(size.width, size.height)) {
 - `import_frame(f)` imports a swapchain image (start undefined) and presents it at the end of the frame.
 
 ### Passes
-- `g.pass(name)`, `g.compute_pass(name)`, `g.transfer_pass(name)` return a `pass_builder`. The kind decides the pipeline stages of the pass's barriers: a compute pass waits at the compute stage, not at all stages.
+- `g.pass(name)`, `g.compute_pass(name)`, `g.ray_tracing_pass(name)`, `g.transfer_pass(name)` return a `pass_builder`. The kind decides the pipeline stages of the pass's barriers: a compute pass waits at the compute stage, a ray tracing pass at the ray tracing stage, not at all stages.
 - What the pass does:
   - `use_texture(range, access_kind)`, `use_buffer(buffer, access_kind)`, and the shorthands `sample(t)`, `storage(t, how)`;
   - `color(t, load, clear)`, `color_range(range, load, clear)`, `depth(t, load, clear)`, `depth_test(t)` (depth test without writing);

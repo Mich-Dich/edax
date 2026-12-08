@@ -25,7 +25,7 @@ namespace build {
     // The build number build_info prints.
     compile_time std::build::setting<u32> build_number = default;
 
-    compile_time void build(mut std::build::graph& g) {
+    compile_time run_time void build(mut std::build::graph& g) {
         g.add_mode(fast);
 
         // One program per example file.

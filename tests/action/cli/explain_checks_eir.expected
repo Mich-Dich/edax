@@ -1,0 +1,11 @@
+exit: 0
+--- stdout
+tests/action/cli/explain_checks_eir.ed: 7 run-time checks, 7 removed (6 proven by EIR, 1 by the optimizer), 0 kept
+  removed  tests/action/cli/explain_checks_eir.ed:8:25  overflow in + (proven by EIR's range analysis)
+  removed  tests/action/cli/explain_checks_eir.ed:16:19  overflow in * (proven by EIR's range analysis)
+  removed  tests/action/cli/explain_checks_eir.ed:21:23  overflow in + (proven by EIR's range analysis)
+  removed  tests/action/cli/explain_checks_eir.ed:23:27  division by zero in / (proven by EIR's range analysis)
+  removed  tests/action/cli/explain_checks_eir.ed:23:27  overflow in / (proven by EIR's range analysis)
+  removed  tests/action/cli/explain_checks_eir.ed:26:26  shift count in << (proven by EIR's range analysis)
+  removed  tests/action/cli/explain_checks_eir.ed:32:26  integer overflow in 'c += 1' (u32)
+--- stderr

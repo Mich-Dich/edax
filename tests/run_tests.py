@@ -25,7 +25,8 @@ Three suites:
 An action test may contain `// REQUIRES: <program> ...`: when one of the programs isn't on the
 PATH (glslangValidator for the shader build steps), the test is reported as SKIP, not run.
 `lib:<name>` asks for a shared library instead (`lib:shaderc` finds libshaderc.so), and `a|b`
-is satisfied by either.
+is satisfied by either. A program that exits with status 77 is reported as SKIP too, its first line
+of output saying why (a test needing a ray tracing GPU on a machine without one).
 
 Any test file may contain `// XFAIL: <reason>` - it is expected to fail (a feature that is
 specified but not implemented yet). If it passes, that is reported as XPASS and counts as a
@@ -327,6 +328,10 @@ def run_action(path: Path, edaxc: Path, update: bool) -> Result:
             return Result("action", name, "FAIL", ["RUN line must start with 'edaxc'"])
         args = argv[1:]
         proc = run([str(edaxc)] + args)
+        # exit status 77: the machine can't run it (no ray tracing GPU, ...): its first line says why
+        if proc.returncode == 77:
+            reason = (proc.stdout.strip().splitlines() or ["the program skipped itself"])[0]
+            return Result("action", name, "SKIP", [reason])
         actual = format_golden(proc.returncode, normalize_times(proc.stdout.replace(tmp, "%t")),
                                normalize_times(proc.stderr.replace(tmp, "%t")))
 

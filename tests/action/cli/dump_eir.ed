@@ -1,0 +1,72 @@
+// RUN: edaxc dump-eir %s
+// edaxc dump-eir: the mid-level IR of each function (docs/compiler/eir.md). A function EIR doesn't
+// cover yet says why and where.
+
+import std;
+
+struct point {
+    i32 x;
+    i32 y = 7;
+}
+
+u64 collatz(mut u64 n) {
+    mut u64 steps = 0;
+    while (n != 1) {
+        if (n % 2 == 0) {
+            n /= 2;
+        } else {
+            n = 3 * n + 1;
+        }
+        steps += 1;
+        if (steps > 1000) {
+            break;
+        }
+    }
+    return steps;
+}
+
+u8 last_steps(u8 x) {
+    mut u8 c = 0;
+    for (u8 i : 250..=255) {
+        c +%= 1;
+    }
+    return c + x;
+}
+
+i32 pick(i32 a, i32 b, bool first) {
+    i32 r = if (first && a > 0) { a } else { -b };
+    return r;
+}
+
+point moved(point p, i32 d) {
+    return point{ .x = p.x + d };
+}
+
+struct counter {
+    u32 n;
+    u32 get() { return this.n; }
+}
+
+// A parameter that needs dropping is dropped when the function ends, unless it was moved away.
+usize name_length(std::string name) {
+    return name.length();
+}
+
+// A `match` tests the arms in order; the payload is a place of its own: `(_1 as some)`.
+u32 or_zero(std::option<u32> v) {
+    match (v) {
+        std::some(x) => { return x; },
+        _ => { return 0; },
+    }
+}
+
+// Lambdas aren't in EIR yet.
+u32 apply(u32 x) {
+    auto twice = [](u32 v) -> u32 { return v * 2; };
+    return twice(x);
+}
+
+i32 main() {
+    point p = moved(point{ .x = 1 }, 2);
+    return pick(p.x, p.y, true) + cast::truncate<i32>(collatz(27)) + cast<i32>(last_steps(1));
+}

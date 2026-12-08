@@ -713,10 +713,12 @@ GeneratedStdModule generate_opengl_module(std::string_view gl_xml) {
 namespace {
 
 // The extensions std::graphics::vulkan describes besides the core versions: what a program
-// needs to show something in a window, to watch its memory budget and to debug.
+// needs to show something in a window, to watch its memory budget, to debug, and to trace rays.
 const std::vector<std::string_view>& vulkan_extensions() {
     static const std::vector<std::string_view> list = {"VK_KHR_surface", "VK_KHR_swapchain", "VK_KHR_xlib_surface", "VK_EXT_memory_budget",
-                                                       "VK_EXT_debug_utils"};
+                                                       "VK_EXT_debug_utils", "VK_KHR_deferred_host_operations",
+                                                       "VK_KHR_acceleration_structure", "VK_KHR_ray_tracing_pipeline",
+                                                       "VK_KHR_ray_query"};
     return list;
 }
 
@@ -1011,8 +1013,21 @@ private:
         for (const XmlNode& e : exts->children) {
             if (!e.is("extension")) continue;
             std::string name = e.attr_or("name");
-            if (std::find(vulkan_extensions().begin(), vulkan_extensions().end(), name) == vulkan_extensions().end()) continue;
             int number = std::stoi(e.attr_or("number"));
+            if (std::find(vulkan_extensions().begin(), vulkan_extensions().end(), name) == vulkan_extensions().end()) {
+                // An extension promoted to a core version: its blocks that exist because of a listed
+                // extension (VK_KHR_synchronization2's stage and access bits of ray tracing) are core
+                // with that extension.
+                std::string promoted = e.attr_or("promotedto");
+                if (!promoted.starts_with("VK_VERSION_1_")) continue;
+                for (const XmlNode& req : e.children) {
+                    if (!req.is("require") || !for_vulkan(req)) continue;
+                    const std::string* dep = req.attr("depends");
+                    if (!dep || dep->starts_with("VK_VERSION_") || !depends_ok(*dep)) continue;
+                    take_require(req, -1, 0, number);
+                }
+                continue;
+            }
             for (const XmlNode& req : e.children) {
                 if (!req.is("require") || !for_vulkan(req)) continue;
                 if (const std::string* dep = req.attr("depends"); dep && !depends_ok(*dep)) continue;

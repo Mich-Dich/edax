@@ -76,7 +76,7 @@ enum class ExprKind {
     int_literal, float_literal, char_literal, string_literal, bool_literal, nullptr_literal,
     this_, default_, path, unary, binary, range, call, index, member, try_, cast, bit,
     struct_literal, lambda, if_, match, block, while_, for_, return_, break_, continue_, error,
-    tuple, list,
+    tuple, list, yield_, await_,
 };
 
 struct Expr : Node<ExprKind> {
@@ -89,7 +89,8 @@ struct Expr : Node<ExprKind> {
     // `std::string` read as a `std::str`, or a literal that becomes a `std::string`.
     enum class Conversion : unsigned char { none, string_to_str, literal_to_string, pointer_upcast, to_callable, distinct_value };
     Conversion conversion = Conversion::none;
-    const types::Type* converted_to = nullptr;   // pointer_upcast: `std::unique_ptr<shape>` from `<circle>`; distinct_value: the underlying type
+    const types::Type* converted_to = nullptr;   // pointer_upcast: `std::unique_ptr<shape>` from `<circle>`; distinct_value: the underlying type;
+                                                 // to_callable: the callable; literal_to_string: std::string
 };
 
 enum class PatternKind { wildcard, literal, range, binding, enum_alternative, struct_, error, tuple };
@@ -139,6 +140,11 @@ struct Path {
 struct NamedType : TypeExpr {
     Path path;
     SymbolRef symbol = nullptr;   // the type (struct/class/enum/interface/template parameter)
+    // `generator<T>` as a function's result (functions/generators.md): the unnamed type of that
+    // generator's state, which the template argument T is the type of the values of.
+    bool is_generator = false;
+    bool is_resumable = false;          // `resumable<T>` (is_generator too): the state of a resumable function, T its result
+    SymbolRef generator_fn = nullptr;   // that function (set by the resolver)
     NamedType(Span s, Path p) : TypeExpr(TypeKind::named, s), path(std::move(p)) {}
 };
 
@@ -415,6 +421,22 @@ struct ReturnExpr : Expr {
     ReturnExpr(Span s, ExprPtr v) : Expr(ExprKind::return_, s), value(std::move(v)) {}
 };
 
+// `yield value;` in a generator (functions/generators.md): hands out one value and stops there.
+struct YieldExpr : Expr {
+    ExprPtr value;
+    YieldExpr(Span s, ExprPtr v) : Expr(ExprKind::yield_, s), value(std::move(v)) {}
+};
+
+// `await value` in a resumable function (functions/generators.md): polls the value (a resumable, or
+// anything with `std::option<T> poll(mut std::waker& w) mut`) until it gives `some`, stopping the
+// function each time it gives `none`; its value is the payload. The value is taken (moved).
+struct AwaitExpr : Expr {
+    ExprPtr            value;
+    SymbolRef          poll_symbol = nullptr;   // the value's `poll` (set by the checker); null for a resumable
+    const types::Type* option_type = nullptr;   // what polling gives: `std::option<T>` (set by the checker)
+    AwaitExpr(Span s, ExprPtr v) : Expr(ExprKind::await_, s), value(std::move(v)) {}
+};
+
 // --- patterns -----------------------------------------------------------------------------
 
 struct LiteralPattern : Pattern {
@@ -589,6 +611,8 @@ struct ForExpr : Expr {
     // A by-value loop variable over a temporary or `move`d container whose elements aren't copy
     // types: the container's `drain()`, whose stream (`next_symbol`) hands the elements out as values.
     SymbolRef   drain_symbol = nullptr;
+    // A loop over a generator: the `std::option` its `next()` gives (set by the checker).
+    const types::Type* option_type = nullptr;
     ForExpr(Span s) : Expr(ExprKind::for_, s) {}
 };
 
@@ -651,11 +675,34 @@ struct FunctionDecl : Decl {
     bool               is_destructor   = false;
     bool               is_operator     = false;   // name is the operator spelling, e.g. "=="
     bool               is_defaulted    = false;   // `= default;`
+    bool               is_generator    = false;   // the result is `generator<T>` (functions/generators.md)
+    bool               is_resumable    = false;   // the result is `resumable<T>` (functions/generators.md)
+    // A resumable function's `mut std::waker&`, what it is polled with (set by the checker).
+    mutable const types::Type* waker_type = nullptr;
     BlockPtr           body;                      // null for declarations
+    // A method of a class template instance whose body is parsed when it is first used (the
+    // `{ ... }` in the source; empty once parsed or for any other function): see body_on_demand.
+    Span               deferred_body;
     // `deduce` (spec 15): the return type found in the body, once checked.
     mutable const types::Type* deduced_result = nullptr;
     FunctionDecl(Span s) : Decl(DeclKind::function, s) {}
+
+    [[nodiscard]] bool has_deferred_body() const { return deferred_body.end > deferred_body.begin; }
 };
+
+// Whether a method of a class template instance can wait for its first use to be parsed,
+// resolved and checked: not one that code generation reaches without a call the checker sees
+// (destructors, virtual methods and overrides, operators, the methods it calls by name).
+inline bool body_on_demand(const FunctionDecl& f) {
+    if (f.is_operator || f.is_defaulted || f.is_generator || f.is_resumable || f.is_destructor || f.is_virtual ||
+        f.is_override || f.is_abstract || f.is_extern) {
+        return false;
+    }
+    for (const char* n : {"from", "as_str", "format", "clone", "next", "length", "poll", "drain", "hash", "get"}) {
+        if (f.name == n) return false;
+    }
+    return true;
+}
 
 // File-scope variable (`static` / `compile_time`) or a struct/class field.
 struct VariableDecl : Decl {

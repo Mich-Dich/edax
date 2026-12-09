@@ -1,0 +1,112 @@
+// RUN: edaxc run %s
+// What EIR covers last (E8e): wrapped bodies with `?`, a loop that takes a temporary container's
+// elements, `+=` through a user `operator+`, distinct-type arithmetic, tuple patterns, tuples of
+// references, tuple clones, unions, distinct types lent as their underlying type and functions
+// that never return.
+import std;
+
+annotation(std::meta::target::function)
+struct logged {
+    wrap {
+        std::println(f"enter {annotated.name}");
+        auto result = std::meta::wrapped_body();
+        std::println(f"leave {annotated.name}");
+        return move result;
+    }
+}
+
+enum fail : u8 { too_big }
+
+@logged
+std::result<std::string, fail> label(u32 n) {
+    check_size(n)?;
+    if (n == 0) {
+        return std::ok(std::string::from("zero"));
+    }
+    return std::ok(std::string::from("a number long enough to be on the heap"));
+}
+
+std::result<void, fail> check_size(u32 n) {
+    if (n > 10) {
+        return std::error(fail::too_big);
+    }
+    return std::ok();
+}
+
+std::darray<std::string> names() {
+    mut std::darray<std::string> out = default;
+    out.push(std::string::from("first name, long enough to be on the heap"));
+    out.push(std::string::from("second"));
+    return out;
+}
+
+struct vec2 {
+    f32 x = 0.0;
+    f32 y = 0.0;
+    vec2 operator+(vec2& o) { return vec2{ .x = this.x + o.x, .y = this.y + o.y }; }
+}
+
+@std::derive::arithmetic
+distinct type meters = f32;
+
+union bits32 {
+    f32 number;
+    u32 word;
+}
+
+struct pair_of_lists {
+    std::darray<u32> left;
+    std::darray<u32> right;
+    (mut std::darray<u32>&, std::darray<u32>&) both() mut { return (mut this.left, this.right); }
+}
+
+bool named(std::filesystem::path& p) {
+    return p.as_str().length() > 0;
+}
+
+never stop(std::str why) {
+    std::panic(why);
+}
+
+void main() {
+    std::array<u32, 3> sizes = [0u32, 3, 11];
+    for (u32 n : sizes) {
+        match (label(n)) {
+            std::ok(s) => std::println(f"ok {s.length()}"),
+            std::error(_) => std::println("too big"),
+        }
+    }
+    for (std::string s : names()) {
+        std::println(f"name {s.length()}");
+    }
+    mut vec2 v = vec2{ .x = 1.0, .y = 2.0 };
+    v += vec2{ .x = 0.5, .y = 0.5 };
+    std::println(f"{v.x} {v.y}");
+    mut meters d = cast<meters>(3.0);
+    meters e = d + cast<meters>(1.0);
+    d += e;
+    meters back = -d;
+    std::println(f"{cast<f32>(d)} {cast<f32>(back)}");
+    (u32, u32) both = (0u32, 4u32);
+    std::str which = match (both) {
+        (0, _) => "starts at zero",
+        (l, h) if l == h => "same",
+        _ => "other",
+    };
+    std::println(which);
+    (std::string, u32) c = (std::string::from("copied, long enough to be on the heap"), 3);
+    (std::string, u32) k = c.clone();
+    std::println(f"{k.0.length()} {k.1} {c == k}");
+    mut bits32 b = bits32{ .number = 1.0 };
+    u32 w = unsafe { b.word };
+    std::println(f"0x{w:x}");
+    mut pair_of_lists p = pair_of_lists{ .left = default, .right = default };
+    (mut std::darray<u32>& left, std::darray<u32>& right) = p.both();
+    left.push(cast::truncate<u32>(right.length()) + 7);
+    std::println(f"{left.length()} {left[0]}");
+    std::filesystem::absolute_path here = std::filesystem::executable_dir();
+    std::println(f"an absolute path lent as a path: {named(here)}");
+    if (left.length() > 5) {
+        stop("unreachable");
+    }
+}

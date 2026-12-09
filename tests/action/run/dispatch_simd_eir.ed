@@ -1,0 +1,74 @@
+// RUN: edaxc run %s
+// Dynamic dispatch and SIMD in EIR (docs/compiler/eir.md, "Dynamic dispatch and SIMD"): virtual
+// calls through the vtable, interface calls through the table of an interface reference (from an
+// object, a field, a smart pointer, another interface), classes with a base or a vtable as
+// values, and operators on SIMD vectors.
+
+import std;
+
+interface named {
+    std::string text();
+}
+
+interface weighed {
+    u32 weight();
+}
+
+open class animal {
+    u32 legs = 4;
+    virtual std::str sound() { return "..."; }
+    u32 count() { return this.legs; }
+}
+
+class dog : animal {
+    u32 age;
+    std::str sound() override { return "woof"; }
+}
+
+class bird : animal, named, weighed {
+    std::str sound() override { return "tweet"; }
+    std::string text() override { return std::format(f"bird {this.legs}"); }
+    u32 weight() override { return 2; }
+}
+
+struct crate : named, weighed {
+    u32 n;
+    std::string text() override { return std::format(f"crate {this.n}"); }
+    u32 weight() override { return this.n * 10; }
+}
+
+view struct holder {
+    named& item;
+}
+
+std::str speak(animal& a) { return a.sound(); }
+u32 heavy(weighed& w) { return w.weight() + 1; }
+std::string show(named& n) { return n.text(); }
+u32 both(weighed& a, weighed& b) { return heavy(a) + heavy(b); }
+std::string held(holder& h) { return h.item.text(); }
+u32 boxed(std::unique_ptr<weighed>& p) { return p->weight() + (*p).weight(); }
+
+dog puppy() { return dog{ .age = 1, .legs = 4 }; }
+
+f32x4 scaled(f32x4 v, f32 k) {
+    f32x4 offsets = [1.0, 2.0, 3.0, 4.0];
+    return v * f32x4::splat(k) + offsets;
+}
+
+std::exit_code main() {
+    dog d = puppy();
+    bird b = bird{ .legs = 2 };
+    crate c = crate{ .n = 3 };
+    std::str s1 = speak(d);
+    std::str s2 = speak(b);
+    u32 w = both(b, c);
+    std::string t = show(c);
+    holder h = holder{ .item = b };
+    std::string u = held(h);
+    std::unique_ptr<weighed> p = std::unique_ptr<crate>::make(crate{ .n = 4 });
+    u32 x = boxed(p);
+    f32x4 start = [1.0, 1.0, 2.0, 2.0];
+    f32x4 v = scaled(start, 3.0);
+    std::println(f"{s1} {s2} {d.count()} {w} {t} {u} {d.age} {x} {v[0]} {v[3]}");
+    return std::exit_code::success;
+}

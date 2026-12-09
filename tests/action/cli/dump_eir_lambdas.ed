@@ -1,0 +1,26 @@
+// RUN: edaxc dump-eir %s
+// edaxc dump-eir of lambdas (docs/compiler/eir.md, "Lambdas"): `Closure(...)` builds a closure from
+// its captures (a copy, a move, an address), `CallLambda` calls it with its address first, and each
+// lambda's body follows its function: local 1 refers to the closure, a capture is a place in it
+// (through it, for a reference capture). A std::function is called with `CallValue`.
+
+import std;
+
+u32 sum_with(u32 base, std::function<u32(u32)>& more) {
+    mut u32 total = 0;
+    auto add = [base, mut &total](u32 x) { total += x + base; };
+    add(1);
+    add(2);
+    return total + more(3);
+}
+
+std::string label(std::str text) {
+    std::string owned = std::string::from(text);
+    auto show = [move owned]() { return owned.length(); };
+    return std::format(f"{show()}");
+}
+
+i32 main() {
+    std::function<u32(u32)> twice = [](u32 x) { return x * 2; };
+    return cast::truncate<i32>(sum_with(1, twice));
+}

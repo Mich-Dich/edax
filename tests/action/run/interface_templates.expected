@@ -1,0 +1,9 @@
+exit: 0
+--- stdout
+3 3 0
+repeat 3
+34 2 none
+5 5
+1 2 98
+a counter at 2
+--- stderr

@@ -101,6 +101,11 @@ struct Symbol {
     unsigned                                    instance_index = 0;
     std::map<const Symbol*, const types::Type*> template_subst;
     std::vector<const types::Type*>             template_args;   // the arguments in order
+    // A method a type got from an interface's default (spec 07): the interface's method. From an
+    // interface template (E9), its code names the template's parameters as `default_params`; the
+    // checker maps them to the arguments of the instance the type implements.
+    const Symbol*                               default_of     = nullptr;
+    std::vector<const Symbol*>                  default_params;
 
     // Alternatives.
     const ast::EnumAlternative* alternative = nullptr;
@@ -390,6 +395,10 @@ struct Program {
     // The methods of template instances that the program uses (calls, operators): the
     // ownership pass checks only those, like the type checker reports only their errors.
     std::set<const ast::Decl*> used_instance_methods;
+    // Methods of class template instances not checked yet, by their declaration (with their
+    // instance): a method is checked when the program first uses it, and the instances its body
+    // needs are made then. Nothing later reads an unchecked body.
+    std::map<const ast::Decl*, Symbol*> pending_methods;
     // Copies of resolved declarations: the instances of method templates (spec 14), the
     // constants that hold annotation values and the copies of annotation checks (spec 29).
     std::deque<std::unique_ptr<ast::Decl>>         cloned_decls;

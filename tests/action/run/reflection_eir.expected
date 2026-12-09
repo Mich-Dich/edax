@@ -1,0 +1,5 @@
+exit: 0
+--- stdout
+6.5 0.0 20 42 0
+1 true false true true
+--- stderr

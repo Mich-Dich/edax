@@ -15,7 +15,7 @@ std::string s = std::format(f"{count} items");      // allocates: visible throug
 - An `f"..."` produces a `std::format_args`, a view type that **doesn't allocate**. `std::println`, `std::eprintln`, `std::format` and `std::panic` take it. Only `std::format` allocates, and it returns `std::string`.
 
 ### Lazy holes
-An `f"..."` passed to a function's `std::format_args` parameter is **evaluated when the function formats it**, not at the call: at most once, on the calling thread, before the function returns. If the function never formats it, its holes are never evaluated.
+An `f"..."` passed to a function's `std::format_args` parameter is **evaluated when the function formats it**, not at the call: at most once, on the calling thread, before the function returns. If the function never formats it, its holes are never evaluated. A hole with control flow of its own (`{if (c) { "a" } else { "b" }}`, a `match`, a block) is the exception: it is evaluated at the call, once.
 ```edax
 std::log::debug(f"tree: {tree.dump()}");   // dump() runs only if the record is formatted
 ```

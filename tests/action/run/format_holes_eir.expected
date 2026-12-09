@@ -1,0 +1,7 @@
+exit: 0
+--- stdout
+wiki: pull started
+wiki: clone done
+device, offscreen, slow
+device: some, long enough to be on the heap
+--- stderr

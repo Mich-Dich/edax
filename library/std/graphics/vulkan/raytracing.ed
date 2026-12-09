@@ -44,6 +44,12 @@ namespace std::graphics::vulkan {
         return d;
     }
 
+    private VkAccelerationStructureGeometryDataKHR box_data_of(VkAccelerationStructureGeometryAabbsDataKHR b) {
+        mut VkAccelerationStructureGeometryDataKHR d = VkAccelerationStructureGeometryDataKHR{};
+        unsafe { *cast::reinterpret<std::raw_ptr<mut VkAccelerationStructureGeometryAabbsDataKHR>>(mut &d) = b; }
+        return d;
+    }
+
     private VkAccelerationStructureGeometryDataKHR instance_data_of(VkAccelerationStructureGeometryInstancesDataKHR i) {
         mut VkAccelerationStructureGeometryDataKHR d = VkAccelerationStructureGeometryDataKHR{};
         unsafe { *cast::reinterpret<std::raw_ptr<mut VkAccelerationStructureGeometryInstancesDataKHR>>(mut &d) = i; }
@@ -65,6 +71,21 @@ namespace std::graphics::vulkan {
         return VkAccelerationStructureGeometryKHR{
             .geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR,
             .geometry = geometry_data_of(t),
+            .flags = flags,
+        };
+    }
+
+    private VkAccelerationStructureGeometryKHR boxes_of(box_geometry g) {
+        VkAccelerationStructureGeometryAabbsDataKHR b = VkAccelerationStructureGeometryAabbsDataKHR{
+            .data = const_address(g.boxes),
+            .stride = g.stride,
+        };
+        mut u32 flags = 0;
+        if (g.opaque) { flags |= VK_GEOMETRY_OPAQUE_BIT_KHR; }
+        if (g.any_hit_once) { flags |= VK_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT_KHR; }
+        return VkAccelerationStructureGeometryKHR{
+            .geometryType = VK_GEOMETRY_TYPE_AABBS_KHR,
+            .geometry = box_data_of(b),
             .flags = flags,
         };
     }
@@ -113,6 +134,17 @@ namespace std::graphics::vulkan {
     }
 
     template<std::graphics::api A>
+    build_sizes bottom_box_sizes(device<A>& gpu, std::span<box_geometry> geometries, build_flags flags) {
+        mut std::darray<VkAccelerationStructureGeometryKHR> described = std::darray<VkAccelerationStructureGeometryKHR>::with_capacity(geometries.length());
+        mut std::darray<u32> counts = std::darray<u32>::with_capacity(geometries.length());
+        for (box_geometry& g : geometries) {
+            described.push(boxes_of(g));
+            counts.push(g.count);
+        }
+        return sizes_of(gpu, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, described.as_span(), counts.as_span(), flags);
+    }
+
+    template<std::graphics::api A>
     build_sizes top_sizes(device<A>& gpu, u32 instance_count, build_flags flags) {
         std::array<VkAccelerationStructureGeometryKHR, 1> described = [instances_of(0)];
         std::array<u32, 1> counts = [instance_count];
@@ -154,6 +186,32 @@ namespace std::graphics::vulkan {
         }
         record_build(gpu, command_buffer, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, target.handle(), 0, described.as_span(),
                      counts.as_span(), scratch, flags, false);
+    }
+
+    template<std::graphics::api A>
+    void build_bottom_boxes(device<A>& gpu, u64 command_buffer, acceleration_structure<A>& target, std::span<box_geometry> geometries,
+                            u64 scratch, build_flags flags) {
+        mut std::darray<VkAccelerationStructureGeometryKHR> described = std::darray<VkAccelerationStructureGeometryKHR>::with_capacity(geometries.length());
+        mut std::darray<u32> counts = std::darray<u32>::with_capacity(geometries.length());
+        for (box_geometry& g : geometries) {
+            described.push(boxes_of(g));
+            counts.push(g.count);
+        }
+        record_build(gpu, command_buffer, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, target.handle(), 0, described.as_span(),
+                     counts.as_span(), scratch, flags, false);
+    }
+
+    template<std::graphics::api A>
+    void update_bottom(device<A>& gpu, u64 command_buffer, acceleration_structure<A>& target, std::span<triangle_geometry> geometries,
+                       u64 scratch) {
+        mut std::darray<VkAccelerationStructureGeometryKHR> described = std::darray<VkAccelerationStructureGeometryKHR>::with_capacity(geometries.length());
+        mut std::darray<u32> counts = std::darray<u32>::with_capacity(geometries.length());
+        for (triangle_geometry& g : geometries) {
+            described.push(triangles_of(g));
+            counts.push(g.triangle_count);
+        }
+        record_build(gpu, command_buffer, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, target.handle(), target.handle(),
+                     described.as_span(), counts.as_span(), scratch, build_flags::fast_build_updatable, true);
     }
 
     template<std::graphics::api A>

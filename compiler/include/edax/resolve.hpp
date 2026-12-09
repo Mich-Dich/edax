@@ -31,6 +31,12 @@ sema::Symbol* resolve_instance(sema::Program& program, DiagnosticEngine& diags, 
 sema::Symbol* resolve_function_instance(sema::Program& program, DiagnosticEngine& diags, const sema::Symbol* templ,
                                         ast::FunctionDecl& decl, std::vector<sema::Symbol*>& params, sema::Symbol* self = nullptr);
 
+// Resolves the body of `fn`, a method of the class template instance `inst` (of `templ`) parsed
+// after the instance was made (its first use): with the instance's template parameters, where
+// the template is written.
+void resolve_instance_body(sema::Program& program, DiagnosticEngine& diags, const sema::Symbol* templ, sema::Symbol* inst,
+                           ast::FunctionDecl& fn);
+
 // `edaxc symbols`: the merged module interface, members in layout order.
 void print_symbols(std::ostream& out, const sema::Module& module, const SourceManager& sources);
 

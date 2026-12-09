@@ -193,6 +193,9 @@ E4253  error    a list literal becomes a std::array or a std::span
 E4254  error    'else' after a call to a function that is not '@std::check_result'
 E4255  error    a raw SIMD intrinsic needs a CPU feature the build's CPU level doesn't have
 E4256  error    a std::format_args parameter takes an f-string or a text literal
+E4260  error    'yield' outside a generator
+E4261  error    a generator or resumable function that calls itself
+E4262  error    'await' outside a resumable function, or on a value that can't be polled
 E5001  error    value of a non-copy type would be copied implicitly
 E5002  error    use of a moved value
 E5010  error    references cannot be stored in fields

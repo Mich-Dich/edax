@@ -1,0 +1,29 @@
+// RUN: edaxc dump-eir %s
+// edaxc dump-eir of dynamic dispatch (docs/compiler/eir.md, "Dynamic dispatch and SIMD"): a
+// virtual method is called `virtual` (through the object's vtable, or directly when nothing
+// overrides it), an interface's `through the table` of the interface reference; an object is
+// passed as one of its interfaces by its address (the backend adds the table).
+
+import std;
+
+interface weighed {
+    u32 weight();
+}
+
+open class animal {
+    virtual u32 legs() { return 4; }
+}
+
+class bird : animal, weighed {
+    u32 legs() override { return 2; }
+    u32 weight() override { return 1; }
+}
+
+u32 legs_of(animal& a) { return a.legs(); }
+
+u32 heavy(weighed& w) { return w.weight() + 1; }
+
+i32 main() {
+    bird b = bird{};
+    return cast::truncate<i32>(legs_of(b) + heavy(b));
+}

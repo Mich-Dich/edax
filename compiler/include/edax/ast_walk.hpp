@@ -103,6 +103,8 @@ inline void walk_exprs(Expr& e, const std::function<bool(Expr&)>& visit) {
         break;
     }
     case ExprKind::return_: go(e.as<ReturnExpr>().value.get()); break;
+    case ExprKind::yield_: go(e.as<YieldExpr>().value.get()); break;
+    case ExprKind::await_: go(e.as<AwaitExpr>().value.get()); break;
     case ExprKind::tuple:
         for (ExprPtr& x : e.as<TupleExpr>().elements) go(x.get());
         break;

@@ -1,0 +1,42 @@
+// RUN: edaxc run %s
+// Arrays, lists and the compiler's own helpers in EIR (docs/compiler/eir.md, "Arrays, lists and helpers"):
+// std::array values of plain and owned elements, list literals as arrays and spans, std::str
+// methods, std::trailing_zeros & co., std::bit_cast and clone.
+
+import std;
+
+struct pt { f32 x; f32 y; }
+
+std::array<u32, 3> three() { return [1, 2, 3]; }
+
+u32 sum3(std::array<u32, 3> a) {
+    mut u32 t = 0;
+    for (u32 v : a) { t += v; }
+    return t;
+}
+
+std::array<std::string, 2> names() { return [std::string::from("a"), std::string::from("bc")]; }
+
+u64 span_sum(u32 k) {
+    std::span<u32> s = [k, 2, 3];
+    mut u64 t = 0;
+    for (u32 v : s) { t += cast<u64>(v); }
+    return t;
+}
+
+bool pre(std::str s) { return s.starts_with("he") && s.byte(1) == 101 && s.slice(1, 3).length() == 2; }
+
+u32 bits(u32 x) { return std::trailing_zeros(x) + std::count_ones(x); }
+
+u64 bc(f64 x) { return std::bit_cast<u64>(x); }
+
+std::string twin(std::string& s) { return s.clone(); }
+
+std::exit_code main() {
+    std::array<std::string, 2> n = names();
+    std::string t = twin(n[1]);
+    mut std::array<pt, 2> ps = default;
+    ps[1].y = 4.0;
+    std::println(f"{sum3(three())} {span_sum(5)} {pre("hello")} {bits(12)} {bc(1.0)} {t} {n[0]} {ps[1].y}");
+    return std::exit_code::success;
+}

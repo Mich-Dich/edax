@@ -688,7 +688,7 @@ namespace std::graphics::graph {
             }
         }
 
-        void lifetimes(mut plan& made) {
+        void lifetimes(mut plan& made) mut {
             made.texture_first.resize(textures.length(), none_index);
             made.texture_last.resize(textures.length(), none_index);
             made.texture_uses.resize(textures.length(), 0);

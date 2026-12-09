@@ -1,0 +1,43 @@
+// RUN: edaxc run %s
+// Generators: a template generator, a while loop that keeps a variable across yields, and an early return.
+import std;
+
+template<type T>
+generator<T> repeat(T value, u32 n) {
+    for (u32 i : 0..n) {
+        yield value;
+    }
+}
+
+generator<u32> countdown(u32 from) {
+    mut u32 n = from;
+    while (n > 0) {
+        yield n;
+        n -= 1;
+    }
+    std::println("liftoff");
+}
+
+generator<u32> early(u32 stop) {
+    for (u32 i : 0..100) {
+        if (i == stop) {
+            return;
+        }
+        yield i;
+    }
+}
+
+i32 main() {
+    for (u64 x : repeat<u64>(7, 3)) {
+        std::print(f"{x} ");
+    }
+    std::println("");
+    for (u32 x : countdown(3)) {
+        std::print(f"{x} ");
+    }
+    for (u32 x : early(4)) {
+        std::print(f"{x} ");
+    }
+    std::println("");
+    return 0;
+}

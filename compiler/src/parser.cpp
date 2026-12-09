@@ -214,6 +214,19 @@ public:
         return f;
     }
 
+    // The bodies of struct and class methods that can wait (body_on_demand) are skipped: their
+    // spans are kept for parse_body.
+    void defer_member_bodies() { defer_member_bodies_ = true; }
+
+    BlockPtr parse_single_block() {
+        try {
+            if (!at(TokenKind::l_brace)) fail_unexpected("'{'");
+            return parse_block();
+        } catch (const ParseError&) {
+            return nullptr;
+        }
+    }
+
     ExprPtr parse_single_expression() {
         try {
             ExprPtr e = parse_expr();
@@ -1616,10 +1629,41 @@ private:
         fn->abi             = m.abi;
         fn->params          = parse_params();
         check_special_params(*fn);
+        mark_generator(*fn);
+        bool outer_generator = in_generator_;
+        bool outer_resumable = in_resumable_;
+        in_generator_        = fn->is_generator;   // `yield` is a keyword in its body
+        in_resumable_        = fn->is_resumable;   // `await` is
         parse_function_tail(*fn, ctx);
-        fn->span = from(m.start);
+        in_generator_ = outer_generator;
+        in_resumable_ = outer_resumable;
+        fn->span      = from(m.start);
         return fn;
     }
+
+    // `generator<T> name(...)`: a generator, `resumable<T> name(...)`: a resumable function
+    // (functions/generators.md). Neither names a type of its own: it is the unnamed type of this
+    // function's state.
+    static void mark_generator(FunctionDecl& fn) {
+        if (!fn.result || fn.result->kind != TypeKind::named) return;
+        auto& nt = fn.result->as<NamedType>();
+        if (nt.path.global || nt.path.segments.size() != 1) return;
+        const std::string& name = nt.path.segments[0].name;
+        if (name != "generator" && name != "resumable") return;
+        const PathSegment& seg = nt.path.segments[0];
+        if (!seg.has_template_args || seg.template_args.size() != 1 || !seg.template_args[0].type) return;
+        nt.is_generator = true;
+        if (name == "resumable") {
+            nt.is_resumable = true;
+            fn.is_resumable = true;
+        } else {
+            fn.is_generator = true;
+        }
+    }
+
+    bool defer_member_bodies_ = false;
+    bool in_generator_ = false;   // parsing a generator's body: `yield value` is a statement
+    bool in_resumable_ = false;   // parsing a resumable function's body: `await value` is an expression
 
     // `[mut] [override] [abstract] ( ; | = default ; | { body } )`
     void parse_function_tail(FunctionDecl& fn, [[maybe_unused]] MemberContext ctx) {
@@ -1663,6 +1707,20 @@ private:
                 return;
             }
             fail_unexpected("'{' or ';' after the function signature");
+        }
+        if (defer_member_bodies_ && (ctx == MemberContext::struct_ || ctx == MemberContext::class_) && ast::body_on_demand(fn) &&
+            !fn.is_template) {   // a method template is copied from its source when instantiated
+            Span open = cur().span, close = open;
+            int  depth = 0;
+            do {
+                if (at(TokenKind::l_brace)) ++depth;
+                if (at(TokenKind::r_brace)) --depth;
+                close = cur().span;
+                advance();
+            } while (depth > 0 && !at(TokenKind::eof));
+            fn.deferred_body = Span{open.file, open.begin, close.end};
+            reject_semicolon_after_brace("function");
+            return;
         }
         Span body_start = cur().span;
         fn.body         = parse_block();
@@ -2036,6 +2094,8 @@ private:
         if (!at(TokenKind::identifier) && !at(TokenKind::colon_colon) && !at(TokenKind::l_paren)) {
             return false;
         }
+        if (in_generator_ && is_word(cur(), "yield") && starts_expression(peek(1).kind)) return false;   // `yield value;`
+        if (in_resumable_ && is_word(cur(), "await") && starts_expression(peek(1).kind)) return false;   // `await value;`
         if (at(TokenKind::identifier)) {   // the common cases, without speculating
             switch (peek(1).kind) {
             case TokenKind::identifier: return true;   // `T name`
@@ -2681,6 +2741,16 @@ private:
                 op = UnaryOp::mut_marker;
             }
             break;
+        case TokenKind::identifier:
+            // `await value` (outside a resumable function too, where the checker says it can't be: an
+            // identifier followed by an expression means nothing else in an expression)
+            if (is_word(cur(), "await") && starts_expression(peek(1).kind) &&
+                (in_resumable_ || peek(1).kind == TokenKind::identifier || peek(1).kind == TokenKind::kw_move)) {
+                advance();
+                ExprPtr value = parse_prefix();
+                return std::make_unique<AwaitExpr>(from(start), std::move(value));
+            }
+            return parse_postfix(parse_primary());
         default: return parse_postfix(parse_primary());
         }
         advance();
@@ -3134,6 +3204,11 @@ private:
                  "'_' only works in patterns and in '_ = expr;'");
         case TokenKind::colon_colon:
         case TokenKind::identifier: {
+            if (in_generator_ && is_word(cur(), "yield") && starts_expression(peek(1).kind)) {   // `yield value`
+                advance();
+                ExprPtr value = parse_expr();
+                return std::make_unique<YieldExpr>(from(start), std::move(value));
+            }
             Path path = parse_expr_path(false);
             if (at(TokenKind::l_brace)) {
                 auto type = std::make_unique<NamedType>(path.span, std::move(path));
@@ -3703,6 +3778,16 @@ ast::File parse(const SourceFile& file, FileId id, const std::vector<Token>& tok
         if (!at_repair) diags.add(std::move(d));
     }
     return parsed;
+}
+
+ast::File parse_deferring_bodies(const SourceFile& file, FileId id, const std::vector<Token>& tokens, DiagnosticEngine& diags) {
+    Parser p(file, id, tokens, diags);
+    p.defer_member_bodies();
+    return p.parse_file();
+}
+
+ast::BlockPtr parse_body(const SourceFile& file, FileId id, const std::vector<Token>& tokens, DiagnosticEngine& diags) {
+    return Parser(file, id, tokens, diags).parse_single_block();
 }
 
 ast::ExprPtr parse_expression(const SourceFile& file, FileId id, const std::vector<Token>& tokens,

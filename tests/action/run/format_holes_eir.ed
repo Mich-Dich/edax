@@ -1,0 +1,25 @@
+// RUN: edaxc run %s
+// Holes of f-strings with control flow of their own (`if`, `match`, a block): in std::println and
+// in a std::format_args a function formats later (evaluated at the call, once).
+import std;
+
+enum mode : u8 { fast, slow }
+
+void maybe(bool on, std::format_args message) {
+    if (on) {
+        std::println(move message);
+    }
+}
+
+void main() {
+    bool cloned = true;
+    std::option<u32> target = std::some(1u32);
+    std::string name = std::string::from("device");
+    mode m = mode::slow;
+    std::println(f"wiki: {if (cloned) { "pull" } else { "clone" }} started");
+    maybe(true, f"wiki: {if (cloned) { "clone" } else { "pull" }} done");
+    maybe(true, f"{name.as_str()}{if (target.is_some()) { ", offscreen" } else { "" }}, {match (m) { mode::fast => "fast", mode::slow => "slow", }}");
+    maybe(false, f"never shown {if (cloned) { 1u32 } else { 2u32 }}");
+    std::log::info(f"log: {if (cloned) { "pull" } else { "clone" }}");
+    std::println(std::format(f"{name}: {if (target.is_none()) { std::string::from("none") } else { std::string::from("some, long enough to be on the heap") }}"));
+}

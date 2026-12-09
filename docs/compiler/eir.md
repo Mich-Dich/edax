@@ -5,8 +5,9 @@ meaning down explicitly, one function at a time: every local, every move, copy, 
 and control flow is a graph of basic blocks. Code generation, and the analyses that need more than LLVM can see (check
 removal, generators, field-precise borrows, guaranteed moves), work on EIR instead of re-deriving the meaning from the AST.
 
-Status: **E0 to E6 done** (see [Milestones](#milestones)). Functions EIR can express go through it; the others still
-take the AST backend. `EDAX_EIR=off` turns EIR off, `edaxc dump-eir <file>` prints it.
+Status: **E0 to E8e done** (see [Milestones](#milestones)). Every function and lambda is generated from its EIR; the AST
+backend's function bodies and control flow are gone. A construct EIR can't express is an error (E6001) that names it.
+`edaxc dump-eir <file>` prints EIR.
 
 ## Why
 
@@ -91,7 +92,9 @@ fn sum_to(_1: u32) -> u32 {
   pointers), `default T`, `Call(f, operands)`, `Is(&place, alt)` (whether the enum holds `alt`: the tag, or the niche, compared),
   `alt(payload)` (an enum value), `builtin f(operands)` (one of the compiler's own functions or methods:
   `std::raw::read` / `write` / `allocate` / atomics, `p.offset(n)`, `s.length()`, the number methods; the backend's own
-  code for the call runs with the operands' values). A method's receiver is its first operand: the object's address. Calls are
+  code for the call runs with the operands' values; `std::print`, `println`, `eprint`, `eprintln` and `format` take no
+  operands: their argument only reads, so the backend's code evaluates it, f-string holes included), `Resume(&mut g)`
+  (runs the generator `g` to its next `yield`: a `std::option` of the value). A method's receiver is its first operand: the object's address. Calls are
   rvalues, not terminators: Edax panics end the program, there is no unwinding edge. A call that never returns (`never`)
   is followed by `unreachable`. A call returning a reference gives the address; the lowering keeps it in a temporary and
   uses `*` on it.
@@ -101,9 +104,11 @@ fn sum_to(_1: u32) -> u32 {
   starts there), `eval rvalue` (a call whose result is dropped), `check operand` (a `run_time check` of spec 23: panics
   with its message unless the operand is true; `at entry` for a function's entry checks, which name the caller's line),
   `drop place` (destroys the value; after drop elaboration also `drop place if flag`), `panic` (`expect`'s message, or
-  "no match arm matched"). Each carries its span; code
+  "no match arm matched"), `note` (only with `edaxc insights`: what it reports here; nothing runs). Each carries its span; code
   generation sets the debug location from it, and checks use it for their panic messages.
-- **Terminators**: `goto`, `branch operand -> [true: b, false: c]`, `return`, `unreachable`.
+- **Terminators**: `goto`, `branch operand -> [true: b, false: c]`, `return`, `unreachable`, and in a generator
+  `yield _n -> [resume: b, drop: c]` (it stops, handing out what `_n` holds; see [Generators](#generators)). Block 0 of a
+  generator is only `start -> [resume: b, drop: c]`.
 - `&&`, `||`, `if`, `while`, `for` and `return` become blocks and terminators: nothing in EIR evaluates lazily.
 
 ### Invariants (the verifier)
@@ -114,6 +119,7 @@ error: edaxc prints the problem and the EIR, and generates that function from th
 - an assignment's value has the place's type (for checked arithmetic, the operands' type), a branch's operand is `bool`;
 - every block can be reached from the entry (the lowering removes the blocks after `return`, `break` and `continue`);
 - a `drop if` names a bool flag local;
+- a `yield` is in a generator, which has its yield local; a `Resume` takes the generator's address;
 - that local 0 is assigned before each `return` is not checked yet.
 
 ## Lowering (AST → EIR)
@@ -131,6 +137,12 @@ The rules are the AST backend's, written once:
 - **Conditions:** an integer or raw pointer used as a condition is compared with zero (spec 02).
 - **`for` over a range:** the bounds are evaluated once; the counter steps with a wrapping add (it can't overflow: it stops
   before `hi`); `..=` keeps a "go on" flag so `0..=u8::max` ends.
+- **`for` over a container** (`length()` and `operator[]`): a reference to the container is taken once, `length()` is
+  called once, and the index runs from 0 with a wrapping add; the loop variable is the reference `operator[]` returns, or
+  a copy of the element for a value variable (copy types only). A loop that takes the elements (`drain()`) stays on the
+  AST path.
+- **`for` over a stream or a generator:** `next()` (`Resume` for a generator) into a `std::option` temporary until it
+  is `none`; the payload of each `some` moves into the loop variable, which the body's scope owns.
 - **Compile-time values:** an expression the checker folded is a `const` operand; so are literals and `-` before an
   integer literal (`-128i8` doesn't overflow).
 - **Short circuits:** `a && b` writes `a` into a bool temporary and branches on it; only then is `b` evaluated into it.
@@ -146,8 +158,9 @@ The checks of spec 16 are statements of their own, so that an analysis can see t
 - The assert names what the panic message shows (the operator, the operands), so the message is the one the AST
   backend gives, word for word. A mode that wraps (`overflow = wrap`) or masks shifts (`shifts = mask`, spec 24) leaves
   the operation as it was: the lowering gets the mode (`eir::Modes`).
-- Bounds checks are the library's: `xs[i]` calls `operator[]` (a `run_time check` in its body), and `*p` / `p->x` call
-  `operator*` of a smart pointer; both give an address the place goes through. User-defined operators (`==`, `<=>`,
+- Bounds checks are the library's: `xs[i]` calls `operator[]` (an entry check, `run_time check (i < this.count)`), and
+  `*p` / `p->x` call `operator*` of a smart pointer; both give an address the place goes through. Entry checks that read
+  only the arguments are `check` statements at the call (see [Bounds checks](#bounds-checks)). User-defined operators (`==`, `<=>`,
   `+`, `+=`) are calls; `!=` negates `==`, `<` compares `<=>`'s result with 0.
 
 ## Check removal
@@ -157,8 +170,9 @@ The checks of spec 16 are statements of their own, so that an analysis can see t
   program point, and the two halves of each `CheckedAdd` pair. Assignments compute it (`+ - * / % & >>`, casts,
   comparisons that are decided, `Not`); a bool remembers the comparison it came from, and each side of a `branch`
   refines the compared locals (`i < n`: `i` is at most n's upper bound minus one; on the false side, `i >= n`).
-- **Loops.** A forward dataflow to a fixed point; from the third change at a block on, a bound that moves goes to the
-  type's limit (widening), so it ends.
+- **Loops.** A forward dataflow to a fixed point; from the third change at a block where edges join, a bound that moves
+  goes to the type's limit (widening), so it ends. A block with one way in (a loop body) is never widened: it keeps what
+  the loop condition refined, so `while (i < n) { i += 1; }` proves the `+`.
 - **What it removes.** An assert whose condition is true for every value left: `i + 1` after `i < n`, `x / 2`, a
   shift by a constant or by a count below the width, `(x & 15) + (x & 15)` on a `u8`. A counter bounded only by the
   number of rounds (`c += 1` in a loop) is beyond intervals: it stays (LLVM's own analysis often removes it later).
@@ -169,8 +183,59 @@ The checks of spec 16 are statements of their own, so that an analysis can see t
   every checked operator) gave the same output and the same panics with and without it, on 4 inputs each.
 - **What it changes.** Over the test programs' EIR functions, 737 of 2,811 distinct checks are proven. Optimized
   binaries don't change: LLVM removed those checks too. What E6 adds is knowing it before LLVM (and in a form EIR can
-  report and build on); merging and hoisting bounds checks (`xs[i]`, `xs[i + 1]`) needs `operator[]`'s check visible
-  where it is called, which is E6b.
+  report and build on).
+
+## Bounds checks
+
+Spec 23 evaluates a function's entry checks at the call. EIR does that literally (E6b), so the check of `xs[i]` is in
+the caller, where the loop around it is:
+- **At the call.** A direct call of a function whose run_time entry checks read only its parameters, `this`, their fields
+  and constants (no calls, no user-defined operators), and whose parameters are plain values or references, gets them as
+  statements before it: each argument goes into a local, the condition is lowered over those locals (`this` too), and
+  `check _c at the call of std::darray<u64>::[]` names the callee. The call is marked `checked before`; the backend calls
+  a copy of the callee without its entry checks (`<name>.checked_before`). Generators, resumables, CPU-level versions,
+  extern and abstract functions keep their checks inside.
+- **The message.** The panic is the one the callee gives: the caller's line, the message built from the callee's
+  parameters (the backend reads them from the locals holding the arguments), and for checks outside std the note naming
+  the check.
+- **Getters.** A method that only returns a field of `this` (`usize length() { return this.count; }`) is not called: its
+  value is read where it is (`_3 = copy (*_4).count`).
+- **What range analysis adds.** Relations between *terms*: a key plus a number. A key is a tracked local, a constant,
+  or a stable place, a field of what an immutable reference parameter refers to (`(*_1).count`) or of a parameter that
+  is never written or lent mutably (`_1.count` of a `std::span`). The aliasing rule keeps such an object as it is while
+  the function runs (not for a type marked `@std::interior_mutable`, and not in generators or resumables, whose caller
+  runs between their steps). A copy remembers what it equals, a reference what it refers to, and the `.0` of a
+  `CheckedAdd` / `CheckedSub` with a constant is its operand plus or minus it (it is read only after the assert that
+  it didn't overflow). Each side of a branch on `<`, `<=`, `>`, `>=`, `==` adds facts `a + g < b`, and a query also
+  goes through one key in between (`i < n`, `n <= count`: `i < count`). A comparison the facts decide is a constant;
+  an unsigned `a - b` with `b <= a` known can't wrap. Proven: `for (usize i : 0..xs.length()) xs[i]`,
+  `while (i < xs.length())`, `if (i < xs.length())`, `xs[i] * xs[i + 1]` after `i + 1 < xs.length()`,
+  `xs[xs.length() - 1]` after `xs.length() > 0`, and a `grid::cell(x, y)` check `x < this.width && y < this.height`
+  inside a loop over both.
+- **What it leaves.** `xs[i]` with an index from outside; a `mut` reference (`xs.pop()` may run in the loop). The
+  condition's temporaries of a removed check go too.
+
+## Loops checked before they run
+
+A loop up to a bound from outside (`for (usize i : 0..n) out[i] = a[i] + b[i]`) can't be proven: `n` may be too large.
+E6c checks that once, before the loop, without changing what the program does:
+- **Which loops.** An innermost loop whose head (`for.cond`, `while.cond`) branches on `i < bound`, where the bound is a
+  constant or a local the loop doesn't change, with one way in, no `yield`, at most 64 blocks, and bounds checks at a
+  call whose container is a place outside the loop (`(*_1).count`, through the reference the loop takes again each
+  round).
+- **The copy.** Its blocks are copied (`for.body.checked_before`). Before the loop, one test per container
+  (`loop.check_before`: `bound <= (*xs).count`, or `bound < (*xs).count` when an index is `i + 1`) chooses the copy, and
+  any failing test the loop as written. Range analysis then runs again, once for all the loops copied: in a copy,
+  `i < bound` and the test prove the checks. A copy where it proves none is cut off with its tests.
+- **The same program.** Both ways run the same statements; the copy only lacks checks proven never to fail on it. When
+  a test fails, the loop as written panics at the same index, after the same work.
+- **Reporting.** `Function::hoisted` lists the checks the copy doesn't need; `dump-eir` ends with "checked before the
+  loop, so not in its copy". `explain-checks` still lists them as kept: the loop as written has them.
+- A run `xs[i]`, `xs[i + 1]`, `xs[i + 2]` outside a loop stays three checks: one test for all of them would have to be
+  made without overflowing and give the same panic. LLVM merges them when it can.
+- **Soundness.** 520 random functions (loops and `if`s over `std::darray` and `std::span` with `<`, `<=`, `!=`, `+ 1`
+  bounds and shifted indexes, up to the length or to a bound from outside) panicked and printed the same with and
+  without range analysis and the loops' copies.
 
 ## Enums and `match`
 
@@ -204,6 +269,204 @@ Values whose type needs a destructor (spec 12) are moved and dropped explicitly,
   (`drop.name`), set where it takes a value and cleared where it moves, and the drop becomes `drop _3 if _9`. Most
   functions need no flag at all; the AST backend keeps one for every owned local.
 
+## Generators
+
+A function returning `generator<T>` (functions/generators.md) is lowered like any other, with three differences:
+- Its result is `void`; a **yield local** of type `T` is added after the parameters.
+- Block 0 is only `start -> [resume: bb1, drop: bb2]`: calling the generator runs nothing.
+- `yield v;` evaluates `v` into the yield local, then ends the block with `yield _n -> [resume: b, drop: c]`. Block `b`
+  continues the statement (its temporaries end there); block `c` drops everything alive at that point, as a `return`
+  would, and returns. Drop elaboration treats both edges as ordinary edges, so a flag is added only where a local is
+  alive on some paths into a yield and not on others.
+
+`return;` and the end of the body end the generator. Everything else (ownership, checks, check removal) is unchanged, and a
+generator's body must be in EIR: a construct EIR doesn't cover yet is an error there (E6001, naming the construct).
+
+**The frame.** `eir::frame_locals` picks what the generator's value holds: the parameters, the program's variables, every
+local whose address is taken, and every local live at the start of a block a `yield` goes to (backward liveness over the
+graph). Temporaries that live inside one stretch between yields are stack slots of the resume function. The value is
+`{ u32 resume point, the frame locals... }`, sized and laid out when code generation reaches the generator
+(`TypeContext::set_generator_frame`).
+
+**The functions.** Code generation makes three:
+- the generator itself: stores the parameters into a frame and returns it, waiting at its start (resume point 0);
+- `<name>.resume(frame, destroy) -> std::option<T>`: the EIR body over the frame. Its entry switches on the resume point:
+  point 0 enters block 0 (whose `start` goes to the body, or to its drop path when destroying), point k a small block
+  that goes to the k-th yield's resume or drop target. A `yield` stores k + 1 and returns `some(value)`; a `return`
+  stores the "ended" point (`0xffffffff`) and returns `none`; the switch's default (ended) returns `none`;
+- `<name>.resume.drop(frame)`: `resume(frame, true)`, the generator type's destructor. It drops what is alive where the
+  generator waits: nothing once it has ended, the parameters when it never started.
+
+**Addresses of itself.** A frame may hold the address of its own part: a loop over a local container keeps a reference to
+it, an inner generator borrows a local list. `eir::holds_own_addresses` finds such generators (an address of a frame local
+flowing, through copies and calls, into a local that is live across a yield). Their frame gets one more field: where the
+generator was when it last resumed. Resuming it anywhere else panics ("was moved after it started"); before the first
+`next()`, and after it has ended, it may move freely. Generators without such addresses move like any value.
+
+## Resumable functions
+
+A function returning `resumable<T>` (functions/generators.md, rule 2) is a generator turned around: it is **polled**, it
+stops where something it awaits isn't ready, and it gives its result when it returns. In EIR (`Function::is_resumable`):
+- Its result local 0 is `T`, as in an ordinary function; there is no yield local. A **waker local** (`mut std::waker&`)
+  follows the parameters. It is not part of the frame: every poll brings its own, and the entry of the poll function
+  stores it there.
+- Block 0 is `start -> [resume: bb1, drop: bb2]`, as for a generator: calling it runs nothing.
+- `await v` makes `v`'s address (a place is polled where it is; a temporary belongs to the statement, dropped at its end
+  or on a drop path), then loops:
+  ```
+  bb_poll (await.poll): {
+      _p = T::poll(&mut (*_v), copy _waker);      // or Poll(&mut (*_v), copy _waker) for an awaited resumable
+      _r = Is(&_p, some);
+      branch copy _r -> [true: bb_ready, false: bb_wait];
+  }
+  bb_wait (await.wait): { await -> [resume: bb_resume, drop: bb_drop]; }   // stop; when polled again: poll again
+  bb_ready (await.ready): { _x = move (_p as some); ... }
+  ```
+  The suspension is the generator's `yield_` terminator; the drop path's `return` is marked `dropped`.
+- `r.poll(mut w)` (and an awaited resumable) is `Rvalue::resume` with the waker as its second operand.
+
+Code generation shares the generators' (`<name>.poll(frame, destroy, waker) -> std::option<T>`, the same frame and
+resume points, the same "moved after it started" check). The differences: a suspension stores its resume point and
+returns `none`; a `return` stores "ended" and returns `some(result)`, while the end of a drop path returns `none`; polling
+an ended resumable panics ("resumable 'f' was polled after it finished"), destroying it does nothing.
+
+## Lambdas
+
+A lambda (spec 18) is a value, its closure, and a body that is a function of its own (E8a):
+- **The closure.** `_4 = Closure(copy _1, &mut _3)`: one operand per capture, in order: a copy (`[x]`), a move
+  (`[move x]`: drop elaboration sees it), an address (`[&x]`, `[mut &x]`) or the value of an init capture
+  (`[n = 0u32]`). A closure whose captures need no drop is copied bit for bit; one that owns a capture (a
+  `std::string` moved in) is owned and dropped like a struct.
+- **Its body.** `eir::lower_lambda`: local 1 refers to the closure (`mut` when a capture is `mut`), the parameters
+  follow. A capture is a place in the closure, `(*_1).0`, or through it for a reference capture, `(*(*_1).1)`. The
+  backend still lets the AST code it runs (panic messages, `std::print`) read a capture where it is.
+- **Calls.** `CallLambda(&_4, args)` passes the closure's address first; inside a template, `f(x)` on a `F` that is a
+  lambda type is the same call. `CallValue(f, args)` calls a `std::fn_ptr` (its value) or a `std::function` /
+  `std::inline_function` (its address; a temporary one is dropped after the statement).
+- **To a callable.** `cast<std::function<u32(u32)>>(_2)` makes a `std::function` (captures on the heap), a
+  `std::inline_function` (in place) or a `std::fn_ptr` (no captures) of a closure; a `std::function` is owned.
+- `dump-eir` prints each lambda's body after the function it is in: `fn lambda at 11:16 in sum_with(...)`.
+- **Casts** (E8a too): a distinct type to its value and back (`cast<f32>(r)` of a `std::math::radians`), a tag enum to
+  its number, and `cast::reinterpret` between raw and function pointers (functions loaded by name: Vulkan, C
+  libraries).
+- **What it changed.** See [Coverage](#coverage): the programs' own functions went from 487 to 553 (most stopped only at
+  a lambda or a call of one), and 82 of their 83 lambdas are in EIR.
+
+## Arrays, lists and helpers
+
+E8b:
+- **Arrays.** A raw array (`std::raw::array<T, N>`, the field of `std::array`) is plain when its elements are, owned
+  when they need dropping; so `std::array` values, results and variables are in EIR. Indexing stays `operator[]`, whose
+  check range analysis proves for a constant index below `N`.
+- **Lists.** `_0 = std::array<u32, 3> [const 1_u32, const 2_u32, const 3_u32]`: one value of the list's type (a
+  `std::array`, a raw array, a `std::span` / `std::span_mut`) from its elements' operands. The backend lays them out
+  as the AST backend does: static data when they are all constants, else a temporary array in the frame for a span.
+- **The compiler's own helpers.** `std::raw::copy` and the futexes join the raw built-ins; `std::bit_cast`,
+  `std::trailing_zeros` & co., `std::checked_*` and `std::saturating_*` are built-ins over their arguments' values.
+  A `std::str` method (`s.starts_with(x)`, `byte`, `slice`, `parse`, ...) is a call of its library function with the
+  text first.
+- **`clone()`** of a value that needs no drop is a copy; of one that does, `Clone(&x)` (the backend's clone of the
+  type: a class's `clone()`, a struct's or enum's parts).
+- **Range analysis** also names the fields of a local whose parts are never written, lent mutably or moved (a
+  `std::span` local): a new value of the whole local forgets what was known about it.
+
+## The rest of the language
+
+E8c:
+- **Methods that consume `this`** (spec 06). The method's `this` is still local 1, a reference, and the body starts
+  with `self = move (*_1)`: the object is the method's local from there on, dropped last unless it is moved away
+  (`return this;`, a call of another consuming method). The caller moves the object into a local nobody drops and
+  passes its address; through a pointer (`p->finish()`) it stays on the AST path. A consuming call inside an argument
+  of `std::print` & co. keeps the caller on the AST path too (that code can't tell EIR the object moved).
+- **Tuples.** `(a, b)` is `Rvalue::Kind::tuple`; `p.0` an element projection. Plain when every element is, owned when
+  one needs dropping.
+- **Destructuring.** `auto (a, b) = pair();` puts the tuple in a local nobody drops and moves each element into its
+  variable; a `_` element that needs dropping is dropped there. Over a container's elements (`for (auto (a, b) : xs)`)
+  the names are references into the element.
+- **`for compile_time`** runs the checked copies the checker made one after the other; `break` leaves them,
+  `continue` goes to the next copy. Reflection: `f.get(value)` (also `f.get(mut value) = 0`) is the field's place;
+  `a.is(value)` an `Is` test, `a.get(value)` a `std::option` of a reference to the payload, `a.make(p)` the alternative.
+- **A defaulted `operator==`** is `Equal(&a, &b)`: the backend compares field by field (`!=` negates it).
+- **Implicit conversions.** `convert<T>(x)`: a string literal to a `std::string` (`std::string::from`), a smart
+  pointer to one of a base or an interface, a distinct type's value. A constant operand is the value before EIR's
+  conversion (the backend reads it without the AST's).
+- **`std::format_args`** (spec 19): an f-string passed unformatted is `FormatArgs(the f-string)`, the AST backend's
+  writer function and the addresses of the locals its holes read (in a lambda, of its captures). Its holes must only
+  read. The value is plain: passed, moved and given to `std::print` like any other.
+- **Cost.** Range analysis keeps state only for the locals it tracks (numbers, the pairs of checked arithmetic,
+  references), walks blocks in reverse postorder, and copies all the loops worth copying (see [Loops checked before
+  they run](#loops-checked-before-they-run)) before one more run, cutting off the copies that proved nothing. With
+  that, building `std_ui_tables` takes 2.0 s of CPU with EIR and 1.6 s without.
+
+## Dynamic dispatch and SIMD
+
+E8d:
+- **Classes with a base or a vtable** are values like structs: plain when every field (the bases' too) is and no class
+  in the chain has a destructor, owned otherwise. A struct literal names the bases' fields too; the backend writes the
+  vtable pointer.
+- **Virtual calls.** `a.legs()` on a class with a vtable is a call marked `virtual` (`Rvalue::dispatch`), the object's
+  address first. The backend calls the only implementation directly when no class overrides the method (spec 34 §8),
+  else the one in the object's vtable; a method that isn't virtual is called directly. A virtual call's entry checks
+  stay in the method (the override's are the ones that count).
+- **Interface references** (`I&`, an object address and a table) are plain values: a parameter, local, result or
+  field (of a `view` struct) holds one. An object becomes one as a `ref` operand of the interface type, for which the
+  backend adds the class's table; one interface becomes another by a `convert` (the other table). `w.weight()` on one
+  is a call marked `through the table`: the backend loads the method from the table, or calls the only implementation
+  directly. `p->m()` and `(*p).m()` on a smart pointer to an interface (`std::unique_ptr<I>`) go through its
+  `operator*`.
+- **SIMD.** Vectors and masks are plain values. An operator on them (`v * w`, `-v`, a lane `v[i]`, a cast between
+  vector types) is a `simd(...)` built-in: the backend generates it from the expression with its operands' values,
+  with the lane rules and checks of the AST backend. So are `f32x8::splat(x)`, the vector methods, the span loads and
+  stores, `std::simd::` intrinsics and list literals of vector type.
+- **What stays.** `cast::dynamic` and `@std::dispatch_hint`; `@std::simd::must_vectorize` functions (E8e).
+
+## The last constructs
+
+E8e:
+- **What only reads, the AST code computes.** An expression EIR has no lowering for that only reads (no moves, no
+  control flow, no wrapped body, a value that isn't a reference) is a `Computed(...)` built-in: the lowering rolls back
+  what it started, and the backend generates the expression from the AST with the locals where EIR keeps them. Its
+  `reads` are the locals it reads, which the range analysis forgets and `remove_unread` keeps. The holes of
+  `std::print` & co. that don't only read are evaluated by EIR first and handed over as values.
+- **Errors and panics.** `map_error` / `or_error` on `std::result` and `std::option`, `expect` on `void` results,
+  `value_or` of references, `std::panic` (a built-in of type `never`), functions returning `never`.
+- **References to the value of `if` / `match`** (`u32& r = if (c) { a } else { b };`): each branch stores the address
+  of the place it names into one local; the reference is through it.
+- **Casts.** `cast::checked` and the casts of distinct types are built-ins on the underlying value; `cast::dynamic`
+  compares the object's table (`by_address`). Distinct-type arithmetic (`d + e`, `-d`, `d += e`) works on the
+  underlying values.
+- **Assignments.** `x += y` through a user `operator+` is `x = x + y` (the old value dropped after the new one is made).
+- **Wrapped bodies** (`std::meta::wrapped_body()`, annotations section 8): the function's own body is lowered in
+  place; its `return` and `?` store the body's value into a local and go on after it, dropping only the body's scopes.
+- **Loops that take a container's elements** (`for (std::string s : names())` over a temporary): the container moves
+  into its `drain()`, and the loop runs over the stream it gives.
+- **Patterns and tuples.** Tuple patterns in `match` (`(0, _)`); `for ((std::string& name, u32 n) : pairs)` with copy
+  bindings next to references; tuples of references (`(mut T&, U&)`, an address per element) as results and
+  destructured; `clone()` of a tuple.
+- **Unions** are plain values when their members are; every member is at the start.
+- **`@std::dispatch_hint<T>`**: the call carries the hinted class (`hinted T` in the printout); the backend compares the
+  object's table with T's and calls T's implementation directly when they match.
+- **`@std::simd::must_vectorize`**: the back edge of a `for` over a range or a container is marked
+  (`Terminator::back_edge`); the backend tags it for the vectorizer check.
+- **Insights from EIR.** With `edaxc insights`, the lowering writes `note` statements in the program's order: code
+  that may not run or repeats, named locals that own a value, calls, moves, copies, conversions, conditions and the
+  named locals each scope end drops. The backend reads them after generating the function (copies made for loops that
+  run checked before keep one), so insights describe the code EIR makes: a check the range analysis proved is not a
+  "can panic", a drop after a move that always happens is not shown, the stack frame counts EIR's locals, a call that
+  goes to one implementation names it.
+
+## Interface templates
+
+E9 is a language feature more than an EIR one; EIR needed little for it:
+- **Interface references to generators.** A generator's value referred to as a `std::sequence<T>` (a resumable's as a
+  `std::awaitable<U>`) is a `ref` operand of the interface type like a struct's; the backend's table for it has the
+  generator's drop, no type id, and a thunk that resumes it (`evens.resume.next`). Interfaces those can be are never
+  devirtualized: the generators implementing them are not among the program's types.
+- **`for` and `await` through a table.** `for (u32 x : s)` over a `std::sequence<T>&` and `await a` on a
+  `std::awaitable<U>&` call `next` / `poll` as an interface call.
+- **Loop conditions with temporaries that need dropping** (`while (s.pull().is_some())`): the condition has a scope of
+  its own, dropped before the branch, on each test.
+
 ## Code generation (EIR → LLVM)
 
 In `llvm_backend.cpp`, next to the AST path (`gen_function_eir`), reusing the backend's helpers so that the result is the
@@ -216,23 +479,26 @@ checks.
   the AST backend's order: LLVM's block placement then lays the code out the same (an EIR-first order cost
   `std::str::split` 5% in E3's first try).
 
-A function takes the AST path when insights are being collected for it (`edaxc insights` reports what the AST backend
-does), when it is `@std::simd::must_vectorize` (loop tagging) or when it has versions (`@std::target_versions`; each
-version is generated on its own).
-These move to EIR in later milestones.
+Expressions that only read and have no lowering of their own, and the built-ins whose code is the AST backend's
+(`simd(...)`, the f-string writers), are generated by the backend's expression code (`gen_expr`) with the operands EIR
+computed. The backend's function bodies, statements and control flow (blocks, `if`, `match`, loops, `return`, `?`,
+wrapped bodies) are gone: EIR is the only path.
 
 ## Migration
 
-- **Per function, with a fallback.** The backend asks `eir::lower` first; a function it can't express is generated from
-  the AST. `EDAX_EIR=off` sends every function down the AST path, `EDAX_EIR=report` prints, per function, which path it
-  took and why (for finding the next construct to cover).
+- **Per function, with a fallback (until E8e).** The backend asked `eir::lower` first; a function it couldn't express was
+  generated from the AST. Since E8e there is no fallback: such a function is error E6001, naming the construct.
+  `EDAX_EIR=report` prints, per function, how many of its checks the range analysis proved.
 - **The suite stays green at every step.** Each milestone extends what lowers and is done when the whole test suite passes
   with EIR on and the benchmarks are not slower.
-- **When coverage is complete** (E8), the AST expression code in the backend is deleted and the backend only lowers EIR.
+- **When coverage is complete** (E8e), the AST function bodies and control flow in the backend are deleted and the backend
+  only lowers EIR. Its expression code stays for what EIR hands to it (see [Code generation](#code-generation-eir--llvm)).
 
 ### Coverage
 
-Measured over the 245 programs of `tests/action/run` with `EDAX_EIR=report`:
+Measured over the programs of `tests/action/run` with `EDAX_EIR=report` (245 of them until E6, 247 with E7's
+generator tests, 253 with E8a, 256 with E8c, 257 with E8d, 259 with E8e; lambdas not counted: 84 of 84 are in EIR after
+E8c):
 
 | After | The programs' own functions | Library functions (distinct) |
 |---|---|---|
@@ -241,18 +507,22 @@ Measured over the 245 programs of `tests/action/run` with `EDAX_EIR=report`:
 | E3 | 210 of 778 | 3,407 of 5,706 |
 | E4 | 256 of 778 | 4,115 of 5,706 |
 | E5 | 281 of 778 | 4,532 of 5,706 |
+| E7 | 487 of 788 | 4,719 of 5,706 |
+| E8a | 553 of 817 | 5,061 of 5,709 |
+| E8b | 617 of 817 | 5,314 of 5,662 |
+| E8c | 747 of 850 | 5,467 of 5,632 |
+| E8d | 788 of 867 | 5,496 of 5,617 |
+| E8e | 874 of 874 | 5,473 of 5,473 |
 
-What keeps the others on the AST path, most often first: the compiler's other built-ins (`std::print`, `std::format`,
-f-strings), calls of function values and lambdas (E8), `for` over containers, implicit conversions (`literal →
-std::string`, upcasts), `for compile_time`, casts of other types, destructuring, methods that consume `this`, tuples.
+E7 added `std::print` & co., `std::format` and `for` over containers and streams, which generators need inside them.
+After E8e every function of these programs, of `tests/action`, `tests/feature`, the course, the examples and the
+benchmarks is in EIR.
 
 ## Tools
 
 - `edaxc dump-eir <file> [function]`: the EIR of the entry module's functions and methods, or the reason a function isn't
   in EIR yet (with its line and column).
-- `EDAX_EIR=report edaxc build ...`: which functions took which path.
-- `EDAX_EIR_LIMIT=n`: only the first n functions EIR covers are generated from it, for finding a function whose EIR code
-  is wrong by bisection.
+- `EDAX_EIR=report edaxc build ...`: every function, with how many of its checks were proven.
 - Unit tests build small functions and check the printed EIR; action tests compare `dump-eir` output.
 
 ## Milestones
@@ -266,9 +536,16 @@ std::string`, upcasts), `for compile_time`, casts of other types, destructuring,
 | E4 | Enums and `match` | enums with payloads (values, owned ones too), `as alternative` projections, `Is` tag tests, `match` with literal, range, alternative, struct and binding patterns and guards, `std::option` / `std::result` (`?`, `value_or`, `expect`, the queries); also classes of plain data (`std::span`), function pointers as values, compile-time values of any kind | done |
 | E5 | Explicit checks | overflow, division and shift checks as `assert` statements with their messages (`CheckedAdd` pairs, unchecked `Div` / shifts after them, tuple element projections); indexing through `operator[]`, `operator*` and `->` of smart pointers, user-defined operators | done |
 | E6 | Check removal | interval analysis with branch refinement and widening; proven asserts removed and reported (`dump-eir`, `explain-checks`, `EDAX_EIR=report`) | done |
-| E6b | Bounds checks | inline `operator[]` (and other small library functions) into EIR, so that bounds checks are asserts at the call; merge `xs[i]`, `xs[i + 1]`; hoist a loop's checks out of it (performance §5) | planned |
-| E7 | Generators and resumables | suspension points, the frame of locals live across them, the state machine (generators page) | planned |
-| E8 | The rest, then the AST backend goes | lambdas, interfaces and virtual calls, SIMD, the compiler's other built-ins, methods that consume `this`, compile-time `for`, insights from EIR; delete the AST expression code | planned |
+| E6b | Bounds checks | entry checks at the call (`operator[]`'s bounds check too) and calls of the copy without them; getters read in place; relations over stable places in range analysis, which proves the index of loops over a length (see [Bounds checks](#bounds-checks)); no widening in loop bodies | done |
+| E6c | Offsets and loops checked before they run | relations with offsets (`xs[i + 1]` after `i + 1 < n`, `xs[len - 1]`), through one key in between; `a - b` with `b <= a`; innermost loops up to a bound from outside run as a copy without bounds checks when a test before them holds (see [Loops checked before they run](#loops-checked-before-they-run)); runs outside loops stay with LLVM | done |
+| E7 | Generators | `generator<T>` functions, `yield`, `next()` and `for` over them; the frame of the locals live across yields, the resume function, drops where a generator waits, the check for one moved after it started (see [Generators](#generators)); also `for` over containers and streams, `std::print` & co. and `std::format` | done |
+| E7b | Resumable functions | `resumable<T>`, `await` (on a resumable or any value with `std::option<T> poll(mut std::waker& w) mut`), `std::waker`, `r.poll(mut w)`; on the generators' frames (see [Resumable functions](#resumable-functions)) | done |
+| E8a | Lambdas and function values | closures (every capture kind, owned ones dropped), lambda bodies as EIR functions, calls of lambdas, `std::fn_ptr` and `std::function`, lambdas to callables; casts of distinct types, tag enums and function pointers (see [Lambdas](#lambdas)) | done |
+| E8b | Arrays and the compiler's own helpers | raw arrays and `std::array` values, list literals (arrays, spans); `std::raw::copy`, futexes, `std::bit_cast`, bit counts, `checked_*` / `saturating_*`; the `std::str` methods; `clone()` (see [Arrays, lists and helpers](#arrays-lists-and-helpers)) | done |
+| E8c | The rest of the language | methods that consume `this`, tuples and destructuring, `for compile_time` and reflection (`f.get`, `a.is` / `a.get` / `a.make`), defaulted `==`, implicit conversions, `std::format_args`; range analysis made cheaper for large functions (see [The rest of the language](#the-rest-of-the-language)) | done |
+| E8d | Dynamic dispatch and SIMD | classes with a base or a vtable as values, virtual calls, interface references and calls (fields, smart pointers, between interfaces), SIMD vectors, masks and their operators (see [Dynamic dispatch and SIMD](#dynamic-dispatch-and-simd)) | done |
+| E8e | The AST backend goes | what is left (`map_error` / `or_error`, `std::panic`, references to the value of `if` / `match`, arguments of `std::print` that don't only read, `cast::checked` / `cast::dynamic`, `@std::dispatch_hint`, wrapped bodies, loops that take a container's elements, tuple patterns, tuples of references, unions); insights and `@std::simd::must_vectorize` from EIR; every function from EIR; the AST function bodies and control flow deleted (see [The last constructs](#the-last-constructs)) | done |
+| E9 | Interface templates | `template<type T> interface I`: instances implemented by types and type templates, extending each other, defaults with the instance's types, deduction from the implemented instance; generators as `std::sequence<T>` and resumables as `std::awaitable<U>` (interface references through a table of their own, `for` and `await` through the table), `std::boxed_generator<T>` and `std::boxed_awaitable<T>`, generators and resumables calling themselves through a box (see [Interface templates](#interface-templates)) | done |
 
 E2 was planned as ownership and E3 as references and methods; they swapped places, because almost every value that needs
 dropping is used through methods, and methods over plain data (`std::math`, most of the library's helpers) need no drops.

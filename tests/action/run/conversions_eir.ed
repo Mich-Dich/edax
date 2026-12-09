@@ -1,0 +1,38 @@
+// RUN: edaxc run %s
+// Implicit conversions and std::format_args in EIR (docs/compiler/eir.md, "The rest of the
+// language"): a string literal as a std::string, a smart pointer to a derived class as one to its
+// base, and an f-string passed unformatted, whose holes read the caller's locals when it is
+// formatted (in a lambda too).
+
+import std;
+
+open class shape {
+    virtual f32 area() { return 0.0; }
+}
+
+class circle : shape {
+    f32 r;
+    f32 area() override { return 3.0 * this.r * this.r; }
+}
+
+std::unique_ptr<shape> make() { return std::unique_ptr<circle>::make(circle{ .r = 2.0 }); }
+
+std::string hello() {
+    std::string s = "hello";
+    return s;
+}
+
+void say(std::format_args msg) { std::println(move msg); }
+
+void pass(std::format_args msg) { say(move msg); }
+
+std::exit_code main() {
+    std::unique_ptr<shape> s = make();
+    std::println(f"{s->area()} {hello()}");
+    u32 n = 3;
+    std::string who = std::string::from("you");
+    pass(f"hi {who} {n * 2}");
+    auto l = [n](std::str x) { say(f"{x}:{n}"); };
+    l("lam");
+    return std::exit_code::success;
+}

@@ -1,0 +1,43 @@
+// functions/generators.md: resumable functions, `await` and the waker.
+import std;
+
+struct ready_after {
+    u32 left = 0;
+
+    std::option<u32> poll(mut std::waker& w) mut {
+        if (this.left == 0) {
+            return std::some(1);
+        }
+        this.left -= 1;
+        w.wake();
+        return std::none;
+    }
+}
+
+resumable<u32> sum(u32 n) {
+    mut u32 total = 0;
+    for (u32 i : 0..n) {
+        total += await ready_after{ .left = i };
+    }
+    return total;
+}
+
+resumable<u32> outer() {
+    u32 a = await sum(3);
+    mut auto later = sum(2);
+    u32 b = await later;
+    return a + b;
+}
+
+u32 drive() {
+    mut std::waker w = std::waker{};
+    mut auto r = outer();
+    while (true) {
+        match (r.poll(mut w)) {
+            std::some(v) => {
+                return v;
+            },
+            std::none => {},
+        }
+    }
+}

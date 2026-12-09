@@ -42,14 +42,14 @@ Arithmetic on small structs of the same number type is turned into vector instru
 - `edaxc simd-report` shows what a function became.
 
 ### 3. Every value can be moved by copying its bytes
-> **Planned:** the guarantee. Today it is true of the code edaxc generates, but the optimizer isn't told about it until the mid-level IR exists.
+> **Planned:** the guarantee. Today it is true of the code edaxc generates (every function goes through the mid-level IR, where a move is a `move` operand), but the optimizer isn't told about it yet.
 
 - References can't be stored and views can't outlive their source, so **no Edax value points into itself**. Moving a value is a copy of its bytes; the moved-from value is not destroyed.
 - Growing a `std::darray`, rehashing a map, `std::swap` and sorting are `memcpy`/`memmove` for every element type. There is no "is it nothrow-movable" question as in C++.
 - C++ objects that must not move stay behind a pointer in their wrappers (see [C and C++ Interop](../interop/c-interop.md)).
 
 ### 4. In-place construction
-> **Planned:** the guarantee for every case, with the mid-level IR. Today values are built in place in most cases (large results go straight into the caller's memory).
+> **Planned:** the guarantee for every case, on the mid-level IR. Today values are built in place in most cases (large results go straight into the caller's memory).
 
 - A `T{...}` or a call returning `T` that initializes a variable, a field, a container slot or a return value is **built in place**: no temporary is made and moved.
 - Library functions that build into a slot (`darray::push_with(make)`) get the same guarantee for `make()`'s result.
@@ -57,8 +57,10 @@ Arithmetic on small structs of the same number type is turned into vector instru
 ### 5. Checks that can't fail are removed
 Bounds, overflow and shift checks stay in every safe mode. The compiler removes the ones it can prove never fire:
 - the index of `for (usize i : 0..xs.length())` into `xs`, when `xs` isn't resized in the loop (the borrow rules prove that it isn't);
-- a run of indexes `xs[i]`, `xs[i + 1]`, `xs[i + 2]` becomes one check (**planned**, needs the mid-level IR; today LLVM removes such checks only when it can prove them itself);
-- overflow of `i + 1` when `i < len` and `len <= isize::max` (**planned**, as above).
+- the indexes of a loop up to `n` from outside (`out[i] = a[i] + b[i + 1]`): one test before the loop (`n <= a.length()`, `n < b.length()`) chooses a copy of it without them, the loop as written otherwise, so a panic stays where it was (see [EIR](../../../compiler/eir.md#loops-checked-before-they-run));
+- a run of indexes `xs[i]`, `xs[i + 1]`, `xs[i + 2]` outside a loop: LLVM merges them when it can prove them itself;
+- overflow of `i + 1` when `i < len`: the mid-level IR proves it (see [EIR](../../../compiler/eir.md#check-removal)), as it
+  proves the index of `while (i < xs.length()) xs[i]` and `if (i < xs.length()) xs[i]`.
 
 A program can add facts:
 

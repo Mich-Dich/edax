@@ -1,0 +1,4 @@
+exit: 0
+--- stdout
+6 10 true 4 4607182418800017408 bc a 4.0
+--- stderr

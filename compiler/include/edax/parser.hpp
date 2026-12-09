@@ -18,6 +18,14 @@ namespace edax {
 ast::File parse(const SourceFile& file, FileId id, const std::vector<Token>& tokens,
                 DiagnosticEngine& diags);
 
+// Parses a whole file of the copy of a template (spec 14) whose class and struct methods that can
+// wait for their first use (ast::body_on_demand) keep only the span of their body. `tokens`
+// were parsed before without errors.
+ast::File parse_deferring_bodies(const SourceFile& file, FileId id, const std::vector<Token>& tokens, DiagnosticEngine& diags);
+
+// Parses a function body, `{ ... }`: one that parse_deferring_bodies skipped.
+ast::BlockPtr parse_body(const SourceFile& file, FileId id, const std::vector<Token>& tokens, DiagnosticEngine& diags);
+
 // Parses a single expression (unit tests). Reports an error if tokens remain.
 ast::ExprPtr parse_expression(const SourceFile& file, FileId id, const std::vector<Token>& tokens,
                               DiagnosticEngine& diags);

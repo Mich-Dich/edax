@@ -193,6 +193,8 @@ struct FunctionState {
     bool                deducing = false;  // a lambda without '->', or a `deduce` function: result from `return`
     bool                lambda   = false;  // the body of a lambda
     const Type*         deduced  = nullptr;
+    const Type*         yields   = nullptr;   // a generator: the type of what `yield` hands out
+    bool                resumable = false;    // a resumable function: `await` is allowed
     std::string         name;
     const FunctionDecl* decl = nullptr;   // the function being checked (not for lambdas)
 };
@@ -236,6 +238,14 @@ public:
         bind_wrap_handles();
         for (auto& [name, m] : program_.modules) {
             module_ = m.get();
+            for (Symbol* item : m->item_order) bind_template_bases(item);
+        }
+        for (auto& [name, m] : program_.modules) {
+            module_ = m.get();
+            for (Symbol* item : m->item_order) check_template_implementations(item);
+        }
+        for (auto& [name, m] : program_.modules) {
+            module_ = m.get();
             if (m->header) check_file(m->header->ast);
             if (m->source) check_file(m->source->ast);
         }
@@ -244,6 +254,132 @@ public:
         read_codegen_annotations();
         if (program_.is_plugin) find_plugin_entry();
         record_singleton_thread_safety();
+    }
+
+    // `struct counter : source<u32>` (an interface template, E9): resolution saw the template;
+    // the type implements its instance. Called for each type, and for each instance of a type
+    // template (where `source<T>` becomes the instance for its arguments).
+    void bind_template_bases(Symbol* t) {
+        if (!t || !t->decl || (t->decl->is_template && !t->template_of)) return;
+        if (t->kind != SymbolKind::struct_ && t->kind != SymbolKind::class_ && t->kind != SymbolKind::interface) return;
+        // An instance's copy has its bases unresolved: the template's are, over the template's parameters.
+        const Decl* written = t->template_of && t->template_of->decl ? t->template_of->decl : t->decl;
+        for (const TypePtr& base : written->as<TypeDecl>().bases) {
+            if (!base || base->kind != TypeKind::named) continue;
+            const Symbol* templ = base->as<NamedType>().symbol;
+            if (!templ || !templ->decl || !templ->decl->is_template || templ->template_of || templ->kind != SymbolKind::interface) continue;
+            // The template's parameters as this base names them, by their position in the template's list.
+            std::map<const Symbol*, const Type*> subst;
+            if (t->template_of) {
+                std::function<void(const TypeExpr&)> visit = [&](const TypeExpr& x) {
+                    switch (x.kind) {
+                    case TypeKind::named: {
+                        const Symbol* p = x.as<NamedType>().symbol;
+                        if (p && p->kind == SymbolKind::type_param && p->template_param) {
+                            for (std::size_t i = 0; i < written->template_params.size() && i < t->template_args.size(); ++i) {
+                                if (&written->template_params[i] == p->template_param) subst[p] = t->template_args[i];
+                            }
+                        }
+                        for (const PathSegment& seg : x.as<NamedType>().path.segments) {
+                            for (const TemplateArg& a : seg.template_args) {
+                                if (a.type) visit(*a.type);
+                            }
+                        }
+                        break;
+                    }
+                    case TypeKind::reference:
+                        if (x.as<ReferenceType>().inner) visit(*x.as<ReferenceType>().inner);
+                        break;
+                    case TypeKind::function:
+                        if (x.as<FunctionType>().result) visit(*x.as<FunctionType>().result);
+                        for (const TypePtr& p : x.as<FunctionType>().params) visit(*p);
+                        break;
+                    case TypeKind::tuple:
+                        for (const TypePtr& e : x.as<TupleType>().elements) visit(*e);
+                        break;
+                    default: break;
+                    }
+                };
+                visit(*base);
+            }
+            const Type* bt = tc_.lower(*base, t->template_of ? &subst : substitution_of(t));
+            if (!bt || !bt->is(Kind::user) || !bt->symbol) continue;
+            auto it = std::find(t->bases.begin(), t->bases.end(), templ);
+            if (it != t->bases.end()) *it = const_cast<Symbol*>(bt->symbol);
+            else if (std::find(t->bases.begin(), t->bases.end(), bt->symbol) == t->bases.end()) t->bases.push_back(const_cast<Symbol*>(bt->symbol));
+        }
+        for (Symbol* m : t->member_order) {   // defaults of interface templates: their parameters are the instance's arguments
+            if (m->kind != SymbolKind::method || !m->default_of || m->default_params.empty()) continue;
+            const Symbol* inst = implemented_instance(t, m->default_of->parent);
+            if (!inst) continue;
+            m->template_subst = t->template_subst;
+            for (std::size_t i = 0; i < m->default_params.size() && i < inst->template_args.size(); ++i) {
+                m->template_subst[m->default_params[i]] = inst->template_args[i];
+            }
+        }
+    }
+
+    // A struct or class implements each method of the instances of interface templates it
+    // implements (E9) with the instance's types: `std::option<T> pull()` of `source<u32>` needs
+    // `std::option<u32> pull()`. Resolution matched them by name and the other types only.
+    void check_template_implementations(Symbol* t) {
+        if (!t || !t->decl || (t->decl->is_template && !t->template_of)) return;
+        if (t->kind != SymbolKind::struct_ && t->kind != SymbolKind::class_) return;
+        std::vector<const Symbol*> interfaces;
+        std::set<const Symbol*>    seen;
+        std::function<void(const Symbol*, bool)> collect = [&](const Symbol* b, bool templated) {
+            if (!b || !seen.insert(b).second) return;
+            bool inst = b->kind == SymbolKind::interface && b->template_of;
+            if (b->kind == SymbolKind::interface && (inst || templated)) interfaces.push_back(b);
+            for (const Symbol* x : b->bases) collect(x, templated || inst);
+        };
+        for (const Symbol* b : t->bases) collect(b, false);
+        auto signature = [&](const Symbol* m) {
+            const FunctionDecl&      f = m->function_decl();
+            const auto*              subst = sema::substitution_of(m);
+            std::vector<const Type*> out;
+            out.push_back(f.result ? tc_.lower(*f.result, subst) : tc_.void_());
+            for (const Param& p : f.params) out.push_back(p.type ? tc_.lower(*p.type, subst) : nullptr);
+            return out;
+        };
+        auto text = [](const std::vector<const Type*>& sig, const std::string& name) {
+            std::string out = "'" + types::to_string(sig[0]) + " " + name + "(";
+            for (std::size_t i = 1; i < sig.size(); ++i) out += (i > 1 ? ", " : "") + (sig[i] ? types::to_string(sig[i]) : std::string("?"));
+            return out + ")'";
+        };
+        for (const Symbol* iface : interfaces) {
+            for (const Symbol* req : iface->member_order) {
+                if (req->kind != SymbolKind::method || !req->decl || req->function_decl().is_static) continue;
+                std::vector<const Type*> want = signature(req);
+                const Symbol*            near = nullptr;
+                bool                     ok   = false;
+                for (const Symbol* c = t; c && !ok; c = c->base_class()) {
+                    for (const Symbol* mem : c->member_order) {
+                        if (mem->kind != SymbolKind::method || mem->name != req->name || !mem->decl) continue;
+                        const FunctionDecl& f = mem->function_decl();
+                        if (f.params.size() != req->function_decl().params.size() || f.is_mut != req->function_decl().is_mut) continue;
+                        if (signature(mem) == want) {
+                            ok = true;
+                            break;
+                        }
+                        if (!near) near = mem;
+                    }
+                }
+                if (ok) continue;
+                std::string what = std::format("{}::{}", types::to_string(tc_.user(iface)), req->name);
+                if (near) {
+                    note(error(DiagCode::E3043, near->span,
+                               std::format("'{}' of '{}' does not implement '{}': it is {}, the interface's is {}", near->name, t->name, what,
+                                           text(signature(near), near->name), text(want, req->name)),
+                               "different types"),
+                         "the interface's method", req->span);
+                } else {
+                    note(error(DiagCode::E3045, t->span, std::format("'{}' does not implement '{}' ({})", t->name, what, text(want, req->name)),
+                               "missing implementation"),
+                         "declared here", req->span);
+                }
+            }
+        }
     }
 
     // For the ownership checker: which fields of each singleton can go to other threads.
@@ -844,6 +980,7 @@ public:
         module_ = s->module;
         if (const auto* subst = sema::substitution_of(s)) subst_ = *subst;
         Symbol* self = s->parent && s->parent->is_type() ? s->parent : nullptr;
+        if (self) materialize(self, const_cast<Decl&>(*d));
         check_function(const_cast<FunctionDecl&>(d->as<FunctionDecl>()), self);
     }
 
@@ -889,9 +1026,19 @@ public:
                      m->name_span);
             }
         }
+        auto when_used = [](const Decl& m) {
+            return m.kind == DeclKind::function && !m.as<FunctionDecl>().is_destructor && !m.as<FunctionDecl>().is_virtual &&
+                   !m.as<FunctionDecl>().is_override && checked_when_used(m.as<FunctionDecl>());
+        };
+        for (DeclPtr& m : copy.as<TypeDecl>().members) {   // first: the other members may use them
+            if (when_used(*m) && !program_.used_instance_methods.count(m.get())) program_.pending_methods[m.get()] = inst;
+        }
         for (DeclPtr& m : copy.as<TypeDecl>().members) {
             bool lazy = m->kind == DeclKind::function && !m->as<FunctionDecl>().is_destructor &&
                         !m->as<FunctionDecl>().is_virtual && !m->as<FunctionDecl>().is_override;
+            if (when_used(*m) && program_.pending_methods.count(m.get())) continue;   // checked at its first use (use_method)
+            if (when_used(*m)) continue;   // used already while the members before it were checked: checked then
+            materialize(inst, *m);
             std::size_t mark = diags_.size();
             check_decl(*m, inst);
             if (!lazy || diags_.size() == mark) continue;
@@ -905,11 +1052,40 @@ public:
         }
     }
 
+    // A method of a class template instance whose body is checked at its first use: not the
+    // operators and the methods code generation calls by name, which are checked with the instance.
+    static bool checked_when_used(const FunctionDecl& f) {
+        return (f.body || f.has_deferred_body()) && ast::body_on_demand(f);
+    }
+
+    // Checks the method `m` of the instance `inst` now (its first use); its errors, kept back.
+    std::vector<Diagnostic> check_pending_method(Symbol* inst, Decl& m) {
+        materialize(inst, m);
+        bind_wrap_handles();
+        module_ = inst->module;
+        subst_  = inst->template_subst;
+        std::size_t mark = diags_.size();
+        check_decl(m, inst);
+        if (diags_.size() == mark) return {};
+        std::vector<Diagnostic> found = diags_.take_since(mark);
+        bool errors = std::any_of(found.begin(), found.end(), [](const Diagnostic& d) { return d.severity == Severity::error; });
+        if (errors) return found;
+        for (Diagnostic& d : found) diags_.add(std::move(d));
+        return {};
+    }
+
     // A method of a template instance is used (called, or an operator): its deferred errors
     // are reported now, at the use.
     void use_method(const Symbol* s, Span at) {
         if (!s || !s->decl) return;
         program_.used_instance_methods.insert(s->decl);
+        if (auto p = program_.pending_methods.find(s->decl); p != program_.pending_methods.end()) {
+            Symbol* inst = p->second;
+            program_.pending_methods.erase(p);
+            Checker c(program_, diags_, instantiator_);
+            std::vector<Diagnostic> found = c.check_pending_method(inst, const_cast<Decl&>(*s->decl));
+            if (!found.empty()) program_.deferred_errors[s->decl] = std::move(found);
+        }
         auto it = program_.deferred_errors.find(s->decl);
         if (it == program_.deferred_errors.end()) return;
         std::vector<Diagnostic> found = std::move(it->second);
@@ -1102,6 +1278,33 @@ private:
 
     // --- assignability --------------------------------------------------------------------
 
+    // Whether the call `c` in the function being checked goes straight to the heap: it is the
+    // argument of `std::boxed_generator<T>::make`, `std::boxed_awaitable<T>::make` or `std::unique_ptr<...>::make` (a generator or
+    // resumable function calling itself, E9).
+    bool boxed(const CallExpr& c) {
+        if (!fn_.decl || !fn_.decl->body) return false;
+        bool found = false;
+        ast::walk_exprs(*fn_.decl->body, [&](Expr& x) {
+            if (found || x.kind != ExprKind::call) return !found;
+            const auto& call = x.as<CallExpr>();
+            if (call.args.size() != 1 || call.args[0].get() != &c || call.callee->kind != ExprKind::path) return true;
+            const auto& segs = call.callee->as<PathExpr>().path.segments;
+            found = segs.size() >= 2 && segs.back().name == "make" &&
+                    (segs[segs.size() - 2].name == "boxed_generator" || segs[segs.size() - 2].name == "boxed_awaitable" ||
+                     segs[segs.size() - 2].name == "unique_ptr");
+            return !found;
+        });
+        return found;
+    }
+
+    // A generator's value is a `std::sequence<T>` of what it yields, a resumable's a
+    // `std::awaitable<T>` of its result (functions/generators.md, E9).
+    bool generator_implements(const Type* g, const Symbol* iface) const {
+        if (!g || !g->is(Kind::generator) || !iface || iface->kind != SymbolKind::interface) return false;
+        const Symbol* templ = std_item(g->is_resumable() ? "awaitable" : "sequence");
+        return templ && iface->template_of == templ && iface->template_args.size() == 1 && iface->template_args[0] == g->inner;
+    }
+
     static bool is_ancestor(const Symbol* t, const Symbol* base) {
         for (const Symbol* b : t->bases) {
             if (b == base || is_ancestor(b, base)) return true;
@@ -1158,6 +1361,7 @@ private:
             return -1;
         }
         if (f->is(Kind::user) && t->is(Kind::user) && to_ref && is_ancestor(f->symbol, t->symbol)) return 1;
+        if (to_ref && t->is(Kind::user) && generator_implements(f, t->symbol)) return 1;
         // A distinct type with a check, read as its underlying type: `absolute_path` → `path&` or `path`.
         if (f->is(Kind::user) && distinct_check_of(f) && distinct_underlying(f) == t && !(to_ref && to->is_mut)) return 1;
         if (smart_upcast(f, t)) return 1;
@@ -1240,6 +1444,7 @@ private:
             if (!std::equal(fa_all.begin() + 1, fa_all.end(), ta_all.begin() + 1)) return false;   // the same allocator
             const Type* fa = f->symbol->template_args[0];
             const Type* ta = t->symbol->template_args[0];
+            if (ta->is(Kind::user) && generator_implements(fa, ta->symbol)) return true;   // a generator boxed as a std::sequence<T>
             return fa->is(Kind::user) && ta->is(Kind::user) && is_ancestor(fa->symbol, ta->symbol);
         }
         return false;
@@ -1686,7 +1891,10 @@ private:
             note(error(DiagCode::W4002, e.span, "implicit allocation of a std::string from a string literal",
                        "allocates"),
                  "write 'std::string::from(\"...\")' to make the allocation visible");
-            if (t->is(Kind::user)) e.conversion = Expr::Conversion::literal_to_string;
+            if (t->is(Kind::user)) {
+                e.conversion   = Expr::Conversion::literal_to_string;
+                e.converted_to = t;
+            }
         }
         if (lambda_fits(types::strip_ref(e.type), t) && !target->is(Kind::reference)) {
             e.conversion   = Expr::Conversion::to_callable;
@@ -2033,6 +2241,22 @@ private:
     void check_function(FunctionDecl& fn, Symbol* self) {
         if (!fn.body) return;
         if (!begin_check(&fn)) return;   // checked already (on demand, for compile-time code)
+        // A default of an interface template (E9): checked with the template's parameters as the
+        // implemented instance's arguments.
+        struct RestoreSubst {
+            std::map<const Symbol*, const Type*>& at;
+            std::optional<std::map<const Symbol*, const Type*>> saved;
+            ~RestoreSubst() { if (saved) at = std::move(*saved); }
+        } restore{subst_, std::nullopt};
+        if (self) {
+            for (const Symbol* m : self->member_order) {
+                if ((m->decl == &fn || m->definition == &fn) && !m->default_params.empty() && !m->template_subst.empty()) {
+                    restore.saved = subst_;
+                    subst_        = m->template_subst;
+                    break;
+                }
+            }
+        }
         FunctionState saved   = fn_;
         int           unsafe0 = unsafe_depth_;
         fn_                   = FunctionState{};
@@ -2041,6 +2265,23 @@ private:
         if (fn.result && fn.result->kind == TypeKind::deduce) {
             fn_.result   = nullptr;
             fn_.deducing = true;
+        }
+        if (fn.is_generator) {   // its body ends the sequence with `return;` and hands out values with `yield`
+            fn_.yields = fn_.result->is(Kind::generator) ? fn_.result->inner : tc_.error();
+            fn_.result = tc_.void_();
+            const Symbol* opt = std_item("option");   // what its next() gives (code generation needs the instance)
+            if (opt && !fn_.yields->is_unknown() && !fn_.yields->is(Kind::type_param)) tc_.instance(opt, {fn_.yields});
+        }
+        if (fn.is_resumable) {   // its body returns the result; `await` stops it until what it waits for is ready
+            fn_.result    = fn_.result->is_resumable() ? fn_.result->inner : tc_.error();
+            fn_.resumable = true;
+            const Symbol* opt = std_item("option");   // what its poll() gives
+            if (opt && !fn_.result->is_unknown() && !fn_.result->is(Kind::type_param)) tc_.instance(opt, {fn_.result});
+            if (const Symbol* waker = std_item("waker")) {
+                fn.waker_type = tc_.reference(tc_.user(waker), true);
+            } else {
+                error(DiagCode::E4262, fn.result->span, "a resumable function needs the standard library's 'std::waker'", "here");
+            }
         }
         fn_.self            = self;
         fn_.has_this        = self && !fn.is_static;
@@ -2873,7 +3114,8 @@ private:
                                     types::to_string(t)),
                      p.local->span);
             } else {
-                note(d, std::format("declare it 'mut {} {}'", types::to_string(t), p.local->name), p.local->span);
+                std::string spelled = t->is(Kind::generator) || t->is(Kind::closure) ? "auto" : types::to_string(t);   // unnamed types
+                note(d, std::format("declare it 'mut {} {}'", spelled, p.local->name), p.local->span);
             }
         }
     }
@@ -3001,8 +3243,61 @@ private:
             check_return(r);
             return set(e, tc_.never());
         }
+        case ExprKind::yield_: {
+            auto& y = e.as<YieldExpr>();
+            infer(*y.value);
+            if (!fn_.yields) {
+                Diagnostic& d = error(DiagCode::E4260, y.span, "'yield' is only allowed in a generator", "not in a generator");
+                note(d, "a generator is a function returning 'generator<T>' (it can't yield from a lambda inside it)");
+                if (y.value->type && y.value->type->is_untyped()) settle(*y.value, tc_.error());
+            } else {
+                coerce(*y.value, fn_.yields);
+            }
+            return set(e, tc_.void_());
+        }
+        case ExprKind::await_: return infer_await(e.as<AwaitExpr>());
         }
         return set(e, tc_.error());
+    }
+
+    // `await value` (functions/generators.md): the payload of the `std::option` the value's poll
+    // gives. A resumable is polled through its own poll(); anything else needs
+    // `std::option<T> poll(mut std::waker& w) mut`. A place is polled where it is (so it must be
+    // mutable); a temporary belongs to the await.
+    const Type* infer_await(AwaitExpr& a) {
+        const Type* t = types::strip_ref(infer(*a.value));
+        if (!fn_.resumable) {
+            Diagnostic& d = error(DiagCode::E4262, a.span, "'await' is only allowed in a resumable function", "not in a resumable function");
+            note(d, "a resumable function returns 'resumable<T>' (it can't await from a lambda inside it)");
+            return set(a, tc_.error());
+        }
+        if (t->is_unknown()) return set(a, tc_.error());
+        const Symbol* opt = std_item("option");
+        if (t->is_resumable()) {
+            a.option_type = opt && !t->inner->is_unknown() ? tc_.instance(opt, {t->inner}) : tc_.error();
+        } else if (t->is(Kind::user)) {
+            for (Symbol* m : find_methods(t->symbol, "poll")) {
+                const FunctionDecl* f = m->function();
+                if (!f || f->params.size() != 1 || f->is_template || !f->is_mut || !f->result) continue;
+                a.poll_symbol = m;
+                a.option_type = lower_owned(m, *f->result);
+                break;
+            }
+            if (!a.poll_symbol || !a.option_type || !is_std_instance(a.option_type, "option")) {
+                Diagnostic& d = error(DiagCode::E4262, a.value->span, std::format("{} can't be awaited", quoted(t)), "nothing to poll");
+                note(d, "an awaited value is a resumable, or has 'std::option<T> poll(mut std::waker& w) mut'");
+                return set(a, tc_.error());
+            }
+        } else {
+            Diagnostic& d = error(DiagCode::E4262, a.value->span, std::format("{} can't be awaited", quoted(t)), "nothing to poll");
+            note(d, "an awaited value is a resumable, or has 'std::option<T> poll(mut std::waker& w) mut'");
+            return set(a, tc_.error());
+        }
+        Place p = place_of(*a.value);
+        if (p.is_place && !p.is_temporary) require_mutable(p, *a.value, "await");
+        const Type* inner = is_std_instance(a.option_type, "option") && a.option_type->symbol->template_args.size() == 1
+                                ? a.option_type->symbol->template_args[0] : nullptr;
+        return set(a, inner ? inner : tc_.error());
     }
 
     void check_return(ReturnExpr& r) {
@@ -3032,8 +3327,14 @@ private:
         if (!result) return;   // lambda without '->', or deduce
         if (result->is(Kind::void_)) {
             if (r.value && !(r.value->type && r.value->type->is(Kind::void_))) {
-                error(DiagCode::E4041, r.value->span, std::format("'{}' returns void but a value is returned here", fn_.name),
-                      "remove this value");
+                if (fn_.yields) {
+                    Diagnostic& e = error(DiagCode::E4041, r.value->span, std::format("generator '{}' returns no value", fn_.name),
+                                          "remove this value");
+                    note(e, "a generator hands out its values with 'yield'; 'return;' ends it");
+                } else {
+                    error(DiagCode::E4041, r.value->span, std::format("'{}' returns void but a value is returned here", fn_.name),
+                          "remove this value");
+                }
             }
             return;
         }
@@ -3940,6 +4241,10 @@ private:
                       : name == "meta::interface_hash" || name == "meta::type_id" || name == "meta::layout_hash" ? tc_.builtin("u64")
                                                                   : tc_.bool_();
         set(c, t);
+        if ((name == "size_of" || name == "align_of") && seg.template_args.size() == 1 && seg.template_args[0].type &&
+            lower(*seg.template_args[0].type)->is(Kind::generator)) {
+            return t;   // a generator's frame is laid out by code generation: LLVM gives its size
+        }
         c.constant = evaluate(c, "");
         return t;
     }
@@ -4567,6 +4872,25 @@ private:
         }
     }
 
+    // The one instance of the template `templ` among the bases of `t` (an interface template it
+    // implements, E9), directly or through other bases; null when there is none or more than one.
+    static const Symbol* implemented_instance(const Symbol* t, const Symbol* templ) {
+        const Symbol*                  found = nullptr;
+        std::vector<const Symbol*>     work(t->bases.begin(), t->bases.end());
+        std::set<const Symbol*>        seen;
+        while (!work.empty()) {
+            const Symbol* b = work.back();
+            work.pop_back();
+            if (!b || !seen.insert(b).second) continue;
+            if (b->template_of == templ) {
+                if (found && found != b) return nullptr;
+                found = b;
+            }
+            work.insert(work.end(), b->bases.begin(), b->bases.end());
+        }
+        return found;
+    }
+
     // Deduces template parameters by matching a parameter's type against an argument's type:
     // `std::darray<T>&` against `std::darray<u32>` gives T = u32 (spec 14).
     static void unify(const TypeExpr& pattern, const Type* at, std::map<const Symbol*, const Type*>& subst) {
@@ -4599,9 +4923,17 @@ private:
                 if (Symbol* sm = sym->module->item("std::span_mut")) sym = sm;
             }
         }
-        if (!at->is(Kind::user) || at->symbol->template_of != sym || nt.path.segments.empty()) return;
+        if (at->is(Kind::generator) && sym->kind == SymbolKind::interface && sym->module && sym->module->name == "std" &&
+            sym->name == (at->is_resumable() ? "awaitable" : "sequence") && !nt.path.segments.empty()) {   // E9: what a generator implements
+            const auto& targs = nt.path.segments.back().template_args;
+            if (targs.size() == 1 && targs[0].type) unify(*targs[0].type, at->inner, subst);
+            return;
+        }
+        if (!at->is(Kind::user) || nt.path.segments.empty()) return;
+        const Symbol* matched = at->symbol->template_of == sym ? at->symbol : implemented_instance(at->symbol, sym);
+        if (!matched) return;
         const auto& targs = nt.path.segments.back().template_args;
-        const auto& given = at->symbol->template_args;
+        const auto& given = matched->template_args;
         for (std::size_t i = 0; i < targs.size() && i < given.size(); ++i) {
             if (targs[i].type) {
                 unify(*targs[i].type, given[i], subst);
@@ -5349,11 +5681,23 @@ private:
                 Symbol* target = call_target(*chosen, c.span, ast::to_string(pe.path));
                 if (!target) return set(c, tc_.error());
                 pe.symbol   = target;
+                if (const FunctionDecl* tf = target->function(); tf && (tf->is_generator || tf->is_resumable) && fn_.decl && !fn_.lambda &&
+                                                                (target->decl == fn_.decl || target->definition == fn_.decl) && !boxed(c)) {
+                    std::string_view what = tf->is_resumable ? "resumable function" : "generator";
+                    Diagnostic& d = error(DiagCode::E4261, c.span, std::format("{} '{}' calls itself", what, target->name),
+                                          "its state would contain itself");
+                    note(d, std::format("a {}'s state is part of its value, so it can't hold another state of the same {}", what, what));
+                    note(d, tf->is_resumable ? "put the call's value on the heap: 'await std::boxed_awaitable<T>::make(...)'"
+                                             : "put the call's value on the heap: 'std::boxed_generator<T>::make(...)'");
+                }
                 use_method(target, callee.span);
                 callee.type = nullptr;   // functions are not values
                 check_compile_time_call(target, c.span);
                 check_unsafe_call(target, c.span);
                 const Type* result = chosen->result;
+                if (const FunctionDecl* tf = target->function(); tf && (tf->is_generator || tf->is_resumable) && tf->result) {
+                    result = lower_owned(target, *tf->result);   // an instance's own state type, not its template's
+                }
                 if (const FunctionDecl* tf = target->function(); tf && tf->result && tf->result->kind == TypeKind::deduce) {
                     if (!tf->deduced_result) ensure_function(target);
                     result = tf->deduced_result ? tf->deduced_result : tc_.error();   // set when its body was checked
@@ -5403,6 +5747,30 @@ private:
             }
             if (types::is_std_builtin_method(t, name)) return infer_std_method(c, t, name, args);
             if (t->is(Kind::meta)) return infer_meta_method(c, me, t, name, args);
+            if (t->is_resumable()) {   // `r.poll(mut w)` runs it to its next `await` (functions/generators.md)
+                me.type = tc_.error();
+                const Symbol* waker = std_item("waker");
+                if (name != "poll" || args.size() != 1 || !waker) {
+                    wrong_args(c, args, std::format("{} has only 'poll(mut std::waker& w)'", quoted(t)));
+                    return set(c, tc_.error());
+                }
+                coerce(*args[0], tc_.reference(tc_.user(waker), true));
+                Place p = place_of(*me.object);
+                if (p.is_place && !p.is_temporary) require_mutable(p, *me.object, "poll");
+                const Symbol* opt = std_item("option");
+                return set(c, opt && !t->inner->is_unknown() ? tc_.instance(opt, {t->inner}) : tc_.error());
+            }
+            if (t->is(Kind::generator)) {   // `g.next()` resumes it (functions/generators.md)
+                me.type = tc_.error();
+                if (name != "next" || !args.empty()) {
+                    wrong_args(c, args, std::format("{} has only 'next()'", quoted(t)));
+                    return set(c, tc_.error());
+                }
+                Place p = place_of(*me.object);
+                if (p.is_place && !p.is_temporary) require_mutable(p, *me.object, "resume");
+                const Symbol* opt = std_item("option");
+                return set(c, opt && !t->inner->is_unknown() ? tc_.instance(opt, {t->inner}) : tc_.error());
+            }
             if (t->is(Kind::vector) || t->is(Kind::mask)) return infer_vector_method(c, me, t, name, args);
             if (types::is_number_method(t, name)) return infer_number_method(c, t, name, args);
             if ((is_std_instance(t, "span") || is_std_instance(t, "span_mut")) && (name == "load" || name == "store") &&
@@ -5474,7 +5842,7 @@ private:
                 // Built-in copy types are cloneable too (std::cloneable, spec 14): the copy.
                 if (args.empty() && name == "clone" &&
                     (t->is_integer() || t->is_float() || t->is(Kind::bool_) || t->is(Kind::char_) || t->is(Kind::pointer) ||
-                     t->is(Kind::static_str) || (t->is(Kind::external) && t->name == "std::str"))) {
+                     t->is(Kind::static_str) || (t->is(Kind::external) && t->name == "std::str") || t->is(Kind::tuple))) {
                     return set(c, t);
                 }
                 if (args.empty() && (t->is(Kind::static_str) || (t->is(Kind::external) && t->name == "std::str"))) {
@@ -5598,6 +5966,9 @@ private:
             check_compile_time_call(chosen->symbol, c.span);
             check_unsafe_call(chosen->symbol, c.span);
             const Type* result = chosen->result;
+            if (const FunctionDecl* tf = me.symbol ? me.symbol->function() : nullptr; tf && (tf->is_generator || tf->is_resumable) && tf->result) {
+                result = lower_owned(me.symbol, *tf->result);   // an instance's own state type, not its template's
+            }
             // `deduce` (`pool.spawn(f)`): the instance's result, known once its body is checked.
             if (const FunctionDecl* tf = me.symbol ? me.symbol->function() : nullptr; tf && tf->result && tf->result->kind == TypeKind::deduce) {
                 if (!tf->deduced_result) ensure_function(me.symbol);
@@ -6824,6 +7195,17 @@ private:
             }
         } else if (sit->is(Kind::user)) {
             infer_for_over(f, sit, var);
+        } else if (sit->is(Kind::generator) && !sit->is_resumable()) {   // a generator is a stream of its yields
+            if (var->is(Kind::reference)) {
+                error(DiagCode::E4010, f.type->span, "a generator's values are values, not references",
+                      std::format("write '{}'", types::to_string(sit->inner)));
+            } else if (!var->is_unknown() && !sit->inner->is_unknown() && var != sit->inner) {
+                mismatch(f.type->span, var, sit->inner, " (the generator's values)");
+            }
+            Place p = place_of(*f.iterable);
+            if (p.is_place && !p.is_temporary) require_mutable(p, *f.iterable, "read from");
+            const Symbol* opt = std_item("option");
+            if (opt && !sit->inner->is_unknown()) f.option_type = tc_.instance(opt, {sit->inner});
         } else if (!sit->is_unknown() && !sit->is(Kind::external)) {
             error(DiagCode::E4013, f.iterable->span, std::format("cannot iterate over {}", quoted(sit)), "not iterable");
         }
@@ -7481,6 +7863,7 @@ private:
     const Type* deduced_loop_variable(ForExpr& f, const Type* it) {
         if (it->is_unknown()) return tc_.error();
         if (it->is(Kind::range)) return it->inner->is_untyped() ? tc_.error() : it->inner;
+        if (it->is(Kind::generator)) return it->is_resumable() ? tc_.error() : it->inner;
         if (!it->is(Kind::user)) return tc_.error();   // reported by the loop
         if (Symbol* len = nullary_method(it, "length")) {
             (void)len;
@@ -8059,6 +8442,8 @@ private:   // compile-time values that depend on a template parameter
     bool ensure_function(const Symbol* s);
     std::shared_ptr<const ct::Value> ensure_constant(const Symbol* g);
     void ensure_field(const Symbol* f);
+    // The method `m` of the instance `inst`, with its body parsed and resolved if that waited (Instantiator::materialize).
+    void materialize(Symbol* inst, Decl& m);
 
     // The instance of the function template `templ` for `args` (spec 14), defined after Instantiator.
     Symbol* instantiate_function(const Symbol* templ, const std::vector<const Type*>& args, std::optional<Span> site = std::nullopt);
@@ -8205,6 +8590,8 @@ public:
             checker.constraints_hold(declared, args, *checker.instance_site_, templ->name);
         }
         std::size_t mark = diags_.size();
+        checker.bind_template_bases(inst);
+        checker.check_template_implementations(inst);
         checker.check_instance(inst, *copy);
         add_frame(mark, templ, inst, checker.instance_site_);
         return t;
@@ -8513,15 +8900,21 @@ private:
             if (copy && copy->kind == DeclKind::function) expand_pack(copy->as<FunctionDecl>(), templ.pack_count);
             return copy;
         }
-        Decl* copy = reparse(templ.definition ? *templ.definition : *templ.decl);
-        if (copy && templ.source_block) merge_source_block(*copy, reparse(*templ.source_block));
+        // A class or struct template: the methods that can wait are parsed when first used
+        // (materialize). Not with a pack of values, whose expansion edits the bodies.
+        bool defer = (templ.kind == SymbolKind::struct_ || templ.kind == SymbolKind::class_) && templ.decl &&
+                     std::none_of(templ.decl->template_params.begin(), templ.decl->template_params.end(),
+                                  [](const TemplateParam& p) { return p.is_pack; });
+        Decl* copy = reparse(templ.definition ? *templ.definition : *templ.decl, defer);
+        if (copy && templ.source_block) merge_source_block(*copy, reparse(*templ.source_block, defer));
         return copy;
     }
 
-    Decl* reparse(const Decl& src) {
+    Decl* reparse(const Decl& src, bool defer = false) {
         const SourceFile& file    = sources_.file(src.span.file);
         std::vector<Token> tokens = tokens_of(file, src.span.file, src.span.begin, src.span.end);
-        program_.instance_files.push_back(parse(file, src.span.file, tokens, diags_));
+        program_.instance_files.push_back(defer ? parse_deferring_bodies(file, src.span.file, tokens, diags_)
+                                                : parse(file, src.span.file, tokens, diags_));
         ast::File& parsed = program_.instance_files.back();
         if (parsed.decls.size() != 1) return nullptr;
         return parsed.decls.front().get();
@@ -8561,10 +8954,12 @@ private:
             if (mem->kind == DeclKind::function) {
                 auto& fn    = mem->as<FunctionDecl>();
                 auto  match = std::find_if(into.begin(), into.end(), [&](const DeclPtr& d) {
-                    return d->kind == DeclKind::function && !d->as<FunctionDecl>().body && sig(d->as<FunctionDecl>()) == sig(fn);
+                    return d->kind == DeclKind::function && !d->as<FunctionDecl>().body && !d->as<FunctionDecl>().has_deferred_body() &&
+                           sig(d->as<FunctionDecl>()) == sig(fn);
                 });
                 if (match != into.end()) {
-                    (*match)->as<FunctionDecl>().body = std::move(fn.body);
+                    (*match)->as<FunctionDecl>().body          = std::move(fn.body);
+                    (*match)->as<FunctionDecl>().deferred_body = fn.deferred_body;
                     continue;
                 }
             }
@@ -8573,6 +8968,17 @@ private:
     }
 
 public:
+    // A method of the instance `inst` whose body was skipped (copy_of): its body parsed and resolved.
+    void materialize(Symbol* inst, FunctionDecl& fn) {
+        if (!fn.has_deferred_body() || !inst || !inst->template_of) return;
+        Span at          = fn.deferred_body;
+        fn.deferred_body = Span{};
+        const SourceFile& file = sources_.file(at.file);
+        std::vector<Token> tokens = tokens_of(file, at.file, at.begin, at.end);
+        fn.body = parse_body(file, at.file, tokens, diags_);
+        if (fn.body) resolve_instance_body(program_, diags_, inst->template_of, inst, fn);
+    }
+
     LineCol line_col(Span span) const { return sources_.file(span.file).line_col(span.begin); }
     std::string source_path(Span span) const { return span.file < sources_.count() ? sources_.file(span.file).path() : std::string(); }
 
@@ -8620,6 +9026,10 @@ std::shared_ptr<const ct::Value> Checker::ensure_constant(const Symbol* g) {
     if (instantiator_->states.count(g->decl)) return g->ct_value;   // in progress (a cycle) or done without a value
     Checker(program_, diags_, instantiator_).check_global_symbol(g);
     return g->ct_value;
+}
+
+void Checker::materialize(Symbol* inst, Decl& m) {
+    if (instantiator_ && m.kind == DeclKind::function) instantiator_->materialize(inst, m.as<FunctionDecl>());
 }
 
 void Checker::ensure_field(const Symbol* f) {

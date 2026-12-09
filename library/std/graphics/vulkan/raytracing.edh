@@ -54,6 +54,19 @@ namespace std::graphics::vulkan {
         bool any_hit_once = false;
     }
 
+    // Procedural geometry of a bottom-level structure, by device address: `count` axis-aligned boxes
+    // (VkAabbPositionsKHR: min x, y, z, max x, y, z as floats) `stride` bytes apart. Rays that enter a box run
+    // its hit group's intersection shader, which reports the hits (spheres, particles); gl_PrimitiveID is the
+    // box's index.
+    struct box_geometry {
+        u64 boxes = 0;
+        u64 stride = 24;
+        u32 count = 0;
+        // Rays skip the any-hit shader of opaque geometry.
+        bool opaque = true;
+        bool any_hit_once = false;
+    }
+
     // The memory a build needs: the structure's own, and the scratch of a build and of an update.
     struct build_sizes {
         u64 structure = 0;
@@ -95,6 +108,10 @@ namespace std::graphics::vulkan {
     template<std::graphics::api A>
     build_sizes bottom_sizes(device<A>& gpu, std::span<triangle_geometry> geometries, build_flags flags);
 
+    // The sizes a bottom-level structure of `geometries` (boxes) needs.
+    template<std::graphics::api A>
+    build_sizes bottom_box_sizes(device<A>& gpu, std::span<box_geometry> geometries, build_flags flags);
+
     // The sizes a top-level structure of `instance_count` instances needs.
     template<std::graphics::api A>
     build_sizes top_sizes(device<A>& gpu, u32 instance_count, build_flags flags);
@@ -104,6 +121,19 @@ namespace std::graphics::vulkan {
     template<std::graphics::api A>
     void build_bottom(device<A>& gpu, u64 command_buffer, acceleration_structure<A>& target, std::span<triangle_geometry> geometries,
                       u64 scratch, build_flags flags);
+
+    // Records building `target` from `geometries` (boxes), as build_bottom.
+    template<std::graphics::api A>
+    void build_bottom_boxes(device<A>& gpu, u64 command_buffer, acceleration_structure<A>& target, std::span<box_geometry> geometries,
+                            u64 scratch, build_flags flags);
+
+    // Records refitting `target` (built with fast_build_updatable from the same geometries: the same counts
+    // and indices, the positions moved) to its geometries as they are now; `scratch` has
+    // build_sizes.update_scratch bytes. Faster than a build; rays through it slow down as the triangles move
+    // far from where they were built, so build it again now and then.
+    template<std::graphics::api A>
+    void update_bottom(device<A>& gpu, u64 command_buffer, acceleration_structure<A>& target, std::span<triangle_geometry> geometries,
+                       u64 scratch);
 
     // Records building `target` from `count` instances at `instances` (vk::structure_instance, 64 bytes each,
     // the address aligned to 16). With `update`, refits the structure as it was last built

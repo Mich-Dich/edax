@@ -1,0 +1,6 @@
+exit: 134
+--- stdout
+15 6 4
+--- stderr
+tests/action/run/entry_checks_at_call.ed:36:13: panic in main: (1, 5) is outside 3x2
+note: the check `x < this.width && y < this.height` is at tests/action/run/entry_checks_at_call.ed:13:25

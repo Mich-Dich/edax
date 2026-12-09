@@ -1,0 +1,5 @@
+exit: 134
+--- stdout
+3
+--- stderr
+tests/action/run/resumable_polled_after_end.ed:5:16: panic in ready: resumable 'ready' was polled after it finished

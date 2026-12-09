@@ -1,0 +1,51 @@
+// functions/generators.md: `generator<T>` functions, `yield`, `next()` and `for` over a generator.
+import std;
+
+generator<u32> evens(u32 limit) {
+    for (u32 i : 0..limit) {
+        if (i % 2 == 0) {
+            yield i;
+        }
+    }
+}
+
+generator<u64> plus_one(std::darray<u64>& list) {
+    for (u64& x : list) {
+        yield x + 1;
+    }
+}
+
+generator<std::string> names(u32 n) {
+    for (u32 i : 0..n) {
+        yield std::format(f"name{i}");
+    }
+    return;
+}
+
+struct counter {
+    u32 start;
+    generator<u32> up(u32 n) {
+        for (u32 i : 0..n) {
+            yield this.start + i;
+        }
+    }
+}
+
+void use() {
+    for (u32 n : evens(10)) {
+        std::println(f"{n}");
+    }
+    for (auto n : evens(4)) {
+        std::println(f"{n}");
+    }
+    mut auto g = evens(3);
+    std::option<u32> first = g.next();
+    std::println(f"{first.value_or(0)}");
+    for (std::string s : names(2)) {
+        std::println(s);
+    }
+    counter c = counter{ .start = 1 };
+    for (u32 x : c.up(2)) {
+        std::println(f"{x}");
+    }
+}

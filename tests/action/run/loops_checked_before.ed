@@ -1,0 +1,33 @@
+// RUN: edaxc run %s
+// Loops checked before they run (docs/compiler/eir.md): with `n <= a.count` and `n <= b.count`
+// the loop runs as a copy without bounds checks; with a larger `n` it runs as written, so the
+// panic comes from the same index after the same work, and names the same line.
+
+import std;
+
+u64 dot(std::darray<u64>& a, std::darray<u64>& b, usize n) {
+    mut u64 total = 0;
+    for (usize i : 0..n) {
+        total +%= a[i] * b[i];
+    }
+    return total;
+}
+
+u64 neighbours(std::span<u64> xs, usize n) {
+    mut u64 total = 0;
+    mut usize i = 0;
+    while (i < n) {
+        total +%= xs[i] + xs[i + 1];
+        i += 1;
+    }
+    return total;
+}
+
+std::exit_code main() {
+    std::darray<u64> a = std::darray<u64>::from([1, 2, 3, 4]);
+    std::darray<u64> b = std::darray<u64>::from([5, 6, 7]);
+    std::println(f"{dot(a, b, 3)} {dot(a, b, 0)} {neighbours(a.as_span(), 3)}");
+    std::println(f"{neighbours(a.as_span(), 2)}");
+    std::println(f"{dot(a, b, 4)}");
+    return std::exit_code::success;
+}

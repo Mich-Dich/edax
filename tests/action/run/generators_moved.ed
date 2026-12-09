@@ -1,0 +1,37 @@
+// RUN: edaxc run %s
+// A generator whose state holds addresses of itself (a loop over its own list) may move before it
+// starts, not after: the next resume panics instead of reading through stale addresses.
+import std;
+
+generator<u64> local_list() {
+    mut std::darray<u64> list = default;
+    list.push(1);
+    list.push(2);
+    list.push(3);
+    for (u64& x : list) {
+        yield x * 10;
+    }
+}
+
+generator<u32> plain(u32 n) {
+    for (u32 i : 0..n) {
+        yield i;
+    }
+}
+
+i32 main() {
+    for (u64 x : local_list()) {
+        std::print(f"{x} ");
+    }
+    std::println("");
+    mut auto p = plain(3);
+    std::print(f"{p.next().value_or(9)} ");
+    mut auto q = move p;
+    std::println(f"{q.next().value_or(9)} {q.next().value_or(9)} {q.next().value_or(9)}");
+    mut auto g = local_list();
+    mut auto h = move g;
+    std::println(f"moved before start: {h.next().value_or(0)}");
+    mut auto k = move h;
+    std::println(f"moved after start: {k.next().value_or(0)}");
+    return 0;
+}

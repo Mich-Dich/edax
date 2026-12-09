@@ -1,0 +1,6 @@
+exit: 134
+--- stdout
+38 0 15
+8
+--- stderr
+tests/action/run/loops_checked_before.ed:11:26: panic in dot: index 3 out of bounds (length 3)

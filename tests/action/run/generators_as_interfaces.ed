@@ -1,0 +1,108 @@
+// RUN: edaxc run %s
+// A generator's value is a std::sequence<T>, a resumable's a std::awaitable<T> (E9); boxes erase
+// their types: lists of generators of different functions, a generator and a resumable function
+// that call themselves.
+import std;
+
+generator<u32> evens(u32 limit) {
+    for (u32 i : 0..limit) {
+        if (i % 2 == 0) { yield i; }
+    }
+}
+
+generator<u32> squares(u32 n) {
+    for (u32 i : 1..=n) { yield i * i; }
+}
+
+struct node {
+    u32 value;
+    std::darray<node> children;
+}
+
+generator<u32> walk(node& n) {
+    yield n.value;
+    for (node& c : n.children) {
+        for (u32 v : std::boxed_generator<u32>::make(walk(c))) { yield v; }
+    }
+}
+
+template<type T>
+u32 count(mut std::sequence<T>& s) {
+    mut u32 n = 0;
+    while (s.next().is_some()) { n += 1; }
+    return n;
+}
+
+u32 sum(mut std::sequence<u32>& s) {
+    mut u32 total = 0;
+    for (u32 x : s) { total += x; }
+    return total;
+}
+
+struct ready_after : std::awaitable<u32> {
+    u32 polls = 2;
+    std::option<u32> poll(mut std::waker& w) mut override {
+        if (this.polls == 0) { return std::some(42u32); }
+        this.polls -= 1;
+        w.wake();
+        return std::none;
+    }
+}
+
+resumable<u32> plus_one(mut std::awaitable<u32>& a) {
+    u32 v = await a;
+    return v + 1;
+}
+
+resumable<u64> fib(u64 n) {
+    if (n < 2) { return n; }
+    u64 x = await std::boxed_awaitable<u64>::make(fib(n - 1));
+    u64 y = await std::boxed_awaitable<u64>::make(fib(n - 2));
+    return x + y;
+}
+
+template<type U>
+U run(mut std::awaitable<U>& a) {
+    mut std::waker w = default;
+    while (true) {
+        match (a.poll(mut w)) {
+            std::some(v) => { return v; },
+            std::none => {},
+        }
+    }
+}
+
+void main() {
+    mut auto g = evens(10);
+    mut auto h = evens(10);
+    std::println(f"{count(mut g)} {sum(mut h)}");
+
+    mut std::darray<std::boxed_generator<u32>> all = default;
+    all.push(std::boxed_generator<u32>::make(evens(7)));
+    all.push(std::boxed_generator<u32>::make(squares(3)));
+    for (mut std::boxed_generator<u32>& one : all) {
+        mut std::string line = default;
+        for (u32 v : one) { line.push_str(std::format(f"{v} ")); }
+        std::println(line);
+    }
+
+    mut node tree = node{ .value = 1, .children = default };
+    tree.children.push(node{ .value = 2, .children = default });
+    tree.children.push(node{ .value = 3, .children = default });
+    tree.children[0].children.push(node{ .value = 4, .children = default });
+    mut std::string order = default;
+    for (u32 v : walk(tree)) { order.push_str(std::format(f"{v} ")); }
+    std::println(order);
+
+    mut ready_after r = ready_after{};
+    mut auto task = plus_one(mut r);
+    mut std::waker w = default;
+    mut u32 polls = 1;
+    while (task.poll(mut w).is_none()) { polls += 1; }
+    std::println(f"ready after {polls} polls, {w.take_wakes()} wakes");
+
+    mut std::darray<std::boxed_awaitable<u64>> tasks = default;
+    tasks.push(std::boxed_awaitable<u64>::make(fib(15)));
+    tasks.push(std::boxed_awaitable<u64>::make(fib(10)));
+    for (mut std::boxed_awaitable<u64>& t : tasks) { std::println(f"{run(mut t)}"); }
+}

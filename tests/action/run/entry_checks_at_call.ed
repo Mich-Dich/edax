@@ -1,0 +1,39 @@
+// RUN: edaxc run %s
+// Entry checks EIR checks at the call (spec 23, docs/compiler/eir.md "Bounds checks"): the panic
+// names the caller's line and the message reads the callee's parameters and `this`, as before;
+// a check that is proven never runs.
+
+import std;
+
+struct grid {
+    u32 width;
+    u32 height;
+
+    u32 cell(u32 x, u32 y) {
+        run_time check (x < this.width && y < this.height) else f"({x}, {y}) is outside {this.width}x{this.height}";
+        return y * this.width + x;
+    }
+}
+
+u32 corner_sum(grid& g) {
+    mut u32 total = 0;
+    for (u32 y : 0..g.height) {
+        for (u32 x : 0..g.width) {
+            total +%= g.cell(x, y);
+        }
+    }
+    return total;
+}
+
+u64 last(std::darray<u64>& xs, usize back) {
+    return xs[xs.length() - 1 - back];
+}
+
+std::exit_code main() {
+    grid g = grid{ .width = 3, .height = 2 };
+    std::darray<u64> xs = std::darray<u64>::from([4, 5, 6]);
+    std::println(f"{corner_sum(g)} {last(xs, 0)} {last(xs, 2)}");
+    u32 c = g.cell(1, 5);
+    std::println(f"not reached {c}");
+    return std::exit_code::success;
+}

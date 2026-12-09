@@ -612,19 +612,37 @@ ExitCode run_dump_eir(const Options& opts, sema::Program& program, SourceManager
         }
     }
     bool first = true;
-    for (const sema::Symbol* f : functions) {
-        std::string name = f->parent ? f->parent->key() + "::" + f->name : f->key();
-        if (!opts.targets.empty() && name != opts.targets[0] && f->name != opts.targets[0]) continue;
-        eir::Lowered lowered = eir::lower(f, *program.types);
+    auto show = [&](const eir::Lowered& lowered, const std::string& name) {
         if (!first) s.out << "\n";
         first = false;
         if (lowered.function) {
             s.out << eir::print(*lowered.function, name);
             for (const std::string& problem : eir::verify(*lowered.function)) s.out << "// invalid: " << problem << "\n";
-            continue;
+            return;
         }
         LineCol lc = sources.file(lowered.where.file).line_col(lowered.where.begin);
         s.out << std::format("// {}: not in EIR yet: {} ({}:{})\n", name, lowered.reason, lc.line, lc.column);
+    };
+    for (const sema::Symbol* f : functions) {
+        std::string name = f->parent ? f->parent->key() + "::" + f->name : f->key();
+        if (!opts.targets.empty() && name != opts.targets[0] && f->name != opts.targets[0]) continue;
+        show(eir::lower(f, *program.types), name);
+        // Its lambdas, each after the function it is in (their bodies are functions of their own).
+        const ast::Decl* d = f->definition ? f->definition : f->decl;
+        if (!d || d->kind != ast::DeclKind::function || !d->as<ast::FunctionDecl>().body) continue;
+        std::vector<ast::LambdaExpr*> lambdas;
+        std::function<bool(ast::Expr&)> find = [&](ast::Expr& e) {
+            if (e.kind == ast::ExprKind::lambda) {
+                lambdas.push_back(&e.as<ast::LambdaExpr>());
+                ast::walk_exprs(*e.as<ast::LambdaExpr>().body, find);
+            }
+            return true;
+        };
+        ast::walk_exprs(*d->as<ast::FunctionDecl>().body, find);
+        for (ast::LambdaExpr* l : lambdas) {
+            LineCol lc = sources.file(l->span.file).line_col(l->span.begin);
+            show(eir::lower_lambda(*l, *program.types), std::format("lambda at {}:{} in {}", lc.line, lc.column, name));
+        }
     }
     if (first && !opts.targets.empty()) {
         s.err << std::format("error: no function '{}' in {}\n", opts.targets[0], opts.input);
@@ -1708,9 +1726,9 @@ std::string build_c_target(const Options& opts, const std::filesystem::path& roo
     }
     auto in_package = [&](const fs::path& src) {
         fs::path file = fs::absolute(src, ec).lexically_normal();
-        for (const fs::path& dir : package_dirs) {
-            auto [end, _] = std::mismatch(dir.begin(), dir.end(), file.begin(), file.end());
-            if (end == dir.end()) return true;
+        for (const fs::path& package_dir : package_dirs) {
+            auto [end, _] = std::mismatch(package_dir.begin(), package_dir.end(), file.begin(), file.end());
+            if (end == package_dir.end()) return true;
         }
         return false;
     };

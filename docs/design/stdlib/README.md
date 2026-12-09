@@ -24,6 +24,7 @@ Everything in `std::` is ordinary Edax code, except for the few things the compi
 | Pointers | `std::unique_ptr<T>`, `std::shared_ptr<T>`, `std::weak_ptr<T>` (and the language's `std::raw_ptr<T>`) | [Smart pointers](memory/smart-pointers.md) |
 | Allocators | `std::allocator`, `std::global_allocator`, `std::arena`, `std::arena_allocator`, `std::sealable_allocator`, `std::seal_heap`, `std::no_allocator` | [Allocators](memory/allocators.md) |
 | Raw memory | `std::raw::allocate`, `read`, `write`, atomics, futex, `cycle_counter`, `std::raw::array<T, N>` | [Raw memory](memory/raw-memory.md) |
+| Generators and tasks | `std::sequence<T>`, `std::boxed_generator<T>`, `std::awaitable<U>`, `std::boxed_awaitable<T>`, `std::waker` | [Generators](../language/functions/generators.md) |
 | Callables | `std::function<R(A...), I...>`, `std::inline_function<R(A...), N>`, `std::fn_ptr<R(A...)>`; **planned:** `std::any_of<I...>` | [Lambdas](../language/functions/lambdas.md) |
 | Threads | `std::thread::spawn`, `handle<R>`, `scoped_handle<R>`, `options`, `id`, `sleep`; `std::sendable`, `std::shareable`, `std::thread_bound`; `std::cache_aligned<T>` | [Threads](concurrency/threads.md) |
 | Synchronization | `std::atomic<T>`, `std::memory_order`, `std::mutex<T>`, `std::rw_mutex<T>`, `std::condition` | [Synchronization](concurrency/synchronization.md) |

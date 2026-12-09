@@ -30,6 +30,13 @@
 - Methods are written like class methods, with a trailing `mut` if they mutate.
 - Implemented by classes **and structs** using `override`.
 - Interfaces may extend other interfaces: `interface solid : shape_like { f64 volume(); }`.
+- **Interface templates:** `template<type T> interface source { std::option<T> pull() mut; }`. A type implements an
+  instance (`struct counter : source<u32>`, `template<type U> struct once : source<U>`), and its methods have the
+  instance's types: `std::option<u32> pull()` for `source<u32>` (E3043 names both signatures otherwise). An interface
+  template may extend another (`interface named_source<T> : source<T>`); a default body uses the instance's types.
+  Generic code takes the interface and deduces its arguments from the type that implements it:
+  `template<type T> u32 drain(mut source<T>& s)` accepts a `counter`. A type can't implement two instances whose
+  methods differ only in their result.
 - Interface methods may be `compile_time` (their implementations must be too); this is how build modes declare their settings (see [Build Modes](../../build/build-modes.md)).
 - An interface may declare `compile_time static` methods (`std::implicit<T>`, see [Functions](../functions/functions.md)). They are implemented with `override`; such an interface is used as a base or a template constraint.
 - **Default methods:** an interface method with a body is used by every implementer that doesn't `override` it.

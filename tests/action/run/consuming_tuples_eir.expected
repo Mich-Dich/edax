@@ -1,0 +1,4 @@
+exit: 0
+--- stdout
+2 bag 2 q 10 26 2 1
+--- stderr

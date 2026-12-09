@@ -1,0 +1,7 @@
+exit: 134
+--- stdout
+10 20 30 
+0 1 2 9
+moved before start: 10
+--- stderr
+tests/action/run/generators_moved.ed:6:16: panic in local_list: generator 'local_list' was moved after it started (it holds addresses of its own state)

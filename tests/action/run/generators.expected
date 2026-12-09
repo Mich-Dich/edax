@@ -1,0 +1,55 @@
+exit: 0
+--- stdout
+w0
+drop inner0
+w1
+drop inner1
+w2
+drop inner2
+words ended
+drop guard
+-- early
+e0
+drop inner0
+drop guard
+-- break
+b0
+drop inner0
+drop inner1
+drop guard
+-- unstarted
+-- nested
+0 4 8 12 
+11 21 
+100 101 102 
+0 9 9
+--- stderr
+warning[W4002]: implicit allocation of a std::string from a string literal
+  --> tests/action/run/generators.ed:51:32
+   |
+51 |     for (std::string w : words("w", 3)) {
+   |                                ^^^ allocates
+   = note: write 'std::string::from("...")' to make the allocation visible
+
+warning[W4002]: implicit allocation of a std::string from a string literal
+  --> tests/action/run/generators.ed:56:28
+   |
+56 |         mut auto g = words("e", 5);
+   |                            ^^^ allocates
+   = note: write 'std::string::from("...")' to make the allocation visible
+
+warning[W4002]: implicit allocation of a std::string from a string literal
+  --> tests/action/run/generators.ed:61:32
+   |
+61 |     for (std::string w : words("b", 5)) {
+   |                                ^^^ allocates
+   = note: write 'std::string::from("...")' to make the allocation visible
+
+warning[W4002]: implicit allocation of a std::string from a string literal
+  --> tests/action/run/generators.ed:67:24
+   |
+67 |         auto g = words("u", 2);
+   |                        ^^^ allocates
+   = note: write 'std::string::from("...")' to make the allocation visible
+
+0 errors, 4 warnings

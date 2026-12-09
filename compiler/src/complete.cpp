@@ -316,6 +316,8 @@ private:
         case ExprKind::return_:
             if (e.as<ReturnExpr>().value) expr(*e.as<ReturnExpr>().value);
             return;
+        case ExprKind::yield_: expr(*e.as<YieldExpr>().value); return;
+        case ExprKind::await_: expr(*e.as<AwaitExpr>().value); return;
         default: return;
         }
     }

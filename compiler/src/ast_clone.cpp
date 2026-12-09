@@ -73,7 +73,10 @@ TypePtr Cloner::type(const TypeExpr& t) {
     case TypeKind::named: {
         const auto& n   = t.as<NamedType>();
         auto        out = std::make_unique<NamedType>(n.span, path(n.path));
-        out->symbol     = ref(n.symbol);
+        out->symbol       = ref(n.symbol);
+        out->is_generator = n.is_generator;
+        out->is_resumable = n.is_resumable;
+        out->generator_fn = n.generator_fn;   // an instance's is set when it is resolved
         return out;
     }
     case TypeKind::reference: {
@@ -445,6 +448,8 @@ ExprPtr Cloner::expr(const Expr& e) {
         return out;
     }
     case ExprKind::return_: return std::make_unique<ReturnExpr>(e.span, opt(e.as<ReturnExpr>().value));
+    case ExprKind::yield_: return std::make_unique<YieldExpr>(e.span, opt(e.as<YieldExpr>().value));
+    case ExprKind::await_: return std::make_unique<AwaitExpr>(e.span, opt(e.as<AwaitExpr>().value));
     }
     return nullptr;
 }
@@ -472,6 +477,8 @@ std::unique_ptr<FunctionDecl> Cloner::function(const FunctionDecl& f) {
     out->is_destructor   = f.is_destructor;
     out->is_operator     = f.is_operator;
     out->is_defaulted    = f.is_defaulted;
+    out->is_generator    = f.is_generator;
+    out->is_resumable    = f.is_resumable;
     for (const Param& p : f.params) {
         Param copy;
         copy.is_mut          = p.is_mut;

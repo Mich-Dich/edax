@@ -1,0 +1,45 @@
+// feature 07: interface templates (E9). A type implements an instance; generic code takes the
+// interface and deduces its arguments; an interface template extends another; defaults use the
+// instance's arguments.
+import std;
+
+template<type T>
+interface source {
+    std::option<T> pull() mut;
+    T first_or(T fallback) mut {
+        return this.pull().value_or(move fallback);
+    }
+}
+
+template<type T>
+interface named_source : source<T> {
+    std::str name();
+}
+
+struct counter : named_source<u32> {
+    u32 n = 0;
+    std::option<u32> pull() mut override { this.n += 1; return std::some(this.n); }
+    std::str name() override { return "counter"; }
+}
+
+template<type U>
+struct once : source<U> {
+    std::option<U> value;
+    std::option<U> pull() mut override { return std::take(mut this.value); }
+}
+
+template<type T>
+u32 count(mut source<T>& s, u32 limit) {
+    mut u32 n = 0;
+    while (n < limit && s.pull().is_some()) { n += 1; }
+    return n;
+}
+
+void main() {
+    mut counter c = counter{};
+    named_source<u32>& named = c;
+    std::println(f"{named.name()}");
+    std::println(f"{c.first_or(9)} {count(mut c, 3)}");
+    mut once<std::string> o = once<std::string>{ .value = std::some(std::string::from("text")) };
+    std::println(f"{count(mut o, 5)} {o.first_or(std::string::from("none"))}");
+}

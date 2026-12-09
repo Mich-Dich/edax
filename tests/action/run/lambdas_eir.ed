@@ -1,0 +1,66 @@
+// RUN: edaxc run %s
+// Lambdas and function values in EIR (docs/compiler/eir.md, "Lambdas"): every kind of capture, a
+// lambda that changes its own captures, one that owns a string, calls through a template
+// parameter, a std::fn_ptr and a std::function, a std::function moved, and casts between a
+// distinct type and its value, a tag enum and its number, and raw and function pointers.
+
+import std;
+
+enum level : u8 { low, high }
+
+template<type F>
+u32 apply_twice(F f, u32 x) { return f(f(x)); }
+
+u32 call_ptr(std::fn_ptr<u32(u32)> f, u32 x) { return f(x) + 1; }
+
+u32 call_fn(std::function<u32(u32)>& f, u32 x) { return f(x) * 2; }
+
+std::string greet(std::str who) {
+    std::string name = std::string::from(who);
+    auto g = [move name](u32 n) { return std::format(f"{name} x{n}"); };
+    return g(3);
+}
+
+u32 nested(u32 x) {
+    u32 k = 5;
+    auto outer = [k](u32 y) {
+        auto inner = [k, y](u32 z) { return k + y + z; };
+        return inner(1);
+    };
+    return outer(x);
+}
+
+u32 via_pointer(u32 x) {
+    std::fn_ptr<u32(u32)> f = [](u32 y) { return y * 2; };
+    std::raw_ptr<u8> p = unsafe { cast::reinterpret<std::raw_ptr<u8>>(f) };
+    std::fn_ptr<u32(u32)> g = unsafe { cast::reinterpret<std::fn_ptr<u32(u32)>>(p) };
+    return g(x);
+}
+
+f32 twice_angle(std::math::radians r) { return cast<f32>(r) * 2.0; }
+
+std::exit_code main() {
+    u32 base = 10;
+    mut u32 count = 0;
+    auto add = [base](u32 x) { return x + base; };
+    auto inc = [mut &count]() { count += 1; };
+    inc();
+    inc();
+    mut auto counter = [mut n = 0u32]() { n += 1; return n; };
+    counter();
+    counter();
+    std::function<u32(u32)> f = [base](u32 x) { return x * base; };
+    u32 a = apply_twice(add, 1);
+    u32 c = counter();
+    u32 p = call_ptr([](u32 x) { return x * 3; }, 4);
+    u32 q = call_fn(f, 2);
+    u32 direct = f(5);
+    std::function<u32(u32)> moved = move f;
+    u32 m = moved(1);
+    std::println(f"{a} {count} {c} {p} {q} {direct} {m}");
+    std::string g = greet("hi");
+    u8 lv = cast<u8>(level::high);
+    f32 angle = twice_angle(cast<std::math::radians>(1.5));
+    std::println(f"{g} {nested(2)} {via_pointer(21)} {lv} {angle}");
+    return std::exit_code::success;
+}

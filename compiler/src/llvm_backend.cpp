@@ -751,7 +751,12 @@ private:
             }
         }
         while (!queue_.empty() || !global_queue_.empty() || !drop_queue_.empty() || !lambda_queue_.empty() ||
-               !clone_queue_.empty()) {
+               !clone_queue_.empty() || !generator_queue_.empty()) {
+            while (!generator_queue_.empty()) {
+                const Symbol* g = generator_queue_.front();
+                generator_queue_.pop_front();
+                gen_generator_resume(g);
+            }
             while (!clone_queue_.empty()) {
                 const Symbol* d = clone_queue_.front();
                 clone_queue_.pop_front();
@@ -776,6 +781,11 @@ private:
                 const Symbol* s = site_queue_.front();
                 site_queue_.pop_front();
                 gen_function(s, site_fns_[s]);
+            }
+            while (!unchecked_queue_.empty()) {
+                const Symbol* s = unchecked_queue_.front();
+                unchecked_queue_.pop_front();
+                gen_function(s, unchecked_fns_[s], true);
             }
             while (!global_queue_.empty()) {
                 const Symbol* g = global_queue_.front();
@@ -1463,6 +1473,8 @@ private:
                 for (llvm::User* u : span_slot->users()) {
                     if (auto* st = llvm::dyn_cast<llvm::StoreInst>(u)) {
                         auto* arg = llvm::dyn_cast<llvm::Argument>(st->getValueOperand());
+                        // Its address kept in a local reference's slot (EIR's `_4 = &_1`) is still the span's.
+                        if (st->getValueOperand() == span_slot && llvm::isa<llvm::AllocaInst>(st->getPointerOperand())) continue;
                         if (st->getPointerOperand() != span_slot || from || !arg) ok = false;
                         else from = arg;
                     }
@@ -2049,27 +2061,10 @@ private:
             owned_.clear();
             self_   = nullptr;
             result_ = t->args.back();
-            b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", fn));
-            open_scope();
-            llvm::Value*      env = fn->getArg(0);
-            llvm::StructType* st  = closure_type(t);
-            for (std::size_t i = 0; i < l.captures.size(); ++i) {
-                if (l.captures[i].symbol) locals_[l.captures[i].symbol] = b_.CreateStructGEP(st, env, static_cast<unsigned>(i));
-            }
-            for (std::size_t i = 0; i < l.params.size(); ++i) {
-                llvm::Argument*   a    = fn->getArg(static_cast<unsigned>(i) + 1);
-                llvm::AllocaInst* slot = entry_alloca(a->getType(), l.params[i].name);
-                b_.CreateStore(a, slot);
-                if (l.params[i].symbol) locals_[l.params[i].symbol] = slot;
-            }
-            llvm::Value* v = gen_block(*l.body);
-            if (!terminated()) {
-                record_drops(0);
-                destroy_from(0);
-                if (fn->getReturnType()->isVoidTy()) b_.CreateRetVoid();
-                else if (v) b_.CreateRet(v);
-                else b_.CreateUnreachable();
-            }
+            cur_subst_ = nullptr;
+            std::optional<eir::Function> lowered = eir_of_lambda(l, fn_names_[fn]);
+            if (!lowered) eir_unsupported(l.span);
+            gen_eir_body(*lowered, fn, nullptr, &l);
             scopes_.clear();
             add_alias_scopes(fn);
         } catch (const Unsupported&) {
@@ -2116,6 +2111,7 @@ private:
         case Kind::user: return user_type(t->symbol);
         case Kind::static_str: return str_type();
         case Kind::closure: return closure_type(t);
+        case Kind::generator: return generator_of(t->symbol).frame;
         case Kind::function:
             if (t->bits > 0) {   // std::inline_function (spec 34): { captures inline, code, drop }
                 return llvm::StructType::get(ctx_, {llvm::ArrayType::get(llvm::Type::getInt64Ty(ctx_), static_cast<unsigned>(t->bits / 8)),
@@ -2185,15 +2181,22 @@ private:
     }
 
     // `variant`: the copy of a function with run_time entry checks that takes its caller's
-    // location as a last parameter (see site_variant_of).
-    void gen_function(const Symbol* s, llvm::Function* variant = nullptr) {
+    // location as a last parameter (see site_variant_of), or, `unchecked`, the copy without them
+    // (see unchecked_variant_of).
+    void gen_function(const Symbol* s, llvm::Function* variant = nullptr, bool unchecked = false) {
         if (!s->versions.empty() && !variant) {
             gen_dispatcher(s);
             return;
         }
         const FunctionDecl* f  = body_decl(s);
         llvm::Function*     fn = variant ? variant : fns_[s];
-        site_arg_              = variant ? variant->getArg(static_cast<unsigned>(variant->arg_size() - 1)) : nullptr;
+        if (program_.pending_methods.count(f) || (s->decl && program_.pending_methods.count(s->decl))) {   // the checker never saw it used
+            diags_.report(DiagCode::E6001, s->span, std::format("internal error: '{}' was not checked before code generation", display_name(s)),
+                          "not checked");
+            return;
+        }
+        site_arg_              = variant && !unchecked ? variant->getArg(static_cast<unsigned>(variant->arg_size() - 1)) : nullptr;
+        skip_entry_checks_     = unchecked;
         auto* saved_insights   = options_.insights;
         if (variant) options_.insights = nullptr;   // insights describe each function once
         cur_                   = s->span;
@@ -2229,52 +2232,13 @@ private:
             const auto* subst = sema::substitution_of(s);
             cur_subst_        = subst;
             result_           = f->result ? result_type(*f, subst) : nullptr;
-            std::optional<eir::Function> lowered = eir_of(s);
-            if (lowered) {
+            std::optional<eir::Function> lowered = f->is_generator || f->is_resumable ? std::nullopt : eir_of(s);
+            if (f->is_generator || f->is_resumable) {
+                gen_generator_start(s, fn);
+            } else if (lowered) {
                 gen_eir_body(*lowered, fn);
-            } else {
-                llvm::BasicBlock* entry = llvm::BasicBlock::Create(ctx_, "entry", fn);
-                b_.SetInsertPoint(entry);
-                open_scope();
-                unsigned offset = 0;
-                this_owned_.reset();
-                if (has_self(s)) {
-                    self_   = fn->getArg(0);
-                    offset  = 1;
-                    if (options_.debug_variables && dib_ && s->parent) {   // `this`, for the debugger
-                        llvm::AllocaInst* this_slot = entry_alloca(self_->getType(), "this");
-                        b_.CreateStore(self_, this_slot);
-                        debug_variable(this_slot, "this", tc_.reference(tc_.user(s->parent), true), s->span, 1, true);
-                    }
-                    const types::Type* st = s->parent ? tc_.user(s->parent) : nullptr;
-                    if (f->is_move && st && needs_drop(st)) {   // a consuming method destroys what is left of `this` (spec 06)
-                        llvm::AllocaInst* flag = entry_alloca(llvm::Type::getInt1Ty(ctx_), "df_this");
-                        b_.CreateStore(llvm::ConstantInt::getTrue(ctx_), flag);
-                        scopes_.back().locals.push_back(OwnedLocal{self_, flag, drop_function(st)});
-                        this_owned_ = OwnedLocal{self_, flag, drop_function(st), nullptr, st};   // `return this;` moves it out
-                    }
-                }
-                for (std::size_t i = 0; i < f->params.size(); ++i) {
-                    const Param& p = f->params[i];
-                    cur_           = p.span;
-                    llvm::Argument*   a    = fn->getArg(static_cast<unsigned>(i) + offset);
-                    llvm::AllocaInst* slot = entry_alloca(a->getType(), p.name);
-                    b_.CreateStore(a, slot);
-                    if (!p.symbol) continue;
-                    locals_[p.symbol] = slot;
-                    const types::Type* pt = tc_.lower(*p.type, subst);
-                    if (inspect_) slot_info_[slot] = SlotInfo{p.name, types::to_string(pt), "parameter"};
-                    debug_variable(slot, p.name, pt, p.span, static_cast<unsigned>(i + 1 + offset));
-                    if (needs_drop(pt)) own(p.symbol, slot, pt, true);
-                }
-                llvm::Value* v = gen_block(*f->body, result_ && result_->is(Kind::reference));
-                if (!terminated()) {
-                    record_drops(0);
-                    destroy_from(0);
-                    if (fn->getReturnType()->isVoidTy()) b_.CreateRetVoid();
-                    else if (v) b_.CreateRet(v);
-                    else b_.CreateUnreachable();
-                }
+            } else {   // what EIR can't express: an error (eir_from said why)
+                eir_unsupported(s->span);
             }
             scopes_.clear();
             record_frame(fn, s, *f->body);
@@ -2284,77 +2248,77 @@ private:
         }
         inspect_          = false;
         site_arg_         = nullptr;
+        skip_entry_checks_ = false;
         options_.insights = saved_insights;
     }
 
     // --- EIR (docs/compiler/eir.md) -----------------------------------------------------------
     //
-    // A function EIR can express is generated from it, the others from the AST. EDAX_EIR=off
-    // generates every function from the AST; EDAX_EIR=report prints which path each one took.
+    // Every function is generated from its EIR. EDAX_EIR=report prints each function with how
+    // many of its checks the range analysis proved.
 
-    enum class EirMode { on, off, report };
+    enum class EirMode { on, report };
 
     static EirMode eir_mode() {
         static const EirMode mode = [] {
-            const char*      v = std::getenv("EDAX_EIR");
-            std::string_view m = v ? v : "";
-            return m == "off" || m == "0" ? EirMode::off : m == "report" ? EirMode::report : EirMode::on;
+            const char* v = std::getenv("EDAX_EIR");
+            return v && std::string_view(v) == "report" ? EirMode::report : EirMode::on;
         }();
         return mode;
     }
 
-    // The EIR of `s`, when it is generated from EIR. Insights describe what the AST backend does, and
-    // loop tagging (must_vectorize) is not in EIR yet.
-    std::optional<eir::Function> eir_of(const Symbol* s) {
-        EirMode mode = eir_mode();
-        if (mode == EirMode::off) return std::nullopt;
-        std::string reason = inspect_ ? "insights" : must_vectorize_ ? "@std::simd::must_vectorize" : "";
-        std::optional<eir::Function> out;
-        if (reason.empty()) {
-            static const bool prove = !std::getenv("EDAX_EIR_PROVE") || std::string_view(std::getenv("EDAX_EIR_PROVE")) != "off";
-            eir::Modes        modes{mode_setting("overflow") == "wrap", mode_setting("shifts") == "mask", prove};
-            eir::Lowered      lowered = eir::lower(s, tc_, modes);
-            if (!lowered.function) {
-                reason = lowered.reason;
-            } else if (std::vector<std::string> problems = eir::verify(*lowered.function); !problems.empty()) {
-                reason = "invalid EIR";
-                std::cerr << std::format("edaxc: internal error: the EIR of {} is invalid: {}\n{}", display_name(s), problems.front(),
-                                         eir::print(*lowered.function, display_name(s)));
-            } else if (eir_limit_reached()) {
-                reason = "EDAX_EIR_LIMIT";
-            } else {
-                out = std::move(lowered.function);
-                for (const eir::ProvenCheck& c : out->proven) {   // for explain-checks
-                    LineCol lc = sources_.file(c.span.file).line_col(c.span.begin);
-                    eir_proven_.push_back({std::format("{}:{}:{}", sources_.file(c.span.file).path(), lc.line, lc.column), c.what});
-                }
-            }
-        }
-        if (mode == EirMode::report) {
-            std::string how = "AST (" + reason + ")";
-            if (out) {   // and how many of its checks the range analysis proved
-                std::size_t kept = 0;
-                for (const eir::Block& b : out->blocks) {
-                    for (const eir::Statement& st : b.statements) kept += st.kind == eir::Statement::Kind::assert_;
-                }
-                std::size_t all = kept + out->proven.size();
-                how             = all ? std::format("EIR ({} of {} checks proven)", out->proven.size(), all) : "EIR";
-            }
-            std::cerr << std::format("eir: {}: {}\n", display_name(s), how);
-        }
-        return out;
+    // Why the last eir_from gave nothing, and where.
+    std::string eir_reason_;
+    Span        eir_where_;
+
+    // A function EIR can't express (yet): an error at the construct, naming it.
+    [[noreturn]] void eir_unsupported(Span function) {
+        Span at = eir_where_.file < sources_.count() && eir_where_.end > eir_where_.begin ? eir_where_ : function;
+        unsupported(at, eir_reason_.empty() ? "this function" : eir_reason_);
     }
 
-    // EDAX_EIR_LIMIT=n: only the first n functions EIR covers are generated from it (for finding the
-    // function whose EIR code is wrong by bisection).
-    bool eir_limit_reached() {
-        static const long limit = [] {
-            const char* v = std::getenv("EDAX_EIR_LIMIT");
-            return v ? std::strtol(v, nullptr, 10) : -1;
-        }();
-        return limit >= 0 && eir_count_++ >= limit;
+    // The EIR of `s`, when it is generated from EIR. Insights describe what the AST backend does.
+    std::optional<eir::Function> eir_of(const Symbol* s) {
+        return eir_from(display_name(s), [&](eir::Modes modes) { return eir::lower(s, tc_, modes); });
     }
-    long eir_count_ = 0;
+
+    // The EIR of a lambda's body, when it is generated from EIR.
+    std::optional<eir::Function> eir_of_lambda(const LambdaExpr& l, const std::string& name) {
+        return eir_from(name, [&](eir::Modes modes) { return eir::lower_lambda(l, tc_, modes); });
+    }
+
+    std::optional<eir::Function> eir_from(const std::string& name, const std::function<eir::Lowered(eir::Modes)>& lower) {
+        static const bool prove = !std::getenv("EDAX_EIR_PROVE") || std::string_view(std::getenv("EDAX_EIR_PROVE")) != "off";
+        eir::Modes        modes{mode_setting("overflow") == "wrap", mode_setting("shifts") == "mask", prove, inspect_};
+        eir::Lowered      lowered = lower(modes);
+        eir_reason_ = lowered.reason;
+        eir_where_  = lowered.where;
+        if (!lowered.function) {
+            if (eir_mode() == EirMode::report) std::cerr << std::format("eir: {}: not expressed ({})\n", name, lowered.reason);
+            return std::nullopt;
+        }
+        if (std::vector<std::string> problems = eir::verify(*lowered.function); !problems.empty()) {
+            std::cerr << std::format("edaxc: internal error: the EIR of {} is invalid: {}\n{}", name, problems.front(),
+                                     eir::print(*lowered.function, name));
+            eir_reason_ = "this function (internal error: its EIR is invalid)";
+            eir_where_  = Span{};
+            return std::nullopt;
+        }
+        const eir::Function& made = *lowered.function;
+        for (const eir::ProvenCheck& c : made.proven) {   // for explain-checks
+            LineCol lc = sources_.file(c.span.file).line_col(c.span.begin);
+            eir_proven_.push_back({std::format("{}:{}:{}", sources_.file(c.span.file).path(), lc.line, lc.column), c.what});
+        }
+        if (eir_mode() == EirMode::report) {   // how many of its checks the range analysis proved
+            std::size_t kept = 0;
+            for (const eir::Block& b : made.blocks) {
+                for (const eir::Statement& st : b.statements) kept += st.kind == eir::Statement::Kind::assert_;
+            }
+            std::size_t all = kept + made.proven.size();
+            std::cerr << std::format("eir: {}: {}\n", name, all ? std::format("EIR ({} of {} checks proven)", made.proven.size(), all) : "EIR");
+        }
+        return std::move(lowered.function);
+    }
 
 public:
     // The checks EIR's range analysis proved, as explain-checks lists them: where, and what.
@@ -2364,18 +2328,181 @@ private:
 
     struct EirFrame {
         const eir::Function*            fn = nullptr;
-        std::vector<llvm::AllocaInst*>  slots;    // per local (null for a void result)
+        std::vector<llvm::Value*>       slots;    // per local (null for a void result)
         std::vector<llvm::BasicBlock*>  blocks;   // per EIR block
+        // A generator's resume function: its frame, whether it is destroying the generator, and
+        // the resume point each yield block saves.
+        llvm::Value*                    frame   = nullptr;
+        llvm::Value*                    destroy = nullptr;
+        std::vector<unsigned>           yield_index;
     };
     EirFrame eir_;
 
+    // --- generators (docs/design/language/functions/generators.md, eir.md "Generators") -------
+    //
+    // A generator's value is its frame: { i32 resume point, every local of its EIR }. Calling the
+    // generator only fills in the parameters. Its resume function runs the EIR body on the frame:
+    // it enters at the resume point, and a `yield` saves the next one and returns `some`. Destroying
+    // a generator resumes it on the drop path of the point it waits at, which drops what is alive.
+
+    static constexpr std::uint32_t generator_done = 0xffffffffu;
+
+    struct Generator {
+        std::optional<eir::Function> fn;
+        bool                         resumable = false;  // a resumable function: polled, `some` of its result once it returns
+        llvm::StructType*            frame  = nullptr;
+        llvm::Function*              resume = nullptr;   // (frame, i1 destroy) -> std::option<T>; a resumable's (frame, i1 destroy, waker)
+        llvm::Function*              drop   = nullptr;
+        const types::Type*           option = nullptr;
+        std::vector<unsigned>        field;   // per local: its field in the frame (0: a stack slot of the resume function)
+        // It may hold addresses of its own frame across a yield (eir::holds_own_addresses): this field
+        // keeps where it started, and resuming it anywhere else panics.
+        unsigned                     at_field = 0;
+    };
+    std::map<const Symbol*, Generator> generators_;
+    std::set<const Symbol*>            generators_started_;   // being laid out: a frame that reaches itself
+    std::deque<const Symbol*>          generator_queue_;      // resume functions to generate
+
+    Generator& generator_of(const Symbol* s) {
+        if (auto it = generators_.find(s); it != generators_.end()) return it->second;
+        if (!generators_started_.insert(s).second) {
+            if (reported_.insert({s->span.file, s->span.begin, "generator cycle"}).second) {
+                Diagnostic& d = diags_.report(DiagCode::E4261, s->span, std::format("generator '{}' holds a state of itself", s->name),
+                                              "its state would contain itself");
+                d.notes.push_back(Note{"a generator's state is part of its value: a cycle of generators calling each other has no size",
+                                       std::nullopt});
+            }
+            throw Unsupported{};
+        }
+        static const bool prove = !std::getenv("EDAX_EIR_PROVE") || std::string_view(std::getenv("EDAX_EIR_PROVE")) != "off";
+        eir::Modes   modes{mode_setting("overflow") == "wrap", mode_setting("shifts") == "mask", prove};
+        eir::Lowered lowered = eir::lower(s, tc_, modes);
+        if (!lowered.function) {
+            generators_started_.erase(s);
+            unsupported(lowered.where, lowered.reason + " in a generator", "a generator is compiled from EIR (eir.md)");
+        }
+        if (std::vector<std::string> problems = eir::verify(*lowered.function); !problems.empty()) {
+            generators_started_.erase(s);
+            std::cerr << std::format("edaxc: internal error: the EIR of {} is invalid: {}\n{}", display_name(s), problems.front(),
+                                     eir::print(*lowered.function, display_name(s)));
+            unsupported(s->span, "this generator");
+        }
+        const eir::Function&            ef = *lowered.function;
+        std::vector<bool>               kept = eir::frame_locals(ef);
+        std::vector<llvm::Type*>        fields{llvm::Type::getInt32Ty(ctx_)};
+        std::vector<const types::Type*> locals;
+        std::vector<unsigned>           field(ef.locals.size(), 0);
+        for (std::size_t i = 1; i < ef.locals.size(); ++i) {
+            if (!kept[i]) continue;
+            field[i] = static_cast<unsigned>(fields.size());
+            fields.push_back(lower_type(ef.locals[i].type));
+            locals.push_back(ef.locals[i].type);
+        }
+        unsigned at_field = 0;
+        if (eir::holds_own_addresses(ef)) {
+            at_field = static_cast<unsigned>(fields.size());
+            fields.push_back(ptr_type());
+            locals.push_back(tc_.pointer(tc_.builtin("u8"), false));
+        }
+        generators_started_.erase(s);
+        const types::Type* yields = ef.is_resumable ? ef.result() : ef.locals[ef.yield_local].type;
+        const types::Type* gt     = ef.is_resumable ? tc_.resumable(s, yields) : tc_.generator(s, yields);
+        tc_.set_generator_frame(gt, locals);
+        const Symbol* option_template = program_.std_module ? program_.std_module->item("std::option") : nullptr;
+        if (!option_template) unsupported(s->span, "generators without the standard library");
+        Generator& g = generators_[s];
+        g.resumable  = ef.is_resumable;
+        g.frame      = llvm::StructType::create(ctx_, fields, (g.resumable ? "resumable." : "generator.") + display_name(s));
+        g.option     = tc_.instance(option_template, {yields});
+        g.fn         = std::move(lowered.function);
+        g.field      = std::move(field);
+        g.at_field   = at_field;
+        std::vector<llvm::Type*> resume_params{ptr_type(), llvm::Type::getInt1Ty(ctx_)};
+        if (g.resumable) resume_params.push_back(ptr_type());   // the waker of this poll
+        g.resume = llvm::Function::Create(llvm::FunctionType::get(lower_type(g.option), resume_params, false),
+                                          llvm::Function::InternalLinkage, function_name(s) + (g.resumable ? ".poll" : ".resume"), mod_.get());
+        g.resume->addFnAttr(llvm::Attribute::NoUnwind);
+        set_unit(g.resume, unit_of(s));
+        generator_queue_.push_back(s);
+        return g;
+    }
+
+    // The generator function itself: the frame with the parameters in place, waiting at its start.
+    void gen_generator_start(const Symbol* s, llvm::Function* fn) {
+        Generator&           g  = generator_of(s);
+        const eir::Function& ef = *g.fn;
+        b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", fn));
+        debug_at(s->span);
+        llvm::AllocaInst* frame = entry_alloca(g.frame, "generator");
+        b_.CreateStore(llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx_), 0), b_.CreateStructGEP(g.frame, frame, 0));
+        if (g.at_field) b_.CreateStore(null_pointer(), b_.CreateStructGEP(g.frame, frame, g.at_field));
+        for (std::size_t i = 1; i <= ef.param_count; ++i) {
+            b_.CreateStore(fn->getArg(static_cast<unsigned>(i - 1)), b_.CreateStructGEP(g.frame, frame, g.field[i]));
+        }
+        b_.CreateRet(b_.CreateLoad(g.frame, frame));
+        if (eir_mode() == EirMode::report) std::cerr << std::format("eir: {}: EIR ({})\n", display_name(s), g.resumable ? "resumable" : "generator");
+    }
+
+    void gen_generator_resume(const Symbol* s) {
+        Generator&      g  = generators_.at(s);
+        llvm::Function* fn = g.resume;
+        cur_               = s->span;
+        try {
+            cur_fn_       = fn;
+            fn_names_[fn] = display_name(s);
+            debug_function(fn, s->span, options_.debug_variables ? display_name(s) : s->name);
+            locals_.clear();
+            loops_.clear();
+            scopes_.clear();
+            self_           = nullptr;
+            inspect_        = false;
+            must_vectorize_ = false;
+            cur_subst_      = sema::substitution_of(s);
+            result_         = nullptr;
+            b_.setFastMathFlags(llvm::FastMathFlags{});
+            gen_eir_body(*g.fn, fn, &g);
+            scopes_.clear();
+        } catch (const Unsupported&) {
+            // Reported.
+        }
+    }
+
+    // Destroys a generator: resumes it on the drop path of where it waits.
+    llvm::Function* generator_drop(const types::Type* t) {
+        Generator& g = generator_of(t->symbol);
+        if (g.drop) return g.drop;
+        g.drop = llvm::Function::Create(llvm::FunctionType::get(llvm::Type::getVoidTy(ctx_), {ptr_type()}, false),
+                                        llvm::Function::InternalLinkage, g.resume->getName() + ".drop", mod_.get());
+        g.drop->addFnAttr(llvm::Attribute::NoUnwind);
+        set_unit(g.drop, unit_of(t->symbol));
+        llvm::IRBuilderBase::InsertPoint saved_ip  = b_.saveIP();
+        llvm::DebugLoc                   saved_loc = b_.getCurrentDebugLocation();
+        b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", g.drop));
+        b_.SetCurrentDebugLocation(llvm::DebugLoc());
+        if (g.resumable) b_.CreateCall(g.resume, {g.drop->getArg(0), llvm::ConstantInt::getTrue(ctx_), null_pointer()});
+        else b_.CreateCall(g.resume, {g.drop->getArg(0), llvm::ConstantInt::getTrue(ctx_)});
+        b_.CreateRetVoid();
+        b_.restoreIP(saved_ip);
+        b_.SetCurrentDebugLocation(saved_loc);
+        return g.drop;
+    }
+
     // The body of `fn` from its EIR: a stack slot per local (SROA makes registers of them), an LLVM
     // block per EIR block. Parameters are stored and described for the debugger as on the AST path.
-    void gen_eir_body(const eir::Function& ef, llvm::Function* fn) {
-        eir_ = EirFrame{&ef, std::vector<llvm::AllocaInst*>(ef.locals.size(), nullptr), {}};
+    // `lambda`: the body is that lambda's; its captures are in the closure its first argument
+    // points to (the AST code that panics and prints reads them there).
+    void gen_eir_body(const eir::Function& ef, llvm::Function* fn, const Generator* gen = nullptr, const LambdaExpr* lambda = nullptr) {
+        eir_       = EirFrame{};
+        eir_.fn    = &ef;
+        eir_.slots.assign(ef.locals.size(), nullptr);
         llvm::BasicBlock* entry = llvm::BasicBlock::Create(ctx_, "entry", fn);
         b_.SetInsertPoint(entry);
         open_scope();
+        if (gen) {
+            gen_generator_entry(ef, fn, *gen);
+            eir_ = EirFrame{};
+            return;
+        }
         for (std::size_t i = 1; i <= ef.param_count; ++i) {
             const eir::Local& l    = ef.locals[i];
             cur_                   = l.span;
@@ -2383,6 +2510,7 @@ private:
             llvm::AllocaInst* slot = entry_alloca(a->getType(), l.name);
             b_.CreateStore(a, slot);
             eir_.slots[i] = slot;
+            if (inspect_ && !l.name.empty()) slot_info_[slot] = SlotInfo{l.name, types::to_string(l.type), "parameter"};
             if (l.is_this) {
                 self_ = a;
                 debug_variable(slot, "this", l.type, l.span, 1, true);
@@ -2391,11 +2519,22 @@ private:
             locals_[l.symbol] = slot;
             debug_variable(slot, l.name, l.type, l.span, static_cast<unsigned>(i));
         }
+        if (lambda) {
+            const types::Type* t  = static_cast<const Expr&>(*lambda).type;
+            llvm::StructType*  st = closure_type(t);
+            for (std::size_t i = 0; i < lambda->captures.size(); ++i) {
+                if (lambda->captures[i].symbol) locals_[lambda->captures[i].symbol] = b_.CreateStructGEP(st, fn->getArg(0), static_cast<unsigned>(i));
+            }
+        }
         for (std::size_t i = 0; i < ef.locals.size(); ++i) {
             const eir::Local& l = ef.locals[i];
             if ((i >= 1 && i <= ef.param_count) || l.type->is(Kind::void_)) continue;
             eir_.slots[i] = entry_alloca(lower_type(l.type), i == 0 ? "result" : l.name.empty() ? "tmp" : l.name);
             if (l.symbol) locals_[l.symbol] = eir_.slots[i];
+            if (inspect_ && (l.symbol || i == 0)) {
+                auto* slot        = llvm::cast<llvm::AllocaInst>(eir_.slots[i]);
+                slot_info_[slot] = i == 0 ? SlotInfo{"result", types::to_string(l.type), "result"} : SlotInfo{l.name, types::to_string(l.type), "variable"};
+            }
         }
         eir_.blocks.assign(ef.blocks.size(), nullptr);
         b_.CreateBr(eir_block(0));
@@ -2404,7 +2543,196 @@ private:
             for (const eir::Statement& st : ef.blocks[b].statements) gen_eir_statement(st);
             gen_eir_terminator(ef.blocks[b].terminator);
         }
+        eir_insights(ef);
         eir_ = EirFrame{};
+    }
+
+    // The function a call of `s` reaches, as eir_dynamic_call decides: a virtual or interface method
+    // with one implementation is that one; with more, none is known (null).
+    const Symbol* eir_called(const CallExpr& c, const Symbol* s) {
+        if (c.callee->kind != ExprKind::member || !s || !has_self(s)) return s;
+        const auto&        me  = c.callee->as<MemberExpr>();
+        const types::Type* obj = types::strip_ref(me.object->type);
+        if (obj && obj->is(Kind::pointer)) obj = obj->inner;
+        if (!obj || !obj->is(Kind::user) || me.deref_symbol) return s;
+        if (is_interface(obj)) return single_implementation(obj->symbol, s);
+        if (has_vtable(obj->symbol) && vtable_slot(obj->symbol, s) >= 0) return single_implementation(obj->symbol, s);
+        return s;
+    }
+
+    // What `edaxc insights` reports about an EIR body: its notes, in the program's order.
+    void eir_insights(const eir::Function& ef) {
+        if (!inspect_) return;
+        std::vector<bool>        reached(ef.blocks.size(), false);   // what can't run reports nothing
+        std::vector<eir::BlockId> work{0};
+        while (!work.empty()) {
+            eir::BlockId b = work.back();
+            work.pop_back();
+            if (b >= ef.blocks.size() || reached[b]) continue;
+            reached[b]                 = true;
+            const eir::Terminator& t = ef.blocks[b].terminator;
+            if (t.kind == eir::Terminator::Kind::goto_) work.push_back(t.target);
+            if (t.kind == eir::Terminator::Kind::branch || t.kind == eir::Terminator::Kind::yield_) {
+                work.push_back(t.target);
+                work.push_back(t.otherwise);
+            }
+        }
+        std::vector<const eir::Statement*> notes;
+        for (std::size_t b = 0; b < ef.blocks.size(); ++b) {
+            if (!reached[b]) continue;
+            for (const eir::Statement& st : ef.blocks[b].statements) {
+                if (st.kind == eir::Statement::Kind::note) notes.push_back(&st);
+            }
+        }
+        std::stable_sort(notes.begin(), notes.end(), [](const eir::Statement* a, const eir::Statement* b) { return a->seq < b->seq; });
+        notes.erase(std::unique(notes.begin(), notes.end(), [](const eir::Statement* a, const eir::Statement* b) { return a->seq == b->seq; }),
+                    notes.end());   // a versioned loop's copies
+        using N = eir::Statement::NoteKind;
+        for (const eir::Statement* n : notes) {
+            const eir::Local* local = n->local < ef.locals.size() ? &ef.locals[n->local] : nullptr;
+            switch (n->note) {
+            case N::cond_enter: ++cond_depth_; break;
+            case N::cond_leave: --cond_depth_; break;
+            case N::loop_enter: {   // a `for` over a range of constants runs a known number of times
+                std::optional<std::uint64_t> trips;
+                if (n->expr && n->expr->kind == ExprKind::for_ && n->expr->as<ForExpr>().iterable->kind == ExprKind::range) {
+                    const auto& r = n->expr->as<ForExpr>().iterable->as<RangeExpr>();
+                    auto lo = constant_count(*r.lo), hi = constant_count(*r.hi);
+                    if (lo && hi) trips = *hi < *lo ? 0 : *hi - *lo + (r.inclusive ? 1 : 0);
+                }
+                trips_.push_back(trips);
+                break;
+            }
+            case N::loop_leave:
+                if (!trips_.empty()) trips_.pop_back();
+                break;
+            case N::owned:
+                if (local && local->symbol) {
+                    decl_depth_[local->symbol] = {cond_depth_, trips_.size()};
+                    if (n->symbol) track_init(local->symbol, n->expr);   // a variable (a parameter's capacity is not known)
+                }
+                break;
+            case N::call: {
+                const auto*   c = static_cast<const CallExpr*>(n->expr);
+                const Symbol* s = c ? eir_called(*c, n->symbol) : n->symbol;
+                if (s) record_call(s, fns_.contains(s) ? fns_[s] : nullptr, c, n->span);
+                break;
+            }
+            case N::move:
+                if (local && local->symbol) {
+                    const std::string& name = local->symbol->name;
+                    insight(n->span, "moves", "move", "range", std::format("move {0}: ownership leaves {0}", name),
+                            std::format("A move is a bitwise copy of {}. The destination owns the `{}` now; `{}` can't be used afterwards "
+                                        "and is not dropped at the end of its scope (spec 12).",
+                                        bytes_text(type_bytes(local->type)), types::to_string(local->type), name));
+                }
+                break;
+            case N::moved:
+                if (local && local->symbol) record_move(local->symbol);
+                break;
+            case N::implicit_move:
+                if (local && local->symbol) {
+                    const std::string& name = local->symbol->name;
+                    insight(n->span, "moves", "implicit-move", "range", "implicit move of " + name,
+                            std::format("A move is a bitwise copy of {}. The destination owns the `{}` now; `{}` can't be used afterwards "
+                                        "and is not dropped at the end of its scope (spec 12). Returning a local moves it without `move`.",
+                                        bytes_text(type_bytes(local->type)), types::to_string(local->type), name));
+                }
+                break;
+            case N::copy: record_copy(*n->expr, n->type, true); break;
+            case N::conversion: record_conversion(*n->expr); break;
+            case N::condition: {
+                const types::Type* t = types::strip_ref(n->expr->type);
+                bool pointer = t && t->is(Kind::pointer);
+                insight(n->expr->span, "conversions", "condition", "range",
+                        std::format("{} → bool ({})", t ? types::to_string(t) : "?", pointer ? "≠ nullptr" : "≠ 0"),
+                        "A condition converts an integer or a `std::raw_ptr` to `bool` (spec 02): true when it is not zero / not `nullptr`.");
+                break;
+            }
+            case N::format: record_format(n->span); break;
+            case N::drops:
+                for (eir::LocalId d : n->dropped) {
+                    const eir::Local& l = ef.locals[d];
+                    if (!l.symbol) continue;
+                    int moved = moved_.contains(l.symbol) ? moved_[l.symbol] : 0;
+                    if (moved == 1) continue;
+                    PendingDrop p{n->span, n->text, l.symbol->name, types::qualified_name(l.type), drop_function(l.type), moved == 2};
+                    if (auto c = caps_.find(l.symbol); c != caps_.end() && c->second.known) {
+                        p.no_heap = c->second.text ? c->second.cap <= 23 : c->second.cap == 0;
+                    }
+                    drops_.push_back(std::move(p));
+                }
+                break;
+            }
+        }
+    }
+
+    // A resume function's body: every local lives in the frame; the entry goes to where the
+    // generator waits (its start: block 0), or to that point's drop path when destroying it.
+    void gen_generator_entry(const eir::Function& ef, llvm::Function* fn, const Generator& g) {
+        auto* i32       = llvm::Type::getInt32Ty(ctx_);
+        eir_.frame      = fn->getArg(0);
+        eir_.destroy    = fn->getArg(1);
+        for (std::size_t i = 1; i < ef.locals.size(); ++i) {
+            const eir::Local& l = ef.locals[i];
+            std::string       name = l.name.empty() ? "tmp" : l.name;
+            eir_.slots[i] = g.field[i] ? b_.CreateStructGEP(g.frame, eir_.frame, g.field[i], name)
+                                       : static_cast<llvm::Value*>(entry_alloca(lower_type(l.type), name));
+            if (l.symbol) locals_[l.symbol] = eir_.slots[i];
+            if (l.is_this) self_ = b_.CreateLoad(ptr_type(), eir_.slots[i], "this");
+        }
+        if (g.resumable) {   // its result: a stack slot `return` fills; the waker: this poll's
+            if (ef.returns_value()) eir_.slots[0] = entry_alloca(lower_type(ef.result()), "result");
+            b_.CreateStore(fn->getArg(2), eir_.slots[ef.waker_local]);
+        }
+        eir_.blocks.assign(ef.blocks.size(), nullptr);
+        eir_.yield_index.assign(ef.blocks.size(), 0);
+        if (g.at_field) {   // it stays where it started: its frame may hold addresses of itself
+            llvm::Value*      at      = b_.CreateStructGEP(g.frame, eir_.frame, g.at_field);
+            llvm::Value*      started = b_.CreateLoad(ptr_type(), at);
+            llvm::BasicBlock* resume  = llvm::BasicBlock::Create(ctx_, "generator.here", fn);
+            llvm::BasicBlock* checked = llvm::BasicBlock::Create(ctx_, "generator.checked", fn);
+            b_.CreateCondBr(eir_.destroy, checked, resume);
+            b_.SetInsertPoint(resume);
+            llvm::Value* here = b_.CreateOr(b_.CreateICmpEQ(started, null_pointer()),
+                                            b_.CreateICmpEQ(started, eir_.frame));
+            check(here, ef.symbol->span, std::format("generator '{}' was moved after it started (it holds addresses of its own state)",
+                                                     ef.symbol->name));
+            b_.CreateStore(eir_.frame, at);
+            b_.CreateBr(checked);
+            b_.SetInsertPoint(checked);
+        }
+        llvm::BasicBlock* done  = llvm::BasicBlock::Create(ctx_, "generator.done", fn);
+        llvm::Value*      state = b_.CreateLoad(i32, b_.CreateStructGEP(g.frame, eir_.frame, 0), "resume_point");
+        llvm::SwitchInst* entry = b_.CreateSwitch(state, done);
+        entry->addCase(llvm::ConstantInt::get(i32, 0), eir_block(0));
+        unsigned next = 1;
+        for (std::size_t b = 1; b < ef.blocks.size(); ++b) {
+            const eir::Terminator& t = ef.blocks[b].terminator;
+            if (t.kind != eir::Terminator::Kind::yield_) continue;
+            eir_.yield_index[b]      = next;
+            llvm::BasicBlock* at     = llvm::BasicBlock::Create(ctx_, std::format("resume.{}", next), fn);
+            entry->addCase(llvm::ConstantInt::get(i32, next++), at);
+            b_.SetInsertPoint(at);
+            b_.CreateCondBr(eir_.destroy, eir_block(t.otherwise), eir_block(t.target));
+        }
+        b_.SetInsertPoint(done);
+        if (g.resumable) {   // destroyed after it finished: nothing to do; polled again: a mistake of the poller
+            llvm::BasicBlock* polled = llvm::BasicBlock::Create(ctx_, "resumable.polled_after_end", fn);
+            llvm::BasicBlock* quiet  = llvm::BasicBlock::Create(ctx_, "resumable.destroyed", fn);
+            b_.CreateCondBr(eir_.destroy, quiet, polled);
+            b_.SetInsertPoint(polled);
+            check(llvm::ConstantInt::getFalse(ctx_), ef.symbol->span,
+                  std::format("resumable '{}' was polled after it finished", ef.symbol->name));
+            b_.CreateUnreachable();
+            b_.SetInsertPoint(quiet);
+        }
+        b_.CreateRet(alternative_value(alternative(g.option->symbol, "none"), nullptr));
+        for (std::size_t b = 0; b < ef.blocks.size(); ++b) {
+            b_.SetInsertPoint(eir_block(static_cast<eir::BlockId>(b)));
+            for (const eir::Statement& st : ef.blocks[b].statements) gen_eir_statement(st);
+            gen_eir_terminator(ef.blocks[b].terminator);
+        }
     }
 
     // The LLVM block of EIR block `b`, made when first needed: blocks then follow each other as the
@@ -2419,10 +2747,12 @@ private:
     }
 
     void gen_eir_statement(const eir::Statement& st) {
+        if (st.kind == eir::Statement::Kind::note) return;   // read by eir_insights
         cur_ = st.span;
         debug_at(st.span);
         switch (st.kind) {
         case eir::Statement::Kind::storage_live: {
+            if (eir_.frame) return;   // a generator's locals are in its frame, not on the stack
             const eir::Local& l = eir_.fn->locals[st.local];
             debug_variable(eir_.slots[st.local], l.name, l.type, l.span);
             return;
@@ -2433,13 +2763,14 @@ private:
             return;
         }
         case eir::Statement::Kind::eval: eir_rvalue(st.value); return;
-        case eir::Statement::Kind::check: check_failure(eir_rvalue(st.value), const_cast<Check&>(*st.check)); return;
+        case eir::Statement::Kind::check: gen_eir_check(st); return;
         case eir::Statement::Kind::assert_: gen_eir_assert(st); return;
         case eir::Statement::Kind::panic:
             if (st.message) panic_with(const_cast<Expr&>(*st.message), st.value.span);
             else check(llvm::ConstantInt::getFalse(ctx_), st.value.span, st.text);
             if (terminated()) open_dead_block();   // the `unreachable` that follows goes somewhere
             return;
+        case eir::Statement::Kind::note: return;
         case eir::Statement::Kind::drop: {
             llvm::Value*    addr = eir_place(st.place);
             llvm::Function* drop = drop_function(st.place.type);
@@ -2454,13 +2785,51 @@ private:
         cur_ = t.span;
         debug_at(t.span);
         switch (t.kind) {
-        case eir::Terminator::Kind::goto_: b_.CreateBr(eir_block(t.target)); return;
+        case eir::Terminator::Kind::goto_: {
+            llvm::Instruction* br = b_.CreateBr(eir_block(t.target));
+            if (t.back_edge) tag_loop(br, t.span);
+            return;
+        }
         case eir::Terminator::Kind::branch: {
             llvm::Value* c = eir_operand(t.condition);
             b_.CreateCondBr(c, eir_block(t.target), eir_block(t.otherwise));
             return;
         }
+        case eir::Terminator::Kind::yield_: {
+            if (&t == &eir_.fn->blocks[0].terminator) {   // the start: the body, or what destroying it drops
+                b_.CreateCondBr(eir_.destroy, eir_block(t.otherwise), eir_block(t.target));
+                return;
+            }
+            unsigned index = 0;
+            for (std::size_t k = 0; k < eir_.fn->blocks.size(); ++k) {
+                if (&eir_.fn->blocks[k].terminator == &t) index = eir_.yield_index[k];
+            }
+            const Generator&    g     = generators_.at(eir_.fn->symbol);
+            b_.CreateStore(llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx_), index), b_.CreateStructGEP(g.frame, eir_.frame, 0));
+            if (g.resumable) {   // what it awaits isn't ready: not done yet
+                b_.CreateRet(alternative_value(alternative(g.option->symbol, "none"), nullptr));
+                return;
+            }
+            const eir::Local&   y     = eir_.fn->locals[eir_.fn->yield_local];
+            llvm::Value* value = b_.CreateLoad(lower_type(y.type), eir_.slots[eir_.fn->yield_local]);
+            b_.CreateRet(alternative_value(alternative(g.option->symbol, "some"), value));
+            return;
+        }
         case eir::Terminator::Kind::return_:
+            if (eir_.frame) {   // a generator has ended: for good (and may move again)
+                const Generator& g = generators_.at(eir_.fn->symbol);
+                auto* i32 = llvm::Type::getInt32Ty(ctx_);
+                b_.CreateStore(llvm::ConstantInt::get(i32, generator_done), b_.CreateStructGEP(g.frame, eir_.frame, 0));
+                if (g.at_field) b_.CreateStore(null_pointer(), b_.CreateStructGEP(g.frame, eir_.frame, g.at_field));
+                if (g.resumable && !t.dropped) {   // a resumable has finished: its result
+                    llvm::Value* result = eir_.fn->returns_value()
+                                              ? b_.CreateLoad(lower_type(eir_.fn->result()), eir_.slots[0]) : nullptr;
+                    b_.CreateRet(alternative_value(alternative(g.option->symbol, "some"), result));
+                    return;
+                }
+                b_.CreateRet(alternative_value(alternative(g.option->symbol, "none"), nullptr));
+                return;
+            }
             if (!eir_.fn->returns_value()) b_.CreateRetVoid();
             else b_.CreateRet(b_.CreateLoad(lower_type(eir_.fn->result()), eir_.slots[0]));
             return;
@@ -2530,15 +2899,75 @@ private:
     // The values of a builtin's expressions that EIR computed: gen_expr gives them instead of
     // generating the expressions again.
     std::map<const Expr*, llvm::Value*> presets_;
+    std::map<const Expr*, llvm::Value*> preset_addresses_;   // the same for object_address: an object's address (or interface reference)
+
+    // An operation EIR leaves to the AST code (SIMD operators, checked casts, an expression that only
+    // reads, ...): its operands' values (or addresses) preset; with no operands, the AST code reads
+    // the locals itself.
+    llvm::Value* gen_eir_computed(const Expr& e, const std::vector<llvm::Value*>& ops, bool by_address) {
+        std::vector<const Expr*> parts;
+        if (!ops.empty()) {
+            switch (e.kind) {
+            case ExprKind::binary: parts = {e.as<BinaryExpr>().lhs.get(), e.as<BinaryExpr>().rhs.get()}; break;
+            case ExprKind::unary: parts = {e.as<UnaryExpr>().operand.get()}; break;
+            case ExprKind::cast: parts = {e.as<CastExpr>().operand.get()}; break;
+            case ExprKind::index: parts = {e.as<IndexExpr>().object.get(), e.as<IndexExpr>().index.get()}; break;
+            default: unsupported(e.span, "this computed operation");
+            }
+        }
+        for (std::size_t i = 0; i < parts.size() && i < ops.size(); ++i) (by_address ? preset_addresses_ : presets_)[parts[i]] = ops[i];
+        return gen_eir_ast(const_cast<Expr&>(e));
+    }
 
     // A builtin call (EIR's `builtin`): the AST backend's code for the call, reading the receiver's
     // and the arguments' values from `ops`.
-    llvm::Value* gen_eir_builtin(const CallExpr& c, const std::vector<llvm::Value*>& ops) {
+    llvm::Value* gen_eir_builtin(const eir::Rvalue& r, const CallExpr& c, const std::vector<llvm::Value*>& ops) {
+        if (!r.evaluated.empty()) {   // the text's holes EIR evaluated: a value, or the address of one in a temporary
+            for (std::size_t k = 0; k < r.evaluated.size() && k < ops.size(); ++k) {
+                const eir::Operand& o = r.operands[k];
+                if (o.kind == eir::Operand::Kind::ref) {
+                    preset_addresses_[r.evaluated[k]] = ops[k];
+                    presets_[r.evaluated[k]]          = b_.CreateLoad(lower_type(o.ref_type->inner), ops[k]);
+                } else {
+                    presets_[r.evaluated[k]] = ops[k];
+                }
+            }
+            return gen_eir_ast(const_cast<CallExpr&>(c));
+        }
         std::size_t i = 0;
         if (c.callee->kind == ExprKind::member) presets_[c.callee->as<MemberExpr>().object.get()] = ops[i++];
-        for (const ExprPtr& a : c.args) presets_[a.get()] = ops[i++];
-        llvm::Value* v = gen_expr(const_cast<CallExpr&>(c));
+        for (const ExprPtr& a : c.args) {
+            if (i < ops.size()) presets_[a.get()] = ops[i++];   // std::print & co. evaluate their argument themselves
+        }
+        return gen_eir_ast(const_cast<CallExpr&>(c));
+    }
+
+    // The AST code for `e` inside an EIR body, its presets set: EIR converts the result itself, and
+    // the temporaries the AST code makes end with it.
+    llvm::Value* gen_eir_ast(Expr& e) {
+        // A binding EIR keeps as a reference (a match arm's `r` borrowing the payload) is, to the AST
+        // code, the object itself: its storage is where the reference points.
+        std::vector<std::pair<const Symbol*, llvm::Value*>> aliased;
+        for (std::size_t l = 1; l < eir_.fn->locals.size(); ++l) {
+            const eir::Local& local = eir_.fn->locals[l];
+            const types::Type* declared = local.symbol ? local.symbol->type : nullptr;
+            if (!declared || declared->is(Kind::reference) || !local.type->is(Kind::reference)) continue;
+            aliased.emplace_back(local.symbol, eir_.slots[l]);
+            locals_[local.symbol] = b_.CreateLoad(ptr_type(), eir_.slots[l]);
+        }
+        std::size_t  mark  = scopes_.back().locals.size();
+        auto         saved = std::exchange(e.conversion, Expr::Conversion::none);
+        llvm::Value* v     = gen_expr(e);
+        e.conversion       = saved;
         presets_.clear();
+        preset_addresses_.clear();
+        for (const auto& [symbol, slot] : aliased) locals_[symbol] = slot;
+        // The temporaries the AST code made (a hole's std::string) end with it.
+        std::vector<OwnedLocal>& made = scopes_.back().locals;
+        if (!terminated()) {
+            for (std::size_t k = made.size(); k-- > mark;) drop_if(made[k].flag, made[k].drop, made[k].slot);
+        }
+        made.resize(std::min(made.size(), mark));
         return v;
     }
 
@@ -2558,9 +2987,21 @@ private:
     }
 
     llvm::Value* eir_operand(const eir::Operand& o) {
+        if (o.kind == eir::Operand::Kind::ref && o.ref_type && o.ref_type->is(Kind::reference) && is_interface(o.ref_type->inner) &&
+            o.place.type && !is_interface(o.place.type)) {   // an object as one of its interfaces: its address and table
+            auto*        fat = llvm::StructType::get(ctx_, {ptr_type(), ptr_type()});
+            llvm::Value* v   = b_.CreateInsertValue(llvm::UndefValue::get(fat), eir_place(o.place), 0);
+            return b_.CreateInsertValue(v, itable_of_type(o.place.type, o.ref_type->inner->symbol), 1);
+        }
         if (o.kind == eir::Operand::Kind::ref) return eir_place(o.place);
         if (o.kind != eir::Operand::Kind::constant) return b_.CreateLoad(lower_type(o.place.type), eir_place(o.place));
-        if (o.constant.expr) return gen_expr(const_cast<Expr&>(*o.constant.expr));   // a literal or the checker's value: no effects
+        if (o.constant.expr) {   // a literal or the checker's value: no effects. EIR made its conversion itself.
+            auto&        e     = const_cast<Expr&>(*o.constant.expr);
+            auto         saved = std::exchange(e.conversion, Expr::Conversion::none);
+            llvm::Value* v     = gen_expr(e);
+            e.conversion       = saved;
+            return v;
+        }
         llvm::Type* t = lower_type(o.constant.type);
         if (o.constant.bits == 0) return llvm::Constant::getNullValue(t);   // also a null raw pointer
         return llvm::ConstantInt::get(t, wide(o.constant.bits, t->getIntegerBitWidth()));
@@ -2597,12 +3038,60 @@ private:
         }
         case eir::Rvalue::Kind::default_: return default_value(r.type, r.span);
         case eir::Rvalue::Kind::cast: return cast_scalar(ops[0], r.operand_type, r.type, r.cast);
-        case eir::Rvalue::Kind::builtin: return gen_eir_builtin(*r.builtin_call, ops);
+        case eir::Rvalue::Kind::builtin: return r.builtin_expr ? gen_eir_computed(*r.builtin_expr, ops, r.by_address) : gen_eir_builtin(r, *r.builtin_call, ops);
         case eir::Rvalue::Kind::tag_is: return b_.CreateICmpEQ(load_tag(r.alternative->parent, ops[0]), tag_constant(r.alternative));
         case eir::Rvalue::Kind::alternative: return alternative_value(r.alternative, ops.empty() ? nullptr : ops[0]);
         case eir::Rvalue::Kind::call: {
-            llvm::Value* v = finish_call(r.callee, body_decl(r.callee), std::move(ops), r.span, true);   // a reference result: its address
+            if (!r.callee) return eir_value_call(r, ops);
+            noted_call_ = true;   // its note reports it (eir_insights)
+            if (r.dispatch != eir::Rvalue::Dispatch::direct) return eir_dynamic_call(r, std::move(ops));
+            llvm::Value* v = finish_call(r.callee, body_decl(r.callee), std::move(ops), r.span, true, nullptr, nullptr, nullptr,
+                                         r.unchecked);   // a reference result: its address
             return r.type->is(Kind::void_) || r.type->is(Kind::never) ? nullptr : v;
+        }
+        case eir::Rvalue::Kind::closure: {
+            llvm::StructType* st = closure_type(r.type);
+            llvm::Value*      v  = llvm::Constant::getNullValue(st);
+            for (std::size_t i = 0; i < ops.size(); ++i) v = b_.CreateInsertValue(v, ops[i], {static_cast<unsigned>(i)});
+            lambda_function(*r.lambda);
+            return v;
+        }
+        case eir::Rvalue::Kind::callable: return callable_from_closure(ops[0], types::strip_ref(r.operands[0].type()), r.type, r.span);
+        case eir::Rvalue::Kind::list: {
+            auto& l = const_cast<ListExpr&>(*r.list);
+            for (std::size_t i = 0; i < ops.size(); ++i) presets_[l.elements[i].get()] = ops[i];
+            llvm::Value* v = list_value(l);
+            presets_.clear();
+            return v;
+        }
+        case eir::Rvalue::Kind::clone: return clone_value(r.type, ops[0]);
+        case eir::Rvalue::Kind::format_args: {
+            for (std::size_t k = 0; k < r.evaluated.size() && k < ops.size(); ++k) {   // holes EIR evaluated, in temporaries
+                preset_addresses_[r.evaluated[k]] = ops[k];
+            }
+            return format_args_value(const_cast<LiteralExpr&>(*r.format));   // it takes them over
+        }
+        case eir::Rvalue::Kind::convert: {
+            const types::Type* from = types::strip_ref(r.operands[0].type());
+            if (r.conversion == Expr::Conversion::pointer_upcast && is_interface(from) && r.type->is(Kind::reference)) {   // I& to J&
+                return convert_interface(ops[0], from->symbol, r.type->inner->symbol, r.span);
+            }
+            if (r.conversion == Expr::Conversion::pointer_upcast) return upcast_value(ops[0], from, r.type, r.span);
+            if (r.conversion == Expr::Conversion::distinct_value) return b_.CreateExtractValue(ops[0], {0});
+            const Symbol* string_from = std_member(r.type, "from");   // literal_to_string: `std::string::from(literal)`
+            if (!string_from) unsupported(r.span, "this std::string");
+            return b_.CreateCall(function_of(string_from), {ops[0]});
+        }
+        case eir::Rvalue::Kind::equal: return values_equal(types::strip_ref(r.operands[0].type()), ops[0], ops[1], r.span);
+        case eir::Rvalue::Kind::tuple: {
+            llvm::Value* v = llvm::UndefValue::get(lower_type(r.type));
+            for (std::size_t i = 0; i < ops.size(); ++i) v = b_.CreateInsertValue(v, ops[i], {static_cast<unsigned>(i)});
+            return v;
+        }
+        case eir::Rvalue::Kind::resume: {
+            const types::Type* gt = types::strip_ref(r.operands[0].ref_type);
+            if (gt->is_resumable()) return b_.CreateCall(generator_of(gt->symbol).resume, {ops[0], llvm::ConstantInt::getFalse(ctx_), ops[1]});
+            return b_.CreateCall(generator_of(gt->symbol).resume, {ops[0], llvm::ConstantInt::getFalse(ctx_)});
         }
         }
         unsupported(r.span, "this EIR value");
@@ -2624,6 +3113,20 @@ private:
         fn->copyAttributesFrom(original);
         site_fns_[s] = fn;
         site_queue_.push_back(s);
+        return fn;
+    }
+
+    // The copy of a function with run_time entry checks that skips them: EIR's calls that checked
+    // them before the call (eir::Rvalue::unchecked) go to it.
+    llvm::Function* unchecked_variant_of(const Symbol* s) {
+        if (auto it = unchecked_fns_.find(s); it != unchecked_fns_.end()) return it->second;
+        llvm::Function* original = function_of(s);
+        auto* fn = llvm::Function::Create(original->getFunctionType(), llvm::Function::InternalLinkage, original->getName() + ".checked_before",
+                                          mod_.get());
+        fn->copyAttributesFrom(original);
+        fn->setLinkage(llvm::Function::InternalLinkage);
+        unchecked_fns_[s] = fn;
+        unchecked_queue_.push_back(s);
         return fn;
     }
 
@@ -2824,228 +3327,13 @@ private:
 
     // --- statements -------------------------------------------------------------------------
 
-    // A block: its locals are destroyed at its end. The value is the tail expression's, or its
-    // address when the function returns a reference.
-    llvm::Value* gen_block(BlockExpr& blk, bool as_address = false) {
-        open_scope();
-        for (StmtPtr& st : blk.statements) gen_stmt(*st);
-        llvm::Value* v = nullptr;
-        if (blk.tail) {
-            debug_at(blk.tail->span);   // a tail without ';' is a line of its own for a debugger
-            bool address = as_address && !is_void(types::strip_ref(blk.tail->type));
-            v = address ? object_address(*blk.tail) : gen_expr(*blk.tail);
-            if (!terminated()) moved_out(*blk.tail);
-        }
-        drop_site_ = Span{blk.span.file, blk.span.end > blk.span.begin ? blk.span.end - 1 : blk.span.end, blk.span.end};
-        drop_kind_ = "drop";
-        close_scope();
-        return v;
-    }
-
-    // One statement. An unsupported construct is reported and the rest of the function still
-    // generates, so that every such construct gets its error.
-    void gen_stmt(Stmt& s) {
-        std::size_t depth = scopes_.size();
-        std::size_t mark  = depth ? scopes_.back().locals.size() : 0;
-        try {
-            gen_stmt_inner(s);
-        } catch (const Unsupported&) {
-        }
-        end_of_statement(s, depth, mark);
-    }
-
-    // Temporaries are destroyed at the end of the full statement (spec 11), so a lock guard
-    // in `bool ok = m.try_lock().is_some();` is unlocked right away. The temporaries of a variable's
-    // initializer that may borrow from them (a view, a reference, a struct) live until the end
-    // of the block instead.
-    void end_of_statement(Stmt& s, std::size_t depth, std::size_t mark) {
-        if (depth == 0 || scopes_.size() != depth) return;
-        if (s.kind == StmtKind::variable) {
-            const Symbol*      sym = s.as<VariableStmt>().symbol;
-            const types::Type* t   = sym ? sym->type : nullptr;
-            bool plain = t && (t->is_integer() || t->is_float() || t->is(Kind::bool_) || t->is(Kind::char_));
-            if (!plain) return;
-        }
-        if (s.kind == StmtKind::destructure) return;
-        std::vector<OwnedLocal>& locals = scopes_.back().locals;
-        if (mark >= locals.size()) return;
-        std::vector<OwnedLocal> ending, kept;
-        for (std::size_t i = mark; i < locals.size(); ++i) {
-            bool temporary = !locals[i].sym && temporaries_.contains(locals[i].slot);
-            (temporary ? ending : kept).push_back(locals[i]);
-        }
-        if (ending.empty()) return;
-        if (!terminated()) {
-            for (auto it = ending.rbegin(); it != ending.rend(); ++it) drop_if(it->flag, it->drop, it->slot);
-        }
-        locals.resize(mark);
-        for (OwnedLocal& o : kept) locals.push_back(o);
-    }
-
-    void gen_stmt_inner(Stmt& s) {
-        cur_ = s.span;
-        debug_at(s.span);
-        switch (s.kind) {
-        case StmtKind::variable: return variable_stmt(s.as<VariableStmt>());
-        case StmtKind::assign: return assign_stmt(s.as<AssignStmt>());
-        case StmtKind::discard: discard(*s.as<DiscardStmt>().value); return;
-        case StmtKind::expression: discard(*s.as<ExprStmt>().expr); return;
-        case StmtKind::check: return run_time_check(s.as<CheckStmt>().check, s.span);
-        case StmtKind::destructure: return destructure_stmt(s.as<DestructureStmt>());
-        }
-    }
-
-    // `(T1 a, T2 b) = expr;`: the tuple's elements move into new variables; elements given to
-    // `_` are destroyed.
-    void destructure_stmt(DestructureStmt& d) {
-        const types::Type* t = types::strip_ref(d.init->type);
-        if (!t || !t->is(Kind::tuple)) unsupported(d.span, "destructuring this value");
-        if (d.by_reference) {   // `for (auto (a, b) : list)`: the names refer into the element
-            llvm::Value* base = reference_to(*d.init);
-            llvm::Type*  lt   = lower_type(t);
-            for (std::size_t i = 0; i < d.bindings.size(); ++i) {
-                DestructureBinding& b = d.bindings[i];
-                if (b.wildcard || !b.symbol) continue;
-                llvm::Value*      part = b_.CreateStructGEP(lt, base, static_cast<unsigned>(i));
-                bool              ref  = b.symbol->type->is(Kind::reference);
-                llvm::AllocaInst* slot = entry_alloca(ref ? ptr_type() : lower_type(b.symbol->type), b.name);
-                locals_[b.symbol]      = slot;
-                debug_variable(slot, b.name, b.symbol->type, b.span);
-                if (inspect_) slot_info_[slot] = SlotInfo{b.name, types::to_string(b.symbol->type), "variable"};
-                b_.CreateStore(ref ? part : b_.CreateLoad(lower_type(b.symbol->type), part), slot);
-            }
-            return;
-        }
-        llvm::Value* value = gen_expr(*d.init);
-        moved_out(*d.init);
-        for (std::size_t i = 0; i < d.bindings.size(); ++i) {
-            DestructureBinding& b  = d.bindings[i];
-            const types::Type*  et = t->args[i];
-            llvm::Value*        el = b_.CreateExtractValue(value, {static_cast<unsigned>(i)});
-            if (b.wildcard || !b.symbol) {
-                if (needs_drop(et)) {
-                    llvm::AllocaInst* tmp = entry_alloca(lower_type(et), "discarded");
-                    b_.CreateStore(el, tmp);
-                    b_.CreateCall(drop_function(et), {tmp});
-                }
-                continue;
-            }
-            llvm::AllocaInst* slot = entry_alloca(lower_type(b.symbol->type), b.name);
-            locals_[b.symbol]      = slot;
-            debug_variable(slot, b.name, b.symbol->type, b.span);
-            if (inspect_) slot_info_[slot] = SlotInfo{b.name, types::to_string(b.symbol->type), "variable"};
-            bool owns = needs_drop(b.symbol->type);
-            if (owns) own(b.symbol, slot, b.symbol->type, false);
-            b_.CreateStore(el, slot);
-            if (owns) set_flag(b.symbol, true);
-        }
-    }
-
-    void variable_stmt(VariableStmt& v) {
-        cur_ = v.name_span;
-        if (v.storage == Storage::compile_time) return;   // a constant: its uses are constants (spec 15)
-        if (v.storage != Storage::local) unsupported(v.name_span, "static local variables");
-        if (!v.symbol || !v.symbol->type) unsupported(v.name_span, "variables of an unknown type");
-        // The initializer first: if it is unsupported, that is the error to show (not its type).
-        llvm::Value* init = nullptr;
-        if (v.init) {
-            const types::Type* vt = v.symbol->type;
-            init = vt->is(Kind::reference) && is_interface(vt->inner) ? interface_reference(*v.init, vt->inner->symbol)
-                 : vt->is(Kind::reference)                           ? reference_to(*v.init)
-                                                                      : gen_expr(*v.init);
-        }
-        if (v.init && !v.symbol->type->is(Kind::reference)) moved_out(*v.init);
-        llvm::AllocaInst* slot = entry_alloca(lower_type(v.symbol->type), v.name);
-        locals_[v.symbol]      = slot;
-        debug_variable(slot, v.name, v.symbol->type, v.name_span);
-        if (inspect_) {
-            slot_info_[slot] = SlotInfo{v.name, types::to_string(v.symbol->type), "variable"};
-            track_init(v.symbol, v.init.get());
-            if (v.init) record_copy(*v.init, v.symbol->type);
-        }
-        bool owns = needs_drop(v.symbol->type);
-        if (owns) own(v.symbol, slot, v.symbol->type, false);
-        if (init) b_.CreateStore(init, slot);
-        if (owns && init) set_flag(v.symbol, true);
-    }
-
-    void assign_stmt(AssignStmt& a) {
-        cur_ = a.span;
-        if (!is_place(*a.target)) unsupported(a.target->span, "assignments to this place");
-        const types::Type* dt = types::strip_ref(a.target->type);
-        if (a.op == TokenKind::eq && needs_drop(dt)) {
-            // The new value is computed first; then the old one is destroyed and replaced.
-            llvm::Value* nv = gen_expr(*a.value);
-            moved_out(*a.value);
-            if (const OwnedLocal* o = owned_path(*a.target)) {
-                drop_if(o->flag, o->drop, o->slot);
-                b_.CreateStore(nv, o->slot);
-                b_.CreateStore(llvm::ConstantInt::getTrue(ctx_), o->flag);
-            } else {
-                llvm::Value* addr = place(*a.target);
-                b_.CreateCall(drop_function(dt), {addr});
-                b_.CreateStore(nv, addr);
-            }
-            return;
-        }
-        if (a.op != TokenKind::eq && a.op_symbol) {   // spec 16: `operator+=`, or `a = a + b`
-            const FunctionDecl* f = body_decl(a.op_symbol);
-            if (!f) unsupported(a.span, "an operator without a body");
-            bool compound = f->name != token_kind_spelling(compound_operator(a.op));
-            llvm::Value* addr = place(*a.target);
-            if (compound) {
-                if (has_self(a.op_symbol)) call_symbol(a.op_symbol, addr, {a.value.get()}, a.span);
-                else unsupported(a.span, "a free 'operator" + f->name + "'");
-                return;
-            }
-            llvm::Value* nv = has_self(a.op_symbol) ? call_symbol(a.op_symbol, addr, {a.value.get()}, a.span)
-                                                    : call_symbol(a.op_symbol, nullptr, {a.target.get(), a.value.get()}, a.span);
-            const types::Type* tt = types::strip_ref(a.target->type);
-            if (needs_drop(tt)) b_.CreateCall(drop_function(tt), {addr});
-            b_.CreateStore(nv, addr);
-            return;
-        }
-        llvm::Value*       addr = place(*a.target);
-        const types::Type* t    = types::strip_ref(a.target->type);
-        if (a.distinct_underlying) t = a.distinct_underlying;   // the value is at offset 0 (spec 34)
-        llvm::Value*       v    = nullptr;
-        if (a.op == TokenKind::eq) {
-            v = gen_expr(*a.value);
-        } else {
-            TokenKind op = compound_operator(a.op);
-            if (op == TokenKind::error) unsupported(a.span, "this assignment operator");
-            llvm::Value* cur = b_.CreateLoad(lower_type(t), addr);
-            llvm::Value* rhs = gen_expr(*a.value);
-            v = arith(op, t, cur, rhs, a.value->type, a.span);
-        }
-        b_.CreateStore(v, addr);
-    }
-
-    static TokenKind compound_operator(TokenKind op) {
-        switch (op) {
-        case TokenKind::plus_eq: return TokenKind::plus;
-        case TokenKind::minus_eq: return TokenKind::minus;
-        case TokenKind::star_eq: return TokenKind::star;
-        case TokenKind::slash_eq: return TokenKind::slash;
-        case TokenKind::percent_eq: return TokenKind::percent;
-        case TokenKind::amp_eq: return TokenKind::amp;
-        case TokenKind::pipe_eq: return TokenKind::pipe;
-        case TokenKind::caret_eq: return TokenKind::caret;
-        case TokenKind::shl_eq: return TokenKind::shl;
-        case TokenKind::shr_eq: return TokenKind::shr;
-        case TokenKind::plus_percent_eq: return TokenKind::plus_percent;
-        case TokenKind::minus_percent_eq: return TokenKind::minus_percent;
-        case TokenKind::star_percent_eq: return TokenKind::star_percent;
-        default: return TokenKind::error;
-        }
-    }
-
     // --- expressions ------------------------------------------------------------------------
 
     // The value of `e`, or null for an expression of type void or never.
     llvm::Value* gen_expr(Expr& e) {
-        if (!presets_.empty()) {   // an argument of a builtin EIR computed (gen_eir_builtin)
-            if (auto it = presets_.find(&e); it != presets_.end()) return it->second;
+        if (!presets_.empty()) {   // an argument of a builtin EIR computed (gen_eir_builtin); its conversion still applies
+            bool converts = e.conversion != Expr::Conversion::none && !converting_.count(&e) && preset_addresses_.count(&e);
+            if (auto it = presets_.find(&e); it != presets_.end() && !converts) return it->second;
         }
         if (e.conversion != Expr::Conversion::none && !converting_.count(&e)) {
             converting_.insert(&e);
@@ -3091,16 +3379,8 @@ private:
         }
         case ExprKind::list: return list_value(e.as<ListExpr>());
         case ExprKind::lambda: return lambda_value(e.as<LambdaExpr>());
-        case ExprKind::match: {
-            ++cond_depth_;
-            llvm::Value* v = match_value(e.as<MatchExpr>(), e.type);
-            --cond_depth_;
-            return v;
-        }
         case ExprKind::bit: return bit_value(e.as<BitExpr>(), e.type);
-        case ExprKind::for_: return for_loop(e.as<ForExpr>());
         case ExprKind::cast: return cast_value(e.as<CastExpr>());
-        case ExprKind::try_: return try_value(e.as<TryExpr>());
         case ExprKind::nullptr_literal: return llvm::ConstantPointerNull::get(llvm::PointerType::get(ctx_, 0));
         case ExprKind::string_literal: {
             auto& lit = e.as<LiteralExpr>();
@@ -3135,41 +3415,8 @@ private:
             }
             return v;
         }
-        case ExprKind::block: return gen_block(e.as<BlockExpr>());
-        case ExprKind::if_: {
-            bool real = !e.as<IfExpr>().is_compile_time;
-            cond_depth_ += real;
-            llvm::Value* v = if_value(e.as<IfExpr>(), e.type);
-            cond_depth_ -= real;
-            return v;
-        }
-        case ExprKind::while_: {
-            trips_.push_back(std::nullopt);
-            llvm::Value* v = while_loop(e.as<WhileExpr>());
-            trips_.pop_back();
-            return v;
-        }
-        case ExprKind::return_: return return_value(e.as<ReturnExpr>());
-        case ExprKind::break_:
-            if (loops_.empty()) unsupported(e.span, "'break' outside a loop");
-            drop_site_ = e.span;
-            drop_kind_ = "exit-drop";
-            record_drops(loop_scope());
-            drop_kind_ = "drop";
-            destroy_from(loop_scope());
-            b_.CreateBr(loops_.back().exit);
-            open_dead_block();
-            return nullptr;
-        case ExprKind::continue_:
-            if (loops_.empty()) unsupported(e.span, "'continue' outside a loop");
-            drop_site_ = e.span;
-            drop_kind_ = "exit-drop";
-            record_drops(loop_scope());
-            drop_kind_ = "drop";
-            destroy_from(loop_scope());
-            b_.CreateBr(loops_.back().cont);
-            open_dead_block();
-            return nullptr;
+        // Control flow (blocks, `if`, `match`, loops, `return`, `?`) is EIR's: an expression the
+        // EIR backend hands to this code only reads.
         default: unsupported(e.span, "this expression");
         }
     }
@@ -3641,81 +3888,6 @@ private:
         return std::format("division by zero in '{}'", text.empty() ? std::string(symbol) : text);
     }
 
-    // `as_address`: every branch is a place (places_only), and the result is its address.
-    llvm::Value* if_value(IfExpr& i, const types::Type* t, bool as_address = false) {
-        if (i.is_compile_time) {   // only the branch the checker chose exists (spec 15)
-            if (i.taken == 0) return gen_block(*i.then_block);
-            if (i.taken == 1) return gen_expr(*i.else_branch);
-            if (i.taken == 2) return nullptr;
-            unsupported(i.span, "'if compile_time' with a condition that is not known");
-        }
-        llvm::Value*      cond     = truth(*i.condition);
-        bool              has_value = !is_void(t);
-        llvm::AllocaInst* slot      = has_value ? entry_alloca(as_address ? ptr_type() : lower_type(types::strip_ref(t)), "if.value") : nullptr;
-        llvm::BasicBlock* then_bb   = llvm::BasicBlock::Create(ctx_, "then", cur_fn_);
-        llvm::BasicBlock* else_bb   = i.else_branch ? llvm::BasicBlock::Create(ctx_, "else", cur_fn_) : nullptr;
-        llvm::BasicBlock* end_bb    = llvm::BasicBlock::Create(ctx_, "endif", cur_fn_);
-        b_.CreateCondBr(cond, then_bb, else_bb ? else_bb : end_bb);
-        b_.SetInsertPoint(then_bb);
-        llvm::Value* tv = gen_block(*i.then_block, as_address);
-        if (!terminated()) {
-            if (slot && tv) b_.CreateStore(tv, slot);
-            b_.CreateBr(end_bb);
-        }
-        if (else_bb) {
-            b_.SetInsertPoint(else_bb);
-            llvm::Value* ev = as_address ? object_address(*i.else_branch) : gen_expr(*i.else_branch);
-            if (!terminated()) {
-                if (slot && ev) b_.CreateStore(ev, slot);
-                b_.CreateBr(end_bb);
-            }
-        }
-        b_.SetInsertPoint(end_bb);
-        return slot ? b_.CreateLoad(as_address ? ptr_type() : lower_type(types::strip_ref(t)), slot) : nullptr;
-    }
-
-    llvm::Value* while_loop(WhileExpr& w) {
-        llvm::BasicBlock* cond_bb = llvm::BasicBlock::Create(ctx_, "while.cond", cur_fn_);
-        llvm::BasicBlock* body_bb = llvm::BasicBlock::Create(ctx_, "while.body", cur_fn_);
-        llvm::BasicBlock* exit_bb = llvm::BasicBlock::Create(ctx_, "while.end", cur_fn_);
-        b_.CreateBr(cond_bb);
-        b_.SetInsertPoint(cond_bb);
-        b_.CreateCondBr(truth(*w.condition), body_bb, exit_bb);
-        b_.SetInsertPoint(body_bb);
-        loops_.push_back(Loop{exit_bb, cond_bb});
-        open_scope(true);
-        gen_block(*w.body);
-        close_scope();
-        loops_.pop_back();
-        if (!terminated()) b_.CreateBr(cond_bb);
-        b_.SetInsertPoint(exit_bb);
-        return nullptr;
-    }
-
-    llvm::Value* return_value(ReturnExpr& r) {
-        llvm::Type* rt = cur_fn_->getReturnType();
-        llvm::Value* v = nullptr;
-        if (r.value) {
-            v = result_ && result_->is(Kind::reference) && is_interface(result_->inner) ? interface_reference(*r.value, result_->inner->symbol)
-              : result_ && result_->is(Kind::reference)                              ? reference_to(*r.value)
-                                                                                       : gen_expr(*r.value);
-            moved_out(*r.value);
-            if (inspect_ && r.value->kind == ExprKind::path && owned_.contains(r.value->as<PathExpr>().symbol)) {
-                const std::string& n = r.value->as<PathExpr>().symbol->name;
-                insight(r.value->span, "moves", "implicit-move", "range", "implicit move of " + n,
-                        std::format("A move is a bitwise copy of {}. The destination owns the `{}` now; `{}` can't be used afterwards "
-                                    "and is not dropped at the end of its scope (spec 12). Returning a local moves it without `move`.",
-                                    bytes_text(type_bytes(types::strip_ref(r.value->type))), types::to_string(types::strip_ref(r.value->type)), n));
-            }
-        }
-        drop_site_ = r.span;
-        drop_kind_ = "exit-drop";
-        (void)rt;
-        leave_function(v);
-        open_dead_block();
-        return nullptr;
-    }
-
     // A method or static function of a std type, by name (`string::as_str`, `string::from`).
     const Symbol* std_member(const types::Type* t, const std::string& name) {
         if (!t || !t->is(Kind::user)) return nullptr;
@@ -3763,7 +3935,7 @@ private:
             if (is_interface(from->inner)) return convert_interface(v, from->inner->symbol, to->inner->symbol, span);
             auto*        fat = llvm::StructType::get(ctx_, {ptr_type(), ptr_type()});
             llvm::Value* out = b_.CreateInsertValue(llvm::UndefValue::get(fat), v, 0);
-            return b_.CreateInsertValue(out, itable_of(from->inner->symbol, to->inner->symbol), 1);
+            return b_.CreateInsertValue(out, itable_of_type(from->inner, to->inner->symbol), 1);
         }
         if (from->is(Kind::user) && to->is(Kind::user)) {   // std::unique_ptr<circle> → std::unique_ptr<shape>: field by field
             std::vector<const Symbol*> ff = all_fields(from->symbol);
@@ -4065,44 +4237,6 @@ private:
         std::size_t       depth = 0;   // the scopes open when the body started
     };
     std::vector<Redirect> redirects_;
-
-    const Redirect* active_redirect() const {
-        return !redirects_.empty() && redirects_.back().fn == cur_fn_ ? &redirects_.back() : nullptr;
-    }
-
-    // `std::meta::wrapped_body()`: the function's own body, generated in place.
-    llvm::Value* wrapped_body(CallExpr& c) {
-        const types::Type* t    = c.type;
-        llvm::AllocaInst*  slot = is_void(t) ? nullptr : entry_alloca(lower_type(t), "wrapped.value");
-        llvm::BasicBlock*  cont = llvm::BasicBlock::Create(ctx_, "wrapped.end", cur_fn_);
-        redirects_.push_back(Redirect{cur_fn_, slot, cont, scopes_.size()});
-        llvm::Value* v = gen_block(*c.wrapped);
-        if (!terminated()) {
-            if (slot && v) b_.CreateStore(v, slot);
-            b_.CreateBr(cont);
-        }
-        redirects_.pop_back();
-        b_.SetInsertPoint(cont);
-        return slot ? b_.CreateLoad(lower_type(t), slot) : nullptr;
-    }
-
-    // Leaves the function with `v` (null for none) after destroying every open scope, or, inside a
-    // wrapped body, leaves the body.
-    void leave_function(llvm::Value* v) {
-        if (const Redirect* r = active_redirect()) {
-            record_drops(r->depth);
-            drop_kind_ = "drop";
-            destroy_from(r->depth);
-            if (r->slot && v) b_.CreateStore(v, r->slot);
-            b_.CreateBr(r->cont);
-            return;
-        }
-        record_drops(0);
-        drop_kind_ = "drop";
-        destroy_from(0);
-        if (v && !cur_fn_->getReturnType()->isVoidTy()) b_.CreateRet(v);
-        else b_.CreateRetVoid();
-    }
 
     // --- SIMD ------------------------------------------------------------------------------------
 
@@ -4535,11 +4669,22 @@ private:
     }
 
     llvm::Value* call_value(CallExpr& c) {
-        if (c.wrapped) return wrapped_body(c);
+        if (c.wrapped) unsupported(c.span, "a wrapped body outside EIR");
         if (c.callee->kind == ExprKind::member) {
             auto&              me = c.callee->as<MemberExpr>();
             const types::Type* ot = types::strip_ref(me.object->type);
             if (ot && (ot->is(Kind::vector) || ot->is(Kind::mask))) return vector_method(c, me, ot, me.name.segments.back().name);
+            if (ot && ot->is_resumable()) {   // `r.poll(mut w)`
+                llvm::Value* r = object_address(*me.object);
+                Expr*        w = c.args[0].get();
+                if (w->kind == ExprKind::unary && w->as<UnaryExpr>().op == UnaryOp::mut_marker) w = w->as<UnaryExpr>().operand.get();
+                llvm::Value* waker = object_address(*w);
+                return b_.CreateCall(generator_of(ot->symbol).resume, {r, llvm::ConstantInt::getFalse(ctx_), waker});
+            }
+            if (ot && ot->is(Kind::generator)) {   // `g.next()`
+                llvm::Value* g = object_address(*me.object);
+                return b_.CreateCall(generator_of(ot->symbol).resume, {g, llvm::ConstantInt::getFalse(ctx_)});
+            }
             if (ot && types::is_number_method(ot, me.name.segments.back().name)) return number_method(c, me, ot, me.name.segments.back().name);
             if (ot && (types::is_std_instance(ot, "span") || types::is_std_instance(ot, "span_mut")) && !c.args.empty() &&
                 (me.name.segments.back().name == "load" || me.name.segments.back().name == "store")) {
@@ -4824,7 +4969,9 @@ private:
 
     // The call itself, once the arguments are values (EIR's calls start here).
     llvm::Value* finish_call(const Symbol* s, const FunctionDecl* f, std::vector<llvm::Value*> args, Span span, bool want_address = false,
-                             llvm::Value* indirect = nullptr, const Speculation* speculate = nullptr, const CallExpr* call_ast = nullptr) {
+                             llvm::Value* indirect = nullptr, const Speculation* speculate = nullptr, const CallExpr* call_ast = nullptr,
+                             bool checked_before = false) {
+        bool            noted    = std::exchange(noted_call_, false);
         bool            imported = f->is_extern && !f->body;
         if (imported) {   // C's bool is a byte
             for (std::size_t i = 0; i < args.size(); ++i) {
@@ -4835,7 +4982,9 @@ private:
         bool by_arg  = tracked && !imported && !f->is_extern && s->versions.empty() && !s->version_of && !from_shared_library(s);
         if (tracked && !by_arg) b_.CreateStore(loc_global(span), call_site_global());
         llvm::Value* call = nullptr;
-        if (by_arg) {   // the caller's location as a hidden argument (site_variant_of)
+        if (by_arg && checked_before) {   // EIR checked the entry checks at the call (E6b)
+            call = b_.CreateCall(unchecked_variant_of(s), args);
+        } else if (by_arg) {   // the caller's location as a hidden argument (site_variant_of)
             std::vector<llvm::Value*> with_site = args;
             with_site.push_back(loc_global(span));
             call = b_.CreateCall(site_variant_of(s), with_site);
@@ -4866,7 +5015,7 @@ private:
                             : b_.CreateCall(function_of(s), args);
         }
         if (tracked && !by_arg) b_.CreateStore(llvm::ConstantPointerNull::get(llvm::PointerType::get(ctx_, 0)), call_site_global());
-        if (inspect_ && !indirect) record_call(s, fns_.contains(s) ? fns_[s] : nullptr, call_ast, call_ast ? callee_name(*call_ast) : span);
+        if (inspect_ && !indirect && !noted) record_call(s, fns_.contains(s) ? fns_[s] : nullptr, call_ast, call_ast ? callee_name(*call_ast) : span);
         const types::Type* result = f->result ? tc_.lower(*f->result, sema::substitution_of(s)) : nullptr;
         if (imported && result && result->is(Kind::bool_)) return b_.CreateICmpNE(call, llvm::ConstantInt::get(call->getType(), 0));
         if (want_address) return call;
@@ -5195,6 +5344,9 @@ private:
         list_types();
         const Symbol* only = nullptr;
         bool          many = open_world_;
+        // Generators implement std::sequence<T> and resumables std::awaitable<T> (E9), with no symbol among the types.
+        const Symbol* templ = root->template_of;
+        if (templ && templ->module && templ->module->name == "std" && (templ->name == "sequence" || templ->name == "awaitable")) many = true;
         for (const Symbol* t : all_types_) {
             if (many) break;
             if (!reaches(t, root)) continue;
@@ -5277,6 +5429,38 @@ private:
     }
 
     std::map<std::pair<const Symbol*, const Symbol*>, llvm::GlobalVariable*> itables_;
+    std::map<std::pair<const types::Type*, const Symbol*>, llvm::GlobalVariable*> generator_itables_;
+
+    // The table of interface `iface` for values of type `t`: a struct's or class's, or a generator's.
+    llvm::Constant* itable_of_type(const types::Type* t, const Symbol* iface) {
+        return t->is(Kind::generator) ? generator_itable(t, iface) : itable_of(t->symbol, iface);
+    }
+
+    // A generator's value as a `std::sequence<T>`, a resumable's as a `std::awaitable<T>` (E9): the
+    // one method resumes it, the drop destroys it.
+    llvm::Constant* generator_itable(const types::Type* t, const Symbol* iface) {
+        auto key = std::make_pair(t, iface);
+        if (auto it = generator_itables_.find(key); it != generator_itables_.end()) return it->second;
+        std::vector<const Symbol*> ms = interface_methods(iface);
+        if (ms.size() != 1 || !interface_bases(iface).empty()) unsupported(iface->span, "this interface of a generator");
+        Generator&          g    = generator_of(t->symbol);
+        llvm::FunctionType* type = function_type(ms[0]);
+        auto* thunk = llvm::Function::Create(type, llvm::Function::InternalLinkage, g.resume->getName() + "." + ms[0]->name, mod_.get());
+        inherit_unit(thunk, g.resume);
+        {
+            llvm::IRBuilder<>         b(llvm::BasicBlock::Create(ctx_, "entry", thunk));
+            std::vector<llvm::Value*> args{thunk->getArg(0), llvm::ConstantInt::getFalse(ctx_)};
+            if (t->is_resumable()) args.push_back(thunk->getArg(1));   // the waker
+            b.CreateRet(b.CreateCall(g.resume, args));
+        }
+        auto* array_type = llvm::ArrayType::get(ptr_type(), itable_header + 1);
+        auto* table = new llvm::GlobalVariable(*mod_, array_type, true, llvm::GlobalValue::InternalLinkage, nullptr,
+                                               g.resume->getName() + "." + iface->name + ".table");
+        generator_itables_[key] = table;
+        std::vector<llvm::Constant*> entries{drop_function(t), llvm::ConstantPointerNull::get(llvm::PointerType::get(ctx_, 0)), thunk};
+        table->setInitializer(llvm::ConstantArray::get(array_type, entries));
+        return table;
+    }
 
     // The table of interface `iface` for objects of type `s`.
     llvm::Constant* itable_of(const Symbol* s, const Symbol* iface) {
@@ -5375,7 +5559,6 @@ private:
             }
             break;
         }
-        case ExprKind::block: return gen_block(e.as<BlockExpr>(), true);
         default: return gen_expr(e);   // a call returning `iface&` returns the fat pointer
         }
         unsupported(e.span, "this interface reference");
@@ -5386,11 +5569,11 @@ private:
         auto*              fat = llvm::StructType::get(ctx_, {ptr_type(), ptr_type()});
         const types::Type* t   = types::strip_ref(e.type);
         if (is_interface(t)) return convert_interface(interface_fat(e), t->symbol, iface, e.span);
-        if (!t || !t->is(Kind::user)) unsupported(e.span, "this interface reference");
+        if (!t || (!t->is(Kind::user) && !t->is(Kind::generator))) unsupported(e.span, "this interface reference");
         llvm::Value* object = object_address(e);
         llvm::Value* v      = llvm::UndefValue::get(fat);
         v = b_.CreateInsertValue(v, object, 0);
-        return b_.CreateInsertValue(v, itable_of(t->symbol, iface), 1);
+        return b_.CreateInsertValue(v, itable_of_type(t, iface), 1);
     }
 
     // Whether the enum `e` is laid out as `{ tag, payload storage }`: some alternative declares a
@@ -5774,30 +5957,16 @@ private:
     }
 
     llvm::Value* object_address(Expr& e) {
+        if (auto it = preset_addresses_.find(&e); it != preset_addresses_.end()) return it->second;
         if (e.kind == ExprKind::unary) {
             UnaryOp op = e.as<UnaryExpr>().op;
             if (op == UnaryOp::mut_marker || op == UnaryOp::move) return object_address(*e.as<UnaryExpr>().operand);
         }
         if (e.type && e.type->is(Kind::pointer)) return gen_expr(e);
         if (is_interface(types::strip_ref(e.type))) return interface_fat(e);
-        if (e.kind == ExprKind::block) return gen_block(e.as<BlockExpr>(), true);   // `unsafe { *p }`
         bool reflected = e.constant && e.kind == ExprKind::member && !e.as<MemberExpr>().symbol;   // `p.passing` (spec 26)
         if (!reflected && e.type && e.type->is(Kind::reference)) return place(e);
         if (!reflected && is_place(e)) return place(e);
-        // `return match (w) { a => this.first, b => this.second };` from a function returning a
-        // reference: the address of the place the taken branch names, not a copy of its value.
-        if (e.kind == ExprKind::match && places_only(e)) {
-            ++cond_depth_;
-            llvm::Value* v = match_value(e.as<MatchExpr>(), e.type, true);
-            --cond_depth_;
-            return v;
-        }
-        if (e.kind == ExprKind::if_ && !e.as<IfExpr>().is_compile_time && places_only(e)) {
-            ++cond_depth_;
-            llvm::Value* v = if_value(e.as<IfExpr>(), e.type, true);
-            --cond_depth_;
-            return v;
-        }
         llvm::Value*      v    = gen_expr(e);
         if (!v) return nullptr;   // a branch that leaves (`return`, `break`, `continue`, a panic): nothing follows it
         llvm::AllocaInst* slot = entry_alloca(v->getType(), "temporary");
@@ -5813,29 +5982,6 @@ private:
             temporaries_[slot] = flag;
         }
         return slot;
-    }
-
-    // Whether every value `e` can produce is a place (or doesn't produce one: `return`, a panic):
-    // a match or an if whose branches name variables, fields or elements.
-    bool places_only(Expr& e) {
-        if (e.type && e.type->is(Kind::never)) return true;
-        if (is_place(e)) return true;
-        if (e.kind == ExprKind::block) {
-            BlockExpr& b = e.as<BlockExpr>();
-            return b.statements.empty() && b.tail && places_only(*b.tail);
-        }
-        if (e.kind == ExprKind::match) {
-            for (MatchArm& arm : e.as<MatchExpr>().arms) {
-                if (!arm.body || !places_only(*arm.body)) return false;
-            }
-            return true;
-        }
-        if (e.kind == ExprKind::if_) {
-            IfExpr& i = e.as<IfExpr>();
-            if (i.is_compile_time || !i.else_branch || !i.then_block || !i.then_block->tail) return false;
-            return places_only(*i.then_block->tail) && places_only(*i.else_branch);
-        }
-        return false;
     }
 
     // The drop flags of owned temporaries, by their slot: whoever takes a temporary over (a
@@ -5860,6 +6006,7 @@ private:
     // --- strings, output and formatting (spec 19) ------------------------------------------
 
     llvm::Type* ptr_type() { return llvm::PointerType::get(ctx_, 0); }
+    llvm::Constant* null_pointer() { return llvm::ConstantPointerNull::get(llvm::PointerType::get(ctx_, 0)); }
 
     // A `str` value: the bytes and their length, `{ ptr, i64 }`.
     llvm::StructType* str_type() { return llvm::StructType::get(ctx_, {ptr_type(), llvm::Type::getInt64Ty(ctx_)}); }
@@ -6006,7 +6153,19 @@ private:
             });
         }
         if (self_) uses_self = true;   // `this.x` in a hole reaches the object through self_
-        std::vector<llvm::Type*> fields(captured.size() + 1, ptr_type());
+        // Holes EIR evaluated into temporaries (they do more than read): their addresses, after the locals and `this`.
+        std::vector<std::pair<Expr*, const types::Type*>> evaluated;
+        std::vector<llvm::Value*>                         evaluated_at;
+        for (FormatPart& part : lit.format_parts) {
+            if (!part.expr) continue;
+            auto it = preset_addresses_.find(part.expr.get());
+            if (it == preset_addresses_.end()) continue;
+            evaluated.emplace_back(part.expr.get(), types::strip_ref(part.expr->type));
+            evaluated_at.push_back(it->second);
+        }
+        preset_addresses_.clear();
+        presets_.clear();
+        std::vector<llvm::Type*> fields(captured.size() + 1 + evaluated.size(), ptr_type());
         llvm::StructType*        env_t = llvm::StructType::get(ctx_, fields);
         llvm::AllocaInst*        env   = entry_alloca(env_t, "format_env");
         for (std::size_t i = 0; i < captured.size(); ++i) {
@@ -6014,6 +6173,9 @@ private:
         }
         b_.CreateStore(uses_self && self_ ? self_ : static_cast<llvm::Value*>(llvm::ConstantPointerNull::get(llvm::PointerType::get(ctx_, 0))),
                        b_.CreateStructGEP(env_t, env, static_cast<unsigned>(captured.size())));
+        for (std::size_t i = 0; i < evaluated.size(); ++i) {
+            b_.CreateStore(evaluated_at[i], b_.CreateStructGEP(env_t, env, static_cast<unsigned>(captured.size() + 1 + i)));
+        }
         auto* vd = llvm::Type::getVoidTy(ctx_);
         auto* fn = llvm::Function::Create(llvm::FunctionType::get(vd, {ptr_type(), ptr_type()}, false), llvm::Function::InternalLinkage,
                                           local_helper_name("edax_format_", lit.span), mod_.get());
@@ -6042,6 +6204,11 @@ private:
             locals_[captured[i]] = b_.CreateLoad(ptr_type(), b_.CreateStructGEP(env_t, in, static_cast<unsigned>(i)));
         }
         self_ = saved_self ? b_.CreateLoad(ptr_type(), b_.CreateStructGEP(env_t, in, static_cast<unsigned>(captured.size()))) : nullptr;
+        for (std::size_t i = 0; i < evaluated.size(); ++i) {
+            llvm::Value* at = b_.CreateLoad(ptr_type(), b_.CreateStructGEP(env_t, in, static_cast<unsigned>(captured.size() + 1 + i)));
+            preset_addresses_[evaluated[i].first] = at;
+            presets_[evaluated[i].first]          = b_.CreateLoad(lower_type(evaluated[i].second), at);
+        }
         open_scope();
         llvm::Value* buf = fn->getArg(0);
         auto*        i64 = llvm::Type::getInt64Ty(ctx_);
@@ -6055,6 +6222,8 @@ private:
         }
         close_scope();
         if (!terminated()) b_.CreateRetVoid();
+        preset_addresses_.clear();
+        presets_.clear();
         cur_fn_ = saved_fn;
         self_   = saved_self;
         locals_ = saved_locals;
@@ -6381,177 +6550,8 @@ private:
         return eq ? same : b_.CreateNot(same);
     }
 
-    // Continues when `ok` holds; otherwise goes to `fail` (the next arm of a match).
-    void require(llvm::Value* ok, llvm::BasicBlock* fail) {
-        llvm::BasicBlock* cont = llvm::BasicBlock::Create(ctx_, "pattern", cur_fn_);
-        b_.CreateCondBr(ok, cont, fail);
-        b_.SetInsertPoint(cont);
-    }
-
     const types::Type* payload_of(const Symbol* alt) {
         return tc_.lower(*alt->alternative->payload, sema::substitution_of(alt));
-    }
-
-    // The field of a struct type named `name`, or null.
-    static const Symbol* field_symbol(const Symbol* type, const std::string& name) {
-        auto it = type->members.find(name);
-        if (it == type->members.end() || it->second.front()->kind != SymbolKind::field) return nullptr;
-        return it->second.front();
-    }
-
-    // Checks the pattern `p` against the object at `addr` of type `t`. Falls through when it
-    // matches (binding its names) and branches to `fail` otherwise. Parts of a value are only read
-    // once the tests above them have passed, as in the C backend.
-    void match_pattern(Pattern& p, llvm::Value* addr, const types::Type* t, llvm::BasicBlock* fail) {
-        switch (p.kind) {
-        case PatternKind::wildcard: return;
-        case PatternKind::binding: {
-            const Symbol* s = p.as<BindingPattern>().symbol;
-            if (s) pending_bindings_.push_back(PendingBinding{s, addr, t, p.span});   // bound once every test passed
-            return;
-        }
-        case PatternKind::literal: {
-            Expr&        lit = *p.as<LiteralPattern>().literal;
-            llvm::Value* v   = b_.CreateLoad(lower_type(t), addr);
-            llvm::Value* l   = gen_expr(lit);
-            if (is_str(t)) return require(str_equal(v, l, true), fail);
-            if (v->getType()->isFloatingPointTy()) return require(b_.CreateFCmpOEQ(v, l), fail);
-            require(b_.CreateICmpEQ(v, l), fail);
-            return;
-        }
-        case PatternKind::range: {
-            auto&        r = p.as<RangePattern>();
-            llvm::Value* v = b_.CreateLoad(lower_type(t), addr);
-            if (r.lo) require(compare_op(TokenKind::greater_eq, v, gen_expr(*r.lo), t, p.span), fail);
-            if (r.hi) require(compare_op(r.inclusive ? TokenKind::less_eq : TokenKind::less, v, gen_expr(*r.hi), t, p.span), fail);
-            return;
-        }
-        case PatternKind::enum_alternative: {
-            auto&         ep  = p.as<EnumPattern>();
-            const Symbol* alt = ep.symbol;
-            if (!alt || !alt->parent || alt->kind != SymbolKind::alternative) unsupported(p.span, "this pattern (standard library enums)");
-            const Symbol* e = alt->parent;
-            if (!has_payloads(e)) {
-                require(b_.CreateICmpEQ(b_.CreateLoad(enum_tag_type(e), addr), tag_constant(alt)), fail);
-                return;
-            }
-            llvm::Value* tag = load_tag(e, addr);
-            require(b_.CreateICmpEQ(tag, tag_constant(alt)), fail);
-            if (ep.payload && carries(alt)) {
-                match_pattern(*ep.payload, payload_address(e, addr), payload_of(alt), fail);
-            }
-            return;
-        }
-        case PatternKind::struct_: {
-            auto& sp = p.as<StructPattern>();
-            if (!t->is(Kind::user) || !is_struct_symbol(t->symbol)) unsupported(p.span, "this pattern");
-            for (FieldPattern& fp : sp.fields) {
-                const Symbol* f = field_symbol(t->symbol, fp.name);
-                if (!f || !fp.pattern) continue;
-                match_pattern(*fp.pattern, field_address(f, addr), field_type(f), fail);
-            }
-            return;
-        }
-        case PatternKind::tuple: {
-            auto& tp = p.as<TuplePattern>();
-            if (!t || !t->is(Kind::tuple)) unsupported(p.span, "this pattern");
-            llvm::Type* st = lower_type(t);
-            for (std::size_t i = 0; i < tp.elements.size(); ++i) {
-                match_pattern(*tp.elements[i], b_.CreateStructGEP(st, addr, static_cast<unsigned>(i)), t->args[i], fail);
-            }
-            return;
-        }
-        case PatternKind::error: unsupported(p.span, "this pattern");
-        }
-    }
-
-    // `match`: the arms are tried in order; the first whose pattern (and guard) matches gives the
-    // value. If none matches, the program panics (spec 07).
-    // `as_address`: every arm is a place (places_only), and the result is its address.
-    llvm::Value* match_value(MatchExpr& m, const types::Type* t, bool as_address = false) {
-        Expr* scrutinee = m.scrutinee.get();
-        bool  borrow_mut = false;   // `match (mut x)`: the bindings are the parts of x (spec 10)
-        if (scrutinee->kind == ExprKind::unary && scrutinee->as<UnaryExpr>().op == UnaryOp::mut_marker) {
-            scrutinee  = scrutinee->as<UnaryExpr>().operand.get();
-            borrow_mut = true;
-        }
-        const types::Type* st   = types::strip_ref(scrutinee->type);
-        // A temporary (or `move x`) is owned by the match: its bindings take their parts, and what
-        // no binding took is destroyed at the end. A place is borrowed: bindings name its parts.
-        bool owning = needs_drop(st) && !is_place(*scrutinee) && !(scrutinee->type && scrutinee->type->is(Kind::reference));
-        open_scope();
-        llvm::Value*      addr       = object_address(*scrutinee);
-        llvm::AllocaInst* owned_flag = nullptr;
-        if (owning) {
-            moved_out(*scrutinee);
-            release_temporary(addr);
-            if (!llvm::isa<llvm::AllocaInst>(addr)) unsupported(scrutinee->span, "matching on this value");
-            owned_flag = entry_alloca(llvm::Type::getInt1Ty(ctx_), "df_scrutinee");
-            b_.CreateStore(llvm::ConstantInt::getTrue(ctx_), owned_flag);
-            scopes_.back().locals.push_back(OwnedLocal{llvm::cast<llvm::AllocaInst>(addr), owned_flag, drop_function(st)});
-        }
-        bool               has_value = !is_void(t) && !(t && t->is_unknown());
-        llvm::AllocaInst*  slot      = has_value ? entry_alloca(as_address ? ptr_type() : lower_type(types::strip_ref(t)), "match.value") : nullptr;
-        llvm::BasicBlock*  end_bb    = llvm::BasicBlock::Create(ctx_, "match.end", cur_fn_);
-        // Each arm's test is at the match, not at the arm before it: an arm's body then starts a
-        // line of its own, where a debugger stops.
-        llvm::DebugLoc match_loc = b_.getCurrentDebugLocation();
-        for (MatchArm& arm : m.arms) {
-            b_.SetCurrentDebugLocation(match_loc);
-            llvm::BasicBlock* next = llvm::BasicBlock::Create(ctx_, "arm.next", cur_fn_);
-            llvm::BasicBlock* body = llvm::BasicBlock::Create(ctx_, "arm.body", cur_fn_);
-            pending_bindings_.clear();
-            match_pattern(*arm.pattern, addr, st, next);
-            std::vector<PendingBinding> binds = std::move(pending_bindings_);
-            pending_bindings_.clear();
-            open_scope();
-            bool took = false;
-            for (const PendingBinding& pb : binds) {
-                if (borrow_mut) {
-                    locals_[pb.symbol] = pb.addr;   // writes go to the matched value
-                } else if (!needs_drop(pb.type)) {   // a copy
-                    llvm::Type*       lt = lower_type(pb.type);
-                    llvm::AllocaInst* v  = entry_alloca(lt, pb.symbol->name);
-                    b_.CreateStore(b_.CreateLoad(lt, pb.addr), v);
-                    locals_[pb.symbol] = v;
-                } else if (!owning) {
-                    locals_[pb.symbol] = pb.addr;   // names the part of the borrowed value
-                } else {
-                    if (arm.guard) unsupported(pb.span, "a guard on an arm that takes a value with a destructor");
-                    if (arm.pattern->kind == PatternKind::struct_) {
-                        unsupported(pb.span, "taking a part of a struct with a destructor in a pattern");
-                    }
-                    llvm::Type*       lt = lower_type(pb.type);
-                    llvm::AllocaInst* v  = entry_alloca(lt, pb.symbol->name);
-                    b_.CreateStore(b_.CreateLoad(lt, pb.addr), v);
-                    locals_[pb.symbol] = v;
-                    own(pb.symbol, v, pb.type, true);
-                    took = true;
-                }
-            }
-            if (took) b_.CreateStore(llvm::ConstantInt::getFalse(ctx_), owned_flag);
-            if (arm.guard) {
-                b_.CreateCondBr(truth(*arm.guard), body, next);
-            } else {
-                b_.CreateBr(body);
-            }
-            b_.SetInsertPoint(body);
-            if (arm.body->kind != ExprKind::block) debug_at(arm.body->span);   // `pattern => expression,`: its own line
-            llvm::Value* v = as_address ? object_address(*arm.body) : gen_expr(*arm.body);
-            if (!terminated() && slot && v) {
-                b_.CreateStore(v, slot);
-                if (!as_address) moved_out(*arm.body);   // `std::ok(list) => move list`: the value leaves the arm
-            }
-            close_scope();
-            if (!terminated()) b_.CreateBr(end_bb);
-            b_.SetInsertPoint(next);
-        }
-        check(llvm::ConstantInt::getFalse(ctx_), m.span, "no match arm matched");
-        b_.CreateBr(end_bb);
-        b_.SetInsertPoint(end_bb);
-        llvm::Value* result = slot ? b_.CreateLoad(as_address ? ptr_type() : lower_type(types::strip_ref(t)), slot) : nullptr;
-        close_scope();
-        return result;
     }
 
     struct PendingBinding {
@@ -6626,87 +6626,6 @@ private:
         return b_.CreateShl(llvm::ConstantInt::get(lt, 1), b_.CreateTrunc(n, lt));
     }
 
-    // `for x in a..b` and `for x in a..=b` over integers. The inclusive form uses a flag so that
-    // `a..=MAX` never overflows (as in the C backend).
-    llvm::Value* for_loop(ForExpr& f) {
-        if (f.unrolled) {   // `for compile_time`: the copies run one after the other (spec 26)
-            llvm::BasicBlock* exit_bb = llvm::BasicBlock::Create(ctx_, "unrolled.end", cur_fn_);
-            for (BlockPtr& copy : f.copies) {
-                llvm::BasicBlock* next = llvm::BasicBlock::Create(ctx_, "unrolled.next", cur_fn_);
-                loops_.push_back(Loop{exit_bb, next});
-                open_scope(true);
-                gen_block(*copy);
-                close_scope();
-                loops_.pop_back();
-                if (!terminated()) b_.CreateBr(next);
-                b_.SetInsertPoint(next);
-            }
-            b_.CreateBr(exit_bb);
-            b_.SetInsertPoint(exit_bb);
-            return nullptr;
-        }
-        if (f.is_compile_time) unsupported(f.span, "'for compile_time' over elements that are not known");
-        if (f.len_symbol || f.next_symbol) return for_each(f);
-        Expr* it = f.iterable.get();
-        if (it->kind != ExprKind::range) unsupported(it->span, "'for' over anything but a range 'a..b'");
-        auto&              r  = it->as<RangeExpr>();
-        const types::Type* t  = f.symbol && f.symbol->type ? types::strip_ref(f.symbol->type) : nullptr;
-        if (!t || !t->is_integer()) unsupported(f.span, "'for' over values of this type");
-        llvm::Type*        lt = lower_type(t);
-        llvm::Value*       lo = gen_expr(*r.lo);
-        llvm::Value*       hi = gen_expr(*r.hi);
-        llvm::AllocaInst*  iv = entry_alloca(lt, "for.i");
-        llvm::AllocaInst*  go = r.inclusive ? entry_alloca(llvm::Type::getInt1Ty(ctx_), "for.go") : nullptr;
-        b_.CreateStore(lo, iv);
-        if (go) b_.CreateStore(compare_op(TokenKind::less_eq, lo, hi, t, f.span), go);
-        llvm::BasicBlock* cond_bb = llvm::BasicBlock::Create(ctx_, "for.cond", cur_fn_);
-        llvm::BasicBlock* body_bb = llvm::BasicBlock::Create(ctx_, "for.body", cur_fn_);
-        llvm::BasicBlock* cont_bb = llvm::BasicBlock::Create(ctx_, "for.next", cur_fn_);
-        llvm::BasicBlock* exit_bb = llvm::BasicBlock::Create(ctx_, "for.end", cur_fn_);
-        b_.CreateBr(cond_bb);
-        b_.SetInsertPoint(cond_bb);
-        llvm::Value* more = go ? b_.CreateLoad(llvm::Type::getInt1Ty(ctx_), go)
-                               : compare_op(TokenKind::less, b_.CreateLoad(lt, iv), hi, t, f.span);
-        b_.CreateCondBr(more, body_bb, exit_bb);
-        b_.SetInsertPoint(body_bb);
-        if (f.symbol) {
-            llvm::AllocaInst* var = entry_alloca(lt, f.symbol->name);
-            b_.CreateStore(b_.CreateLoad(lt, iv), var);
-            locals_[f.symbol] = var;
-            if (inspect_) slot_info_[var] = SlotInfo{f.symbol->name, types::to_string(t), "loop variable"};
-            debug_variable(var, f.symbol->name, t, f.name_span);
-        }
-        std::optional<std::uint64_t> trips;
-        if (auto* l = llvm::dyn_cast<llvm::ConstantInt>(lo)) {
-            if (auto* h = llvm::dyn_cast<llvm::ConstantInt>(hi)) {
-                llvm::APInt d = h->getValue() - l->getValue();
-                bool empty = t->is_signed ? h->getValue().slt(l->getValue()) : h->getValue().ult(l->getValue());
-                trips = empty ? 0 : d.getZExtValue() + (r.inclusive ? 1 : 0);
-            }
-        }
-        loops_.push_back(Loop{exit_bb, cont_bb});
-        trips_.push_back(trips);
-        open_scope(true);
-        gen_block(*f.body);
-        close_scope();
-        trips_.pop_back();
-        loops_.pop_back();
-        if (!terminated()) b_.CreateBr(cont_bb);
-        b_.SetInsertPoint(cont_bb);
-        llvm::Value* cur = b_.CreateLoad(lt, iv);
-        llvm::Value* one = llvm::ConstantInt::get(lt, 1);
-        if (go) {
-            llvm::Value* more_after = b_.CreateICmpNE(cur, hi);
-            b_.CreateStore(b_.CreateSelect(more_after, b_.CreateAdd(cur, one), cur), iv);
-            b_.CreateStore(more_after, go);
-        } else {
-            b_.CreateStore(b_.CreateAdd(cur, one), iv);
-        }
-        tag_loop(b_.CreateBr(cond_bb), f.span);
-        b_.SetInsertPoint(exit_bb);
-        return nullptr;
-    }
-
     // In a `@std::simd::must_vectorize` function, marks the back edge of a plain loop with
     // `!{!"edax.must_vectorize", i32 n}` in its loop metadata: after optimizing, the loops that
     // were vectorized carry `llvm.loop.isvectorized` too.
@@ -6724,92 +6643,6 @@ private:
     }
 
     bool must_vectorize_ = false;   // the function being generated is @std::simd::must_vectorize
-
-    // `for (x : c)` over a container (`length()` and `operator[]`) or a stream (`next()`), spec 10.
-    // A temporary iterable lives until the loop ends.
-    llvm::Value* for_each(ForExpr& f) {
-        auto*              i64 = llvm::Type::getInt64Ty(ctx_);
-        const types::Type* ct  = types::strip_ref(f.iterable->type);
-        open_scope();
-        llvm::Value* obj = object_address(*f.iterable);   // a temporary iterable lives until the loop ends
-        (void)ct;
-        if (f.drain_symbol) {   // the loop owns the container: its elements come out as values
-            const FunctionDecl* df = body_decl(f.drain_symbol);
-            const types::Type*  st = tc_.lower(*df->result, sema::substitution_of(f.drain_symbol));
-            llvm::Value*        sv = call_symbol(f.drain_symbol, obj, {}, f.iterable->span);
-            moved_out(*f.iterable);
-            release_temporary(obj);
-            llvm::AllocaInst* slot = entry_alloca(lower_type(st), "each.drain");
-            b_.CreateStore(sv, slot);
-            if (needs_drop(st)) {
-                llvm::AllocaInst* flag = entry_alloca(llvm::Type::getInt1Ty(ctx_), "df_drain");
-                b_.CreateStore(llvm::ConstantInt::getTrue(ctx_), flag);
-                scopes_.back().locals.push_back(OwnedLocal{slot, flag, drop_function(st)});
-            }
-            obj = slot;
-        }
-        const types::Type* vt = f.symbol ? f.symbol->type : nullptr;
-        llvm::BasicBlock* cond_bb = llvm::BasicBlock::Create(ctx_, "each.cond", cur_fn_);
-        llvm::BasicBlock* body_bb = llvm::BasicBlock::Create(ctx_, "each.body", cur_fn_);
-        llvm::BasicBlock* cont_bb = llvm::BasicBlock::Create(ctx_, "each.next", cur_fn_);
-        llvm::BasicBlock* exit_bb = llvm::BasicBlock::Create(ctx_, "each.end", cur_fn_);
-        llvm::AllocaInst* iv      = entry_alloca(i64, "each.i");
-        llvm::Value*      len     = nullptr;
-        llvm::AllocaInst* opt     = nullptr;
-        const Symbol*     some    = nullptr;
-        if (f.len_symbol && !f.drain_symbol) {
-            len = b_.CreateCall(function_of(f.len_symbol), {obj});
-            b_.CreateStore(llvm::ConstantInt::get(i64, 0), iv);
-        } else {
-            const FunctionDecl* nf = body_decl(f.next_symbol);
-            const types::Type*  rt = tc_.lower(*nf->result, sema::substitution_of(f.next_symbol));
-            opt  = entry_alloca(lower_type(rt), "each.option");
-            for (const Symbol* a : rt->symbol->member_order) {
-                if (a->name == "some") some = a;
-            }
-        }
-        b_.CreateBr(cond_bb);
-        b_.SetInsertPoint(cond_bb);
-        llvm::Value* element = nullptr;   // the element's address
-        if (len) {
-            b_.CreateCondBr(b_.CreateICmpULT(b_.CreateLoad(i64, iv), len), body_bb, exit_bb);
-            b_.SetInsertPoint(body_bb);
-            element = b_.CreateCall(function_of(f.index_symbol), {obj, b_.CreateLoad(i64, iv)});
-        } else {
-            b_.CreateStore(b_.CreateCall(function_of(f.next_symbol), {obj}), opt);
-            llvm::Value* tag = load_tag(some->parent, opt);
-            b_.CreateCondBr(b_.CreateICmpEQ(tag, tag_constant(some)), body_bb, exit_bb);
-            b_.SetInsertPoint(body_bb);
-            element = payload_address(some->parent, opt);
-        }
-        loops_.push_back(Loop{exit_bb, cont_bb});
-        trips_.push_back(std::nullopt);
-        open_scope(true);
-        if (f.symbol && vt) {
-            if (vt->is(Kind::reference)) {
-                llvm::AllocaInst* var = entry_alloca(ptr_type(), f.symbol->name);
-                b_.CreateStore(element, var);
-                locals_[f.symbol] = var;
-            } else {
-                llvm::AllocaInst* var = entry_alloca(lower_type(vt), f.symbol->name);
-                b_.CreateStore(b_.CreateLoad(lower_type(vt), element), var);
-                locals_[f.symbol] = var;
-                if (f.next_symbol && needs_drop(vt)) own(f.symbol, var, vt, true);   // each element is owned
-            }
-        }
-        gen_block(*f.body);
-        close_scope();
-        trips_.pop_back();
-        loops_.pop_back();
-        if (!terminated()) b_.CreateBr(cont_bb);
-        b_.SetInsertPoint(cont_bb);
-        if (len) b_.CreateStore(b_.CreateAdd(b_.CreateLoad(i64, iv), llvm::ConstantInt::get(i64, 1)), iv);
-        llvm::Instruction* back = b_.CreateBr(cond_bb);
-        if (len) tag_loop(back, f.span);   // over a container: a plain loop (a stream, like blocks, is not)
-        b_.SetInsertPoint(exit_bb);
-        close_scope();
-        return nullptr;
-    }
 
     // Clamps the integer value `v` (of type `from`) into the range of `to`: `cast::saturate`.
     llvm::Value* saturate_integer(llvm::Value* v, const types::Type* from, const types::Type* to) {
@@ -6916,7 +6749,13 @@ private:
 
     // `cast<to>(v)` and its variants on a value that is not a vector (EIR's casts too).
     llvm::Value* cast_scalar(llvm::Value* v, const types::Type* from, const types::Type* to, const std::string& variant) {
+        if (variant.empty() && (is_distinct(to) || is_distinct(from))) {   // a distinct type and its underlying type (spec 34)
+            if (is_distinct(to) && is_distinct(from)) return v;
+            if (is_distinct(to)) return b_.CreateInsertValue(llvm::UndefValue::get(lower_type(to)), v, {0});
+            return b_.CreateExtractValue(v, {0});
+        }
         if (variant == "reinterpret") {
+            if (v->getType()->isPointerTy() && lower_type(to)->isPointerTy()) return v;   // raw and function pointers
             if (to->is(Kind::pointer) || from->is(Kind::pointer)) return convert(v, from, to);
             return b_.CreateBitCast(v, lower_type(to));
         }
@@ -6936,12 +6775,35 @@ private:
 
     // --- checks (spec 23) -----------------------------------------------------------------
 
-    // `run_time check (c) else msg;` (and the run-time part of `compile_time run_time`): panics
-    // with the message at the check when the condition is false. Compile-time checks and checks
-    // of other build modes generate nothing.
-    void run_time_check(Check& c, Span) {
-        if (!c.run_active || !c.condition) return;
-        check_failure(truth(*c.condition), c);
+    // An EIR `check`. One of a callee's entry checks at its call reads the callee's parameters
+    // (and `this`) from the locals holding the arguments while its message is built.
+    void gen_eir_check(const eir::Statement& st) {
+        Check& c = const_cast<Check&>(*st.check);
+        if (skip_entry_checks_ && c.is_entry && st.text.empty()) return;
+        llvm::Value* ok = eir_rvalue(st.value);
+        if (st.text.empty()) {
+            check_failure(ok, c);
+            return;
+        }
+        std::vector<std::pair<const Symbol*, llvm::Value*>> saved;
+        for (const auto& [param, local] : st.bindings) {
+            auto it = locals_.find(param);
+            saved.emplace_back(param, it == locals_.end() ? nullptr : it->second);
+            locals_[param] = eir_.slots[local];
+        }
+        llvm::Value* saved_self = self_;
+        llvm::BasicBlock* fail = llvm::BasicBlock::Create(ctx_, "check.failed", cur_fn_);
+        llvm::BasicBlock* pass = llvm::BasicBlock::Create(ctx_, "check.ok", cur_fn_);
+        b_.CreateCondBr(ok, pass, fail);
+        b_.SetInsertPoint(fail);
+        if (st.bound_this) self_ = b_.CreateLoad(ptr_type(), eir_.slots[st.bound_this], "this");
+        check_panic(c, loc_global(st.site));
+        b_.SetInsertPoint(pass);
+        self_ = saved_self;
+        for (const auto& [param, slot] : saved) {
+            if (slot) locals_[param] = slot;
+            else locals_.erase(param);
+        }
     }
 
     // The failure path of a run-time check whose condition is `ok` (EIR's checks too).
@@ -6953,13 +6815,7 @@ private:
         if (c.is_entry) {   // an entry check names the caller's line, then the check (spec 23)
             llvm::Value* site  = site_arg_ ? site_arg_ : static_cast<llvm::Value*>(b_.CreateLoad(ptr_type(), call_site_global()));
             llvm::Value* check = loc_global(c.condition->span);
-            llvm::Value* at    = b_.CreateSelect(b_.CreateIsNotNull(site), site, check);
-            const SourceFile& file = sources_.file(c.condition->span.file);
-            LineCol lc = file.line_col(c.condition->span.begin);
-            bool in_std = file.path().starts_with("<std>");   // the library's checks: the caller's line is enough
-            panic_with(*c.message, c.condition->span, at,
-                       in_std ? std::string()
-                              : std::format("\nnote: the check `{}` is at {}:{}:{}", snippet(c.condition->span), file.path(), lc.line, lc.column));
+            check_panic(c, b_.CreateSelect(b_.CreateIsNotNull(site), site, check));
         } else {
             bool        in_std = sources_.file(c.condition->span.file).path().starts_with("<std>");
             std::string text   = snippet(c.condition->span);
@@ -6967,6 +6823,16 @@ private:
                        in_std || text == "false" ? std::string() : std::format("\nnote: the check `{}` failed", text));
         }
         b_.SetInsertPoint(pass);
+    }
+
+    // An entry check's panic at `at` (the caller's location), naming the check after it.
+    void check_panic(Check& c, llvm::Value* at) {
+        const SourceFile& file = sources_.file(c.condition->span.file);
+        LineCol lc = file.line_col(c.condition->span.begin);
+        bool in_std = file.path().starts_with("<std>");   // the library's checks: the caller's line is enough
+        panic_with(*c.message, c.condition->span, at,
+                   in_std ? std::string()
+                          : std::format("\nnote: the check `{}` is at {}:{}:{}", snippet(c.condition->span), file.path(), lc.line, lc.column));
     }
 
     // --- compile-time values (spec 15, 26) ---------------------------------------------------
@@ -7164,24 +7030,6 @@ private:
         }
         b_.SetInsertPoint(done);
         return out ? b_.CreateLoad(lower_type(t), out) : nullptr;
-    }
-
-    // `r?`: the `ok` / `some` value, or return the error / `none` from the function.
-    llvm::Value* try_value(TryExpr& t) {
-        const Symbol*      e     = types::strip_ref(t.operand->type)->symbol;
-        auto [slot, good]        = unpack(*t.operand, e);
-        const Symbol*      ok    = good_alternative(e);
-        const types::Type* value = payload_of(ok);
-        const Symbol*      ret   = types::strip_ref(result_)->symbol;   // the function's own option / result
-        return branch_value(good, value, [&] { return payload_at(slot, ok); }, [&]() -> llvm::Value* {
-            llvm::Value* r = ret->members.count("error")
-                                 ? alternative_value(alternative(ret, "error"), payload_at(slot, alternative(e, "error")))
-                                 : alternative_value(alternative(ret, "none"), nullptr);
-            drop_site_ = t.span;
-            drop_kind_ = "exit-drop";
-            leave_function(r);
-            return nullptr;
-        });
     }
 
     // value_or, expect and or_error (map_error needs function values). The receiver is consumed;
@@ -7623,6 +7471,9 @@ private:
     std::map<const Symbol*, bool>                frozen_memo_;
     std::map<const Symbol*, llvm::Function*>     site_fns_;
     std::deque<const Symbol*>                    site_queue_;
+    std::map<const Symbol*, llvm::Function*>     unchecked_fns_;
+    std::deque<const Symbol*>                    unchecked_queue_;
+    bool                                         skip_entry_checks_ = false;   // generating an unchecked_variant_of
     llvm::Value*                                 site_arg_ = nullptr;
     std::map<std::uint32_t, std::string>         file_levels_;
     std::set<llvm::StructType*>                  packed_types_;   // @std::layout{ .packed } structs
@@ -7638,6 +7489,7 @@ private:
     // A type needs a destructor when it has one, or when a field or payload does.
     bool needs_drop(const types::Type* t) {
         if (t && t->is(Kind::function)) return true;   // frees its captures
+        if (t && t->is(Kind::generator)) return true;  // its frame may hold values to drop
         if (t && t->is(Kind::array)) return needs_drop(t->inner);
         if (t && t->is(Kind::tuple)) {
             for (const types::Type* e : t->args) {
@@ -7684,6 +7536,7 @@ private:
     llvm::Function* drop_function(const types::Type* t) {
         if (t->is(Kind::function)) return t->bits > 0 ? inline_function_drop(t) : function_drop();
         if (t->is(Kind::closure)) return closure_drop(t);
+        if (t->is(Kind::generator)) return generator_drop(t);
         if (t->is(Kind::array)) return array_function(t, false);
         if (t->is(Kind::tuple)) return tuple_function(t, false);
         const Symbol* s = t->symbol;
@@ -7849,9 +7702,12 @@ private:
     // A lambda as a `std::function` (its captures move to the heap) or as a `std::fn_ptr` (a
     // function without the captures argument), spec 18.
     llvm::Value* callable_from_lambda(Expr& e, const types::Type* to) {
-        const types::Type*     ct = types::strip_ref(e.type);
+        return callable_from_closure(gen_expr(e), types::strip_ref(e.type), to, e.span);
+    }
+
+    // The closure value `v` (of the lambda type `ct`) as the callable `to`.
+    llvm::Value* callable_from_closure(llvm::Value* v, const types::Type* ct, const types::Type* to, Span span) {
         const ast::LambdaExpr* l  = tc_.lambda_of(ct);
-        llvm::Value*           v  = gen_expr(e);
         llvm::Function*        fn = lambda_function(*l);
         if (to->is(Kind::function) && to->bits > 0) {   // std::inline_function: the captures in place (spec 34)
             llvm::Type*       ft   = lower_type(to);
@@ -7868,7 +7724,7 @@ private:
             std::uint64_t size = std::max<std::uint64_t>(mod_->getDataLayout().getTypeAllocSize(v->getType()), 1);
             llvm::Value*  env  = b_.CreateCall(libc("malloc", ptr_type(), {llvm::Type::getInt64Ty(ctx_)}),
                                                {llvm::ConstantInt::get(llvm::Type::getInt64Ty(ctx_), size)});
-            check(b_.CreateICmpNE(env, llvm::ConstantPointerNull::get(llvm::PointerType::get(ctx_, 0))), e.span, "out of memory");
+            check(b_.CreateICmpNE(env, llvm::ConstantPointerNull::get(llvm::PointerType::get(ctx_, 0))), span, "out of memory");
             b_.CreateStore(v, env);
             llvm::Value* r = llvm::UndefValue::get(lower_type(to));
             r = b_.CreateInsertValue(r, env, 0);
@@ -7889,6 +7745,117 @@ private:
         if (w->getReturnType()->isVoidTy()) b.CreateRetVoid();
         else b.CreateRet(r);
         return w;
+    }
+
+    // EIR's call of a virtual method (the object's address first) or of an interface's (its
+    // reference first: the object's address and its table). With one implementation in the
+    // program, that one is called directly (spec 34 §8).
+    llvm::Value* eir_dynamic_call(const eir::Rvalue& r, std::vector<llvm::Value*> ops) {
+        const Symbol*       s    = r.callee;
+        const FunctionDecl* f    = body_decl(s);
+        const types::Type*  self = types::strip_ref(r.operands[0].type());
+        if (self && self->is(Kind::pointer)) self = self->inner;
+        auto result = [&](llvm::Value* v) { return r.type->is(Kind::void_) || r.type->is(Kind::never) ? nullptr : v; };
+        const std::string name = s->name;
+        if (r.dispatch == eir::Rvalue::Dispatch::interface) {
+            int slot = interface_slot(self->symbol, s);
+            if (slot < 0) unsupported(r.span, "this interface call");
+            llvm::Value* fat = ops[0];
+            ops[0]           = b_.CreateExtractValue(fat, 0);
+            if (const Symbol* only = single_implementation(self->symbol, s)) {
+                if (inspect_) {
+                    insight(r.name_span, "dispatch", "devirtualized", "range",
+                            std::format("direct call: {} is the only implementation of {}::{}", display_name(only), types::to_string(self), name),
+                            "The whole program is one module, so the compiler sees every type that implements the interface: with one "
+                            "implementation the call goes straight to it and can be inlined (spec 34 §8). A second implementing type "
+                            "makes it a table call again.");
+                }
+                return result(finish_call(only, body_decl(only), std::move(ops), r.span, true));
+            }
+            if (inspect_) {
+                insight(r.name_span, "dispatch", "interface", "range", std::format("interface call: {}::{} through a table", types::to_string(self), name),
+                        "The object is reached through an interface reference (an object pointer and a table, spec 07): the call loads "
+                        "the method's address from the table, so it can't be inlined.");
+            }
+            llvm::Value* table  = b_.CreateExtractValue(fat, 1);
+            Speculation  speculate;
+            if (r.hint && reaches(r.hint, self->symbol)) {   // @std::dispatch_hint<T>
+                if (const Symbol* impl = implementation(r.hint, s)) {
+                    speculate = Speculation{b_.CreateICmpEQ(table, itable_of(r.hint, self->symbol)), function_of(impl)};
+                    if (inspect_) {
+                        insight(r.name_span, "dispatch", "speculative", "range",
+                                std::format("guarded direct call to {} (@std::dispatch_hint), the table call otherwise", display_name(impl)),
+                                "The object's interface table is compared with the hinted class's: on a match the call goes "
+                                "straight to its implementation and can be inlined (performance §8).");
+                    }
+                }
+            }
+            llvm::Value* target = b_.CreateLoad(ptr_type(), b_.CreateConstGEP1_32(ptr_type(), table, itable_header + static_cast<unsigned>(slot)));
+            return result(finish_call(s, f, std::move(ops), r.span, true, target, speculate.guard ? &speculate : nullptr));
+        }
+        int slot = vtable_slot(self->symbol, s);
+        if (slot < 0) return result(finish_call(s, f, std::move(ops), r.span, true));   // not virtual: this one
+        if (const Symbol* only = single_implementation(self->symbol, s)) {
+            if (inspect_) {
+                insight(r.name_span, "dispatch", "devirtualized", "range",
+                        std::format("direct call: {} is the only implementation in the program", display_name(only)),
+                        "The whole program is one module, so the compiler sees every class derived from this one: no class "
+                        "overrides the method, so the call goes straight to it and can be inlined (spec 34 §8).");
+            }
+            return result(finish_call(only, body_decl(only), std::move(ops), r.span, true));
+        }
+        if (inspect_) {
+            insight(r.name_span, "dispatch", "virtual", "range", std::format("virtual call: {}::{} through the vtable", types::to_string(self), name),
+                    "An `open` class hierarchy (spec 07): the call loads the most derived implementation from the object's "
+                    "vtable. Call `object.base::method()` to call one implementation directly.");
+        }
+        Speculation speculate;
+        if (r.hint && r.hint->kind == SymbolKind::class_ && reaches(r.hint, self->symbol)) {   // @std::dispatch_hint<T>
+            if (const Symbol* impl = implementation(r.hint, s)) {
+                llvm::Value* vtable = b_.CreateLoad(ptr_type(), ops[0]);
+                speculate           = Speculation{b_.CreateICmpEQ(vtable, vtable_of(r.hint)), function_of(impl)};
+                if (inspect_) {
+                    insight(r.name_span, "dispatch", "speculative", "range",
+                            std::format("guarded direct call to {} (@std::dispatch_hint), the vtable call otherwise", display_name(impl)),
+                            "The object's vtable is compared with the hinted class's: on a match the call goes straight "
+                            "to its implementation and can be inlined (performance §8).");
+                }
+            }
+        }
+        llvm::Value* target = virtual_function(ops[0], slot);
+        return result(finish_call(s, f, std::move(ops), r.span, true, target, speculate.guard ? &speculate : nullptr));
+    }
+
+    // EIR's call of a value: a lambda (operands[0] its closure's address), a `std::fn_ptr` (its
+    // value) or a `std::function` (its address). A reference result is its address.
+    llvm::Value* eir_value_call(const eir::Rvalue& r, std::vector<llvm::Value*> ops) {
+        const types::Type* ct = types::strip_ref(r.operands[0].type());
+        if (r.lambda) {
+            llvm::Value* v = b_.CreateCall(lambda_function(*r.lambda), ops);
+            return r.type->is(Kind::void_) || r.type->is(Kind::never) ? nullptr : v;
+        }
+        std::vector<llvm::Value*> values;
+        std::vector<llvm::Type*>  params;
+        llvm::Value*              target = ops[0];
+        if (ct->is(Kind::function)) {
+            llvm::Type* ft = lower_type(ct);
+            if (ct->bits > 0) {   // the captures are in the value
+                values.push_back(b_.CreateStructGEP(ft, ops[0], 0));
+                target = b_.CreateLoad(ptr_type(), b_.CreateStructGEP(ft, ops[0], 1));
+            } else {
+                values.push_back(b_.CreateLoad(ptr_type(), b_.CreateStructGEP(ft, ops[0], 0)));
+                target = b_.CreateLoad(ptr_type(), b_.CreateStructGEP(ft, ops[0], 1));
+            }
+            params.push_back(ptr_type());
+        }
+        for (std::size_t i = 1; i < ops.size(); ++i) {
+            values.push_back(ops[i]);
+            params.push_back(ct->args[i - 1]->is(Kind::reference) ? ptr_type() : lower_type(ct->args[i - 1]));
+        }
+        const types::Type* rt  = ct->args.back();
+        llvm::Type*        ret = is_void(rt) ? llvm::Type::getVoidTy(ctx_) : rt->is(Kind::reference) ? ptr_type() : lower_type(rt);
+        llvm::Value*       v   = b_.CreateCall(llvm::FunctionType::get(ret, params, false), target, values);
+        return r.type->is(Kind::void_) || r.type->is(Kind::never) ? nullptr : v;
     }
 
     // Calls a `std::function` or `std::fn_ptr` value.
@@ -8089,16 +8056,8 @@ private:
         }
     }
 
-    // The index of the innermost loop body (0 when there is none).
-    std::size_t loop_scope() const {
-        for (std::size_t i = scopes_.size(); i-- > 0;) {
-            if (scopes_[i].loop) return i;
-        }
-        return 0;
-    }
-
     // Calls `drop` on the object at `addr` when `flag` is set.
-    void drop_if(llvm::AllocaInst* flag, llvm::Function* drop, llvm::Value* addr) {
+    void drop_if(llvm::Value* flag, llvm::Function* drop, llvm::Value* addr) {
         llvm::BasicBlock* yes = llvm::BasicBlock::Create(ctx_, "drop", cur_fn_);
         llvm::BasicBlock* no  = llvm::BasicBlock::Create(ctx_, "drop.done", cur_fn_);
         b_.CreateCondBr(b_.CreateLoad(llvm::Type::getInt1Ty(ctx_), flag), yes, no);
@@ -8108,20 +8067,6 @@ private:
         b_.CreateStore(llvm::ConstantInt::getFalse(ctx_), flag);
         b_.CreateBr(no);
         b_.SetInsertPoint(no);
-    }
-
-    // Declares the owned local `sym` (stored at `slot`). `owns_now` is true for parameters.
-    void own(const Symbol* sym, llvm::AllocaInst* slot, const types::Type* t, bool owns_now) {
-        llvm::AllocaInst* flag = entry_alloca(llvm::Type::getInt1Ty(ctx_), "df_" + sym->name);
-        b_.CreateStore(llvm::ConstantInt::getBool(ctx_, owns_now), flag);
-        OwnedLocal o{slot, flag, drop_function(t), sym, t};
-        if (inspect_) decl_depth_[sym] = {cond_depth_, trips_.size()};
-        scopes_.back().locals.push_back(o);
-        owned_[sym] = o;
-    }
-
-    void set_flag(const Symbol* sym, bool value) {
-        b_.CreateStore(llvm::ConstantInt::getBool(ctx_, value), owned_[sym].flag);
     }
 
     // The owned local that `e` names, looking through `move`; null for anything else.
@@ -8150,19 +8095,6 @@ private:
                 record_move(o->sym);
             }
         }
-    }
-
-    // Evaluates `e` for its effects. A value that needs a destructor is destroyed at once.
-    void discard(Expr& e) {
-        if (!needs_drop(e.type) || e.kind == ExprKind::path) {
-            gen_expr(e);
-            return;
-        }
-        llvm::Value* v = gen_expr(e);
-        if (!v || terminated()) return;
-        llvm::AllocaInst* slot = entry_alloca(v->getType(), "discarded");
-        b_.CreateStore(v, slot);
-        b_.CreateCall(drop_function(e.type), {slot});
     }
 
     // --- insights (`edaxc insights`): what the compiler does implicitly ---------------------
@@ -8421,6 +8353,7 @@ private:
     }
 
     const CallExpr* call_expr_ = nullptr;
+    bool            noted_call_ = false;   // the next finish_call is an EIR call: a note reports it
 
     // A new function (or lambda) of the inspected file starts.
     void start_inspecting(Span span) {
@@ -8433,10 +8366,10 @@ private:
     }
 
     // Using the place `e` by value as a `t` copies it: shown when that is more than 16 bytes.
-    void record_copy(const Expr& e, const types::Type* t) {
+    void record_copy(const Expr& e, const types::Type* t, bool local_known = false) {
         if (!inspect_ || !t || t->is(Kind::reference) || needs_drop(t)) return;
         if (e.kind != ExprKind::path && e.kind != ExprKind::member && e.kind != ExprKind::index) return;
-        if (e.kind == ExprKind::path && !locals_.contains(e.as<PathExpr>().symbol)) return;
+        if (e.kind == ExprKind::path && !local_known && !locals_.contains(e.as<PathExpr>().symbol)) return;
         std::uint64_t n = type_bytes(t);
         if (n <= 16) return;
         std::string name = types::qualified_name(t);

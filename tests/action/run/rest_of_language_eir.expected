@@ -1,0 +1,21 @@
+exit: 0
+--- stdout
+enter label
+leave label
+ok 4
+enter label
+leave label
+ok 38
+enter label
+leave label
+too big
+name 41
+name 6
+1.5 2.5
+7.0 -7.0
+starts at zero
+37 3 true
+0x3f800000
+1 7
+an absolute path lent as a path: true
+--- stderr

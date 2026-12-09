@@ -1,0 +1,40 @@
+// functions/generators.md: what resumable functions don't allow.
+import std;
+
+struct nothing {
+    u32 x = 0;
+}
+
+resumable<u32> itself(u32 n) {
+    u32 a = await itself(n);                          //~ error[E4261]
+    return a;
+}
+
+resumable<u32> wrong_targets() {
+    u32 a = await nothing{};                          //~ error[E4262]
+    bool b = await itself(1);                         //~ error[E4010]
+    return a;
+}
+
+u32 not_resumable() {
+    return await itself(1);                           //~ error[E4262]
+}
+
+generator<u32> a_generator() {
+    u32 x = await itself(1);                          //~ error[E4262]
+    yield x;
+}
+
+resumable<u32> awaits_a_constant() {
+    auto r = itself(1);
+    u32 v = await r;                                  //~ error[E4020]
+    return v;
+}
+
+void misuse() {
+    mut auto r = itself(1);
+    r.next();                                         //~ error[E4030]
+    for (u32 x : itself(2)) {                         //~ error[E4013]
+        std::println(f"{x}");
+    }
+}

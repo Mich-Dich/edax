@@ -1,0 +1,8 @@
+// feature 07: a type implementing an instance of an interface template implements each method.
+template<type T>
+interface source {
+    T pull() mut;
+}
+
+struct missing : source<u32> {               //~ error[E3045]: does not implement 'source::pull() mut'
+}

@@ -1,0 +1,59 @@
+// RUN: edaxc run %s
+// Methods that consume `this`, tuples and destructuring in EIR (docs/compiler/eir.md, "The rest of
+// the language"): the object moves into the method, which drops what is left of it; `(a, b)`
+// values, `p.0`, `auto (a, b) = ...` (a `_` part is dropped) and names that refer into a
+// container's elements.
+
+import std;
+
+class bag {
+    std::string name;
+    std::darray<u32> items;
+
+    std::darray<u32> take_items() move { return std::take(mut this.items); }
+    std::string into_name() move { return std::take(mut this.name); }
+    u32 count_then_drop() move { return cast::truncate<u32>(this.items.length()); }
+    bag renamed(std::str n) move {
+        mut bag b = this;
+        b.name = std::string::from(n);
+        return b;
+    }
+    u32 chain() move { return this.renamed("z").count_then_drop(); }
+}
+
+bag make() {
+    mut bag b = bag{ .name = std::string::from("bag"), .items = std::darray<u32>{} };
+    b.items.push(1);
+    b.items.push(2);
+    return b;
+}
+
+(u32, std::string) pair(u32 n) { return (n, std::string::from("s")); }
+
+u32 use_pair() {
+    auto (n, s) = pair(4);
+    (u32 k, _) = pair(5);
+    return n + k + cast::truncate<u32>(s.length());
+}
+
+u32 products(std::darray<(u32, u32)>& xs) {
+    mut u32 t = 0;
+    for (auto (a, b) : xs) { t += a * b; }
+    return t;
+}
+
+(u32, u32) swap((u32, u32) p) { return (p.1, p.0); }
+
+std::exit_code main() {
+    bag a = make();
+    std::darray<u32> xs = a.take_items();
+    std::string n = make().into_name();
+    u32 c = make().chain();
+    bag r = make().renamed("q");
+    mut std::darray<(u32, u32)> ps = std::darray<(u32, u32)>{};
+    ps.push((2, 3));
+    ps.push((4, 5));
+    (u32, u32) s = swap((1, 2));
+    std::println(f"{xs.length()} {n} {c} {r.name} {use_pair()} {products(ps)} {s.0} {s.1}");
+    return std::exit_code::success;
+}

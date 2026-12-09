@@ -1,0 +1,93 @@
+exit: 0
+--- stdout
+resumable fn add_later(_1: u32, _2: u32) -> u32 {
+    let _0: u32;                // the result
+    let _1: u32;                // a
+    let _2: u32;                // b
+    let _3: mut std::waker&;    // waker
+    let _4: u32;                // x
+    let _5: mut countdown&;     // await.value
+    let _6: countdown;
+    let _7: std::option<u32>;   // await.poll
+    let _8: bool;
+    let _9: u32;
+    let _10: u32;               // y
+    let _11: mut countdown&;    // await.value
+    let _12: countdown;
+    let _13: std::option<u32>;  // await.poll
+    let _14: bool;
+    let _15: u32;
+    let _16: (u32, bool);
+    let _17: bool;
+
+    bb0: {
+        start -> [resume: bb1, drop: bb2];
+    }
+
+    bb1 (await.resume): {
+        storage_live _4;
+        _6 = countdown { .left = const 2_u32, .value = copy _1 };
+        _5 = &mut _6;
+        goto -> bb3;
+    }
+
+    bb2 (await.drop): {
+        return;
+    }
+
+    bb3 (await.poll): {
+        _7 = countdown::poll(&mut (*_5), copy _3);
+        _8 = Is(&_7, some);
+        branch copy _8 -> [true: bb5, false: bb4];
+    }
+
+    bb4 (await.wait): {
+        await -> [resume: bb6, drop: bb7];
+    }
+
+    bb5 (await.ready): {
+        _9 = copy (_7 as some);
+        _4 = copy _9;
+        storage_live _10;
+        _12 = countdown { .left = const 1_u32, .value = copy _2 };
+        _11 = &mut _12;
+        goto -> bb8;
+    }
+
+    bb6 (await.resume): {
+        goto -> bb3;
+    }
+
+    bb7 (await.drop): {
+        return;
+    }
+
+    bb8 (await.poll): {
+        _13 = countdown::poll(&mut (*_11), copy _3);
+        _14 = Is(&_13, some);
+        branch copy _14 -> [true: bb10, false: bb9];
+    }
+
+    bb9 (await.wait): {
+        await -> [resume: bb11, drop: bb12];
+    }
+
+    bb10 (await.ready): {
+        _15 = copy (_13 as some);
+        _10 = copy _15;
+        _16 = CheckedAdd(copy _4, copy _10);
+        _17 = Not(copy _16.1);
+        assert copy _17 else overflow(+, copy _4, copy _10);
+        _0 = copy _16.0;
+        return;
+    }
+
+    bb11 (await.resume): {
+        goto -> bb8;
+    }
+
+    bb12 (await.drop): {
+        return;
+    }
+}
+--- stderr

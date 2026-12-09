@@ -1,0 +1,15 @@
+// RUN: edaxc run %s
+// Polling a resumable function again after it gave its result panics (functions/generators.md).
+import std;
+
+resumable<u32> ready(u32 v) {
+    return v;
+}
+
+std::exit_code main() {
+    mut std::waker w = std::waker{};
+    mut auto r = ready(3);
+    std::println(f"{r.poll(mut w).value_or(0)}");
+    _ = r.poll(mut w);
+    return std::exit_code::success;
+}

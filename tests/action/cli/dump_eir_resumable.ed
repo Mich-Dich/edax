@@ -1,0 +1,25 @@
+// RUN: edaxc dump-eir %s add_later
+// edaxc dump-eir of a resumable function (docs/compiler/eir.md, "Resumable functions"): each
+// `await` polls with the function's waker and stops (`await -> [resume, drop]`) while what it waits
+// for gives `none`; `return` gives the result.
+import std;
+
+struct countdown {
+    u32 left  = 0;
+    u32 value = 0;
+
+    std::option<u32> poll(mut std::waker& w) mut {
+        if (this.left == 0) {
+            return std::some(this.value);
+        }
+        this.left -= 1;
+        w.wake();
+        return std::none;
+    }
+}
+
+resumable<u32> add_later(u32 a, u32 b) {
+    u32 x = await countdown{ .left = 2, .value = a };
+    u32 y = await countdown{ .left = 1, .value = b };
+    return x + y;
+}

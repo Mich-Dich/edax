@@ -1,0 +1,63 @@
+// RUN: edaxc run %s
+// Interface templates (E9): instances implemented by structs and struct templates, an interface
+// template extending another, defaults with the instance's types, deduction from the implemented
+// instance, interface references and boxes of them, cast::dynamic.
+import std;
+
+template<type T>
+interface source {
+    std::option<T> pull() mut;
+    u32 left();
+    T first_or(T fallback) mut {
+        return this.pull().value_or(move fallback);
+    }
+}
+
+template<type T>
+interface named_source : source<T> {
+    std::str name();
+}
+
+template<type T>
+struct repeat : named_source<T> {
+    T value;
+    u32 n = 3;
+    std::option<T> pull() mut override {
+        if (this.n == 0) { return std::none; }
+        this.n -= 1;
+        return std::some(this.value.clone());
+    }
+    u32 left() override { return this.n; }
+    std::str name() override { return "repeat"; }
+}
+
+struct counter : source<u32> {
+    u32 n = 0;
+    std::option<u32> pull() mut override { this.n += 1; return std::some(this.n); }
+    u32 left() override { return 100 - this.n; }
+}
+
+template<type T>
+u32 drain(mut source<T>& s) {
+    mut u32 count = 0;
+    while (s.pull().is_some()) { count += 1; }
+    return count;
+}
+
+void main() {
+    mut repeat<u32> r = repeat<u32>{ .value = 7 };
+    std::println(f"{r.left()} {drain(mut r)} {r.left()}");
+    mut repeat<std::string> s = repeat<std::string>{ .value = std::string::from("text long enough to be on the heap") };
+    named_source<std::string>& ns = s;
+    std::println(f"{ns.name()} {ns.left()}");
+    std::println(f"{s.first_or(std::string::from("none")).length()} {drain(mut s)} {s.first_or(std::string::from("none"))}");
+    mut std::unique_ptr<source<u32>> boxed = std::unique_ptr<repeat<u32>>::make(repeat<u32>{ .value = 1, .n = 5 });
+    std::println(f"{boxed->left()} {drain(mut *boxed)}");
+    mut counter c = counter{};
+    mut source<u32>& any = c;
+    std::println(f"{any.first_or(9)} {any.first_or(9)} {any.left()}");
+    match (cast::dynamic<counter&>(any)) {
+        std::some(x) => std::println(f"a counter at {x.n}"),
+        std::none => std::println("something else"),
+    }
+}

@@ -1,0 +1,32 @@
+// functions/generators.md: what generators don't allow.
+import std;
+
+generator<u32> evens(u32 limit) {
+    for (u32 i : 0..limit) {
+        yield i;
+    }
+}
+
+generator<u32> wrong_value() {
+    yield true;                                       //~ error[E4010]
+    return 1;                                         //~ error[E4041]
+}
+
+generator<u32> itself(u32 n) {
+    for (u32 x : itself(n)) {                         //~ error[E4261]
+        yield x;
+    }
+}
+
+void misuse() {
+    auto g = evens(3);
+    g.next();                                         //~ error[E4020]
+    for (u32& x : evens(3)) {                         //~ error[E4010]
+        std::println(f"{x}");
+    }
+    for (i64 x : evens(3)) {                          //~ error[E4010]
+        std::println(f"{x}");
+    }
+    mut auto h = evens(3);
+    h.reset();                                        //~ error[E4030]
+}

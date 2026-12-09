@@ -1,0 +1,107 @@
+exit: 0
+--- stdout
+fn three() -> std::array<u32, 3> {
+    let _0: std::array<u32, 3>; // the result
+
+    bb0: {
+        _0 = std::array<u32, 3> [const 1_u32, const 2_u32, const 3_u32];
+        return;
+    }
+}
+
+fn span_sum(_1: u32) -> u64 {
+    let _0: u64;                // the result
+    let _1: u32;                // k
+    let _2: std::span<u32>;     // s
+    let _3: u64;                // t
+    let _4: std::span<u32>&;    // for.container
+    let _5: usize;              // for.end
+    let _6: std::span<u32>&;
+    let _7: usize;              // for.i
+    let _8: bool;
+    let _9: u32&;
+    let _10: std::span<u32>&;
+    let _11: usize;
+    let _12: bool;
+    let _13: u32;               // v
+    let _14: u64;
+    let _15: u64;
+    let _16: (u64, bool);
+    let _17: bool;
+
+    bb0: {
+        storage_live _2;
+        _2 = std::span<u32> [copy _1, const 2_u32, const 3_u32];
+        storage_live _3;
+        _3 = const 0_u64;
+        _4 = &_2;
+        _6 = &(*_4);
+        _5 = copy (*_6).count;
+        _7 = const 0_usize;
+        goto -> bb1;
+    }
+
+    bb1 (for.cond): {
+        _8 = Lt(copy _7, copy _5);
+        branch copy _8 -> [true: bb2, false: bb4];
+    }
+
+    bb2 (for.body): {
+        _10 = &(*_4);
+        _11 = copy _7;
+        _9 = std::span::[](copy _10, copy _11) checked before;
+        storage_live _13;
+        _13 = copy (*_9);
+        _14 = copy _3;
+        _15 = cast<u64>(copy _13);
+        _16 = CheckedAdd(copy _14, copy _15);
+        _17 = Not(copy _16.1);
+        assert copy _17 else overflow(+, copy _14, copy _15);
+        _3 = copy _16.0;
+        goto -> bb3;
+    }
+
+    bb3 (for.next): {
+        _7 = AddWrap(copy _7, const 1_usize);
+        goto -> bb1;
+    }
+
+    bb4 (for.end): {
+        _0 = copy _3;
+        return;
+    }
+
+    // proven, so removed: the entry check of std::span<u32>::[]
+}
+
+fn greets(_1: std::str) -> bool {
+    let _0: bool;               // the result
+    let _1: std::str;           // s
+
+    bb0: {
+        _0 = std::str_starts_with(copy _1, const "he");
+        return;
+    }
+}
+
+fn twin(_1: std::string&) -> std::string {
+    let _0: std::string;        // the result
+    let _1: std::string&;       // s
+
+    bb0: {
+        _0 = std::string::clone(&(*_1));
+        return;
+    }
+}
+
+fn main() -> i32 {
+    let _0: i32;                // the result
+    let _1: u64;
+
+    bb0: {
+        _1 = span_sum(const 1_u32);
+        _0 = cast::truncate<i32>(copy _1);
+        return;
+    }
+}
+--- stderr

@@ -1,0 +1,7 @@
+exit: 0
+--- stdout
+twice: 11 after 7 polls, woken 6 times
+bell ding ding ding ding after 7 polls
+method: 4 polls
+woken 12 times
+--- stderr

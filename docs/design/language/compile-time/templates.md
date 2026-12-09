@@ -25,6 +25,10 @@ class hash_map { ... }
 | `type T = std::global_allocator` | A parameter with a **default**: it may be left out at the end of the argument list |
 | `type... A` | A **pack**: any number of types (below) |
 
+Interfaces can be templates too (`template<type T> interface source { ... }`, see
+[Inheritance and Interfaces](../user-types/inheritance-and-interfaces.md)); a constraint names an instance:
+`template<type S : source<u32>>`.
+
 ### Using templates
 - **Types:** template arguments are always written out: `std::darray<employee>`, `std::array<u8, 16>`.
 - **Functions:** arguments are deduced from the call arguments, or written explicitly:
@@ -111,6 +115,7 @@ std::string describe(T value) {
 2. Importers see the body with the declaration (see [Headers, Sources and Modules](../organization/modules.md)).
 3. An importer that uses `larger<u32>` **instantiates and type-checks it where it is used**. Layout, `sizeof`, `compile_time` evaluation and `deduce` return types are all available there.
 4. Each instantiation is made **once per program**, whichever files use it: its code is named after its template arguments, so it lands in the binary once (and, in an unoptimized build, its object code is cached like the rest).
+5. A method of a class or struct template instance is read, checked and compiled **when the program first uses it**: `std::darray<u32>` costs only the methods the program calls (and the instances those need). Destructors, virtual methods, overrides, operators and the few methods the compiler calls by name (`clone`, `format`, `hash`, `from`, ...) are checked with the instance.
 
 ### Name lookup in template bodies
 Names in a template body are looked up **where the template is written** (see [Namespaces](../organization/namespaces.md)), never where it's instantiated. Behaviour that depends on `T` comes from `T`'s members and from the constraints' interfaces, so code at the instantiation site can't change which function a template calls.

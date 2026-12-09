@@ -6,9 +6,12 @@
 
 #include "edax/compile_time.hpp"
 #include "edax/eir.hpp"
+#include "edax/symbols.hpp"
 
 #include <algorithm>
 #include <optional>
+#include <map>
+#include <set>
 
 namespace edax::eir {
 
@@ -83,12 +86,48 @@ struct Comparison {
     bool operator==(const Comparison&) const = default;
 };
 
+// A value that relations can name: a tracked local (`root`, no fields), or a stable place, one
+// that only changes when its root takes a new value as a whole: a field of what an immutable
+// reference parameter refers to (`(*_1).count`, `deref`), or of a local whose parts are never
+// written, lent mutably or moved (`_1.count`). The aliasing rule keeps the object of a `T&` as it
+// is during the call.
+struct Key {
+    LocalId                          root  = 0;
+    bool                             deref = false;
+    std::vector<const sema::Symbol*> fields;
+    auto operator<=>(const Key&) const = default;
+};
+
+// The root of the key of constants: a constant `c` is the term `constant + c`.
+constexpr LocalId constant_root = ~LocalId{0};
+
+// A key as the analysis keeps it: its index in the analysis's table of keys.
+using KeyId = std::uint32_t;
+
+// A key plus a number: `i + 1` (the `.0` of a CheckedAdd that didn't overflow), `n - 1`, `5`.
+struct Term {
+    KeyId key    = 0;
+    i128  offset = 0;
+    bool operator==(const Term&) const = default;
+};
+
+// `a op b` over terms, for a bool local.
+struct Relation {
+    TokenKind op;
+    Term      a, b;
+    bool operator==(const Relation&) const = default;
+};
+
 struct State {
     bool                                   reached = false;
     std::vector<Range>                     value;      // per local (tracked ones)
     std::vector<Range>                     wrapped;    // per pair local: `.0` of a CheckedAdd
     std::vector<Range>                     overflow;   // per pair local: `.1`
     std::vector<std::optional<Comparison>> comparison;   // per bool local: what it was computed from
+    std::vector<std::optional<Relation>>   relation;     // per bool local: the same over keys
+    std::vector<std::optional<Term>>       same;         // per tracked local: the term it equals; per pair local: its `.0`
+    std::vector<std::optional<KeyId>>      refers;       // per reference local: the stable object it refers to
+    std::map<std::pair<KeyId, KeyId>, i128> less;        // (a, b) -> g: a + g < b holds
     bool operator==(const State&) const = default;
 };
 
@@ -124,17 +163,45 @@ public:
 
     void run() {
         find_tracked();
-        if (f_.blocks.empty()) return;
+        if (f_.blocks.empty() || !has_checks()) return;
         solve();
         remove();
+        remove_unread();
     }
 
 private:
     Function&           f_;
+    std::vector<Key>         keys_;      // the keys met, by KeyId
+    std::map<Key, KeyId>     key_ids_;
     std::vector<bool>   tracked_;   // an integer or bool local whose address is never taken
     std::vector<bool>   pair_;      // a CheckedAdd pair whose elements are only read
+    std::vector<bool>   stable_;    // a parameter whose object (or value) doesn't change: see Key
+    // The locals a State keeps something for (tracked, pairs, references), and where: a State's
+    // vectors have one entry per such local, so that copying one is cheap in large functions.
+    std::vector<LocalId>      kept_;
+    std::vector<std::int32_t> slot_;   // per local: its index in kept_, or -1
+
+    std::size_t at(LocalId l) const { return static_cast<std::size_t>(slot_[l]); }
     std::vector<State>  in_;
     std::vector<int>    visits_;
+    std::vector<int>    joins_;     // per block: how many edges come in (the entry counts for block 0)
+
+    bool has_checks() const {
+        for (const Block& b : f_.blocks) {
+            for (const Statement& st : b.statements) {
+                if (st.kind == Statement::Kind::assert_ || st.kind == Statement::Kind::check) return true;
+            }
+        }
+        return false;
+    }
+
+    KeyId intern(const Key& k) {
+        auto [it, added] = key_ids_.try_emplace(k, static_cast<KeyId>(keys_.size()));
+        if (added) keys_.push_back(k);
+        return it->second;
+    }
+
+    LocalId root_of(KeyId k) const { return keys_[k].root; }
 
     // --- which locals ---------------------------------------------------------------------------
 
@@ -147,6 +214,14 @@ private:
             tracked_[l]          = l != 0 && trackable(t);
             pair_[l]             = t && t->is(Kind::tuple) && t->args.size() == 2 && trackable(t->args[0]);
         }
+        stable_.assign(n, false);
+        // A generator or resumable runs across calls: its caller may change things between them.
+        // A value local counts too: a new value of it as a whole forgets what was known (forget_relations).
+        for (LocalId l = 1; l < n && !f_.is_generator && !f_.is_resumable; ++l) {
+            const types::Type* t = f_.locals[l].type;
+            bool reference = t && t->is(Kind::reference);
+            stable_[l] = t && !(reference && (t->is_mut || l > f_.param_count)) && !t->is(Kind::pointer);
+        }
         auto see_place = [&](const Place& p, bool address) {
             if (p.global) return;
             bool element = p.projections.size() == 1 && p.projections[0].kind == Projection::Kind::element;
@@ -154,31 +229,57 @@ private:
             if (address || (!p.projections.empty() && !element)) pair_[p.local] = false;
         };
         auto see_operand = [&](const Operand& o) {
-            if (o.kind != Operand::Kind::constant) see_place(o.place, o.kind == Operand::Kind::ref);
+            if (o.kind == Operand::Kind::constant) return;
+            see_place(o.place, o.kind == Operand::Kind::ref);
+            bool through = !o.place.projections.empty() && o.place.projections[0].kind == Projection::Kind::deref;
+            bool lent_mut = o.kind == Operand::Kind::ref && (!o.ref_type || !o.ref_type->is(Kind::reference) || o.ref_type->is_mut);
+            if (!o.place.global && lent_mut && !(through && f_.locals[o.place.local].type->is(Kind::reference) && !f_.locals[o.place.local].type->is_mut)) {
+                stable_[o.place.local] = false;   // its object may change through what it is lent as
+            }
+            if (!o.place.global && o.kind == Operand::Kind::move) stable_[o.place.local] = false;
         };
         for (const Block& b : f_.blocks) {
             for (const Statement& s : b.statements) {
                 for (const Operand& o : s.value.operands) see_operand(o);
+                for (LocalId l : s.value.reads) {   // the AST code reads (and may change) it: nothing is assumed
+                    tracked_[l] = false;
+                    stable_[l]  = false;
+                }
                 bool drop = s.kind == Statement::Kind::drop;
                 if (s.kind == Statement::Kind::assign || drop) see_place(s.place, drop);
+                if (s.kind == Statement::Kind::assign && !s.place.global && !s.place.projections.empty()) {   // a part written
+                    bool through = s.place.projections[0].kind == Projection::Kind::deref;
+                    if (!through || !f_.locals[s.place.local].type->is(Kind::reference)) stable_[s.place.local] = false;
+                }
             }
             if (b.terminator.kind == Terminator::Kind::branch) see_operand(b.terminator.condition);
+        }
+        kept_.clear();
+        slot_.assign(n, -1);
+        for (LocalId l = 0; l < n; ++l) {
+            const types::Type* t = f_.locals[l].type;
+            if (!tracked_[l] && !pair_[l] && !(t && t->is(Kind::reference))) continue;
+            slot_[l] = static_cast<std::int32_t>(kept_.size());
+            kept_.push_back(l);
         }
     }
 
     State entry() {
         State s;
         s.reached = true;
-        std::size_t n = f_.locals.size();
-        s.value.resize(n);
-        s.wrapped.resize(n);
-        s.overflow.resize(n);
-        s.comparison.resize(n);
-        for (LocalId l = 0; l < n; ++l) {
-            if (tracked_[l]) s.value[l] = full(f_.locals[l].type);
+        std::size_t m = kept_.size();
+        s.value.resize(m);
+        s.wrapped.resize(m);
+        s.overflow.resize(m);
+        s.comparison.resize(m);
+        s.relation.resize(m);
+        s.same.resize(m);
+        s.refers.resize(m);
+        for (LocalId l : kept_) {
+            if (tracked_[l]) s.value[at(l)] = full(f_.locals[l].type);
             if (pair_[l]) {
-                s.wrapped[l]  = full(f_.locals[l].type->args[0]);
-                s.overflow[l] = {0, 1};
+                s.wrapped[at(l)]  = full(f_.locals[l].type->args[0]);
+                s.overflow[at(l)] = {0, 1};
             }
         }
         return s;
@@ -194,9 +295,9 @@ private:
         }
         if (o.kind == Operand::Kind::ref || o.place.global) return std::nullopt;
         LocalId l = o.place.local;
-        if (o.place.projections.empty() && tracked_[l]) return s.value[l];
+        if (o.place.projections.empty() && tracked_[l]) return s.value[at(l)];
         if (pair_[l] && o.place.projections.size() == 1 && o.place.projections[0].kind == Projection::Kind::element) {
-            return o.place.projections[0].index == 0 ? s.wrapped[l] : s.overflow[l];
+            return o.place.projections[0].index == 0 ? s.wrapped[at(l)] : s.overflow[at(l)];
         }
         if (trackable(o.type())) return full(o.type());
         return std::nullopt;
@@ -273,6 +374,186 @@ private:
         }
     }
 
+    // --- relations ----------------------------------------------------------------------------
+
+    // Whether `t`'s bytes may change through an immutable reference (@std::interior_mutable).
+    static bool interior_mutable(const types::Type* t) {
+        if (!t || !t->is(Kind::user) || !t->symbol) return false;
+        for (const sema::Symbol* s = t->symbol; s; s = s->template_of) {
+            if (s->decl && sema::find_annotation(s->decl->annotations, "std::interior_mutable")) return true;
+        }
+        return false;
+    }
+
+    // The term of a whole tracked local's value: what it equals, or itself.
+    Term term_of(const State& s, LocalId l) {
+        if (s.same[at(l)]) return *s.same[at(l)];
+        return Term{intern(Key{l, false, {}}), 0};
+    }
+
+    // The stable object or value `p` names, if it is one (then `object` says whether it may be a
+    // struct: a reference's target), or a tracked local.
+    std::optional<KeyId> key_of(const State& s, const Place& p) {
+        std::optional<Key> k = key_place(s, p);
+        if (!k) return std::nullopt;
+        return intern(*k);
+    }
+
+    std::optional<Key> key_place(const State& s, const Place& p) {
+        if (p.global) return std::nullopt;
+        LocalId l = p.local;
+        if (p.projections.empty()) {
+            if (stable_[l] && !f_.locals[l].type->is(Kind::reference)) return Key{l, false, {}};
+            return std::nullopt;
+        }
+        Key         k;
+        std::size_t first = 0;
+        const types::Type* object = f_.locals[l].type;
+        if (p.projections[0].kind == Projection::Kind::deref) {
+            if (!object->is(Kind::reference)) return std::nullopt;
+            if (s.refers[at(l)]) k = keys_[*s.refers[at(l)]];
+            else if (stable_[l] && !object->is_mut) k = Key{l, true, {}};
+            else return std::nullopt;
+            object = p.projections[0].type;
+            first  = 1;
+        } else if (stable_[l] && !object->is(Kind::reference)) {
+            k = Key{l, false, {}};
+        } else {
+            return std::nullopt;
+        }
+        for (std::size_t i = first; i < p.projections.size(); ++i) {
+            const Projection& pr = p.projections[i];
+            if (pr.kind != Projection::Kind::field || !pr.field || interior_mutable(object)) return std::nullopt;
+            k.fields.push_back(pr.field);
+            object = pr.type;
+        }
+        if (interior_mutable(object)) return std::nullopt;
+        return k;
+    }
+
+    // The term an integer operand is: a constant, a tracked local, the `.0` of a pair that
+    // remembers its term, a stable place.
+    std::optional<Term> term_of(const State& s, const Operand& o) {
+        if (!trackable(o.type()) || o.type()->is(Kind::bool_)) return std::nullopt;
+        if (o.kind == Operand::Kind::constant) {
+            std::optional<i128> v = constant_value(o.constant);
+            if (!v) return std::nullopt;
+            return Term{intern(Key{constant_root, false, {}}), *v};
+        }
+        if (o.kind != Operand::Kind::copy && o.kind != Operand::Kind::move) return std::nullopt;
+        const Place& p = o.place;
+        if (p.global) return std::nullopt;
+        if (p.projections.empty() && tracked_[p.local]) return term_of(s, p.local);
+        if (pair_[p.local] && p.projections.size() == 1 && p.projections[0].kind == Projection::Kind::element &&
+            p.projections[0].index == 0) {
+            return s.same[at(p.local)];
+        }
+        std::optional<KeyId> k = key_of(s, p);
+        if (!k) return std::nullopt;
+        return Term{*k, 0};
+    }
+
+    // `l` takes a new value: what named its old one goes.
+    void forget_relations(State& s, LocalId l) {
+        auto mentions = [&](KeyId k) { return root_of(k) == l; };
+        for (auto it = s.less.begin(); it != s.less.end();) {
+            if (mentions(it->first.first) || mentions(it->first.second)) it = s.less.erase(it);
+            else ++it;
+        }
+        for (std::optional<Term>& t : s.same) {
+            if (t && mentions(t->key)) t.reset();
+        }
+        for (std::optional<KeyId>& k : s.refers) {
+            if (k && mentions(*k)) k.reset();
+        }
+        for (std::optional<Relation>& r : s.relation) {
+            if (r && (mentions(r->a.key) || mentions(r->b.key))) r.reset();
+        }
+        if (slot_[l] < 0) return;
+        s.same[at(l)].reset();
+        s.refers[at(l)].reset();
+        s.relation[at(l)].reset();
+    }
+
+    // The largest g known with `a + g < b`, directly or through one key in between.
+    std::optional<i128> gap(const State& s, KeyId a, KeyId b) {
+        std::optional<i128> best;
+        auto offer = [&](i128 g) { best = best ? std::max(*best, g) : g; };
+        if (auto it = s.less.find({a, b}); it != s.less.end()) offer(it->second);
+        for (auto it = s.less.lower_bound({a, KeyId{0}}); it != s.less.end() && it->first.first == a; ++it) {
+            if (auto second = s.less.find({it->first.second, b}); second != s.less.end()) offer(it->second + second->second + 1);
+        }
+        return best;
+    }
+
+    // Whether `x < y` is known.
+    bool known_less(const State& s, const Term& x, const Term& y) {
+        if (x.key == y.key) return x.offset < y.offset;
+        std::optional<i128> g = gap(s, x.key, y.key);   // x.key + g < y.key
+        return g && *g >= x.offset - y.offset;
+    }
+
+    bool known_less_eq(const State& s, Term x, const Term& y) {
+        x.offset -= 1;
+        return known_less(s, x, y);
+    }
+
+    // `x < y` (or `x <= y`, `strict` false) holds from here on.
+    void learn(State& s, const Term& x, const Term& y, bool strict) {
+        if (x.key == y.key) return;
+        i128 g = x.offset - y.offset - (strict ? 0 : 1);
+        auto [it, added] = s.less.try_emplace({x.key, y.key}, g);
+        if (!added) it->second = std::max(it->second, g);
+    }
+
+    // Whether `a op b` is known from the relations: 1, 0, or both.
+    Range known_by_relations(const State& s, const Relation& r) {
+        auto known = [](bool yes, bool no) { return yes ? Range{1, 1} : no ? Range{0, 0} : Range{0, 1}; };
+        const Term& a = r.a;
+        const Term& b = r.b;
+        switch (r.op) {
+        case TokenKind::less: return known(known_less(s, a, b), known_less_eq(s, b, a));
+        case TokenKind::less_eq: return known(known_less_eq(s, a, b), known_less(s, b, a));
+        case TokenKind::greater: return known(known_less(s, b, a), known_less_eq(s, a, b));
+        case TokenKind::greater_eq: return known(known_less_eq(s, b, a), known_less(s, a, b));
+        case TokenKind::eq_eq: return known(false, known_less(s, a, b) || known_less(s, b, a));
+        case TokenKind::bang_eq: return known(known_less(s, a, b) || known_less(s, b, a), false);
+        default: return {0, 1};
+        }
+    }
+
+    void relate(State& s, LocalId l, const Rvalue& r) {
+        if (pair_[l] && r.kind == Rvalue::Kind::checked && (r.op == TokenKind::plus || r.op == TokenKind::minus)) {
+            // Its `.0` is read only after the assert that it didn't overflow: exact.
+            std::optional<Term> a = term_of(s, r.operands[0]), b = term_of(s, r.operands[1]);
+            bool a_constant = a && root_of(a->key) == constant_root, b_constant = b && root_of(b->key) == constant_root;
+            if (a && b_constant && root_of(a->key) != l) s.same[at(l)] = Term{a->key, a->offset + (r.op == TokenKind::plus ? b->offset : -b->offset)};
+            else if (b && a_constant && r.op == TokenKind::plus && root_of(b->key) != l) s.same[at(l)] = Term{b->key, b->offset + a->offset};
+            return;
+        }
+        if (r.kind == Rvalue::Kind::use && r.operands.size() == 1) {
+            const Operand& o = r.operands[0];
+            const types::Type* t = f_.locals[l].type;
+            if (tracked_[l]) {
+                std::optional<Term> k = term_of(s, o);
+                if (k && root_of(k->key) != l && root_of(k->key) != constant_root) s.same[at(l)] = *k;
+            } else if (t && t->is(Kind::reference) && !o.place.global) {
+                if (o.kind == Operand::Kind::ref) {   // `&P`: refers to P's object
+                    if (std::optional<KeyId> k = key_of(s, o.place); k && root_of(*k) != l) s.refers[at(l)] = *k;
+                } else if (o.kind == Operand::Kind::copy && o.place.projections.empty()) {   // a copy of a reference
+                    LocalId m = o.place.local;
+                    if (s.refers[at(m)]) s.refers[at(l)] = s.refers[at(m)];
+                    else if (stable_[m] && !f_.locals[m].type->is_mut) s.refers[at(l)] = intern(Key{m, true, {}});
+                }
+            }
+            return;
+        }
+        if (r.kind == Rvalue::Kind::binary && negated(r.op) != TokenKind::error && r.operands.size() == 2 && tracked_[l]) {
+            std::optional<Term> a = term_of(s, r.operands[0]), b = term_of(s, r.operands[1]);
+            if (a && b && root_of(a->key) != l && root_of(b->key) != l) s.relation[at(l)] = Relation{r.op, *a, *b};
+        }
+    }
+
     // --- transfer -------------------------------------------------------------------------------
 
     void forget_comparisons(State& s, LocalId changed) {
@@ -285,11 +566,13 @@ private:
         if (st.kind != Statement::Kind::assign || st.place.global || !st.place.projections.empty()) return;
         LocalId l = st.place.local;
         forget_comparisons(s, l);
-        if (l < s.comparison.size()) s.comparison[l].reset();
+        if (slot_[l] >= 0) s.comparison[at(l)].reset();
+        forget_relations(s, l);
+        relate(s, l, st.value);
         if (pair_[l]) {
             const types::Type* t = f_.locals[l].type->args[0];
-            s.wrapped[l]         = full(t);
-            s.overflow[l]        = {0, 1};
+            s.wrapped[at(l)]         = full(t);
+            s.overflow[at(l)]        = {0, 1};
             if (st.value.kind == Rvalue::Kind::checked) {
                 std::optional<Range> a = range(s, st.value.operands[0]), b = range(s, st.value.operands[1]);
                 if (a && b) {
@@ -297,8 +580,15 @@ private:
                                 : st.value.op == TokenKind::minus   ? Range{a->lo - b->hi, a->hi - b->lo}
                                                                     : product(*a, *b);
                     if (within(exact, full(t))) {   // it can't overflow: the flag is false, the value exact
-                        s.wrapped[l]  = exact;
-                        s.overflow[l] = {0, 0};
+                        s.wrapped[at(l)]  = exact;
+                        s.overflow[at(l)] = {0, 0};
+                    }
+                }
+                if (st.value.op == TokenKind::minus && !t->is_signed) {   // `a - b` with b <= a known: no wrap
+                    std::optional<Term> ta = term_of(s, st.value.operands[0]), tb = term_of(s, st.value.operands[1]);
+                    if (ta && tb && known_less_eq(s, *tb, *ta)) {
+                        s.overflow[at(l)] = {0, 0};
+                        if (a && b) s.wrapped[at(l)] = Range{std::max<i128>(0, a->lo - b->hi), std::max<i128>(0, a->hi - b->lo)};
                     }
                 }
             }
@@ -306,11 +596,15 @@ private:
         }
         if (!tracked_[l]) return;
         const types::Type* t = f_.locals[l].type;
-        s.value[l]           = evaluate(s, st.value, t);
+        s.value[at(l)]           = evaluate(s, st.value, t);
         const Rvalue& r      = st.value;
         if (r.kind == Rvalue::Kind::binary && negated(r.op) != TokenKind::error) {
             std::optional<Simple> a = simple(r.operands[0]), b = simple(r.operands[1]);
-            if (a && b && !(a->local && a->id == l) && !(b->local && b->id == l)) s.comparison[l] = Comparison{r.op, *a, *b};
+            if (a && b && !(a->local && a->id == l) && !(b->local && b->id == l)) s.comparison[at(l)] = Comparison{r.op, *a, *b};
+        }
+        if (s.relation[at(l)] && !s.value[at(l)].single()) {   // the relations may decide it
+            Range known = known_by_relations(s, *s.relation[at(l)]);
+            if (known.single()) s.value[at(l)] = known;
         }
     }
 
@@ -318,17 +612,32 @@ private:
     void refine(State& s, const Operand& condition, bool taken) {
         std::optional<Simple> c = simple(condition);
         if (!c || !c->local) return;
-        Range& cv = s.value[c->id];
+        Range& cv = s.value[at(c->id)];
         Range  want{taken ? 1 : 0, taken ? 1 : 0};
         if (want.lo < cv.lo || want.hi > cv.hi) {   // this side can't be taken
             s.reached = false;
             return;
         }
         cv = want;
-        if (!s.comparison[c->id]) return;
-        Comparison cmp = *s.comparison[c->id];
+        if (s.relation[at(c->id)]) {
+            Relation  r  = *s.relation[at(c->id)];
+            TokenKind op = taken ? r.op : negated(r.op);
+            switch (op) {
+            case TokenKind::less: learn(s, r.a, r.b, true); break;
+            case TokenKind::less_eq: learn(s, r.a, r.b, false); break;
+            case TokenKind::greater: learn(s, r.b, r.a, true); break;
+            case TokenKind::greater_eq: learn(s, r.b, r.a, false); break;
+            case TokenKind::eq_eq:
+                learn(s, r.a, r.b, false);
+                learn(s, r.b, r.a, false);
+                break;
+            default: break;
+            }
+        }
+        if (!s.comparison[at(c->id)]) return;
+        Comparison cmp = *s.comparison[at(c->id)];
         TokenKind  op  = taken ? cmp.op : negated(cmp.op);
-        auto get = [&](const Simple& x) { return x.local ? s.value[x.id] : Range{x.value, x.value}; };
+        auto get = [&](const Simple& x) { return x.local ? s.value[at(x.id)] : Range{x.value, x.value}; };
         Range a = get(cmp.a), b = get(cmp.b);
         Range na = a, nb = b;
         switch (op) {
@@ -363,8 +672,8 @@ private:
             s.reached = false;
             return;
         }
-        if (cmp.a.local) s.value[cmp.a.id] = na;
-        if (cmp.b.local) s.value[cmp.b.id] = nb;
+        if (cmp.a.local) s.value[at(cmp.a.id)] = na;
+        if (cmp.b.local) s.value[at(cmp.b.id)] = nb;
     }
 
     // --- the fixed point ----------------------------------------------------------------------
@@ -372,7 +681,8 @@ private:
     static Range hull(Range a, Range b) { return {std::min(a.lo, b.lo), std::max(a.hi, b.hi)}; }
 
     // Joins `incoming` into block `b`'s state; true when it changed. From the third change on, a
-    // bound that moves goes to the type's limit (widening), so loops end.
+    // bound that moves goes to the type's limit (widening), so loops end. Only where edges join:
+    // every loop has such a block, and a loop body keeps what its condition refined.
     bool merge(BlockId b, const State& incoming) {
         if (!incoming.reached) return false;
         State& cur = in_[b];
@@ -381,27 +691,55 @@ private:
             ++visits_[b];
             return true;
         }
-        State next = cur;
-        bool  widen = visits_[b] >= 3;
-        auto  join  = [&](Range& into, Range from, const types::Type* t) {
+        bool changed = false;
+        bool widen   = visits_[b] >= 3 && joins_[b] >= 2;
+        auto join    = [&](Range& into, Range from, const types::Type* t) {
             Range h = hull(into, from);
             if (widen) {
                 Range limit = full(t);
                 if (h.lo < into.lo) h.lo = limit.lo;
                 if (h.hi > into.hi) h.hi = limit.hi;
             }
-            into = h;
-        };
-        for (LocalId l = 0; l < f_.locals.size(); ++l) {
-            if (tracked_[l]) join(next.value[l], incoming.value[l], f_.locals[l].type);
-            if (pair_[l]) {
-                join(next.wrapped[l], incoming.wrapped[l], f_.locals[l].type->args[0]);
-                next.overflow[l] = hull(next.overflow[l], incoming.overflow[l]);
+            if (h != into) {
+                into    = h;
+                changed = true;
             }
-            if (next.comparison[l] != incoming.comparison[l]) next.comparison[l].reset();
+        };
+        auto agree = [&](auto& mine, const auto& theirs) {   // kept only when both know the same
+            if (mine && mine != theirs) {
+                mine.reset();
+                changed = true;
+            }
+        };
+        for (LocalId l : kept_) {
+            if (tracked_[l]) join(cur.value[at(l)], incoming.value[at(l)], f_.locals[l].type);
+            if (pair_[l]) {
+                join(cur.wrapped[at(l)], incoming.wrapped[at(l)], f_.locals[l].type->args[0]);
+                Range o = hull(cur.overflow[at(l)], incoming.overflow[at(l)]);
+                if (o != cur.overflow[at(l)]) {
+                    cur.overflow[at(l)] = o;
+                    changed         = true;
+                }
+            }
+            agree(cur.comparison[at(l)], incoming.comparison[at(l)]);
+            agree(cur.relation[at(l)], incoming.relation[at(l)]);
+            agree(cur.same[at(l)], incoming.same[at(l)]);
+            agree(cur.refers[at(l)], incoming.refers[at(l)]);
         }
-        if (next == cur) return false;
-        cur = std::move(next);
+        for (auto it = cur.less.begin(); it != cur.less.end();) {   // what both know, the weaker of the two
+            auto other = incoming.less.find(it->first);
+            if (other == incoming.less.end()) {
+                it      = cur.less.erase(it);
+                changed = true;
+            } else {
+                if (other->second < it->second) {
+                    it->second = other->second;
+                    changed    = true;
+                }
+                ++it;
+            }
+        }
+        if (!changed) return false;
         ++visits_[b];
         return true;
     }
@@ -409,23 +747,56 @@ private:
     void solve() {
         in_.assign(f_.blocks.size(), State{});
         visits_.assign(f_.blocks.size(), 0);
+        joins_.assign(f_.blocks.size(), 0);
+        joins_[0] = 1;
+        for (const Block& b : f_.blocks) {
+            for (BlockId to : successors(b.terminator)) ++joins_[to];
+        }
         in_[0] = entry();
         visits_[0] = 1;
-        std::vector<BlockId> work{0};
+        // Blocks in reverse postorder: a block's predecessors (but those of back edges) come
+        // first, so each block is seen once per round of a loop.
+        std::vector<std::size_t> order(f_.blocks.size(), f_.blocks.size());
+        {
+            std::vector<BlockId> post;
+            std::vector<bool>    seen(f_.blocks.size(), false);
+            std::vector<std::pair<BlockId, std::size_t>> stack{{0, 0}};
+            seen[0] = true;
+            while (!stack.empty()) {
+                auto& [b, next] = stack.back();
+                std::vector<BlockId> succ = successors(f_.blocks[b].terminator);
+                if (next < succ.size()) {
+                    BlockId to = succ[next++];
+                    if (!seen[to]) {
+                        seen[to] = true;
+                        stack.emplace_back(to, 0);
+                    }
+                    continue;
+                }
+                post.push_back(b);
+                stack.pop_back();
+            }
+            for (std::size_t i = 0; i < post.size(); ++i) order[post[post.size() - 1 - i]] = i;
+        }
+        std::set<std::pair<std::size_t, BlockId>> work{{order[0], 0}};
+        auto push = [&](BlockId b) { work.emplace(order[b], b); };
         while (!work.empty()) {
-            BlockId b = work.back();
-            work.pop_back();
+            BlockId b = work.begin()->second;
+            work.erase(work.begin());
             State s = in_[b];
             for (const Statement& st : f_.blocks[b].statements) transfer(s, st);
             const Terminator& t = f_.blocks[b].terminator;
             if (t.kind == Terminator::Kind::goto_) {
-                if (merge(t.target, s)) work.push_back(t.target);
+                if (merge(t.target, s)) push(t.target);
             } else if (t.kind == Terminator::Kind::branch) {
-                State yes = s, no = s;
-                refine(yes, t.condition, true);
+                State no = s;
+                refine(s, t.condition, true);
                 refine(no, t.condition, false);
-                if (merge(t.otherwise, no)) work.push_back(t.otherwise);
-                if (merge(t.target, yes)) work.push_back(t.target);
+                if (merge(t.otherwise, no)) push(t.otherwise);
+                if (merge(t.target, s)) push(t.target);
+            } else if (t.kind == Terminator::Kind::yield_) {   // the frame keeps the locals while it waits
+                if (merge(t.otherwise, s)) push(t.otherwise);
+                if (merge(t.target, s)) push(t.target);
             }
         }
     }
@@ -438,8 +809,9 @@ private:
             State                  s = in_[b];
             std::vector<Statement> kept;
             for (Statement& st : f_.blocks[b].statements) {
-                if (st.kind == Statement::Kind::assert_ && holds(s, st)) {
-                    f_.proven.push_back(ProvenCheck{st.value.span, what(st)});
+                if ((st.kind == Statement::Kind::assert_ || st.kind == Statement::Kind::check) && holds(s, st)) {
+                    Span at = st.kind != Statement::Kind::check ? st.value.span : !st.text.empty() ? st.site : st.check->condition->span;
+                    f_.proven.push_back(ProvenCheck{at, what(st)});
                     continue;
                 }
                 transfer(s, st);
@@ -449,9 +821,48 @@ private:
         }
     }
 
+    // A removed check leaves its condition: temporaries nothing reads, computed without effects
+    // (a comparison, `Not`, a copy), go too.
+    void remove_unread() {
+        for (bool changed = true; changed;) {
+            changed = false;
+            std::vector<bool> read(f_.locals.size(), false);
+            auto see = [&](const Operand& o) {
+                if (o.kind != Operand::Kind::constant && !o.place.global) read[o.place.local] = true;
+            };
+            for (const Block& b : f_.blocks) {
+                for (const Statement& st : b.statements) {
+                    for (const Operand& o : st.value.operands) see(o);
+                    for (LocalId l : st.value.reads) read[l] = true;
+                    if (!st.place.global && !st.place.projections.empty()) read[st.place.local] = true;
+                    if (st.kind != Statement::Kind::assign && !st.place.global) read[st.place.local] = true;
+                    if (st.kind == Statement::Kind::drop || st.kind == Statement::Kind::storage_live) read[st.local] = true;
+                    for (const auto& binding : st.bindings) read[binding.second] = true;
+                    if (st.bound_this) read[st.bound_this] = true;
+                }
+                see(b.terminator.condition);
+            }
+            for (Block& b : f_.blocks) {
+                std::erase_if(b.statements, [&](const Statement& st) {
+                    if (st.kind != Statement::Kind::assign || st.place.global || !st.place.projections.empty()) return false;
+                    LocalId l = st.place.local;
+                    if (read[l] || l <= f_.param_count || l == f_.yield_local || l == f_.waker_local || f_.locals[l].symbol || f_.locals[l].owned) return false;
+                    const Rvalue& r = st.value;
+                    bool pure = (r.kind == Rvalue::Kind::binary && (negated(r.op) != TokenKind::error || r.unchecked)) ||
+                                (r.kind == Rvalue::Kind::unary && r.unary_op == ast::UnaryOp::logical_not) ||
+                                (r.kind == Rvalue::Kind::use && r.operands[0].kind != Operand::Kind::move);
+                    if (!pure) return false;
+                    changed = true;
+                    return true;
+                });
+            }
+        }
+    }
+
     bool holds(const State& s, const Statement& st) {
         std::optional<Range> c = range(s, st.value.operands[0]);
         if (!c) return false;
+        if (st.kind == Statement::Kind::check) return c->lo == 1 && c->hi == 1;
         if (st.assert_kind == Statement::AssertKind::shift_range) {
             const types::Type* t = st.value.operand_type;
             return t && c->lo >= 0 && c->hi < static_cast<i128>(t->bits);
@@ -460,6 +871,7 @@ private:
     }
 
     static std::string what(const Statement& st) {
+        if (st.kind == Statement::Kind::check) return st.text.empty() ? "a check" : "the entry check of " + st.text;
         switch (st.assert_kind) {
         case Statement::AssertKind::overflow: return "overflow in " + st.text;
         case Statement::AssertKind::division_by_zero: return "division by zero in " + st.text;
@@ -469,8 +881,321 @@ private:
     }
 };
 
+// --- loops checked before they run ---------------------------------------------------------------
+
+bool same_place(const Place& a, const Place& b) {
+    if (a.local != b.local || a.global != b.global || a.projections.size() != b.projections.size()) return false;
+    for (std::size_t i = 0; i < a.projections.size(); ++i) {
+        const Projection& x = a.projections[i];
+        const Projection& y = b.projections[i];
+        if (x.kind != y.kind || x.field != y.field || x.index != y.index) return false;
+    }
+    return true;
+}
+
+// A loop whose bounds checks a test before it may make unnecessary: `for (usize i : 0..n) xs[i]`
+// with `n` from outside. Its blocks are copied; the test `n <= (*xs).count` (one per container)
+// chooses the copy, where range analysis then proves the checks, or the loop as written.
+class Versioning {
+public:
+    explicit Versioning(Function& f) : f_(f) {}
+
+    // Every loop that qualifies is copied, then range analysis runs once over all the copies; a
+    // copy that keeps every check is cut off again (the loop is entered as written).
+    void run() {
+        std::size_t original = f_.blocks.size();
+        std::vector<Copied> copied;
+        for (BlockId h = 0; h < original; ++h) {
+            if (!f_.blocks[h].label.ends_with(".cond") || !version(h)) continue;
+            copied.push_back(Copied{pre_, h, copies_, checks_in(copies_)});
+        }
+        if (copied.empty()) return;
+        std::size_t before = f_.proven.size();
+        Analysis(f_).run();
+        bool cut = false;
+        for (const Copied& c : copied) {
+            if (checks_in(c.copies) != c.checks) continue;
+            f_.blocks[c.pre].terminator.target = c.head;   // not worth it: its tests and copy are never reached
+            cut = true;
+        }
+        // Removed from the copies only; the loops as written keep them.
+        for (std::size_t i = before; i < f_.proven.size(); ++i) f_.hoisted.push_back(f_.proven[i]);
+        f_.proven.resize(before);
+        if (cut) drop_unreached();
+    }
+
+private:
+    Function&            f_;
+    std::vector<BlockId> copies_;
+    BlockId              pre_ = 0;   // the block version() made go to the tests
+
+    struct Copied {
+        BlockId              pre;
+        BlockId              head;
+        std::vector<BlockId> copies;
+        std::size_t          checks;   // in the copy before the analysis
+    };
+
+    // Removes the blocks nothing reaches from block 0 (the copies cut off), renumbering the others.
+    void drop_unreached() {
+        std::vector<bool>    seen(f_.blocks.size(), false);
+        std::vector<BlockId> work{0};
+        seen[0] = true;
+        while (!work.empty()) {
+            BlockId b = work.back();
+            work.pop_back();
+            for (BlockId to : successors(f_.blocks[b].terminator)) {
+                if (!seen[to]) {
+                    seen[to] = true;
+                    work.push_back(to);
+                }
+            }
+        }
+        std::vector<BlockId> renumber(f_.blocks.size(), 0);
+        std::vector<Block>   kept;
+        for (BlockId b = 0; b < f_.blocks.size(); ++b) {
+            if (!seen[b]) continue;
+            renumber[b] = static_cast<BlockId>(kept.size());
+            kept.push_back(std::move(f_.blocks[b]));
+        }
+        for (Block& b : kept) {
+            Terminator& t = b.terminator;
+            if (t.kind == Terminator::Kind::goto_ || t.kind == Terminator::Kind::branch || t.kind == Terminator::Kind::yield_) t.target = renumber[t.target];
+            if (t.kind == Terminator::Kind::branch || t.kind == Terminator::Kind::yield_) t.otherwise = renumber[t.otherwise];
+        }
+        f_.blocks = std::move(kept);
+    }
+
+    std::size_t checks_in(const std::vector<BlockId>& blocks) const {
+        std::size_t n = 0;
+        for (BlockId b : blocks) {
+            for (const Statement& st : f_.blocks[b].statements) n += st.kind == Statement::Kind::check || st.kind == Statement::Kind::assert_;
+        }
+        return n;
+    }
+
+    std::vector<std::vector<BlockId>> predecessors() const {
+        std::vector<std::vector<BlockId>> preds(f_.blocks.size());
+        for (BlockId b = 0; b < f_.blocks.size(); ++b) {
+            for (BlockId to : successors(f_.blocks[b].terminator)) preds[to].push_back(b);
+        }
+        return preds;
+    }
+
+    // The blocks of the loop at `head`: those that reach a jump back to it without passing it.
+    std::vector<bool> loop_of(BlockId head, const std::vector<std::vector<BlockId>>& preds) const {
+        std::vector<bool>    in(f_.blocks.size(), false);
+        std::vector<BlockId> work;
+        in[head] = true;
+        for (BlockId p : preds[head]) {
+            if (reaches(head, p)) work.push_back(p);
+        }
+        while (!work.empty()) {
+            BlockId b = work.back();
+            work.pop_back();
+            if (in[b]) continue;
+            in[b] = true;
+            for (BlockId p : preds[b]) work.push_back(p);
+        }
+        return in;
+    }
+
+    bool reaches(BlockId from, BlockId to) const {
+        std::vector<bool>    seen(f_.blocks.size(), false);
+        std::vector<BlockId> work{from};
+        while (!work.empty()) {
+            BlockId b = work.back();
+            work.pop_back();
+            if (b == to) return true;
+            if (seen[b]) continue;
+            seen[b] = true;
+            for (BlockId s : successors(f_.blocks[b].terminator)) work.push_back(s);
+        }
+        return false;
+    }
+
+    static bool assigns(const Block& b, LocalId l) {
+        for (const Statement& st : b.statements) {
+            if (st.kind == Statement::Kind::assign && !st.place.global && st.place.local == l) return true;
+        }
+        return false;
+    }
+
+    // The statement in `b` before index `before` that assigns the whole local `l`.
+    static const Statement* assignment(const Block& b, LocalId l, std::size_t before) {
+        for (std::size_t i = before; i-- > 0;) {
+            const Statement& st = b.statements[i];
+            if (st.kind == Statement::Kind::assign && !st.place.global && st.place.local == l) {
+                return st.place.projections.empty() ? &st : nullptr;
+            }
+        }
+        return nullptr;
+    }
+
+    // Copies the loop at `head` and puts the tests before it; false when it isn't such a loop.
+    bool version(BlockId head) {
+        const Block& h = f_.blocks[head];
+        if (h.terminator.kind != Terminator::Kind::branch || h.terminator.condition.kind != Operand::Kind::copy) return false;
+        const Operand& cond = h.terminator.condition;
+        if (cond.place.global || !cond.place.projections.empty()) return false;
+        const Statement* test = assignment(h, cond.place.local, h.statements.size());
+        if (!test || test->value.kind != Rvalue::Kind::binary || test->value.op != TokenKind::less) return false;
+        const Operand& bound = test->value.operands[1];   // `i < bound`
+        auto preds = predecessors();
+        std::vector<bool> in = loop_of(head, preds);
+        std::vector<BlockId> blocks;
+        for (BlockId b = 0; b < f_.blocks.size(); ++b) {
+            if (!in[b]) continue;
+            if (b != head && f_.blocks[b].label.ends_with(".cond")) return false;   // innermost loops only
+            if (f_.blocks[b].terminator.kind == Terminator::Kind::yield_) return false;
+            blocks.push_back(b);
+        }
+        if (blocks.size() > 64) return false;
+        if (bound.kind == Operand::Kind::copy || bound.kind == Operand::Kind::move) {
+            if (bound.place.global || !bound.place.projections.empty() || !trackable(bound.type())) return false;
+            for (BlockId b : blocks) {
+                if (assigns(f_.blocks[b], bound.place.local)) return false;
+            }
+        } else if (bound.kind != Operand::Kind::constant) {
+            return false;
+        }
+        std::vector<BlockId> outside;
+        for (BlockId p : preds[head]) {
+            if (!in[p]) outside.push_back(p);
+        }
+        if (outside.size() != 1 || f_.blocks[outside[0]].terminator.kind != Terminator::Kind::goto_) return false;
+        BlockId pre = outside[0];
+        // The containers: the `count` each bounds check compares with, as a place outside the loop.
+        std::vector<Place> limits;
+        std::vector<bool>  strict;   // per limit: an index is `i + 1`, so the test is `bound < limit`
+        for (BlockId b : blocks) {
+            const Block& blk = f_.blocks[b];
+            for (std::size_t i = 0; i < blk.statements.size(); ++i) {
+                const Statement& st = blk.statements[i];
+                if (st.kind != Statement::Kind::check || st.text.empty() || st.value.operands.size() != 1) continue;
+                const Operand& c = st.value.operands[0];
+                if (c.kind != Operand::Kind::copy || c.place.global || !c.place.projections.empty()) continue;
+                const Statement* lt = assignment(blk, c.place.local, i);
+                if (!lt || lt->value.kind != Rvalue::Kind::binary || lt->value.op != TokenKind::less) continue;
+                const Operand& limit = lt->value.operands[1];
+                if (limit.kind != Operand::Kind::copy || limit.place.global || limit.type() != bound.type()) continue;
+                std::optional<Place> outer = outside_place(limit.place, blocks);
+                if (!outer) continue;
+                bool plus_one = is_plus_one(blk, lt->value.operands[0], i);
+                bool known    = false;
+                for (std::size_t k = 0; k < limits.size(); ++k) {
+                    if (!same_place(limits[k], *outer)) continue;
+                    known     = true;
+                    strict[k] = strict[k] || plus_one;
+                }
+                if (!known) {
+                    limits.push_back(*outer);
+                    strict.push_back(plus_one);
+                }
+            }
+        }
+        if (limits.empty() || limits.size() > 4) return false;
+        // The copy.
+        pre_ = pre;
+        std::vector<BlockId> copy_of(f_.blocks.size(), 0);
+        copies_.clear();
+        for (BlockId b : blocks) {
+            copy_of[b] = static_cast<BlockId>(f_.blocks.size());
+            Block c    = f_.blocks[b];
+            c.label += ".checked_before";
+            f_.blocks.push_back(std::move(c));
+            copies_.push_back(copy_of[b]);
+        }
+        for (BlockId b : copies_) {
+            Terminator& t = f_.blocks[b].terminator;
+            if ((t.kind == Terminator::Kind::goto_ || t.kind == Terminator::Kind::branch) && in[t.target]) t.target = copy_of[t.target];
+            if (t.kind == Terminator::Kind::branch && in[t.otherwise]) t.otherwise = copy_of[t.otherwise];
+        }
+        // The tests: `bound <= limit` for each container, else the loop as written.
+        Span span = f_.blocks[head].terminator.span;
+        BlockId next = copy_of[head];
+        for (std::size_t i = limits.size(); i-- > 0;) {
+            Block g;
+            g.label = "loop.check_before";
+            LocalId flag = static_cast<LocalId>(f_.locals.size());
+            f_.locals.push_back(Local{test->value.type, {}, nullptr, span, false});
+            Statement st;
+            st.kind  = Statement::Kind::assign;
+            st.place.local = flag;
+            st.place.type  = test->value.type;
+            st.value       = test->value;
+            st.value.op    = strict[i] ? TokenKind::less : TokenKind::less_eq;
+            st.value.operands = {bound, Operand{Operand::Kind::copy, limits[i], {}, nullptr}};
+            st.span        = span;
+            g.statements.push_back(std::move(st));
+            g.terminator.kind      = Terminator::Kind::branch;
+            g.terminator.condition = Operand{Operand::Kind::copy, Place{flag, nullptr, nullptr, {}, test->value.type}, {}, nullptr};
+            g.terminator.target    = next;
+            g.terminator.otherwise = head;
+            g.terminator.span      = span;
+            f_.blocks.push_back(std::move(g));
+            next = static_cast<BlockId>(f_.blocks.size() - 1);
+        }
+        f_.blocks[pre].terminator.target = next;
+        return true;
+    }
+
+    // Whether `index` (read in `b` before statement `before`) is `x + 1` of a checked add.
+    static bool is_plus_one(const Block& b, const Operand& index, std::size_t before) {
+        if (index.kind != Operand::Kind::copy || index.place.global || !index.place.projections.empty()) return false;
+        const Statement* set = assignment(b, index.place.local, before);
+        if (!set || set->value.kind != Rvalue::Kind::use) return false;
+        const Place& from = set->value.operands[0].place;
+        if (set->value.operands[0].kind != Operand::Kind::copy || from.global || from.projections.size() != 1 ||
+            from.projections[0].kind != Projection::Kind::element || from.projections[0].index != 0) {
+            return false;
+        }
+        for (std::size_t i = before; i-- > 0;) {
+            const Statement& st = b.statements[i];
+            if (st.kind != Statement::Kind::assign || st.place.global || st.place.local != from.local || !st.place.projections.empty()) continue;
+            if (st.value.kind != Rvalue::Kind::checked || st.value.op != TokenKind::plus) return false;
+            const Operand& one = st.value.operands[1];
+            if (one.kind != Operand::Kind::constant) return false;
+            std::optional<i128> v = constant_value(one.constant);
+            return v && *v == 1;
+        }
+        return false;
+    }
+
+    // `place` (in the loop, through a reference local the loop sets to `&P`) as a place before the
+    // loop: through P instead. Null when it can't be read there.
+    std::optional<Place> outside_place(const Place& place, const std::vector<BlockId>& blocks) const {
+        LocalId root = place.local;
+        const Statement* set = nullptr;
+        for (BlockId b : blocks) {
+            for (const Statement& st : f_.blocks[b].statements) {
+                if (st.kind != Statement::Kind::assign || st.place.global || st.place.local != root) continue;
+                if (set || !st.place.projections.empty()) return std::nullopt;
+                set = &st;
+            }
+        }
+        if (!set) return place;   // the loop doesn't change it
+        const Rvalue& r = set->value;
+        if (r.kind != Rvalue::Kind::use || r.operands[0].kind != Operand::Kind::ref || place.projections.empty() ||
+            place.projections[0].kind != Projection::Kind::deref) {
+            return std::nullopt;
+        }
+        Place out = r.operands[0].place;
+        if (out.global) return std::nullopt;
+        for (BlockId b : blocks) {
+            if (assigns(f_.blocks[b], out.local)) return std::nullopt;
+        }
+        for (std::size_t i = 1; i < place.projections.size(); ++i) out.projections.push_back(place.projections[i]);
+        out.type = place.type;
+        return out;
+    }
+};
+
 }   // namespace
 
-void prove_checks(Function& f) { Analysis(f).run(); }
+void prove_checks(Function& f) {
+    Analysis(f).run();
+    if (!f.is_generator && !f.is_resumable) Versioning(f).run();
+}
 
 }   // namespace edax::eir

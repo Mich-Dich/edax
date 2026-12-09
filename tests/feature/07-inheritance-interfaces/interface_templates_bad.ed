@@ -1,0 +1,13 @@
+// feature 07: an implementation of an interface template's method has the instance's types.
+template<type T>
+interface source {
+    T pull() mut;
+}
+
+struct wrong : source<u32> {
+    f32 pull() mut override { return 0.0; }  //~ error[E3043]: does not implement 'source<u32>::pull'
+}
+
+struct twice : source<u32>, source<i64> {
+    u32 pull() mut override { return 1; }    //~ error[E3043]: does not implement 'source<i64>::pull'
+}

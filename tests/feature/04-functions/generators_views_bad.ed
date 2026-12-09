@@ -1,0 +1,29 @@
+// functions/generators.md: a generator with reference parameters is a view of what they refer to.
+import std;
+
+generator<u64> plus_one(std::darray<u64>& list) {
+    for (u64& x : list) {
+        yield x + 1;
+    }
+}
+
+deduce leak() {
+    std::darray<u64> local = default;
+    return plus_one(local);                           //~ error[E5013]
+}
+
+void changed_while_borrowed() {
+    mut std::darray<u64> list = default;
+    mut auto g = plus_one(list);
+    list.push(3);                                     //~ error[E5022]
+    std::println(f"{g.next().value_or(0)}");
+}
+
+void fine() {
+    mut std::darray<u64> list = default;
+    list.push(3);
+    for (u64 x : plus_one(list)) {
+        std::println(f"{x}");
+    }
+    list.push(4);
+}

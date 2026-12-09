@@ -1,0 +1,10 @@
+exit: 0
+--- stdout
+5 20
+0 2 4 6 
+1 4 9 
+1 2 4 3 
+ready after 3 polls, 2 wakes
+610
+55
+--- stderr

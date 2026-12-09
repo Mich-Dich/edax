@@ -90,6 +90,32 @@ namespace std {
         void format(mut std::formatter& out);
     }
 
+    // What a resumable function is polled with (functions/generators.md). What it waits for, not
+    // ready yet, keeps the waker's address no longer than the poll and calls wake() once it is
+    // ready, so whoever polls knows to poll again; take_wakes() tells the poller how often that
+    // happened since it last looked.
+    struct waker {
+        u32 wakes = 0;
+
+        void wake() mut;
+        u32 take_wakes() mut;
+    }
+
+    // What `await` waits for (functions/generators.md): poll() gives `none` while it isn't ready
+    // (and has called, or will call, w.wake() once it is), then `some` of its value. A resumable
+    // function's value is one too.
+    template<type U>
+    interface awaitable {
+        std::option<U> poll(mut std::waker& w) mut;
+    }
+
+    // A sequence read one value at a time: next() gives the values, then `none`. A generator's
+    // value is one (functions/generators.md), and `for` walks any.
+    template<type T>
+    interface sequence {
+        std::option<T> next() mut;
+    }
+
     // What a panic hook is told: the message, where the panic happened (and in which function:
     // `geo::polygon::area`, `lambda in main`; empty when unknown) and on which thread.
     view struct panic_info {
@@ -738,6 +764,32 @@ namespace std {
         mut T& operator*() mut;
 
         ~unique_ptr();
+    }
+
+    // A generator, or any other `std::sequence<T>`, on the heap with its type erased
+    // (functions/generators.md): one allocation, so that generators of different functions fit in
+    // one container, and a generator can hold one made by a call of itself.
+    template<type T>
+    class boxed_generator : std::sequence<T> {
+    public:
+        // Moves `source` (a generator's value, or any sequence of T) to the heap.
+        template<type G>
+        static boxed_generator<T> make(G source);
+
+        std::option<T> next() mut override;
+    }
+
+    // A resumable function's value, or any other `std::awaitable<T>`, on the heap with its type
+    // erased: for keeping tasks of different functions in one container, and for a resumable
+    // function that awaits a call of itself.
+    template<type T>
+    class boxed_awaitable : std::awaitable<T> {
+    public:
+        // Moves `source` (a resumable function's value, or any awaitable of T) to the heap.
+        template<type R>
+        static boxed_awaitable<T> make(R source);
+
+        std::option<T> poll(mut std::waker& w) mut override;
     }
 
     // The counts of a shared value.

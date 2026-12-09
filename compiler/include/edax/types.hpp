@@ -53,6 +53,9 @@ enum class Kind {
     tuple,       // (A, B, ...): args = the element types, two or more
     vector,      // std::simd::vec<T, N> (f32x8, ...): inner = the lane type, bits = the lane count
     mask,        // std::simd::mask<N>: bits = the lane count
+    generator,   // the unnamed type of one generator's state (functions/generators.md): symbol = the
+                 // generator function, inner = the type of the values it yields. With is_mut: a
+                 // resumable function's state (is_resumable), inner = its result
 };
 
 struct Type {
@@ -70,6 +73,9 @@ struct Type {
     [[nodiscard]] bool is_integer() const { return kind == Kind::int_; }
     [[nodiscard]] bool is_float() const { return kind == Kind::float_; }
     [[nodiscard]] bool is_numeric() const { return kind == Kind::int_ || kind == Kind::float_; }
+    // A resumable function's state (`resumable<T>`, functions/generators.md): a generator's frame
+    // that is polled instead of resumed.
+    [[nodiscard]] bool is_resumable() const { return kind == Kind::generator && is_mut; }
     [[nodiscard]] bool is_untyped() const {
         return kind == Kind::untyped_int || kind == Kind::untyped_float || kind == Kind::untyped_default ||
                kind == Kind::pending || kind == Kind::untyped_list;
@@ -139,6 +145,14 @@ public:
     const Type* closure(const ast::LambdaExpr* l);
     void        set_closure_signature(const Type* closure, std::vector<const Type*> params, const Type* result);
     const ast::LambdaExpr* lambda_of(const Type* closure) const;
+    // The type of generator `fn`'s state (one per generator), yielding values of `yields`. Its
+    // layout is the frame code generation gives it (set_generator_frame): the resume point, then
+    // the function's locals.
+    const Type* generator(const sema::Symbol* fn, const Type* yields);
+    // The type of resumable function `fn`'s state, giving `result` when it ends.
+    const Type* resumable(const sema::Symbol* fn, const Type* result);
+    void        set_generator_frame(const Type* generator, std::vector<const Type*> locals);
+    [[nodiscard]] const std::vector<const Type*>* generator_frame(const Type* generator) const;
     // `std::function<R(A...)>` (kind function) or `std::fn_ptr<R(A...)>` (kind fn_ptr), interned.
     // `std::function<R(A...), I...>` / `std::inline_function<R(A...), N, I...>` / `std::fn_ptr`.
     // A function type keeps `inline_bytes` in `bits` (0: the callable is on the heap), the bound
@@ -244,6 +258,8 @@ private:
     std::map<std::pair<const Type*, int>, const Type*>               vectors_;
     std::map<int, const Type*>                                       masks_;
     std::map<const Type*, const ast::LambdaExpr*>               lambdas_;
+    std::map<const sema::Symbol*, const Type*>                  generators_;
+    std::map<const Type*, std::vector<const Type*>>             generator_frames_;
     std::map<std::pair<const sema::Symbol*, std::vector<const Type*>>, const Type*> instances_;
     std::deque<Type>                                            storage_;
     std::map<std::string, const Type*>                          builtins_;

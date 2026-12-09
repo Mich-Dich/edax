@@ -300,6 +300,8 @@ S build_untyped(const Expr& e) {
         std::string head = std::string(f.is_compile_time ? "for-compile-time " : "for ") + f.name + " : " + (f.is_mut ? "mut " : "") + to_string(*f.type);
         return S{head, {S{"in", {build(*f.iterable)}}, build_block(*f.body)}};
     }
+    case ExprKind::yield_: return S{"yield", {build(*e.as<YieldExpr>().value)}};
+    case ExprKind::await_: return S{"await", {build(*e.as<AwaitExpr>().value)}};
     case ExprKind::return_: {
         const auto& r = e.as<ReturnExpr>();
         S s{"return", {}};

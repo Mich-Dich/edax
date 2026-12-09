@@ -596,6 +596,8 @@ struct Evaluator::Impl {
         }
         case ExprKind::break_: throw Flow::break_;
         case ExprKind::continue_: throw Flow::continue_;
+        case ExprKind::yield_: unknown();   // a generator runs only at run time
+        case ExprKind::await_: unknown();   // so does a resumable function
         case ExprKind::try_: {
             const auto& t = e.as<TryExpr>();
             Value       v = eval(*t.operand);

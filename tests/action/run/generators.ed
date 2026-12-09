@@ -1,0 +1,83 @@
+// RUN: edaxc run %s
+// Generators (functions/generators.md): values handed out one by one, owned state dropped where the
+// generator waits, early ends, nested generators, loops over containers, generator methods.
+import std;
+
+class noisy {
+public:
+    std::string name;
+    ~noisy() { std::println(f"drop {name}"); }
+}
+
+generator<std::string> words(std::string prefix, u32 n) {
+    noisy guard = noisy{ .name = std::string::from("guard") };
+    for (u32 i : 0..n) {
+        noisy inner = noisy{ .name = std::format(f"inner{i}") };
+        yield std::format(f"{prefix}{i}");
+    }
+    std::println("words ended");
+}
+
+generator<u32> doubled(u32 n) {
+    for (u32 x : evens(n)) {
+        yield x * 2;
+    }
+}
+
+generator<u32> evens(u32 limit) {
+    for (u32 i : 0..limit) {
+        if (i % 2 == 0) {
+            yield i;
+        }
+    }
+}
+
+generator<u64> from_list(std::darray<u64>& list) {
+    for (u64& x : list) {
+        yield x + 1;
+    }
+}
+
+struct counter {
+    u32 start;
+    generator<u32> up(u32 n) {
+        for (u32 i : 0..n) {
+            yield this.start + i;
+        }
+    }
+}
+
+i32 main() {
+    for (std::string w : words("w", 3)) {
+        std::println(w);
+    }
+    std::println("-- early");
+    {
+        mut auto g = words("e", 5);
+        std::option<std::string> a = g.next();
+        std::println((move a).value_or(std::string::from("none")));
+    }
+    std::println("-- break");
+    for (std::string w : words("b", 5)) {
+        if (w.as_str() == "b1") { break; }
+        std::println(w);
+    }
+    std::println("-- unstarted");
+    {
+        auto g = words("u", 2);
+    }
+    std::println("-- nested");
+    for (u32 x : doubled(7)) { std::print(f"{x} "); }
+    std::println("");
+    mut std::darray<u64> list = default;
+    list.push(10);
+    list.push(20);
+    for (u64 x : from_list(list)) { std::print(f"{x} "); }
+    std::println("");
+    counter c = counter{ .start = 100 };
+    for (u32 x : c.up(3)) { std::print(f"{x} "); }
+    std::println("");
+    mut auto done = evens(1);
+    std::println(f"{done.next().value_or(9)} {done.next().value_or(9)} {done.next().value_or(9)}");
+    return 0;
+}

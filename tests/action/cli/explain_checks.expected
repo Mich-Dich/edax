@@ -1,7 +1,7 @@
 exit: 0
 --- stdout
-tests/action/cli/explain_checks.ed: 3 run-time checks, 1 removed by the optimizer, 2 kept
-  removed  tests/action/cli/explain_checks.ed:9:19  the checks of std::darray<u64>::[]
+tests/action/cli/explain_checks.ed: 3 run-time checks, 1 removed (1 proven by EIR, 0 by the optimizer), 2 kept
+  removed  tests/action/cli/explain_checks.ed:9:19  the entry check of std::darray<u64>::[] (proven by EIR's range analysis)
   kept     tests/action/cli/explain_checks.ed:15:12  index {i} out of bounds (length {this.count})
   kept     tests/action/cli/explain_checks.ed:19:12  integer overflow in 'x * 3' (u32)
 --- stderr

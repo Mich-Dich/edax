@@ -50,6 +50,17 @@ class shape {
     u32 count() move { return this.sides; }
 }
 
+open class animal {
+    virtual u32 legs() { return 4; }
+}
+
+u32 legs_of(animal& a) { return a.legs(); }
+
+u32 pick_ref(bool c, u32& a, u32& b) {
+    u32& r = if (c) { a } else { b };
+    return r;
+}
+
 class noisy {
     u32 id;
     ~noisy() {}
@@ -120,6 +131,26 @@ u32 count_up(u32 n) {
     return c;
 }
 
+u64 total_of(std::darray<u64>& xs) {
+    mut u64 t = 0;
+    for (usize i : 0..xs.length()) { t +%= xs[i]; }
+    return t;
+}
+
+u64 pick(std::darray<u64>& xs, usize i) { return xs[i]; }
+
+u64 first_n(std::darray<u64>& xs, usize n) {
+    mut u64 t = 0;
+    for (usize i : 0..n) { t +%= xs[i] + xs[i + 1]; }
+    return t;
+}
+
+u32 step_to(u32 n) {
+    mut u32 i = 0;
+    while (i < n) { i += 1; }
+    return i;
+}
+
 i32 main() {
     return 0;
 }
@@ -185,7 +216,8 @@ TEST_CASE("eir: methods take `this` as a reference, places go through references
     edax::eir::Lowered total = edax::eir::lower(counter->members.at("total").front(), *p.program.types);
     REQUIRE(total.function.has_value());
     text = edax::eir::print(*total.function, "counter::total");
-    CHECK(contains(text, "= counter::get(&(*_1));"));
+    CHECK(contains(text, "= copy (*_4).n;"));   // the getter, read where it is
+    CHECK(!contains(text, "counter::get("));
     CHECK(contains(text, ", copy (*_2));"));
 }
 
@@ -272,13 +304,37 @@ TEST_CASE("eir: the range analysis removes the checks it proves, and only those"
     CHECK(contains(edax::eir::print(*kept.function, "next_index"), "else overflow(+"));   // EDAX_EIR_PROVE=off
 }
 
-TEST_CASE("eir: what isn't covered yet is named, with where it is") {
+TEST_CASE("eir: a reference to the value of 'if' is the address each branch names") {
+    Project p({{"main.ed", program_text}});
+    REQUIRE(!p.diags.has_errors());
+    edax::eir::Lowered l = edax::eir::lower(function(p, "pick_ref"), *p.program.types);
+    REQUIRE(l.function.has_value());
+    CHECK(edax::eir::verify(*l.function).empty());
+    std::string text = edax::eir::print(*l.function, "pick_ref");
+    CHECK(contains(text, "= &(*_2);"));
+    CHECK(contains(text, "= &(*_3);"));
+}
+
+TEST_CASE("eir: a virtual method is called through the object's vtable") {
+    Project p({{"main.ed", program_text}});
+    REQUIRE(!p.diags.has_errors());
+    edax::eir::Lowered l = edax::eir::lower(function(p, "legs_of"), *p.program.types);
+    REQUIRE(l.function.has_value());
+    CHECK(edax::eir::verify(*l.function).empty());
+    CHECK(contains(edax::eir::print(*l.function, "legs_of"), "= animal::legs(&(*_1)) virtual;"));
+}
+
+TEST_CASE("eir: a method that consumes `this` moves the object into a local it drops") {
     Project p({{"main.ed", program_text}});
     REQUIRE(!p.diags.has_errors());
     const edax::sema::Symbol* count = function(p, "shape")->members.at("count").front();
     edax::eir::Lowered l = edax::eir::lower(count, *p.program.types);
-    CHECK(!l.function.has_value());
-    CHECK_EQ(l.reason, std::string("methods that consume 'this'"));
+    REQUIRE(l.function.has_value());
+    CHECK(edax::eir::verify(*l.function).empty());
+    std::string text = edax::eir::print(*l.function, "shape::count");
+    CHECK(contains(text, "fn shape::count(_1: mut shape&) -> u32 {"));
+    CHECK(contains(text, "_2 = move (*_1);"));
+    CHECK(contains(text, "_0 = copy _2.sides;"));
 }
 
 TEST_CASE("eir: the verifier finds broken functions") {
@@ -299,11 +355,125 @@ TEST_CASE("eir: the verifier finds broken functions") {
     CHECK(no_terminator);
 }
 
-TEST_CASE("eir: the backend generates the functions EIR covers from it") {
+TEST_CASE("eir: the backend generates every function from its EIR") {
     Project p({{"main.ed", program_text}});
     REQUIRE(!p.diags.has_errors());
     std::string ir = edax::generate_llvm_ir(p.program, p.sources, p.diags);
     CHECK(!p.diags.has_errors());
-    if (const char* mode = std::getenv("EDAX_EIR"); mode && std::string(mode) == "off") return;
     CHECK(contains(ir, "bb0:"));   // EIR's blocks keep their names
+}
+
+namespace {
+
+const char* const generator_text = R"(
+import std;
+
+generator<u32> evens(u32 limit) {
+    for (u32 i : 0..limit) {
+        if (i % 2 == 0) {
+            yield i;
+        }
+    }
+}
+
+generator<u64> from_local() {
+    mut std::darray<u64> list = default;
+    list.push(4);
+    for (u64& x : list) {
+        yield x;
+    }
+}
+
+u32 first(u32 n) {
+    mut auto g = evens(n);
+    return g.next().value_or(0);
+}
+
+void main() {
+    std::println(f"{first(3)}");
+    for (u64 x : from_local()) {
+        std::println(f"{x}");
+    }
+}
+)";
+
+}   // namespace
+
+TEST_CASE("eir: a generator starts waiting; each yield resumes or drops; its frame keeps what lives across them") {
+    Project p({{"main.ed", generator_text}});
+    REQUIRE(!p.diags.has_errors());
+    edax::eir::Lowered l = edax::eir::lower(function(p, "evens"), *p.program.types);
+    REQUIRE(l.function.has_value());
+    const edax::eir::Function& f = *l.function;
+    CHECK(f.is_generator);
+    CHECK(edax::eir::verify(f).empty());
+    std::string text = edax::eir::print(f, "evens");
+    CHECK(contains(text, "fn evens(_1: u32) {"));
+    CHECK(contains(text, "start -> [resume: bb1, drop: bb2];"));
+    CHECK(contains(text, "yield _" + std::to_string(f.yield_local) + " -> [resume: bb"));
+    std::vector<bool> frame = edax::eir::frame_locals(f);
+    CHECK(frame[1]);                   // the parameter
+    CHECK(!frame[f.yield_local]);      // handed out at the yield, not kept
+    bool temporary_on_stack = false;   // the condition's temporaries don't live across a yield
+    for (std::size_t i = 1; i < f.locals.size(); ++i) temporary_on_stack |= !frame[i] && f.locals[i].name.empty();
+    CHECK(temporary_on_stack);
+    CHECK(!edax::eir::holds_own_addresses(f));
+    edax::eir::Lowered local = edax::eir::lower(function(p, "from_local"), *p.program.types);
+    REQUIRE(local.function.has_value());
+    CHECK(edax::eir::verify(*local.function).empty());
+    CHECK(edax::eir::holds_own_addresses(*local.function));   // `x` refers into `list`, in the frame
+    edax::eir::Lowered user = edax::eir::lower(function(p, "first"), *p.program.types);
+    REQUIRE(user.function.has_value());
+    CHECK(contains(edax::eir::print(*user.function, "first"), "= Resume(&mut _"));
+}
+
+TEST_CASE("eir: a generator's frame is a struct of the locals it keeps") {
+    Project p({{"main.ed", generator_text}});
+    REQUIRE(!p.diags.has_errors());
+    std::string ir = edax::generate_llvm_ir(p.program, p.sources, p.diags);
+    CHECK(!p.diags.has_errors());
+    CHECK(contains(ir, "%generator.evens = type { i32, i32,"));
+    CHECK(contains(ir, ".resume(ptr"));
+}
+
+TEST_CASE("eir: operator[]'s entry check is checked at the call, and proven in a loop over the length") {
+    Project p({{"main.ed", program_text}});
+    REQUIRE(!p.diags.has_errors());
+    edax::eir::Lowered l = edax::eir::lower(function(p, "total_of"), *p.program.types);
+    REQUIRE(l.function.has_value());
+    CHECK(edax::eir::verify(*l.function).empty());
+    std::string text = edax::eir::print(*l.function, "total_of");
+    CHECK(contains(text, "std::darray::[]("));
+    CHECK(contains(text, ") checked before;"));
+    CHECK(!contains(text, "length("));
+    CHECK(!contains(text, "check copy"));
+    CHECK(contains(text, "proven, so removed: the entry check of std::darray<u64>::[]"));
+    // An index from outside: the check stays, at the call.
+    edax::eir::Lowered k = edax::eir::lower(function(p, "pick"), *p.program.types);
+    REQUIRE(k.function.has_value());
+    text = edax::eir::print(*k.function, "pick");
+    CHECK(contains(text, "at the call of std::darray<u64>::[];"));
+    CHECK(!contains(text, "proven"));
+}
+
+TEST_CASE("eir: a loop body keeps what its condition refined (no widening there)") {
+    Project p({{"main.ed", program_text}});
+    REQUIRE(!p.diags.has_errors());
+    edax::eir::Lowered l = edax::eir::lower(function(p, "step_to"), *p.program.types);
+    REQUIRE(l.function.has_value());
+    CHECK(contains(edax::eir::print(*l.function, "step_to"), "proven, so removed: overflow in +"));
+}
+
+TEST_CASE("eir: a loop up to a bound from outside runs as a copy without checks when a test before it holds") {
+    Project p({{"main.ed", program_text}});
+    REQUIRE(!p.diags.has_errors());
+    edax::eir::Lowered l = edax::eir::lower(function(p, "first_n"), *p.program.types);
+    REQUIRE(l.function.has_value());
+    CHECK(edax::eir::verify(*l.function).empty());
+    std::string text = edax::eir::print(*l.function, "first_n");
+    CHECK(contains(text, "(loop.check_before)"));
+    CHECK(contains(text, "= Lt(copy _4, copy (*_1).count);"));   // `xs[i + 1]`: the loop's end < count
+    CHECK(contains(text, "(for.body.checked_before)"));
+    CHECK(contains(text, "checked before the loop, so not in its copy: the entry check of std::darray<u64>::[], the entry check of std::darray<u64>::[]"));
+    CHECK(l.function->hoisted.size() == 2);
 }

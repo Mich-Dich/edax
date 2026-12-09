@@ -1,0 +1,22 @@
+// RUN: edaxc dump-eir %s
+// edaxc dump-eir of list literals and clones (docs/compiler/eir.md, "Arrays, lists and helpers"): a
+// list is one value of its type from its elements (`std::array<u32, 3> [...]`, a span of them), a
+// std::str method is a call of its library function with the text first, and `clone()` of a value
+// that needs dropping is `Clone(&x)`.
+
+import std;
+
+std::array<u32, 3> three() { return [1, 2, 3]; }
+
+u64 span_sum(u32 k) {
+    std::span<u32> s = [k, 2, 3];
+    mut u64 t = 0;
+    for (u32 v : s) { t += cast<u64>(v); }
+    return t;
+}
+
+bool greets(std::str s) { return s.starts_with("he"); }
+
+std::string twin(std::string& s) { return s.clone(); }
+
+i32 main() { return cast::truncate<i32>(span_sum(1)); }

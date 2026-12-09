@@ -242,7 +242,7 @@ public:
     // An instance of a template type (spec 14): a symbol for a copy `d` of the template's
     // declaration, with its members collected and resolved in the template's module. The copy
     // is not registered in the module's items. `params` receives its template parameters.
-    Symbol* build_instance(Module& m, bool from_header, Decl& d, std::vector<Symbol*>& params) {
+    Symbol* build_instance(Module& m, bool from_header, Decl& d, std::vector<Symbol*>& params, const Symbol* templ = nullptr) {
         FileScope fs(*this, &m, from_header);
         instance_ = true;
         SymbolKind kind = d.kind == DeclKind::struct_ ? SymbolKind::struct_
@@ -277,6 +277,16 @@ public:
         }
         for (const DeclPtr& mem : d.as<TypeDecl>().members) add_member(m, sym, *mem, false);
         annotate_type(m, d, sym, false);
+        if (templ && (kind == SymbolKind::struct_ || kind == SymbolKind::class_)) {
+            // The interfaces of the template (an interface template stands for its instance until the
+            // checker binds it), and the defaults of their methods the instance doesn't implement.
+            for (Symbol* b : templ->bases) {
+                if (b && b->kind == SymbolKind::interface && std::find(sym->bases.begin(), sym->bases.end(), b) == sym->bases.end()) {
+                    sym->bases.push_back(b);
+                }
+            }
+            add_default_methods(m, sym);
+        }
         for (const TypePtr& base : d.as<TypeDecl>().bases) {   // generated interfaces of the instance
             if (!pre_resolved_.count(base.get())) continue;
             const Symbol* b = base->kind == TypeKind::named ? base->as<NamedType>().symbol : nullptr;
@@ -294,6 +304,19 @@ public:
         return sym;
     }
 
+    void build_instance_body(Module& m, bool from_header, Symbol* inst, FunctionDecl& fn) {
+        FileScope fs(*this, &m, from_header);
+        instance_ = true;
+        template_params_.emplace_back();
+        for (const auto& [param, type] : inst->template_subst) template_params_.back().push_back(const_cast<Symbol*>(param));
+        for (Symbol* mem : inst->member_order) {   // the method, for its annotations' wrap blocks
+            if (mem->decl == &fn || mem->definition == &fn) symbol_of_[&fn] = mem;
+        }
+        resolve_function(fn, inst, true);
+        apply_wraps(fn, inst);
+        template_params_.pop_back();
+    }
+
     // Makes the symbol of a function template instance: the copy's signature and body are resolved
     // in the template's module, with its parameters declared (see build_instance).
     Symbol* build_function_instance(Module& m, bool from_header, FunctionDecl& d, std::vector<Symbol*>& params, Symbol* self) {
@@ -304,6 +327,7 @@ public:
         sym->ns        = ns_;
         TemplateScope ts(*this, d);
         params = template_params_.back();
+        if (d.is_generator || d.is_resumable) symbol_of_[&d] = sym;
         resolve_function(d, self);
         if (!d.annotations.empty()) {   // the wraps of a function template apply to its instances
             instance_      = true;
@@ -1162,6 +1186,8 @@ private:
         bool        header = false;
         std::string ns;
         Symbol*     value  = nullptr;
+        const Decl* templ  = nullptr;   // an interface template's default: resolved with its parameters
+        Symbol*     method = nullptr;   // that method, which keeps the parameters' symbols
     };
 
     static std::string_view target_word(AnnotationTarget t) {
@@ -1680,11 +1706,17 @@ private:
 
     // Whether two written types are the same type: by the symbols they resolved to, so that
     // `wnd::event` (through a namespace alias) and `event` (inside the namespace) match.
-    static bool same_type_expr(const TypeExpr& a, const TypeExpr& b) {
+    // With `loose`, a template parameter of either side matches any type: the method of an
+    // interface template (E9) is compared with the instance's types by the checker.
+    static bool same_type_expr(const TypeExpr& a, const TypeExpr& b, bool loose = false) {
+        auto param = [](const TypeExpr& t) {
+            return t.kind == TypeKind::named && t.as<NamedType>().symbol && t.as<NamedType>().symbol->kind == SymbolKind::type_param;
+        };
+        if (loose && (param(a) || param(b))) return true;
         if (a.kind == TypeKind::reference && b.kind == TypeKind::reference) {
             const auto& ra = a.as<ReferenceType>();
             const auto& rb = b.as<ReferenceType>();
-            return ra.is_mut == rb.is_mut && ra.inner && rb.inner && same_type_expr(*ra.inner, *rb.inner);
+            return ra.is_mut == rb.is_mut && ra.inner && rb.inner && same_type_expr(*ra.inner, *rb.inner, loose);
         }
         if (a.kind == TypeKind::named && b.kind == TypeKind::named) {
             const auto& na = a.as<NamedType>();
@@ -1698,7 +1730,7 @@ private:
                     const TemplateArg& y = lb.template_args[i];
                     if (x.is_mut != y.is_mut) return false;
                     if (x.type && y.type) {
-                        if (!same_type_expr(*x.type, *y.type)) return false;
+                        if (!same_type_expr(*x.type, *y.type, loose)) return false;
                     } else {
                         return false;      // value arguments: only an identical spelling matched (above)
                     }
@@ -1735,11 +1767,15 @@ private:
         const FunctionDecl& fa = a->function_decl();
         const FunctionDecl& fb = b->function_decl();
         if (fa.params.size() != fb.params.size() || fa.is_mut != fb.is_mut || fa.is_move != fb.is_move) return false;
+        auto templated = [](const Symbol* m) {
+            return m->parent && m->parent->kind == SymbolKind::interface && m->parent->decl && m->parent->decl->is_template;
+        };
+        bool loose = templated(a) || templated(b);
         for (std::size_t i = 0; i < fa.params.size(); ++i) {
             const Param& pa = fa.params[i];
             const Param& pb = fb.params[i];
             if (pa.is_implicit != pb.is_implicit || pa.is_compile_time != pb.is_compile_time) return false;
-            if (!pa.type || !pb.type || !same_type_expr(*pa.type, *pb.type)) return false;
+            if (!pa.type || !pb.type || !same_type_expr(*pa.type, *pb.type, loose)) return false;
         }
         return true;
     }
@@ -1859,8 +1895,10 @@ private:
             fn->ns          = t->ns;
             Symbol* sym     = add_member(m, t, *fn, t->in_header);
             sym->definition = fn.get();
+            sym->default_of = req;
             bool header     = def == req->function() ? req->in_header : false;
-            generated_[fn.get()] = GeneratedOrigin{origin, header, req->parent->ns, nullptr};
+            const Decl* templ = req->parent->decl && req->parent->decl->is_template && !req->parent->template_of ? req->parent->decl : nullptr;
+            generated_[fn.get()] = GeneratedOrigin{origin, header, req->parent->ns, nullptr, templ, sym};
             Decl* owner_decl = const_cast<Decl*>(t->source_block ? t->source_block : static_cast<const Decl*>(t->decl));
             auto* owner      = &owner_decl->as<TypeDecl>();
             owner->members.push_back(std::move(fn));
@@ -2019,6 +2057,14 @@ private:
             // where the annotation is written; `this` is the annotated type (spec 29).
             FileScope fs(*this, g->second.module, g->second.header);
             ns_                                  = g->second.ns;
+            std::optional<TemplateScope> outer;   // an interface template's default: its parameters
+            if (g->second.templ) {
+                outer.emplace(*this, *g->second.templ, false);
+                if (g->second.method) {
+                    g->second.method->default_params.assign(g->second.templ->template_param_symbols.begin(),
+                                                            g->second.templ->template_param_symbols.end());
+                }
+            }
             TemplateScope ts(*this, d);   // `compile_time` and `implicit compile_time` parameters are template parameters
             std::optional<AnnotationContext> saved = actx_;
             actx_                                = AnnotationContext{g->second.value, self, nullptr};
@@ -2262,14 +2308,21 @@ private:
         return nullptr;
     }
 
-    void resolve_function(FunctionDecl& fn, Symbol* self) {
+    // With `body_only`, the signature was resolved before (a body parsed later: resolve_instance_body).
+    void resolve_function(FunctionDecl& fn, Symbol* self, bool body_only = false) {
         FunctionContext saved = fn_;
         fn_                   = FunctionContext{};
         fn_.self_type         = self;
         fn_.is_static         = fn.is_static;
         fn_.has_this          = self && !fn.is_static;
-        if (fn.result) resolve_type(*fn.result);
-        for (Param& p : fn.params) resolve_type(*p.type);
+        if (fn.result && !body_only) resolve_type(*fn.result);
+        if ((fn.is_generator || fn.is_resumable) && !body_only) {
+            auto it = symbol_of_.find(&fn);
+            fn.result->as<NamedType>().generator_fn = it == symbol_of_.end() ? nullptr : it->second;
+        }
+        if (!body_only) {
+            for (Param& p : fn.params) resolve_type(*p.type);
+        }
         if (fn.body) {
             declared_later_.clear();
             collect_declarations(*fn.body);
@@ -2969,6 +3022,11 @@ private:
         switch (t.kind) {
         case TypeKind::named: {
             auto& nt  = t.as<NamedType>();
+            if (nt.is_generator) {   // `generator<T>`: a generator's own state type (functions/generators.md)
+                resolve_type(*nt.path.segments[0].template_args[0].type);
+                nt.symbol = nullptr;
+                return;
+            }
             {   // `std::c_library::function<R(A...)>`: a C function type (dynamic libraries)
                 auto& segs = nt.path.segments;
                 if (segs.size() == 3 && segs[0].name == "std" && segs[1].name == "c_library" && segs[2].name == "function" &&
@@ -3288,6 +3346,8 @@ private:
             scopes_.pop_back();
             return;
         }
+        case ExprKind::yield_: resolve_expr(e.as<YieldExpr>().value); return;
+        case ExprKind::await_: resolve_expr(e.as<AwaitExpr>().value); return;
         case ExprKind::return_: {
             auto& r = e.as<ReturnExpr>();
             if (r.value && r.value->kind == ExprKind::tuple) {   // `return (mut this.a, this.b);` (spec 34)
@@ -3652,7 +3712,14 @@ Symbol* resolve_instance(Program& program, DiagnosticEngine& diags, const Symbol
     bool     from_header = !templ->definition && !templ->source_block && templ->in_header;
     Resolver r(program, diags);
     r.set_namespace(templ->ns);   // names in a template resolve where it is written (spec 14, 30)
-    return r.build_instance(*templ->module, from_header, decl, params);
+    return r.build_instance(*templ->module, from_header, decl, params, templ);
+}
+
+void resolve_instance_body(Program& program, DiagnosticEngine& diags, const Symbol* templ, Symbol* inst, FunctionDecl& fn) {
+    bool     from_header = !templ->definition && !templ->source_block && templ->in_header;
+    Resolver r(program, diags);
+    r.set_namespace(templ->ns);
+    r.build_instance_body(*templ->module, from_header, inst, fn);
 }
 
 Symbol* resolve_function_instance(Program& program, DiagnosticEngine& diags, const Symbol* templ,

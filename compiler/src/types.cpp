@@ -133,6 +133,12 @@ const Type* TypeContext::lower(const ast::TypeExpr& t, const std::map<const sema
     }
     const auto& nt   = t.as<NamedType>();
     const auto& segs = nt.path.segments;
+    if (nt.is_generator) {   // `generator<T>` as a generator's result: its own state type
+        if (!nt.generator_fn || !segs[0].template_args[0].type) return error_;
+        const Type* yields = lower(*segs[0].template_args[0].type, subst);
+        if (yields->is(Kind::error)) return error_;
+        return nt.is_resumable ? resumable(nt.generator_fn, yields) : generator(nt.generator_fn, yields);
+    }
     // `std::function<R(A...)>` and `std::fn_ptr<R(A...)>` (spec 18): built-in callable types.
     if (!nt.symbol && segs.size() == 3 && segs[0].name == "std" && segs[1].name == "c_library" && segs[2].name == "function" &&
         segs[2].template_args.size() == 1 && segs[2].template_args[0].type && segs[2].template_args[0].type->kind == TypeKind::function) {
@@ -381,6 +387,25 @@ const Type* TypeContext::closure(const ast::LambdaExpr* l) {
     return closures_[l] = t;
 }
 
+const Type* TypeContext::generator(const sema::Symbol* fn, const Type* yields) {
+    if (auto it = generators_.find(fn); it != generators_.end()) return it->second;
+    return generators_[fn] = make(Type{Kind::generator, 0, false, false, fn, yields, false, "generator", {}});
+}
+
+const Type* TypeContext::resumable(const sema::Symbol* fn, const Type* result) {
+    if (auto it = generators_.find(fn); it != generators_.end()) return it->second;
+    return generators_[fn] = make(Type{Kind::generator, 0, false, false, fn, result, true, "resumable", {}});
+}
+
+void TypeContext::set_generator_frame(const Type* generator, std::vector<const Type*> locals) {
+    generator_frames_[generator] = std::move(locals);
+}
+
+const std::vector<const Type*>* TypeContext::generator_frame(const Type* generator) const {
+    auto it = generator_frames_.find(generator);
+    return it == generator_frames_.end() ? nullptr : &it->second;
+}
+
 void TypeContext::set_closure_signature(const Type* closure, std::vector<const Type*> params, const Type* result) {
     params.push_back(result);
     const_cast<Type*>(closure)->args = std::move(params);   // the type is unique to its lambda
@@ -531,6 +556,7 @@ std::string type_name(const Type* t, bool qualified) {
         for (std::size_t i = 0; i < t->args.size(); ++i) out += (i ? ", " : "") + to_string(t->args[i]);
         return out + ")";
     }
+    case Kind::generator: return (t->is_mut ? "resumable<" : "generator<") + to_string(t->inner) + ">";
     case Kind::closure: {
         std::string out = "lambda(";
         for (std::size_t i = 0; i + 1 < t->args.size(); ++i) out += (i ? ", " : "") + to_string(t->args[i]);
@@ -710,6 +736,18 @@ Layout TypeContext::layout(const Type* t) {
             Layout l = layout(e);
             size     = align_up(size, l.align) + l.size;
             align    = std::max(align, l.align);
+        }
+        return {align_up(size, align), align};
+    }
+    case Kind::generator: {
+        std::uint64_t size = 4, align = 4;   // the resume point, then the frame
+        if (!generator_frame(t)) return {};   // not known before code generation lays it out (std::size_of: LLVM's)
+        if (const auto* frame = generator_frame(t)) {
+            for (const Type* e : *frame) {
+                Layout l = layout(e);
+                size     = align_up(size, l.align) + l.size;
+                align    = std::max(align, l.align);
+            }
         }
         return {align_up(size, align), align};
     }

@@ -1,0 +1,404 @@
+exit: 0
+--- stdout
+fn sum(_1: std::darray<u64>&) -> u64 {
+    let _0: u64;                // the result
+    let _1: std::darray<u64>&;  // xs
+    let _2: u64;                // total
+    let _3: usize;
+    let _4: std::darray<u64>&;
+    let _5: usize;              // for.end
+    let _6: usize;              // for.i
+    let _7: bool;
+    let _8: usize;              // i
+    let _9: u64;
+    let _10: u64&;
+    let _11: std::darray<u64>&;
+    let _12: usize;
+    let _13: bool;
+
+    bb0: {
+        storage_live _2;
+        _2 = const 0_u64;
+        _4 = &(*_1);
+        _3 = copy (*_4).count;
+        _5 = copy _3;
+        _6 = const 0_usize;
+        goto -> bb1;
+    }
+
+    bb1 (for.cond): {
+        _7 = Lt(copy _6, copy _5);
+        branch copy _7 -> [true: bb2, false: bb4];
+    }
+
+    bb2 (for.body): {
+        storage_live _8;
+        _8 = copy _6;
+        _9 = copy _2;
+        _11 = &(*_1);
+        _12 = copy _8;
+        _10 = std::darray::[](copy _11, copy _12) checked before;
+        _2 = AddWrap(copy _9, copy (*_10));
+        goto -> bb3;
+    }
+
+    bb3 (for.next): {
+        _6 = AddWrap(copy _6, const 1_usize);
+        goto -> bb1;
+    }
+
+    bb4 (for.end): {
+        _0 = copy _2;
+        return;
+    }
+
+    // proven, so removed: the entry check of std::darray<u64>::[]
+}
+
+fn sum_while(_1: std::span<u64>) -> u64 {
+    let _0: u64;                // the result
+    let _1: std::span<u64>;     // xs
+    let _2: u64;                // total
+    let _3: usize;              // i
+    let _4: usize;
+    let _5: std::span<u64>&;
+    let _6: bool;
+    let _7: u64;
+    let _8: u64&;
+    let _9: std::span<u64>&;
+    let _10: usize;
+    let _11: bool;
+    let _12: (usize, bool);
+    let _13: bool;
+
+    bb0: {
+        storage_live _2;
+        _2 = const 0_u64;
+        storage_live _3;
+        _3 = const 0_usize;
+        goto -> bb1;
+    }
+
+    bb1 (while.cond): {
+        _5 = &_1;
+        _4 = copy (*_5).count;
+        _6 = Lt(copy _3, copy _4);
+        branch copy _6 -> [true: bb2, false: bb3];
+    }
+
+    bb2 (while.body): {
+        _7 = copy _2;
+        _9 = &_1;
+        _10 = copy _3;
+        _8 = std::span::[](copy _9, copy _10) checked before;
+        _2 = AddWrap(copy _7, copy (*_8));
+        _12 = CheckedAdd(copy _3, const 1_usize);
+        _3 = copy _12.0;
+        goto -> bb1;
+    }
+
+    bb3 (while.end): {
+        _0 = copy _2;
+        return;
+    }
+
+    // proven, so removed: the entry check of std::span<u64>::[], overflow in +
+}
+
+fn pick(_1: std::darray<u64>&, _2: usize) -> u64 {
+    let _0: u64;                // the result
+    let _1: std::darray<u64>&;  // xs
+    let _2: usize;              // i
+    let _3: u64&;
+    let _4: std::darray<u64>&;
+    let _5: usize;
+    let _6: bool;
+
+    bb0: {
+        _4 = &(*_1);
+        _5 = copy _2;
+        _6 = Lt(copy _5, copy (*_4).count);
+        check copy _6 at the call of std::darray<u64>::[];
+        _3 = std::darray::[](copy _4, copy _5) checked before;
+        _0 = copy (*_3);
+        return;
+    }
+}
+
+fn pairs(_1: std::darray<u64>&) -> u64 {
+    let _0: u64;                // the result
+    let _1: std::darray<u64>&;  // xs
+    let _2: u64;                // total
+    let _3: usize;              // i
+    let _4: (usize, bool);
+    let _5: bool;
+    let _6: usize;
+    let _7: std::darray<u64>&;
+    let _8: bool;
+    let _9: u64;
+    let _10: u64&;
+    let _11: std::darray<u64>&;
+    let _12: usize;
+    let _13: bool;
+    let _14: (usize, bool);
+    let _15: bool;
+    let _16: u64&;
+    let _17: std::darray<u64>&;
+    let _18: usize;
+    let _19: bool;
+    let _20: (u64, bool);
+    let _21: bool;
+    let _22: (usize, bool);
+    let _23: bool;
+
+    bb0: {
+        storage_live _2;
+        _2 = const 0_u64;
+        storage_live _3;
+        _3 = const 0_usize;
+        goto -> bb1;
+    }
+
+    bb1 (while.cond): {
+        _4 = CheckedAdd(copy _3, const 1_usize);
+        _5 = Not(copy _4.1);
+        assert copy _5 else overflow(+, copy _3, const 1_usize);
+        _7 = &(*_1);
+        _6 = copy (*_7).count;
+        _8 = Lt(copy _4.0, copy _6);
+        branch copy _8 -> [true: bb2, false: bb3];
+    }
+
+    bb2 (while.body): {
+        _9 = copy _2;
+        _11 = &(*_1);
+        _12 = copy _3;
+        _10 = std::darray::[](copy _11, copy _12) checked before;
+        _14 = CheckedAdd(copy _3, const 1_usize);
+        _15 = Not(copy _14.1);
+        assert copy _15 else overflow(+, copy _3, const 1_usize);
+        _17 = &(*_1);
+        _18 = copy _14.0;
+        _16 = std::darray::[](copy _17, copy _18) checked before;
+        _20 = CheckedMul(copy (*_10), copy (*_16));
+        _21 = Not(copy _20.1);
+        assert copy _21 else overflow(*, copy (*_10), copy (*_16));
+        _2 = AddWrap(copy _9, copy _20.0);
+        _22 = CheckedAdd(copy _3, const 1_usize);
+        _23 = Not(copy _22.1);
+        assert copy _23 else overflow(+, copy _3, const 1_usize);
+        _3 = copy _22.0;
+        goto -> bb1;
+    }
+
+    bb3 (while.end): {
+        _0 = copy _2;
+        return;
+    }
+
+    // proven, so removed: the entry check of std::darray<u64>::[], the entry check of std::darray<u64>::[]
+}
+
+fn last(_1: std::darray<u64>&) -> u64 {
+    let _0: u64;                // the result
+    let _1: std::darray<u64>&;  // xs
+    let _2: usize;
+    let _3: std::darray<u64>&;
+    let _4: bool;
+    let _5: usize;
+    let _6: std::darray<u64>&;
+    let _7: (usize, bool);
+    let _8: bool;
+    let _9: u64&;
+    let _10: std::darray<u64>&;
+    let _11: usize;
+    let _12: bool;
+
+    bb0: {
+        _3 = &(*_1);
+        _2 = copy (*_3).count;
+        _4 = Gt(copy _2, const 0_usize);
+        branch copy _4 -> [true: bb1, false: bb2];
+    }
+
+    bb1 (then): {
+        _6 = &(*_1);
+        _5 = copy (*_6).count;
+        _7 = CheckedSub(copy _5, const 1_usize);
+        _10 = &(*_1);
+        _11 = copy _7.0;
+        _9 = std::darray::[](copy _10, copy _11) checked before;
+        _0 = copy (*_9);
+        return;
+    }
+
+    bb2 (endif): {
+        _0 = const 0_u64;
+        return;
+    }
+
+    // proven, so removed: overflow in -, the entry check of std::darray<u64>::[]
+}
+
+fn dots(_1: std::darray<u64>&, _2: usize) -> u64 {
+    let _0: u64;                // the result
+    let _1: std::darray<u64>&;  // xs
+    let _2: usize;              // n
+    let _3: u64;                // total
+    let _4: usize;              // for.end
+    let _5: usize;              // for.i
+    let _6: bool;
+    let _7: usize;              // i
+    let _8: u64;
+    let _9: u64&;
+    let _10: std::darray<u64>&;
+    let _11: usize;
+    let _12: bool;
+    let _13: (usize, bool);
+    let _14: bool;
+    let _15: u64&;
+    let _16: std::darray<u64>&;
+    let _17: usize;
+    let _18: bool;
+    let _19: (u64, bool);
+    let _20: bool;
+    let _21: bool;
+
+    bb0: {
+        storage_live _3;
+        _3 = const 0_u64;
+        _4 = copy _2;
+        _5 = const 0_usize;
+        goto -> bb8;
+    }
+
+    bb1 (for.cond): {
+        _6 = Lt(copy _5, copy _4);
+        branch copy _6 -> [true: bb2, false: bb4];
+    }
+
+    bb2 (for.body): {
+        storage_live _7;
+        _7 = copy _5;
+        _8 = copy _3;
+        _10 = &(*_1);
+        _11 = copy _7;
+        _12 = Lt(copy _11, copy (*_10).count);
+        check copy _12 at the call of std::darray<u64>::[];
+        _9 = std::darray::[](copy _10, copy _11) checked before;
+        _13 = CheckedAdd(copy _7, const 1_usize);
+        _16 = &(*_1);
+        _17 = copy _13.0;
+        _18 = Lt(copy _17, copy (*_16).count);
+        check copy _18 at the call of std::darray<u64>::[];
+        _15 = std::darray::[](copy _16, copy _17) checked before;
+        _19 = CheckedMul(copy (*_9), copy (*_15));
+        _20 = Not(copy _19.1);
+        assert copy _20 else overflow(*, copy (*_9), copy (*_15));
+        _3 = AddWrap(copy _8, copy _19.0);
+        goto -> bb3;
+    }
+
+    bb3 (for.next): {
+        _5 = AddWrap(copy _5, const 1_usize);
+        goto -> bb1;
+    }
+
+    bb4 (for.end): {
+        _0 = copy _3;
+        return;
+    }
+
+    bb5 (for.cond.checked_before): {
+        _6 = Lt(copy _5, copy _4);
+        branch copy _6 -> [true: bb6, false: bb4];
+    }
+
+    bb6 (for.body.checked_before): {
+        storage_live _7;
+        _7 = copy _5;
+        _8 = copy _3;
+        _10 = &(*_1);
+        _11 = copy _7;
+        _12 = Lt(copy _11, copy (*_10).count);
+        _9 = std::darray::[](copy _10, copy _11) checked before;
+        _13 = CheckedAdd(copy _7, const 1_usize);
+        _16 = &(*_1);
+        _17 = copy _13.0;
+        _18 = Lt(copy _17, copy (*_16).count);
+        _15 = std::darray::[](copy _16, copy _17) checked before;
+        _19 = CheckedMul(copy (*_9), copy (*_15));
+        _20 = Not(copy _19.1);
+        assert copy _20 else overflow(*, copy (*_9), copy (*_15));
+        _3 = AddWrap(copy _8, copy _19.0);
+        goto -> bb7;
+    }
+
+    bb7 (for.next.checked_before): {
+        _5 = AddWrap(copy _5, const 1_usize);
+        goto -> bb5;
+    }
+
+    bb8 (loop.check_before): {
+        _21 = Lt(copy _4, copy (*_1).count);
+        branch copy _21 -> [true: bb5, false: bb1];
+    }
+
+    // proven, so removed: overflow in +
+    // checked before the loop, so not in its copy: the entry check of std::darray<u64>::[], the entry check of std::darray<u64>::[]
+}
+
+fn main() -> i32 {
+    let _0: i32;                // the result
+    let _1: std::darray<u64>;   // xs
+    let _2: std::span<u64>;
+    let _3: u64;
+    let _4: std::span<u64>;
+    let _5: u64;
+    let _6: (u64, bool);
+    let _7: bool;
+    let _8: u64;
+    let _9: (u64, bool);
+    let _10: bool;
+    let _11: u64;
+    let _12: (u64, bool);
+    let _13: bool;
+    let _14: u64;
+    let _15: (u64, bool);
+    let _16: bool;
+    let _17: u64;
+    let _18: (u64, bool);
+    let _19: bool;
+
+    bb0: {
+        storage_live _1;
+        _2 = std::span<u64> [const 1_u64, const 2_u64, const 3_u64];
+        _1 = std::darray::from(copy _2);
+        _3 = sum(&_1);
+        _4 = std::darray::as_span(&_1);
+        _5 = sum_while(copy _4);
+        _6 = CheckedAdd(copy _3, copy _5);
+        _7 = Not(copy _6.1);
+        assert copy _7 else overflow(+, copy _3, copy _5);
+        _8 = pick(&_1, const 1_usize);
+        _9 = CheckedAdd(copy _6.0, copy _8);
+        _10 = Not(copy _9.1);
+        assert copy _10 else overflow(+, copy _6.0, copy _8);
+        _11 = pairs(&_1);
+        _12 = CheckedAdd(copy _9.0, copy _11);
+        _13 = Not(copy _12.1);
+        assert copy _13 else overflow(+, copy _9.0, copy _11);
+        _14 = last(&_1);
+        _15 = CheckedAdd(copy _12.0, copy _14);
+        _16 = Not(copy _15.1);
+        assert copy _16 else overflow(+, copy _12.0, copy _14);
+        _17 = dots(&_1, const 2_usize);
+        _18 = CheckedAdd(copy _15.0, copy _17);
+        _19 = Not(copy _18.1);
+        assert copy _19 else overflow(+, copy _15.0, copy _17);
+        _0 = cast::truncate<i32>(copy _18.0);
+        drop _1;
+        return;
+    }
+}
+--- stderr

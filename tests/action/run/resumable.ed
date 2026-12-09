@@ -1,0 +1,126 @@
+// RUN: edaxc run %s
+// Resumable functions (functions/generators.md): `await` stops one until what it waits for is
+// ready; whoever polls it decides when it goes on. Awaiting values with a poll() and other
+// resumables, owned state across an await and dropped where it waits, resumable methods, a
+// template that polls anything.
+import std;
+
+// ready after `left` polls, waking the poller each time it isn't
+struct timer {
+    u32 left = 0;
+
+    std::option<std::string> poll(mut std::waker& w) mut {
+        if (this.left == 0) {
+            return std::some(std::string::from("ding"));
+        }
+        this.left -= 1;
+        w.wake();
+        return std::none;
+    }
+}
+
+struct countdown {
+    u32 left  = 0;
+    u32 value = 0;
+
+    std::option<u32> poll(mut std::waker& w) mut {
+        if (this.left == 0) {
+            return std::some(this.value);
+        }
+        this.left -= 1;
+        w.wake();
+        return std::none;
+    }
+}
+
+resumable<u32> add_later(u32 a, u32 b) {
+    u32 x = await countdown{ .left = 2, .value = a };
+    u32 y = await countdown{ .left = 1, .value = b };
+    return x + y;
+}
+
+// awaiting resumables: one kept in a variable, one made in place
+resumable<u32> twice(u32 a) {
+    mut auto inner = add_later(a, a);
+    u32 first  = await inner;
+    u32 second = await add_later(first, 1);
+    return second;
+}
+
+// a string kept across its awaits
+resumable<std::string> chime(std::string name, u32 rounds) {
+    mut std::string all = std::string::from(name);
+    for (u32 i : 0..rounds) {
+        std::string s = await timer{ .left = i };
+        all.push_str(" ");
+        all.push_str(s.as_str());
+    }
+    return all;
+}
+
+class clock {
+public:
+    u32 base = 0;
+
+    resumable<u32> wait(u32 n) {
+        mut timer t = timer{ .left = n };
+        std::string s = await t;
+        return cast::truncate<u32>(s.length()) + n + this.base;
+    }
+}
+
+// polls `r` until it is done: how often it was polled
+template<type R>
+u32 run_to_end(mut R& r, mut std::waker& w) {
+    mut u32 polls = 0;
+    while (true) {
+        polls += 1;
+        if (r.poll(mut w).is_some()) {
+            return polls;
+        }
+    }
+}
+
+std::exit_code main() {
+    mut std::waker w = std::waker{};
+    mut auto r = twice(5);
+    mut u32 polls = 0;
+    while (true) {
+        polls += 1;
+        match (r.poll(mut w)) {
+            std::some(v) => {
+                std::println(f"twice: {v} after {polls} polls, woken {w.take_wakes()} times");
+                break;
+            },
+            std::none => {},
+        }
+    }
+    mut auto a = chime(std::string::from("bell"), 4);
+    mut u32 n = 0;
+    while (true) {
+        n += 1;
+        match (a.poll(mut w)) {
+            std::some(text) => {
+                std::println(f"{text} after {n} polls");
+                break;
+            },
+            std::none => {},
+        }
+    }
+    {
+        // destroyed while it waits: what it holds is dropped
+        mut auto b = chime(std::string::from("never"), 5);
+        _ = b.poll(mut w);
+        _ = b.poll(mut w);
+        _ = b.poll(mut w);
+    }
+    {
+        // destroyed before it started
+        auto c = chime(std::string::from("unused"), 2);
+    }
+    clock k = clock{ .base = 100 };
+    mut auto m = k.wait(3);
+    std::println(f"method: {run_to_end(mut m, mut w)} polls");
+    std::println(f"woken {w.take_wakes()} times");
+    return std::exit_code::success;
+}

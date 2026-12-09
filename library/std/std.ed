@@ -37,6 +37,20 @@ namespace std {
         }
     }
 
+    // --- resumable functions ---------------------------------------------------------------------
+
+    struct waker {
+        void wake() mut {
+            this.wakes += 1;
+        }
+
+        u32 take_wakes() mut {
+            u32 n = this.wakes;
+            this.wakes = 0;
+            return n;
+        }
+    }
+
     // --- allocators ------------------------------------------------------------------------------
 
     // `n` values of T from `a`; panics when it is out of memory.
@@ -2293,6 +2307,38 @@ namespace std {
         @std::never_zero
         std::raw_ptr<mut T> target;
         A alloc = default;
+    }
+
+    template<type T>
+    class boxed_generator {
+    public:
+        template<type G>
+        static boxed_generator<T> make(G source) {
+            return boxed_generator<T>{ .state = std::unique_ptr<G>::make(move source) };
+        }
+
+        std::option<T> next() mut override {
+            return this.state->next();
+        }
+
+    private:
+        std::unique_ptr<std::sequence<T>> state;
+    }
+
+    template<type T>
+    class boxed_awaitable {
+    public:
+        template<type R>
+        static boxed_awaitable<T> make(R source) {
+            return boxed_awaitable<T>{ .state = std::unique_ptr<R>::make(move source) };
+        }
+
+        std::option<T> poll(mut std::waker& w) mut override {
+            return this.state->poll(mut w);
+        }
+
+    private:
+        std::unique_ptr<std::awaitable<T>> state;
     }
 
     template<type T>

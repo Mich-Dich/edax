@@ -1,0 +1,82 @@
+// RUN: edaxc run %s
+// Compile-time loops, reflection and defaulted operators in EIR (docs/compiler/eir.md, "The rest of
+// the language"): `for compile_time` runs its checked copies one after the other (`break` leaves
+// them), `f.get(value)` is the field, `a.is` / `a.get` / `a.make` of an alternative, and a
+// defaulted `operator==` compares field by field.
+
+import std;
+
+struct vec3 { f32 x; f32 y; f32 z; }
+
+enum command : u8 { start, stop, jump(u32) }
+
+struct p2 {
+    i32 x;
+    i32 y;
+    bool operator==(p2& o) = default;
+}
+
+struct named {
+    std::string n;
+    u32 k;
+    bool operator==(named& o) = default;
+}
+
+f32 total(vec3 v) {
+    mut f32 t = 0.0;
+    for compile_time (std::meta::field f : std::meta::fields<vec3>()) {
+        t += f.get(v);
+    }
+    return t;
+}
+
+void zero(mut vec3& v) {
+    for compile_time (std::meta::field f : std::meta::fields<vec3>()) {
+        f.get(mut v) = 0.0;
+    }
+}
+
+u32 first_big(std::array<u32, 4> a) {
+    mut u32 r = 0;
+    for compile_time (usize i : 0..4) {
+        if (a[i] > 10) { r = a[i]; break; }
+    }
+    return r;
+}
+
+template<type E>
+u32 payload_or_zero(E value) {
+    for compile_time (std::meta::alternative a : std::meta::alternatives<E>()) {
+        if compile_time (a.has_payload) {
+            match (a.get(value)) {
+                std::some(p) => { return p; },
+                std::none => {},
+            }
+        }
+    }
+    return 0;
+}
+
+template<type E>
+u32 index_of(E value) {
+    mut u32 i = 0;
+    for compile_time (std::meta::alternative a : std::meta::alternatives<E>()) {
+        if (a.is(value)) { return i; }
+        i += 1;
+    }
+    return 99;
+}
+
+std::exit_code main() {
+    mut vec3 v = vec3{ .x = 1.0, .y = 2.0, .z = 3.5 };
+    f32 before = total(v);
+    zero(mut v);
+    named a = named{ .n = std::string::from("x"), .k = 1 };
+    named b = named{ .n = std::string::from("x"), .k = 1 };
+    named c = named{ .n = std::string::from("y"), .k = 1 };
+    bool same = p2{ .x = 1, .y = 2 } == p2{ .x = 1, .y = 2 };
+    bool other = p2{ .x = 1, .y = 2 } == p2{ .x = 1, .y = 3 };
+    std::println(f"{before} {total(v)} {first_big([1, 20, 30, 4])} {payload_or_zero(command::jump(42))} {payload_or_zero(command::stop)}");
+    std::println(f"{index_of(command::stop)} {same} {other} {a == b} {a != c}");
+    return std::exit_code::success;
+}

@@ -126,6 +126,7 @@ public:
                 bool lazy = m->kind == DeclKind::function && !m->as<FunctionDecl>().is_destructor &&
                             !m->as<FunctionDecl>().is_virtual && !m->as<FunctionDecl>().is_override &&
                             !program_.used_instance_methods.count(m.get());
+                if (program_.pending_methods.count(m.get())) continue;   // never used: never checked
                 if (lazy) ++silent_;
                 walk_decl(*m);
                 if (lazy) --silent_;
@@ -167,6 +168,7 @@ private:
         case Kind::user: return user_copy(t->symbol);
         case Kind::external: return external_copy(t);
         case Kind::function: return Copy::no;   // owns its callable on the heap (spec 18)
+        case Kind::generator: return Copy::no;  // a stream: two copies would hand out the same values
         case Kind::array: return copy_kind(t->inner);
         case Kind::tuple: {   // a tuple is a copy type if all its elements are
             Copy c = Copy::yes;
@@ -251,6 +253,15 @@ private:
         case Kind::array: return is_view(t->inner);
         case Kind::tuple:   // a view if any element is
             return std::any_of(t->args.begin(), t->args.end(), [&](const Type* e) { return is_view(e); });
+        case Kind::generator: {   // a generator with reference or view parameters, or a method's, is a view
+            const FunctionDecl* f = t->symbol ? t->symbol->function() : nullptr;
+            if (!f) return false;
+            if (t->symbol->parent && t->symbol->parent->is_type() && !f->is_static) return true;   // it holds `this`
+            for (const Param& p : f->params) {
+                if (p.symbol && is_view(p.symbol->type)) return true;
+            }
+            return false;
+        }
         case Kind::closure: {   // a lambda with reference captures is a view (spec 18)
             const LambdaExpr* l = tc_.lambda_of(t);
             if (!l) return false;
@@ -616,6 +627,8 @@ private:
         case ExprKind::return_:
             if (e.as<ReturnExpr>().value) f(*e.as<ReturnExpr>().value);
             break;
+        case ExprKind::yield_: f(*e.as<YieldExpr>().value); break;
+        case ExprKind::await_: f(*e.as<AwaitExpr>().value); break;
         default: break;
         }
     }
@@ -809,6 +822,7 @@ private:
         case Kind::tuple:
             return std::any_of(t->args.begin(), t->args.end(), [&](const Type* e) { return drops(e, depth + 1); });
         case Kind::function: return true;
+        case Kind::generator: return true;   // its locals are known only to code generation
         case Kind::closure: {
             const LambdaExpr* l = tc_.lambda_of(t);
             if (!l) return false;
@@ -887,6 +901,23 @@ private:
                     }
                 } else if (!me.symbol) {
                     for (auto b : passed_on(*me.object)) out.push_back(b);
+                }
+            }
+            // A generator keeps its parameters: what goes to a reference parameter stays borrowed while
+            // it lives (functions/generators.md).
+            if (types::strip_ref(c.type)->is(Kind::generator)) {
+                const Symbol*       g  = types::strip_ref(c.type)->symbol;
+                const FunctionDecl* fn = g ? g->function() : nullptr;
+                for (std::size_t i = 0; fn && i < c.args.size() && i < fn->params.size(); ++i) {
+                    const Type* pt = fn->params[i].symbol ? fn->params[i].symbol->type : nullptr;
+                    if (!pt || !pt->is(Kind::reference)) continue;
+                    if (const Symbol* root = root_of(*c.args[i])) {
+                        if (root == &this_root_) continue;
+                        out.push_back({root, pt->is_mut});
+                        add_holder(root);
+                    } else {
+                        for (auto b : borrows_of(*c.args[i])) out.push_back(b);
+                    }
                 }
             }
             // A function's view result borrows what its view arguments borrow (spec 12):
@@ -1312,6 +1343,13 @@ private:
                 for (const auto& [l, at] : frame_.state.must_alive) must_consume_error(l, e.span, "isn't consumed before this return");
             }
             frame_.state = State::unreachable();
+            return;
+        }
+        case ExprKind::yield_: {   // the value leaves, to whoever called next() (functions/generators.md)
+            auto& y = e.as<YieldExpr>();
+            walk(*y.value);
+            if (const Symbol* l = local_of(*y.value)) frame_.state.must_alive.erase(l);
+            consume(*y.value, nullptr, /*is_return=*/false);
             return;
         }
         case ExprKind::break_:
@@ -1751,6 +1789,14 @@ private:
         }
         if (value.kind == ExprKind::call && value.type && is_view(value.type) && !value.type->is(Kind::reference)) {
             auto& c = value.as<CallExpr>();
+            if (const Type* gt = types::strip_ref(value.type); gt->is(Kind::generator) && gt->symbol && gt->symbol->function()) {
+                // a generator keeps what its reference parameters refer to
+                const FunctionDecl* fn = gt->symbol->function();
+                for (std::size_t i = 0; i < c.args.size() && i < fn->params.size(); ++i) {
+                    const Type* pt = fn->params[i].symbol ? fn->params[i].symbol->type : nullptr;
+                    if (pt && pt->is(Kind::reference)) check_returned_reference(*c.args[i]);
+                }
+            }
             if (c.callee->kind == ExprKind::member && !c.callee->as<MemberExpr>().arrow) {
                 // `s.as_str()`, `text.trim()`: the view borrows the receiver, which must outlive the call.
                 auto&               me = c.callee->as<MemberExpr>();
@@ -1990,7 +2036,7 @@ private:
         std::function<void(Decl&, const Decl*)> visit_decl = [&](Decl& d, [[maybe_unused]] const Decl* owner) {
             if (d.kind == DeclKind::function) {
                 auto& f = d.as<FunctionDecl>();
-                if (f.body) summarize(&f, f.name, *f.body, f.is_unsafe);
+                if (f.body && !program_.pending_methods.count(&d)) summarize(&f, f.name, *f.body, f.is_unsafe);
             } else if (d.kind == DeclKind::struct_ || d.kind == DeclKind::class_ || d.kind == DeclKind::interface) {
                 for (DeclPtr& m : d.as<TypeDecl>().members) visit_decl(*m, &d);
             }
@@ -2474,6 +2520,8 @@ private:
                 note_return(*e.as<ReturnExpr>().value, key);
             }
             return;
+        case ExprKind::yield_: collect(*e.as<YieldExpr>().value, false, key); return;
+        case ExprKind::await_: collect(*e.as<AwaitExpr>().value, false, key); return;
         case ExprKind::for_: {
             auto& f = e.as<ForExpr>();
             if (f.unrolled) {

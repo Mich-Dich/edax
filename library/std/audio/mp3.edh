@@ -1,0 +1,44 @@
+// The Edax standard library: module std::audio::mp3, MP3 files (part of std::audio).
+//
+// Programs use std::audio::decode and std::audio::decoder; this is the MP3 reader they use.
+// MPEG-1, MPEG-2 and MPEG-2.5 Layer III (what ".mp3" means): every block type, the bit
+// reservoir, mid/side and intensity stereo, free-format bit rates. A port of minimp3's decoder
+// (github.com/lieff/minimp3 by lieff, CC0: audio/licenses/LICENSE-minimp3.txt) to plain Edax, its tables included; it passes the ISO
+// compliance streams (96 dB). ID3v2 tags in front and ID3v1 or APE tags at the end are skipped;
+// a Xing/Info (LAME) frame gives the length and the encoder's delay and padding, which are cut
+// (gapless). A stream switching between mono and stereo plays as stereo (its mono frames on
+// both sides). One changing its sample rate, and Layers I and II (".mp1", ".mp2"), are
+// `unsupported`.
+
+namespace std::audio {
+    // Whether `file` holds MPEG audio frames: after its ID3v2 tags, within its first 64 KB, a
+    // frame header followed by matching ones (what players accept as MP3).
+    bool looks_like_mp3(std::span<u8> file);
+
+    // An MP3 stream being read frame by frame from its bytes.
+    class mp3_stream {
+    public:
+        // Positioned at the first audio frame (after tags and a Xing/Info frame).
+        static std::result<mp3_stream, decode_error> open(std::darray<u8> file);
+
+        u32 rate();
+        u32 channels();
+
+        // Frames per channel, when a Xing/Info frame says (else none: VBR files without one
+        // aren't counted ahead).
+        std::option<u64> length();
+
+        // Appends the next MP3 frame's samples (interleaved f32) and returns their frame count
+        // (the encoder's delay cut from the first ones); none at the end of the stream.
+        std::result<std::option<usize>, decode_error> next(mut std::darray<f32>& out) mut;
+
+        // Back to the first audio frame.
+        void rewind() mut;
+
+        // Goes to the MP3 frame holding `frame` and returns the frame `next` gives from there (at
+        // most one MP3 frame before `frame`), with the same samples decoding from the start gives:
+        // a few frames before it are decoded first, for the bit reservoir and the overlap. The
+        // first seek walks the frame headers once.
+        std::result<u64, decode_error> seek_near(u64 frame) mut;
+    }
+}

@@ -1,0 +1,24 @@
+// RUN: edaxc run %s
+// std::no_allocations: while one is alive, the thread's heap calls panic (in every mode but
+// release); they nest, and the heap is allowed again once the last is gone.
+import std;
+
+void main() {
+    mut std::darray<i32> numbers = default;
+    numbers.reserve(4);
+    {
+        std::no_allocations outer = std::no_allocations::begin();
+        {
+            std::no_allocations inner = std::no_allocations::begin();
+            numbers.push(1);                // room was reserved: no allocation
+        }
+        numbers.push(2);
+        std::println(f"{numbers.length()} numbers without the heap");
+    }
+    for (i32 i : 0..10) { numbers.push(i); }
+    std::println(f"{numbers.length()} numbers with it");
+    std::no_allocations ban = std::no_allocations::begin();
+    mut std::darray<u8> more = default;
+    more.push(1);
+    std::println("not reached");
+}

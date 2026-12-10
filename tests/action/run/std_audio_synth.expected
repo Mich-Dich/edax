@@ -1,0 +1,15 @@
+exit: 0
+--- stdout
+sine at 440 Hz: 440 Hz, peak 1.0
+square at 440 Hz: 440 Hz, peak 1.0
+saw at 440 Hz: 440 Hz, peak 1.0
+triangle at 440 Hz: 440 Hz, peak 1.0
+square at 4.3 kHz, aliasing below the fundamental: band-limited at least 20 dB lower than naive true
+white noise: mean near 0 true, rms 0.58 (a uniform -1..1: 0.58)
+white flat true; pink 3 dB an octave down: 12 dB over four octaves (12)
+envelope: full at 10 ms true, 0.5 after the decay true, silent 50 ms after the release (100 ms from full, 50 from 0.5) true, done true
+a 50 ms blip rendered: 9600 frames, at 1 kHz true, silent after about 70 ms true
+a synth voice in the mixer: sounding true, playing true, ended by itself true, 0 voices
+engine: strongest within 2 Hz of 100 Hz at 3000 rpm true, of 200 Hz at 6000 rpm true
+wind: 2 channels, sides unlike true, a storm louder than a breeze true
+--- stderr

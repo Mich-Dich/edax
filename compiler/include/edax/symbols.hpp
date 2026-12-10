@@ -395,9 +395,10 @@ struct Program {
     // The methods of template instances that the program uses (calls, operators): the
     // ownership pass checks only those, like the type checker reports only their errors.
     std::set<const ast::Decl*> used_instance_methods;
-    // Methods of class template instances not checked yet, by their declaration (with their
-    // instance): a method is checked when the program first uses it, and the instances its body
-    // needs are made then. Nothing later reads an unchecked body.
+    // Methods of class template instances and functions and methods of the standard library not
+    // checked yet, by the declaration with their body (with the type they are members of, or
+    // null): each is checked when the program first uses it, and the instances its body needs
+    // are made then. Nothing later reads an unchecked body.
     std::map<const ast::Decl*, Symbol*> pending_methods;
     // Copies of resolved declarations: the instances of method templates (spec 14), the
     // constants that hold annotation values and the copies of annotation checks (spec 29).

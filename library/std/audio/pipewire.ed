@@ -1,0 +1,132 @@
+// The Edax standard library: module std::audio::pipewire (see pipewire.edh).
+
+namespace std::audio::pipewire {
+    unsafe (std::raw_ptr<u8>, std::raw_ptr<mut u8>) method(std::raw_ptr<mut u8> object, usize offset) {
+        // struct spa_interface { const char *type; uint32_t version; struct spa_callbacks { const void *funcs; void *data; } cb; }
+        std::raw_ptr<u8> funcs = *cast::reinterpret<std::raw_ptr<std::raw_ptr<u8>>>(object.offset(16));
+        std::raw_ptr<mut u8> data = *cast::reinterpret<std::raw_ptr<std::raw_ptr<mut u8>>>(object.offset(24));
+        std::raw_ptr<u8> f = *cast::reinterpret<std::raw_ptr<std::raw_ptr<u8>>>(funcs.offset(offset));
+        return (f, data);
+    }
+
+    unsafe std::string text_at(std::raw_ptr<u8> text) {
+        if (!text) { return std::string::from(""); }
+        mut usize n = 0;
+        while (*text.offset(n) != 0) { n += 1; }
+        return std::string::from(std::raw::str_from(text, n));
+    }
+
+    unsafe std::option<std::string> property(std::raw_ptr<u8> dict, std::str key) {
+        if (!dict) { return std::none; }
+        // struct spa_dict { uint32_t flags; uint32_t n_items; const struct spa_dict_item *items; }, an item two C strings
+        u32 count = *cast::reinterpret<std::raw_ptr<u32>>(dict.offset(4));
+        std::raw_ptr<u8> items = *cast::reinterpret<std::raw_ptr<std::raw_ptr<u8>>>(dict.offset(8));
+        for (usize i : 0..cast<usize>(count)) {
+            std::raw_ptr<u8> k = *cast::reinterpret<std::raw_ptr<std::raw_ptr<u8>>>(items.offset(i * 16));
+            if (text_at(k).as_str() == key) {
+                return std::some(text_at(*cast::reinterpret<std::raw_ptr<std::raw_ptr<u8>>>(items.offset(i * 16 + 8))));
+            }
+        }
+        return std::none;
+    }
+
+    std::darray<u32> float_format(u32 rate, u32 channels) {
+        // spa_audio_channel positions for WAV's orders: FL FR FC LFE RL RR SL SR (quad: FL FR RL RR)
+        mut std::darray<u32> positions = default;
+        if (channels == 1) {
+            positions.push(2);
+        } else if (channels == 4) {
+            positions.push(3);
+            positions.push(4);
+            positions.push(12);
+            positions.push(13);
+        } else {
+            std::array<u32, 8> wav = [3, 4, 5, 6, 12, 13, 7, 8];
+            for (u32 i : 0..channels) { positions.push(if (i < 8) { wav[cast<usize>(i)] } else { 1 }); }
+        }
+        // an Object pod (type 15) of type Format (0x40003), id EnumFormat (3), with properties:
+        // mediaType audio, mediaSubtype raw, format F32 (283), rate, channels, position (an Array of Ids)
+        mut std::darray<u32> pod = default;
+        pod.push(0);                            // the object's size, filled in below
+        pod.push(15);
+        pod.push(262147);
+        pod.push(3);
+        std::array<u32, 3> ids = [1, 2, 65537];
+        std::array<u32, 3> values = [1, 1, 283];
+        for (usize k : 0..3) {
+            pod.push(ids[k]);
+            pod.push(0);
+            pod.push(4);
+            pod.push(3);                        // an Id
+            pod.push(values[k]);
+            pod.push(0);
+        }
+        pod.push(65539);
+        pod.push(0);
+        pod.push(4);
+        pod.push(4);                            // an Int
+        pod.push(rate);
+        pod.push(0);
+        pod.push(65540);
+        pod.push(0);
+        pod.push(4);
+        pod.push(4);
+        pod.push(channels);
+        pod.push(0);
+        pod.push(65541);
+        pod.push(0);
+        pod.push(8 + 4 * cast::truncate<u32>(positions.length()));
+        pod.push(13);                           // an Array
+        pod.push(4);
+        pod.push(3);                            // of Ids
+        for (u32 p : positions) { pod.push(p); }
+        if (positions.length() % 2 == 1) { pod.push(0); }
+        pod[0] = cast::truncate<u32>(pod.length() * 4 - 8);
+        return pod;
+    }
+
+    // Whether a server answers: a context connects (and is let go again)
+    private unsafe bool server_answers(functions& calls) {
+        std::raw_ptr<mut u8> main = calls.pw_main_loop_new(nullptr);
+        if (!main) { return false; }
+        std::raw_ptr<mut u8> context = calls.pw_context_new(calls.pw_main_loop_get_loop(main), nullptr, 0);
+        mut bool answered = false;
+        if (context) {
+            std::raw_ptr<mut u8> core = calls.pw_context_connect(context, nullptr, 0);
+            if (core) {
+                answered = true;
+                _ = calls.pw_core_disconnect(core);
+            }
+            calls.pw_context_destroy(context);
+        }
+        calls.pw_main_loop_destroy(main);
+        return answered;
+    }
+
+    class library {
+    public:
+        static std::option<library> open() {
+            mut std::c_library lib = match (std::c_library::load("libpipewire-0.3.so.0")) {
+                std::ok(l)    => move l,
+                std::error(_) => { return std::none; },
+            };
+            functions table = match (lib.table<functions>()) {
+                std::ok(t)    => t,
+                std::error(_) => { return std::none; },
+            };
+            unsafe {
+                table.pw_init(nullptr, nullptr);
+                if (!server_answers(table)) { return std::none; }
+            }
+            return std::some(library{ .loaded = move lib, .table = table });
+        }
+
+        functions& calls() {
+            return this.table;
+        }
+
+    private:
+        std::c_library  loaded;
+        functions       table;
+    }
+}

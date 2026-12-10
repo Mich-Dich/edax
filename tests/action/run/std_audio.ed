@@ -1,0 +1,124 @@
+// RUN: edaxc run %s
+// std::audio without a sound card: an offline stream's function called in blocks (a sine checked
+// by its RMS and its zero crossings), a ring between two threads (every value, in order), the null
+// system keeping time (and the heap ban turned off), and ALSA's own "null" device when libasound
+// is there.
+import std;
+
+// A 1 kHz sine at half amplitude into a block, left and right inverted; the phase carried on
+void sine(std::span<mut f32> samples, std::audio::block_info b, mut f32& phase) {
+    for (usize i : 0..cast<usize>(b.frames)) {
+        f32 v = 0.5 * std::math::sin(std::math::rad(phase));
+        samples[i * 2] = v;
+        samples[i * 2 + 1] = -v;
+        phase += 6.2831853 * 1000.0 / cast::round<f32>(b.rate);
+        if (phase > 6.2831853) { phase -= 6.2831853; }
+    }
+}
+
+i32 main() {
+    // offline: 4800 frames in blocks of 256 (the last one shorter)
+    mut auto tone = std::audio::offline(std::audio::stream_options{ .rate = 48000, .channels = 2, .block = 256 },
+        [mut phase = 0.0f32](std::span<mut f32> samples, std::audio::block_info b) { sine(samples, b, mut phase); });
+    std::darray<f32> out = tone.render(4800);
+    mut f64 squares = 0.0;
+    mut u32 crossings = 0;
+    mut bool mirrored = true;
+    for (usize i : 0..4800) {
+        f32 l = out[i * 2];
+        squares += cast<f64>(l * l);
+        if (i > 0 && (out[(i - 1) * 2] < 0.0) != (l < 0.0)) { crossings += 1; }
+        if (out[i * 2 + 1] != -l) { mirrored = false; }
+    }
+    f64 rms = (squares / 4800.0).sqrt();
+    std::println(f"offline: {out.length()} samples, {tone.frames_played()} frames, rms {(rms * 1000.0).round() / 1000.0}, {crossings} zero crossings, mirrored {mirrored}");
+    mut auto blocks = std::audio::offline(std::audio::stream_options{ .channels = 1, .block = 100 },
+        [](std::span<mut f32> samples, std::audio::block_info b) {
+            std::println(f"  block at frame {b.frame}: {b.frames} frames, {samples.length()} samples");
+        });
+    _ = blocks.render(250);
+
+    // a ring: 4 places for 3 asked, full refuses, empty gives none
+    (std::audio::ring_writer<u32> w0, std::audio::ring_reader<u32> r0) = std::audio::ring<u32>::make(3);
+    mut std::audio::ring_writer<u32> w = move w0;
+    mut std::audio::ring_reader<u32> r = move r0;
+    mut u32 accepted = 0;
+    for (u32 i : 0..6) { if (w.push(i).is_ok()) { accepted += 1; } }
+    std::println(f"ring: {accepted} of 6 accepted, {r.length()} waiting, first {r.pop().value_or(99)}, room {w.room()}");
+
+    // a ring between two threads: 200000 values, in order, none lost
+    (std::audio::ring_writer<u64> to_reader, std::audio::ring_reader<u64> from_writer) = std::audio::ring<u64>::make(64);
+    std::thread::handle<void> writer = std::thread::spawn([mut move to_reader]() {
+        mut u64 next = 0;
+        while (next < 200000) {
+            if (to_reader.push(next).is_ok()) { next += 1; } else { std::thread::yield_now(); }
+        }
+    });
+    mut std::audio::ring_reader<u64> reader = move from_writer;
+    mut u64 expected = 0;
+    mut bool in_order = true;
+    while (expected < 200000) {
+        match (reader.pop()) {
+            std::some(v) => {
+                if (v != expected) { in_order = false; }
+                expected += 1;
+            },
+            std::none => std::thread::yield_now(),
+        }
+    }
+    writer.join();
+    std::println(f"ring across threads: {expected} values, in order {in_order}");
+
+    // the null system: its stream's function runs at the stream's rate
+    std::audio::system quiet = std::audio::system::null();
+    std::println(f"null system: {quiet.devices().length()} device, backend null {quiet.kind() == std::audio::backend::null}");
+    {
+        mut std::audio::stream s = quiet.open_output(std::audio::stream_options{ .block = 480 },
+            [](std::span<mut f32> samples, std::audio::block_info b) {}).expect("a null output");
+        std::thread::sleep(std::time::duration::milliseconds(200));
+        u64 played = s.frames_played();
+        s.stop();
+        std::println(f"null stream: about 200 ms played {played >= 4800 && played <= 19200}, stopped {s.state() == std::audio::stream_state::stopped}");
+    }
+    {
+        // the heap is banned while a function runs (debug builds), unless the options say not to
+        mut std::audio::stream s = quiet.open_output(std::audio::stream_options{ .check_allocations = false },
+            [mut grown = std::darray<u32>{}](std::span<mut f32> samples, std::audio::block_info b) { grown.push(b.frames); }).expect("a null output");
+        std::thread::sleep(std::time::duration::milliseconds(30));
+        s.stop();
+        std::println(f"a function that allocates, allowed: played {s.frames_played() > 0}");
+    }
+    // capture on the null system: silence, at the stream's rate, in blocks
+    {
+        mut std::audio::stream mic = quiet.open_input(std::audio::stream_options{ .channels = 1, .block = 480 },
+            [mut calls = 0u32](std::span<f32> samples, std::audio::block_info b) { calls += 1; }).expect("a null input");
+        std::thread::sleep(std::time::duration::milliseconds(200));
+        mic.stop();
+        u64 n = mic.frames_played();
+        std::println(f"null input: about 200 ms captured {n >= 4800 && n <= 14400}, stopped {mic.state() == std::audio::stream_state::stopped}");
+    }
+    std::println(f"options out of range: {quiet.open_output(std::audio::stream_options{ .channels = 0 }, [](std::span<mut f32> samples, std::audio::block_info b) {}).is_error()}");
+
+    // ALSA's "null" device (in every ALSA configuration): the stream runs and is stopped
+    match (std::audio::system::start_with(std::audio::backend::alsa)) {
+        std::ok(audio) => {
+            mut bool listed = false;
+            for (std::audio::device_info d : audio.devices()) { if (d.id.as_str() == "null") { listed = true; } }
+            mut std::audio::stream s = audio.open_output(std::audio::stream_options{ .device = "null" },
+                [mut phase = 0.0f32](std::span<mut f32> samples, std::audio::block_info b) { sine(samples, b, mut phase); }).expect("ALSA's null device");
+            std::thread::sleep(std::time::duration::milliseconds(50));
+            s.stop();
+            std::println(f"alsa: null device listed {listed}, played {s.frames_played() > 0}, stopped {s.state() == std::audio::stream_state::stopped}");
+            bool refused = audio.open_output(std::audio::stream_options{ .device = "hw:CARD=nothing_here" },
+                [](std::span<mut f32> samples, std::audio::block_info b) {}).is_error();
+            std::println(f"alsa: no such device refused {refused}");
+            mut std::audio::stream mic = audio.open_input(std::audio::stream_options{ .device = "null", .channels = 1 },
+                [](std::span<f32> samples, std::audio::block_info b) {}).expect("ALSA's null device, capturing");
+            std::thread::sleep(std::time::duration::milliseconds(50));
+            mic.stop();
+            std::println(f"alsa: null device captured {mic.frames_played() > 0}, stopped {mic.state() == std::audio::stream_state::stopped}");
+        },
+        std::error(e) => std::println(f"alsa: {std::audio::error_text(e)}"),
+    }
+    return 0;
+}

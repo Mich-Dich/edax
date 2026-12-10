@@ -102,7 +102,7 @@ module (cross-module inlining needs no interface bodies), `bench/` compares agai
 | `@std::reflect` run-time info, compile-time values as static data; prefixes/suffixes and `@f.annotations` for generated fields | metaprogramming, annotations | field-generating templates themselves are done |
 | Fast compile-time evaluator (bytecode), cached std module; template instances without re-parsing | - (compiler internal) | instantiating the graphics templates is now most of a 0.6 s check: re-parsing each template (23%) and resolving the copy (25%). The generated graphics modules are cached (above) |
 | C++ interop extensions (virtual interfaces, instantiations, `@cpp::value`, exceptions) | c-interop | |
-| Compiled module interfaces on disk | modules | the front end is ~0.75 s for the windowing example; template instances re-parse their template (22%) |
+| Compiled module interfaces on disk | modules | `std` bodies and instance methods are now checked on first use (hello: ~0.1 s, a `std::ui` program ~0.35 s); what remains is tokenizing and declaring `std`'s headers |
 | `release` builds through the cache without a run-time cost | build-modes | ThinLTO costs up to 1.5x on `bench/` (functions called across units stay external) |
 | Windows: COFF/PDB output and the MSVC ABI, a Windows layer under std (threads, time, files, processes, dynamic libraries, hot reload), a Win32 backend for `std::windowing`; custom platform classes; generated debugger pretty-printers; `edaxc lsp` | README (Platforms), windowing | macOS is not planned |
 

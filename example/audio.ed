@@ -1,0 +1,517 @@
+// std::audio: a few seconds of sound through the system's default device (or another one). The
+// main thread plays a little tune by sending notes through a ring to the audio thread, which
+// synthesizes them (a sine with a short fade in and out per note) and never waits for the main
+// thread. `--file` plays a WAV, QOA, FLAC, Ogg Vorbis or MP3 file instead: decoded, made stereo and
+// resampled to the stream's rate before the stream starts, so the audio thread only copies
+// samples. With `--stream` the file is read a block at a time instead, as music is: a worker
+// thread decodes and resamples ahead and hands blocks to the audio thread through a ring.
+// `--mix` plays a groove through a std::audio::mixer instead: sounds made here (a pluck, a hi-hat,
+// a looping pad), started to the sample on buses with effects (a reverb on the melody, an echo on
+// the hi-hat, the music ducked under the melody, a limiter on the master bus) and a fly buzzing
+// around the listener in 3-D, with the buses' meters printed as it plays; with `--file`, the file
+// streams on the music bus (`mixer::stream`) in place of the pad.
+// `--list` prints the devices; `--null` plays nowhere (a machine without sound). PipeWire plays
+// where its server runs, ALSA elsewhere; EDAX_AUDIO=alsa (or pipewire, null) picks one.
+// `--synth` plays sounds made from parameters (std::audio::synth: an engine, wind, synth notes);
+// `--record 5` records five seconds from the default input into recording.wav.
+import std;
+
+@std::args::program{ .name = "audio", .about = "Plays a short tune with std::audio" }
+struct settings {
+    @std::args::option{ .help = "the device's id (see --list); empty: the default device" }
+    std::string device = default;
+
+    @std::args::flag{ .help = "list the devices and stop" }
+    bool list = false;
+
+    @std::args::flag{ .help = "play through the null system (nothing is heard, the time still passes)" }
+    bool null = false;
+
+    @std::args::option{ .help = "a WAV, QOA, FLAC, Ogg Vorbis or MP3 file to play instead of the tune" }
+    std::string file = default;
+
+    @std::args::flag{ .help = "read the file a block at a time on a worker thread (as music is)" }
+    bool stream = false;
+
+    @std::args::flag{ .help = "play a groove through a mixer (with --file: the file as its music)" }
+    bool mix = false;
+
+    @std::args::flag{ .help = "play sounds made from parameters: an engine revving, wind, a synth melody" }
+    bool synth = false;
+
+    @std::args::option{ .help = "record this many seconds from the default input (or --device) into recording.wav" }
+    @std::args::range{ .min = 0.0, .max = 600.0 }
+    f32 record = 0.0;
+
+    @std::args::option{ .help = "how loud, 0 to 1" }
+    @std::args::range{ .min = 0.0, .max = 1.0 }
+    f32 volume = 0.2;
+}
+
+// A note for the audio thread: its pitch (Hz, 0: silence) and how long it lasts
+struct note {
+    f32 hertz = 0.0;
+    u32 frames = 0;
+}
+
+// The synthesizer on the audio thread: the note playing, its phase and how far into it
+struct voice {
+    note    playing = default;
+    u32     done = 0;
+    f32     phase = 0.0;
+}
+
+// The next block of the tune: notes from `notes` as they come, a sine with 5 ms fades at both ends
+void synthesize(std::span<mut f32> samples, std::audio::block_info b, mut voice& v,
+    mut std::audio::ring_reader<note>& notes, f32 volume) {
+
+    f32 fade = cast::round<f32>(b.rate) * 0.005;
+    for (usize i : 0..cast<usize>(b.frames)) {
+        if (v.done >= v.playing.frames) {
+            match (notes.pop()) {
+                std::some(n) => {
+                    v.playing = n;
+                    v.done = 0;
+                },
+                std::none => { v.playing = note{}; },
+            }
+        }
+        mut f32 sample = 0.0;
+        if (v.playing.hertz > 0.0 && v.done < v.playing.frames) {
+            f32 from_start = cast::round<f32>(v.done);
+            f32 to_end = cast::round<f32>(v.playing.frames - v.done);
+            f32 envelope = (from_start / fade).min(1.0).min(to_end / fade);
+            sample = volume * envelope * std::math::sin(std::math::rad(v.phase));
+            v.phase += 6.2831853 * v.playing.hertz / cast::round<f32>(b.rate);
+            if (v.phase > 6.2831853) { v.phase -= 6.2831853; }
+        }
+        if (v.done < v.playing.frames) { v.done += 1; }
+        for (usize c : 0..cast<usize>(b.channels)) { samples[i * cast<usize>(b.channels) + c] = sample; }
+    }
+}
+
+// Plays `options.file` once: decoded and converted on this thread, copied by the audio thread
+std::exit_code play_file(std::audio::system& audio, settings& options) {
+    std::darray<u8> bytes = match (std::filesystem::read_bytes(std::filesystem::path::from(options.file.as_str()))) {
+        std::ok(b) => move b,
+        std::error(_) => {
+            std::eprintln(f"audio: can't read {options.file}");
+            return std::exit_code::failure;
+        },
+    };
+    std::audio::sound decoded = match (std::audio::decode(bytes.as_span())) {
+        std::ok(s) => move s,
+        std::error(e) => {
+            std::eprintln(f"audio: {options.file}: {std::audio::decode_error_text(e)}");
+            return std::exit_code::failure;
+        },
+    };
+    std::println(f"{options.file}: {decoded.audio.frames()} frames, {decoded.audio.channels} channels at {decoded.audio.rate} Hz");
+    u32 rate = 48000;
+    std::audio::buffer ready = std::audio::resample(std::audio::remix(decoded.audio, 2), rate, std::audio::resample_quality::best);
+    std::time::duration length = ready.duration();
+    f32 volume = options.volume * 5.0;      // the tune's default (0.2) is full level for a file
+    mut std::audio::stream stream = match (audio.open_output(std::audio::stream_options{ .device = options.device.as_str(), .rate = rate },
+            [move ready, mut at = 0usize, volume](std::span<mut f32> samples, std::audio::block_info b) {
+                for (usize i : 0..samples.length()) {
+                    if (at < ready.samples.length()) {
+                        samples[i] = ready.samples[at] * volume;
+                        at += 1;
+                    }
+                }
+            })) {
+        std::ok(s) => move s,
+        std::error(e) => {
+            std::eprintln(f"audio: {std::audio::error_text(e)}");
+            return std::exit_code::failure;
+        },
+    };
+    std::thread::sleep(length);
+    std::thread::sleep(std::time::duration::milliseconds(200));
+    stream.stop();
+    std::println(f"played {stream.frames_played()} frames, {stream.underruns()} underruns");
+    return std::exit_code::success;
+}
+
+// A block of stereo frames handed from the worker to the audio thread
+struct stereo_block {
+    std::array<f32, 512>    samples = default;      // 256 frames
+}
+
+// Plays `options.file` streamed: a worker decodes, makes stereo and resamples ahead; the audio
+// thread copies blocks from the ring (silence if the worker falls behind)
+std::exit_code stream_file(std::audio::system& audio, settings& options) {
+    std::darray<u8> bytes = match (std::filesystem::read_bytes(std::filesystem::path::from(options.file.as_str()))) {
+        std::ok(b) => move b,
+        std::error(_) => {
+            std::eprintln(f"audio: can't read {options.file}");
+            return std::exit_code::failure;
+        },
+    };
+    mut std::audio::decoder source = match (std::audio::decoder::open(move bytes)) {
+        std::ok(d) => move d,
+        std::error(e) => {
+            std::eprintln(f"audio: {options.file}: {std::audio::decode_error_text(e)}");
+            return std::exit_code::failure;
+        },
+    };
+    u32 rate = 48000;
+    std::println(f"{options.file}: streamed, {source.channels()} channels at {source.rate()} Hz");
+    (std::audio::ring_writer<stereo_block> to_audio, std::audio::ring_reader<stereo_block> blocks) = std::audio::ring<stereo_block>::make(32);
+    std::thread::handle<void> worker = std::thread::spawn([mut move source, mut move to_audio, rate]() {
+        mut std::audio::resampler resampler = std::audio::resampler::make(2, source.rate(), rate, std::audio::resample_quality::best);
+        mut std::darray<f32> decoded = default;
+        mut std::darray<f32> ready = default;
+        mut usize ready_at = 0;
+        mut bool done = false;
+        while (!done || ready.length() - ready_at >= 512) {
+            // enough resampled for a block: decode and convert more
+            if (!done && ready.length() - ready_at < 512) {
+                decoded.clear();
+                usize n = source.read(4096, mut decoded).expect("the file decodes");
+                std::audio::buffer stereo = std::audio::remix(std::audio::buffer{ .rate = source.rate(), .channels = source.channels(), .samples = decoded.clone() }, 2);
+                if (n == 0) {
+                    resampler.finish(mut ready);
+                    done = true;
+                } else {
+                    resampler.process(stereo.samples.as_span(), mut ready);
+                }
+                continue;
+            }
+            mut stereo_block b = stereo_block{};
+            for (usize i : 0..512) { b.samples[i] = ready[ready_at + i]; }
+            ready_at += 512;
+            // the ring full: the audio thread is behind, wait a little
+            mut stereo_block waiting = b;
+            while (true) {
+                match (to_audio.push(waiting)) {
+                    std::ok(_) => break,
+                    std::error(back) => {
+                        waiting = back;
+                        std::thread::sleep(std::time::duration::milliseconds(2));
+                    },
+                }
+            }
+            if (ready_at > 65536) {
+                // drop what was copied out
+                mut std::darray<f32> rest = default;
+                for (usize i : ready_at..ready.length()) { rest.push(ready[i]); }
+                ready = move rest;
+                ready_at = 0;
+            }
+        }
+    });
+    f32 volume = options.volume * 5.0;
+    mut std::audio::stream stream = match (audio.open_output(std::audio::stream_options{ .device = options.device.as_str(), .rate = rate, .block = 256 },
+            [mut move blocks, mut current = stereo_block{}, mut used = 256usize, volume](std::span<mut f32> samples, std::audio::block_info b) {
+                // a device may ask for any number of frames (PipeWire decides its own blocks): blocks are taken as they run out
+                for (usize f : 0..cast<usize>(b.frames)) {
+                    if (used == 256) {
+                        match (blocks.pop()) {
+                            std::some(block) => {
+                                current = block;
+                                used = 0;
+                            },
+                            std::none => { return; },
+                        }
+                    }
+                    samples[f * 2] = current.samples[used * 2] * volume;
+                    samples[f * 2 + 1] = current.samples[used * 2 + 1] * volume;
+                    used += 1;
+                }
+            })) {
+        std::ok(s) => move s,
+        std::error(e) => {
+            std::eprintln(f"audio: {std::audio::error_text(e)}");
+            return std::exit_code::failure;
+        },
+    };
+    worker.join();
+    // what is still in the ring plays out
+    std::thread::sleep(std::time::duration::milliseconds(300));
+    stream.stop();
+    std::println(f"played {stream.frames_played()} frames, {stream.underruns()} underruns");
+    return std::exit_code::success;
+}
+
+// A sound of `seconds` at `rate`, each frame's channels from `at(frame, channel)`
+template<type F>
+std::shared_ptr<std::audio::sound> synthesized(u32 channels, f32 seconds, mut F at) {
+    u32 rate = 48000;
+    usize frames = cast::truncate<usize>(seconds * cast::round<f32>(rate));
+    mut std::audio::buffer b = std::audio::buffer::silent(rate, channels, frames);
+    for (usize f : 0..frames) {
+        for (u32 c : 0..channels) {
+            b.samples[f * cast<usize>(channels) + cast<usize>(c)] = at(cast::round<f32>(f) / cast::round<f32>(rate), c);
+        }
+    }
+    return std::shared_ptr<std::audio::sound>::make(std::audio::sound{ .audio = move b });
+}
+
+// A level as a bar of 20 characters (-60 dB to 0)
+std::string bar(f32 level) {
+    f32 db = 20.0 * level.max(0.000001).log10();
+    usize n = cast::truncate<usize>(((db + 60.0) / 3.0).clamp(0.0, 20.0));
+    mut std::string s = default;
+    for (usize i : 0..20) { s.push(if (i < n) { '#' } else { '.' }); }
+    return s;
+}
+
+// A groove through a mixer: everything is scheduled ahead with `at`, so it keeps time to the sample
+std::exit_code mix_groove(std::audio::system& audio, settings& options) {
+    mut std::audio::mixer mix = match (std::audio::mixer::open(audio, std::audio::stream_options{ .device = options.device.as_str() },
+            std::audio::mixer_options{})) {
+        std::ok(m) => move m,
+        std::error(e) => {
+            std::eprintln(f"audio: {std::audio::error_text(e)}");
+            return std::exit_code::failure;
+        },
+    };
+    std::audio::bus music = mix.add_bus(std::audio::bus::master());
+    std::audio::bus drums = mix.add_bus(std::audio::bus::master());
+    std::audio::bus melody = mix.add_bus(std::audio::bus::master());
+    mix.set_bus_volume(std::audio::bus::master(), options.volume * 2.5, 0.0);
+    // a room for the melody, an echo on the hi-hat, the music a little lower while the melody plays,
+    // and a limiter so that the whole never clips
+    _ = mix.add_effect(melody, std::unique_ptr<std::audio::reverb>::make(std::audio::reverb::make(1.6, 0.3)));
+    std::audio::effect_id echo = mix.add_effect(drums, std::unique_ptr<std::audio::delay>::make(std::audio::delay::make(0.375, 0.35, 0.25)));
+    mix.set_ducking(music, std::audio::ducking{ .key = melody, .depth = -6.0, .threshold = -30.0 });
+    _ = mix.add_effect(std::audio::bus::master(), std::unique_ptr<std::audio::limiter>::make(std::audio::limiter::make(-1.0)));
+
+    std::shared_ptr<std::audio::sound> pluck = synthesized(1, 0.6, [](f32 t, u32 c) {
+        f32 w = 6.2831853 * 220.0 * t;
+        return ((w).sin() + 0.5 * (2.0 * w).sin() + 0.25 * (3.0 * w).sin()) * 0.5 * (-6.0 * t).exp();
+    });
+    std::shared_ptr<std::audio::sound> hat = synthesized(1, 0.05, [mut seed = 1u32](f32 t, u32 c) {
+        seed = seed *% 1664525 +% 1013904223;
+        f32 noise = cast::round<f32>(seed >> 8) / 8388608.0 - 1.0;
+        return noise * 0.3 * (-80.0 * t).exp();
+    });
+    u64 rate = cast<u64>(mix.options().rate);
+    u64 start = mix.time() + rate / 5;
+    u64 half_beat = rate / 4;                       // 120 beats a minute
+    std::audio::voice pad = if (options.file.is_empty()) {
+        // a pad: a chord, slightly detuned between the channels, looping without a seam (whole periods of 0.5 Hz)
+        std::shared_ptr<std::audio::sound> chord = synthesized(2, 2.0, [](f32 t, u32 c) {
+            f32 d = if (c == 0) { 1.0 } else { 1.0025 };
+            return 0.08 * ((6.2831853 * 110.0 * d * t).sin() + (6.2831853 * 165.0 * d * t).sin()
+                + (6.2831853 * 220.5 * d * t).sin());
+        });
+        mix.play(chord, std::audio::voice_options{ .bus = music, .loop = true, .fade_in = 1.0, .at = std::some(start) })
+    } else {
+        // the file streams: a worker of the mixer decodes it a second ahead
+        std::darray<u8> bytes = match (std::filesystem::read_bytes(std::filesystem::path::from(options.file.as_str()))) {
+            std::ok(b) => move b,
+            std::error(_) => {
+                std::eprintln(f"audio: can't read {options.file}");
+                return std::exit_code::failure;
+            },
+        };
+        std::audio::decoder song = match (std::audio::decoder::open(move bytes)) {
+            std::ok(d) => move d,
+            std::error(e) => {
+                std::eprintln(f"audio: {options.file}: {std::audio::decode_error_text(e)}");
+                return std::exit_code::failure;
+            },
+        };
+        mix.stream(move song, std::audio::voice_options{ .bus = music, .loop = true, .fade_in = 1.0, .at = std::some(start), .volume = 0.5 })
+    };
+    // a minor pentatonic run, as pitches of the 220 Hz pluck
+    std::array<f32, 8> steps = [1.0, 1.189207, 1.33484, 1.498307, 1.781797, 1.498307, 1.33484, 1.189207];
+    for (u64 k : 0..32) {
+        f32 pan = if (k % 2 == 0) { -0.4 } else { 0.4 };
+        _ = mix.play(hat, std::audio::voice_options{ .bus = drums, .pan = pan, .volume = if (k % 4 == 2) { 1.0 } else { 0.5 },
+            .at = std::some(start + k * half_beat) });
+        if (k % 2 == 0) {
+            _ = mix.play(pluck, std::audio::voice_options{ .bus = melody, .pitch = steps[cast::truncate<usize>((k / 2) % 8)],
+                .pan = cast::round<f32>((k / 2) % 8) / 4.0 - 0.875, .at = std::some(start + k * half_beat) });
+        }
+    }
+    std::println("music                drums                melody               (peaks, every quarter of a second)");
+    // a buzzing fly circling the listener at 1.5 m, once every 2 seconds, from the second beat:
+    // panned around, Doppler from its speed, quieter when it turns away (a cone)
+    std::shared_ptr<std::audio::sound> buzz = synthesized(1, 1.0, [](f32 t, u32 c) {
+        f32 w = 6.2831853 * 180.0 * t;
+        return 0.15 * (w.sin() + 0.6 * (2.0 * w).sin() + 0.4 * (3.0 * w).sin()) * (0.8 + 0.2 * (6.2831853 * 23.0 * t).sin());
+    });
+    std::audio::voice fly = mix.play(buzz, std::audio::voice_options{ .bus = drums, .loop = true, .fade_in = 0.5,
+        .at = std::some(start + 2 * half_beat), .emitter = std::some(std::audio::emitter{ .position = std::math::vec3<f64>::make(0.0, 0.0, -1.5) }) });
+    for (u32 tick : 0..36) {
+        // the fly moves 20 times a second (the mixer smooths between)
+        for (u32 step : 0..5) {
+            f64 t = (cast::round<f64>(tick) * 5.0 + cast::round<f64>(step)) * 0.05;
+            f64 a = t * 3.14159265;
+            std::math::vec3<f64> where = std::math::vec3<f64>::make(1.5 * a.sin(), 0.3 * (t * 1.7).sin(), -1.5 * a.cos());
+            std::math::vec3<f64> moving = std::math::vec3<f64>::make(1.5 * 3.14159265 * a.cos(), 0.0, 1.5 * 3.14159265 * a.sin());
+            mix.set_emitter(fly, std::audio::emitter{ .position = where, .velocity = moving, .direction = moving.to<f32>(),
+                .cone = std::audio::cone{ .inner = 120.0, .outer = 300.0, .outer_gain = 0.4 } });
+            std::thread::sleep(std::time::duration::milliseconds(50));
+        }
+        mix.update();
+        std::println(f"{bar(mix.level(music).peak)} {bar(mix.level(drums).peak)} {bar(mix.level(melody).peak)}  {mix.playing_count()} voices");
+        if (tick == 16) {
+            // halfway: the echo goes away over two seconds, to the sample at the next beat
+            mix.set_control(echo, std::audio::control_index<std::audio::delay>("mix"), 0.0, 2.0, std::some(start + 16 * half_beat));
+        }
+        if (tick == 30) {
+            mix.stop(pad, 1.0);
+            mix.stop(fly, 1.0);
+        }
+    }
+    std::audio::mixer_stats st = mix.stats();
+    match (mix.output()) {
+        std::some(s) => { std::println(f"played {s.frames_played()} frames, {s.underruns()} underruns, {st.dropped} commands dropped"); },
+        std::none => {},
+    }
+    return std::exit_code::success;
+}
+
+// Sounds made from parameters: an engine revs up and down in front of the listener, wind blows,
+// a synth plays a melody of short notes
+std::exit_code play_synth(std::audio::system& audio, settings& options) {
+    mut std::audio::mixer mix = match (std::audio::mixer::open(audio, std::audio::stream_options{ .device = options.device.as_str() },
+            std::audio::mixer_options{})) {
+        std::ok(m) => move m,
+        std::error(e) => {
+            std::eprintln(f"audio: {std::audio::error_text(e)}");
+            return std::exit_code::failure;
+        },
+    };
+    mix.set_bus_volume(std::audio::bus::master(), options.volume * 2.5, 0.0);
+    _ = mix.add_effect(std::audio::bus::master(), std::unique_ptr<std::audio::limiter>::make(std::audio::limiter::make(-1.0)));
+    std::audio::voice motor = mix.play_generator(std::unique_ptr<std::audio::engine>::make(std::audio::engine::make(4)),
+        std::audio::voice_options{ .fade_in = 0.5, .emitter = std::some(std::audio::emitter{ .position = std::math::vec3<f64>::make(0.0, 0.0, -4.0) }) });
+    std::audio::voice air = mix.play_generator(std::unique_ptr<std::audio::wind>::make(std::audio::wind::make(0.4, 1)),
+        std::audio::voice_options{ .fade_in = 2.0, .volume = 0.6 });
+    usize rpm = std::audio::control_index<std::audio::engine>("rpm");
+    usize load = std::audio::control_index<std::audio::engine>("load");
+    usize strength = std::audio::control_index<std::audio::wind>("strength");
+    std::array<f32, 8> melody = [523.25, 659.25, 783.99, 659.25, 587.33, 698.46, 880.0, 698.46];
+    std::println("an engine revving in front, wind around, a melody (8 seconds)");
+    for (u32 tick : 0..32) {
+        f32 t = cast::round<f32>(tick) * 0.25;
+        // revs: up over 3 seconds, a gear change, up again, then idle
+        f32 target = if (t < 3.0) { 1000.0 + 1800.0 * t } else if (t < 3.5) { 3000.0 } else if (t < 6.0) { 3000.0 + 1600.0 * (t - 3.5) } else { 900.0 };
+        mix.set_generator(motor, rpm, target, 0.25);
+        mix.set_generator(motor, load, if (t < 6.0) { 0.8 } else { 0.1 }, 0.25);
+        mix.set_generator(air, strength, 0.3 + 0.6 * (t / 8.0), 0.5);
+        if (tick % 2 == 0) {
+            mut std::audio::synth_voice note = std::audio::synth_voice::make(std::audio::waveform::square, melody[cast<usize>((tick / 2) % 8)]);
+            note.length = 0.18;
+            note.loudness = std::audio::envelope::make(0.005, 0.08, 0.5, 0.15);
+            note.cutoff = std::audio::parameter::of(2500.0);
+            note.volume = std::audio::parameter::of(0.25);
+            _ = mix.play_generator(std::unique_ptr<std::audio::synth_voice>::make(move note), std::audio::voice_options{ .pan = if (tick % 4 == 0) { -0.4 } else { 0.4 } });
+        }
+        std::thread::sleep(std::time::duration::milliseconds(250));
+    }
+    mix.stop_all(0.5);
+    std::thread::sleep(std::time::duration::milliseconds(600));
+    return std::exit_code::success;
+}
+
+// Records `options.record` seconds from an input into recording.wav: the audio thread hands the
+// captured samples through a ring, this thread gathers them
+std::exit_code record(std::audio::system& audio, settings& options) {
+    u32 rate = 48000;
+    (std::audio::ring_writer<f32> to_main, std::audio::ring_reader<f32> captured) = std::audio::ring<f32>::make(cast<usize>(rate) * 2);
+    mut std::audio::ring_reader<f32> heard = move captured;
+    mut std::audio::stream mic = match (audio.open_input(std::audio::stream_options{ .device = options.device.as_str(), .rate = rate, .channels = 1 },
+            [mut move to_main](std::span<f32> samples, std::audio::block_info b) {
+                for (f32 x : samples) { _ = to_main.push(x); }
+            })) {
+        std::ok(s) => move s,
+        std::error(e) => {
+            std::eprintln(f"audio: {std::audio::error_text(e)}");
+            return std::exit_code::failure;
+        },
+    };
+    usize wanted = cast::truncate<usize>(options.record * cast::round<f32>(rate));
+    mut std::audio::buffer recording = std::audio::buffer::silent(rate, 1, 0);
+    std::println(f"recording {options.record} s ...");
+    while (recording.samples.length() < wanted) {
+        std::thread::sleep(std::time::duration::milliseconds(20));
+        while (recording.samples.length() < wanted) {
+            match (heard.pop()) {
+                std::some(x) => { recording.samples.push(x); },
+                std::none => { break; },
+            }
+        }
+    }
+    mic.stop();
+    f64 level = std::audio::decibels(std::audio::rms(recording.samples.as_span()));
+    std::darray<u8> file = std::audio::encode_wav(std::audio::sound{ .audio = move recording }, std::audio::wav_encoding::int16);
+    match (std::filesystem::write_bytes(std::filesystem::path::from("recording.wav"), file.as_span())) {
+        std::ok(_) => { std::println(f"recording.wav: {options.record} s, level {level:.1} dB, {mic.underruns()} overruns"); },
+        std::error(_) => {
+            std::eprintln("audio: can't write recording.wav");
+            return std::exit_code::failure;
+        },
+    }
+    return std::exit_code::success;
+}
+
+std::exit_code main(std::span<std::str> args) {
+    settings options = match (std::args::parse<settings>(args)) {
+        std::ok(s) => move s,
+        std::error(e) => { return e.report(); },
+    };
+    std::audio::system audio = if (options.null) {
+        std::audio::system::null()
+    } else {
+        match (std::audio::system::start()) {
+            std::ok(s) => move s,
+            std::error(e) => {
+                std::eprintln(f"audio: {std::audio::error_text(e)}");
+                return std::exit_code::failure;
+            },
+        }
+    };
+    if (options.list) {
+        for (std::audio::device_info d : audio.devices()) {
+            if (d.output) { std::println(f"{d.id}\n    {d.name}"); }
+        }
+        return std::exit_code::success;
+    }
+
+    if (options.mix) { return mix_groove(audio, options); }
+    if (options.synth) { return play_synth(audio, options); }
+    if (options.record > 0.0) { return record(audio, options); }
+    if (!options.file.is_empty() && options.stream) { return stream_file(audio, options); }
+    if (!options.file.is_empty()) { return play_file(audio, options); }
+
+    (std::audio::ring_writer<note> to_audio, std::audio::ring_reader<note> notes) = std::audio::ring<note>::make(64);
+    mut std::audio::ring_writer<note> sender = move to_audio;
+    f32 volume = options.volume;
+    mut std::audio::stream stream = match (audio.open_output(std::audio::stream_options{ .device = options.device.as_str() },
+            [mut v = voice{}, mut move notes, volume](std::span<mut f32> samples, std::audio::block_info b) {
+                synthesize(samples, b, mut v, mut notes, volume);
+            })) {
+        std::ok(s) => move s,
+        std::error(e) => {
+            std::eprintln(f"audio: {std::audio::error_text(e)}");
+            return std::exit_code::failure;
+        },
+    };
+    std::audio::stream_format f = stream.format();
+    std::str through = match (f.backend_kind) {
+        std::audio::backend::pipewire => "PipeWire",
+        std::audio::backend::alsa => "ALSA",
+        std::audio::backend::null => "nowhere",
+    };
+    std::println(f"playing through {through} at {f.rate} Hz, {f.channels} channels, blocks of {f.block} frames, {f.buffered} frames buffered, real-time thread {stream.realtime()}");
+
+    // the tune: a rising arpeggio and back, as the main thread decides it (here: all at once)
+    std::array<f32, 8> tune = [261.63, 329.63, 392.0, 523.25, 659.25, 523.25, 392.0, 329.63];
+    u32 beat = f.rate / 4;
+    for (u32 round : 0..2) {
+        for (f32 hertz : tune) {
+            _ = sender.push(note{ .hertz = hertz, .frames = beat });
+        }
+    }
+    _ = sender.push(note{ .hertz = 261.63, .frames = f.rate });
+    std::thread::sleep(std::time::duration::milliseconds(5500));
+    stream.stop();
+    std::println(f"played {stream.frames_played()} frames, {stream.underruns()} underruns");
+    return std::exit_code::success;
+}

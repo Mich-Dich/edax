@@ -1,0 +1,23 @@
+exit: 0
+--- stdout
+flac, 16 bits, stereo: 11025 frames x 2 at 44100 Hz, loop 1000..9000; like its reference true
+flac, 24 bits, mono, LPC order 32: 4800 frames x 1 at 48000 Hz; like its reference true
+vorbis, stereo: 11025 frames x 2 at 44100 Hz, loop 500..6500; like its reference true
+vorbis, 5.1: 7200 frames x 6 at 48000 Hz; like its reference true
+mp3, MPEG-1, joint stereo, LAME's gapless frame: 11025 frames x 2 at 44100 Hz; like its reference true
+mp3, MPEG-2, mono, 22 kHz: 2205 frames x 1 at 22050 Hz; like its reference true
+  wav streamed: same samples true, length known true, 44 of 44 seeks right, past the end 0 frames
+  qoa streamed: same samples true, length known true, 44 of 44 seeks right, past the end 0 frames
+  flac streamed: same samples true, length known true, 44 of 44 seeks right, past the end 0 frames
+  vorbis streamed: same samples true, length known true, 44 of 44 seeks right, past the end 0 frames
+  mp3 streamed: same samples true, length known true, 44 of 44 seeks right, past the end 0 frames
+  vorbis, stereo streamed: same samples true, length known true, 44 of 44 seeks right, past the end 0 frames
+  mp3, MPEG-2 streamed: same samples true, length known true, 41 of 41 seeks right, past the end 0 frames
+flac behind an ID3 tag: same as without true
+  tagged flac streamed: same samples true, length known true, 44 of 44 seeks right, past the end 0 frames
+flac cut short: the sound file is damaged or cut short
+flac cut in its metadata: the sound file is damaged or cut short
+ogg cut in its headers: the sound file is damaged or cut short
+ogg cut in its only audio page: 0 frames (only whole pages are read)
+not a sound: not a sound file of a known format
+--- stderr

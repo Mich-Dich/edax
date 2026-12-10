@@ -1,0 +1,102 @@
+// The Edax standard library: module std::audio::formats, sounds in files (part of std::audio).
+//
+//     std::audio::sound hit = std::audio::decode(std::filesystem::read_bytes(std::filesystem::path::from("sounds/hit.wav"))?)?;
+//     std::darray<u8> small = std::audio::encode_qoa(hit);
+//
+// Plain Edax, no outside library, like std::image:
+//   WAV: read with PCM 8 (unsigned), 16, 24 and 32 bits, float 32 and 64 bits, WAVE_FORMAT_EXTENSIBLE,
+//        and loop points from a `smpl` chunk; written as 8, 16, 24 or 32-bit PCM or 32-bit float,
+//        with its loop. The format of tools and tests.
+//   QOA: the "Quite OK Audio" format (qoaformat.org): lossy, 3.2 bits a sample, decoded faster
+//        than a file is read. A good format for games' sounds. Read and written; streams without
+//        a length (0 in the header) are read to their end. The encoder follows the reference
+//        encoder qoa.h by Dominic Szablewski (MIT: audio/licenses/LICENSE-qoa.txt).
+//   FLAC and Ogg Vorbis: read (std::audio::flac, std::audio::vorbis), with loop points from
+//        their comments. Lossless sources, and music.
+//   MP3 (Layer III): read (std::audio::mp3), gapless with a LAME/Xing frame. People's music.
+// `decode` reads a whole file into a sound; a `decoder` reads one a block at a time.
+
+namespace std::audio {
+    // Frames [start, end) that play again and again while a sound loops.
+    struct loop_range {
+        u64 start = 0;
+        u64 end = 0;
+    }
+
+    // Decoded sound: its samples and, when the file had one, its loop.
+    struct sound {
+        buffer                      audio = default;
+        std::option<loop_range>     loop = std::none;
+    }
+
+    // Why a file couldn't be read.
+    enum decode_error : u8 {
+        wrong_format,           // not a file of that format (or of any format decode knows)
+        damaged,                // cut short, or its numbers don't fit together
+        unsupported,            // a variant this reader doesn't handle (WAV: ADPCM, mu-law, ...)
+        too_large,              // above 4 hours, or more than 64 channels
+    }
+
+    // The text of a decode error, for messages.
+    std::static_str decode_error_text(decode_error e);
+
+    // A WAV, QOA, FLAC, Ogg Vorbis or MP3 file, told apart by its first bytes.
+    std::result<sound, decode_error> decode(std::span<u8> file);
+
+    std::result<sound, decode_error> decode_wav(std::span<u8> file);
+    std::result<sound, decode_error> decode_qoa(std::span<u8> file);
+    std::result<sound, decode_error> decode_flac(std::span<u8> file);
+    std::result<sound, decode_error> decode_vorbis(std::span<u8> file);
+    std::result<sound, decode_error> decode_mp3(std::span<u8> file);
+
+    // A sound file read a block at a time: music and long ambiences, whose samples would take
+    // far more memory than their file (10 minutes of stereo: 200 MB of f32, a few MB of Vorbis).
+    // It keeps the file's bytes and one block. WAV, QOA, FLAC, Ogg Vorbis and MP3, as `decode`
+    // tells them apart. Not for the audio thread: reading decodes, and decoding allocates; a worker
+    // reads ahead and hands blocks over (a ring).
+    class decoder {
+    public:
+        static std::result<decoder, decode_error> open(std::darray<u8> file);
+
+        u32 rate();
+        u32 channels();
+
+        // Frames per channel, when the file says (a QOA stream or an Ogg without a granule
+        // position may not).
+        std::option<u64> length();
+
+        std::option<loop_range> loop();
+
+        // The next frame `read` gives.
+        u64 position();
+
+        // Appends up to `frames` frames (interleaved) to `out` and returns how many; fewer only
+        // at the end of the sound (0 there).
+        std::result<usize, decode_error> read(usize frames, mut std::darray<f32>& out) mut;
+
+        // Continues from `frame` (past the end: at the end). WAV at once; QOA from the frame
+        // holding it; FLAC from its nearest seek point (else the start); Vorbis from the page before
+        // it and MP3 from a few frames before it (their first seek walks the file's pages or frame
+        // headers once). All then decode up to `frame`, giving the samples decoding from the start
+        // gives.
+        std::result<void, decode_error> seek(u64 frame) mut;
+    }
+
+    // The samples a WAV file holds.
+    enum wav_encoding : u8 {
+        uint8,
+        int16,
+        int24,
+        int32,
+        float32,
+    }
+
+    // A WAV file of `s` (its loop as a `smpl` chunk). 16 bits and fewer are dithered (seeded:
+    // the same sound gives the same file). More than 2 channels are written as
+    // WAVE_FORMAT_EXTENSIBLE with the speaker mask of their layout.
+    std::darray<u8> encode_wav(sound& s, wav_encoding encoding);
+
+    // A QOA file of `s` (16 bits before encoding; its loop isn't kept: QOA has no place for it).
+    // Panics above 255 channels or 16777215 Hz (QOA's limits).
+    std::darray<u8> encode_qoa(sound& s);
+}

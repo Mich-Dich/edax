@@ -1,0 +1,162 @@
+// RUN: edaxc run %s
+// std::audio streaming, offline with the heap banned on the mixing side (the worker thread
+// decodes): a looping WAV streamed to the sample across its loop seam, an MP3 at 44.1 kHz
+// resampled like the one-shot resampler, a stream made mono for an emitter, the tempo grid,
+// a crossfade landing on a bar to the sample, layers changed together with set_volume_at.
+import std;
+
+f32 hundredths(f32 x) { return (x * 100.0).round() / 100.0; }
+
+// Renders `frames` frames in blocks of 512, waiting before each for `v`'s stream to be ahead
+template<type O>
+std::darray<f32> render_streaming(mut O& o, mut std::audio::mixer& m, std::audio::voice v, u32 frames) {
+    mut std::darray<f32> all = default;
+    mut u32 done = 0;
+    while (done < frames) {
+        mut u32 waited = 0;
+        while (!m.stream_ready(v) && m.playing(v) && waited < 5000) {
+            std::thread::sleep(std::time::duration::milliseconds(1));
+            waited += 1;
+        }
+        u32 n = (frames - done).min(512);
+        std::darray<f32> part = o.render(n);
+        for (f32 x : part) { all.push(x); }
+        done += n;
+        m.update();
+    }
+    return all;
+}
+
+std::audio::decoder open_bytes(std::darray<u8> bytes) {
+    return std::audio::decoder::open(move bytes).expect("a decoder");
+}
+
+i32 main() {
+    // a WAV of 1 s with a loop from 0.25 s to 0.75 s, streamed for 3 s: the same samples as the
+    // file played and then its loop again and again, to the sample
+    {
+        mut std::audio::buffer b = std::audio::buffer::silent(48000, 2, 48000);
+        for (usize f : 0..48000) {
+            b.samples[f * 2] = (cast::round<f32>(f) * 0.0123).sin() * 0.5;
+            b.samples[f * 2 + 1] = cast::round<f32>(f % 997) / 997.0 - 0.5;
+        }
+        std::audio::sound s = std::audio::sound{ .audio = b.clone(), .loop = std::some(std::audio::loop_range{ .start = 12000, .end = 36000 }) };
+        std::darray<u8> file = std::audio::encode_wav(s, std::audio::wav_encoding::float32);
+        (std::audio::mixer made, std::audio::mixer_renderer r) = std::audio::mixer::make(std::audio::mixer_options{ .block = 256 });
+        mut std::audio::mixer m = move made;
+        mut auto o = std::audio::offline(std::audio::stream_options{ .block = 256 },
+            [mut move r](std::span<mut f32> samples, std::audio::block_info bi) {
+                std::no_allocations ban = std::no_allocations::begin();
+                r.render(samples, bi);
+            });
+        std::audio::voice v = m.stream(open_bytes(move file), std::audio::voice_options{ .loop = true });
+        std::darray<f32> out = render_streaming(mut o, mut m, v, 144000);
+        mut bool same = true;
+        for (usize f : 0..144000) {
+            usize at = if (f < 36000) { f } else { 12000 + (f - 36000) % 24000 };
+            same = same && out[f * 2] == b.samples[at * 2] && out[f * 2 + 1] == b.samples[at * 2 + 1];
+        }
+        std::println(f"a looping WAV streamed 3 s: the file, then its loop, to the sample {same}; still playing {m.playing(v)}, frames played as silence {m.stats().starved}");
+        m.stop(v, 0.0);
+        _ = o.render(512);
+        m.update();
+        std::println(f"  stopped: playing {m.playing(v)}");
+    }
+
+    // an MP3 at 44.1 kHz into a 48 kHz mixer: like decoding it whole and resampling it in one go
+    {
+        std::span<u8> mp3 = std::embed("audio_data/stereo.mp3");
+        std::audio::sound whole = std::audio::decode(mp3).expect("the mp3");
+        std::audio::buffer ready = std::audio::resample(whole.audio, 48000, std::audio::resample_quality::good);
+        (std::audio::mixer made, std::audio::mixer_renderer r) = std::audio::mixer::make(std::audio::mixer_options{});
+        mut std::audio::mixer m = move made;
+        mut auto o = std::audio::offline(std::audio::stream_options{ .block = 256 },
+            [mut move r](std::span<mut f32> samples, std::audio::block_info bi) {
+                std::no_allocations ban = std::no_allocations::begin();
+                r.render(samples, bi);
+            });
+        std::audio::voice v = m.stream(open_bytes(std::darray<u8>::from(mp3)), std::audio::voice_options{});
+        std::darray<f32> out = render_streaming(mut o, mut m, v, 13000);
+        mut f32 worst = 0.0;
+        for (usize i : 0..ready.samples.length()) { worst = worst.max((out[i] - ready.samples[i]).abs()); }
+        mut bool silent_after = true;
+        for (usize i : ready.samples.length()..out.length()) { silent_after = silent_after && out[i] == 0.0; }
+        std::println(f"an MP3 at 44.1 kHz streamed at 48 kHz: {ready.frames()} frames, like the one-shot resampler {worst < 0.00001}, silence after {silent_after}, ended {!m.playing(v)}");
+    }
+
+    // a stream with an emitter is made mono and placed: hard right
+    {
+        (std::audio::mixer made, std::audio::mixer_renderer r) = std::audio::mixer::make(std::audio::mixer_options{});
+        mut std::audio::mixer m = move made;
+        mut auto o = std::audio::offline(std::audio::stream_options{ .block = 256 },
+            [mut move r](std::span<mut f32> samples, std::audio::block_info bi) { r.render(samples, bi); });
+        std::audio::voice v = m.stream(open_bytes(std::darray<u8>::from(std::embed("audio_data/stereo16.wav"))),
+            std::audio::voice_options{ .emitter = std::some(std::audio::emitter{ .position = std::math::vec3<f64>::make(1.0, 0.0, 0.0) }) });
+        std::darray<f32> out = render_streaming(mut o, mut m, v, 6000);
+        mut f32 left = 0.0;
+        mut f32 right = 0.0;
+        for (usize f : 0..6000) {
+            left = left.max(out[f * 2].abs());
+            right = right.max(out[f * 2 + 1].abs());
+        }
+        std::println(f"a 3-D stream on the right: left {left == 0.0}, right {right > 0.1}");
+    }
+
+    // the tempo grid: 127 beats a minute, 4 to a bar, from frame 1000
+    {
+        std::audio::tempo t = std::audio::tempo{ .bpm = 127.0, .start = 1000 };
+        std::println(f"tempo 127: {t.frames_per_beat():.3} frames a beat, beat 10 at {t.beat(10)}, next beat after 50000: {t.next_beat(50000)}, next bar: {t.next_bar(50000)}, on a bar {t.next_bar(t.beat(8)) == t.beat(8)}");
+    }
+
+    // a crossfade on the next bar: B (a level of 0.25) starts exactly on the bar, A fades out from there
+    {
+        mut std::audio::buffer quiet = std::audio::buffer::silent(48000, 2, 48000);
+        for (usize i : 0..96000) { quiet.samples[i] = 0.01; }
+        mut std::audio::buffer loud = std::audio::buffer::silent(48000, 2, 48000);
+        for (usize i : 0..96000) { loud.samples[i] = 0.25; }
+        std::darray<u8> a_file = std::audio::encode_wav(std::audio::sound{ .audio = move quiet }, std::audio::wav_encoding::float32);
+        std::darray<u8> b_file = std::audio::encode_wav(std::audio::sound{ .audio = move loud }, std::audio::wav_encoding::float32);
+        (std::audio::mixer made, std::audio::mixer_renderer r) = std::audio::mixer::make(std::audio::mixer_options{ .channels = 2 });
+        mut std::audio::mixer m = move made;
+        mut auto o = std::audio::offline(std::audio::stream_options{ .block = 256 },
+            [mut move r](std::span<mut f32> samples, std::audio::block_info bi) {
+                std::no_allocations ban = std::no_allocations::begin();
+                r.render(samples, bi);
+            });
+        std::audio::voice a = m.stream(open_bytes(move a_file), std::audio::voice_options{ .loop = true });
+        std::darray<f32> first = render_streaming(mut o, mut m, a, 3000);
+        std::audio::tempo t = std::audio::tempo{ .bpm = 240.0 };
+        u64 bar = t.next_bar(m.time() + 4800);
+        std::audio::voice b = m.crossfade(a, open_bytes(move b_file), std::audio::voice_options{ .at = std::some(bar), .loop = true }, 0.0);
+        std::darray<f32> out = render_streaming(mut o, mut m, b, 48000);
+        mut usize onset = 0;
+        for (usize f : 0..48000) {
+            if (onset == 0 && out[f * 2] > 0.2) { onset = f; }
+        }
+        u64 heard = cast<u64>(onset) + 3000;
+        std::println(f"crossfade on the bar at frame {bar}: B heard from frame {heard} {heard == bar}, before it only A {hundredths(out[(onset - 1) * 2])}, A gone 10 ms later {hundredths(out[(onset + 480) * 2])}");
+        m.update();
+        std::println(f"  A stopped {!m.playing(a)}, B playing {m.playing(b)}");
+    }
+
+    // layers of one piece started together; one fades out at a frame, to the sample
+    {
+        mut std::audio::buffer one = std::audio::buffer::silent(48000, 2, 48000);
+        for (usize i : 0..96000) { one.samples[i] = 0.1; }
+        mut std::audio::buffer two = std::audio::buffer::silent(48000, 2, 48000);
+        for (usize i : 0..96000) { two.samples[i] = 0.2; }
+        (std::audio::mixer made, std::audio::mixer_renderer r) = std::audio::mixer::make(std::audio::mixer_options{});
+        mut std::audio::mixer m = move made;
+        mut auto o = std::audio::offline(std::audio::stream_options{ .block = 256 },
+            [mut move r](std::span<mut f32> samples, std::audio::block_info bi) { r.render(samples, bi); });
+        std::audio::voice base = m.stream(open_bytes(std::audio::encode_wav(std::audio::sound{ .audio = move one }, std::audio::wav_encoding::float32)),
+            std::audio::voice_options{ .loop = true, .at = std::some(2048u64) });
+        std::audio::voice drums = m.stream(open_bytes(std::audio::encode_wav(std::audio::sound{ .audio = move two }, std::audio::wav_encoding::float32)),
+            std::audio::voice_options{ .loop = true, .at = std::some(2048u64) });
+        m.set_volume_at(drums, 0.0, 0.0, 10000);
+        std::darray<f32> out = render_streaming(mut o, mut m, drums, 12000);
+        std::println(f"layers from frame 2048: before {out[2047 * 2] == 0.0}, together {hundredths(out[2048 * 2])}, at 9999 {hundredths(out[9999 * 2])}, 5 ms after 10000 only the base {hundredths(out[10240 * 2])}");
+        std::println(f"  both still playing {m.playing(base) && m.playing(drums)}, frames played as silence {m.stats().starved}");
+    }
+    return 0;
+}

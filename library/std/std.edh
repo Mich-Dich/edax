@@ -198,6 +198,21 @@ namespace std {
     // after start-up" is checked on every run.
     void seal_heap();
 
+    // While one is alive, every allocation, reallocation and free on this thread through std::raw
+    // (containers, strings, boxes, anything on the heap) panics, in builds that count allocations
+    // (every mode but release: std::trace::allocations_compiled). The check for code that must
+    // never touch the heap, such as a sound stream's function on its audio thread (malloc may
+    // lock). In release builds it checks nothing and costs nothing. They nest; made and destroyed
+    // on the same thread.
+    //
+    //     { std::no_allocations ban = std::no_allocations::begin(); fill(samples, info); }
+    class no_allocations {
+    public:
+        static no_allocations begin();
+
+        ~no_allocations();
+    }
+
     // Whether `std::seal_heap()` was called.
     bool is_heap_sealed();
 
@@ -743,6 +758,13 @@ namespace std {
         // that the library's function has it, so calls are `unsafe`.
         template<type F>
         std::result<F, c_library_error> function(std::raw_ptr<u8> symbol);
+
+        // A table of the library's C functions: every field of `T` (a `std::fn_ptr<...>` each) is
+        // looked up under the field's own name. `error(name)` names the first symbol the library
+        // doesn't have. Adding a function to a binding is adding a field; as with `function`, the
+        // compiler can't check the signatures, so the table's calls are `unsafe`.
+        template<type T>
+        std::result<T, std::static_str> table();
 
         ~c_library();
     }

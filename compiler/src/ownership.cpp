@@ -455,6 +455,7 @@ private:
         switch (d.kind) {
         case DeclKind::function:
             if (program_.deferred_errors.count(&d)) break;   // a broken instance method nobody uses
+            if (program_.pending_methods.count(&d)) break;   // never used: never checked
             walk_function(d.as<FunctionDecl>());
             break;
         case DeclKind::struct_:

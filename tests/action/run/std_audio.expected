@@ -1,0 +1,17 @@
+exit: 0
+--- stdout
+offline: 9600 samples, 4800 frames, rms 0.354, 199 zero crossings, mirrored true
+  block at frame 0: 100 frames, 100 samples
+  block at frame 100: 100 frames, 100 samples
+  block at frame 200: 50 frames, 50 samples
+ring: 4 of 6 accepted, 4 waiting, first 0, room 1
+ring across threads: 200000 values, in order true
+null system: 1 device, backend null true
+null stream: about 200 ms played true, stopped true
+a function that allocates, allowed: played true
+null input: about 200 ms captured true, stopped true
+options out of range: true
+alsa: null device listed true, played true, stopped true
+alsa: no such device refused true
+alsa: null device captured true, stopped true
+--- stderr

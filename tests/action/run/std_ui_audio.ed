@@ -1,0 +1,129 @@
+// RUN: edaxc run %s
+// std::ui::audio without a window: decibels and the meter's scale, a meter's bars rising at once and
+// falling, its peak line holding then falling, the clip lamp lit by a sample over full scale and put
+// out by a click, and a waveform's columns, kept between frames and clicked to seek.
+import std;
+namespace ui = std::ui;
+namespace im = std::ui::immediate;
+namespace uia = std::ui::audio;
+
+ui::input frame_input(f32 dt) {
+    mut ui::input in = default;
+    in.dt = dt;
+    in.cursor = ui::vec2{ .x = -100.0, .y = -100.0 };
+    return in;
+}
+
+ui::input click_at(ui::vec2 at, bool down, bool pressed, bool released) {
+    mut ui::input in = frame_input(0.016);
+    in.cursor = at;
+    in.mouse_down = down;
+    in.mouse_pressed = pressed;
+    in.mouse_released = released;
+    return in;
+}
+
+struct shown {
+    uia::meter_reading reading = default;
+    std::option<f64> clicked = std::none;
+}
+
+shown frame(mut im::context& ctx, std::audio::meter level, std::audio::buffer& sound, ui::input in) {
+    mut shown out = default;
+    {
+        mut im::frame f = ctx.begin_frame(move in, ui::vec2{ .x = 800.0, .y = 600.0 });
+        {
+            mut im::scope w = f.window("Sound", ui::rect{ .x = 0.0, .y = 0.0, .width = 500.0 });
+            out.reading = w.level_meter("Music", level, uia::meter_options{});
+            out.clicked = w.waveform("Tone", sound, uia::waveform_options{ .playhead = std::some(0.5) });
+        }
+        f.finish();
+    }
+    return out;
+}
+
+std::string db(f32 v) {
+    return std::format(f"{cast::saturate<i32>((v * 10.0).round())}");
+}
+
+void print_numbers(std::str name, std::darray<f64>& values) {
+    mut std::string line = std::string::from(name);
+    line.push_str(":");
+    for (usize i : 0..values.length()) {
+        line.push_str(std::format(f" {values[i]}").as_str());
+    }
+    std::println(f"{line}");
+}
+
+i32 main() {
+    std::println(f"dB: {db(uia::decibels(1.0))} {db(uia::decibels(0.5))} {db(uia::decibels(0.001))} {db(uia::decibels(0.0))}");
+    std::println(f"scale: {uia::scale_position(-60.0, -60.0, 6.0)} {uia::scale_position(6.0, -60.0, 6.0)} {uia::scale_position(-27.0, -60.0, 6.0)} {uia::scale_position(-90.0, -60.0, 6.0)}");
+
+    // A meter fed directly: loud, then silence for 3 seconds in steps of 0.5 s.
+    uia::meter_options options = uia::meter_options{};
+    mut f32 held = 0.0;
+    mut uia::meter_reading r = uia::next_reading(uia::meter_reading{}, std::audio::meter{ .peak = 0.5, .rms = 0.25 }, 0.5, options, mut held);
+    std::println(f"loud: rms {db(r.rms_db)} peak {db(r.peak_db)} hold {db(r.hold_db)} clipped {r.clipped}");
+    for (u32 i : 0..6) {
+        r = uia::next_reading(r, std::audio::meter{ .peak = 0.0, .rms = 0.0 }, 0.5, options, mut held);
+        std::println(f"after {cast::round<f32>(i + 1) * 0.5} s: rms {db(r.rms_db)} peak {db(r.peak_db)} hold {db(r.hold_db)}");
+    }
+    r = uia::next_reading(r, std::audio::meter{ .peak = 1.2, .rms = 0.5 }, 0.1, options, mut held);
+    std::println(f"over: hold {db(r.hold_db)} clipped {r.clipped}");
+    r = uia::next_reading(r, std::audio::meter{ .peak = 0.1, .rms = 0.05 }, 0.1, options, mut held);
+    std::println(f"after: clipped {r.clipped}");
+
+    // Columns of a ramp in 4 columns; of 3 frames in 6 columns (empty columns repeat).
+    mut std::darray<f32> ramp = default;
+    for (u32 i : 0..16) {
+        ramp.push(cast::round<f32>(i) / 16.0);
+        ramp.push(-cast::round<f32>(i) / 16.0);
+    }
+    mut std::darray<f64> cols = default;
+    uia::column_range(ramp.as_span(), 2, 0, 0, 16, 4, mut cols);
+    uia::column_range(ramp.as_span(), 2, 1, 0, 16, 4, mut cols);
+    print_numbers("columns", cols);
+    cols.clear();
+    uia::column_range(ramp.as_span(), 2, 0, 4, 7, 6, mut cols);
+    print_numbers("sparse", cols);
+
+    // The widgets in frames: a one-second stereo tone.
+    mut std::audio::buffer tone = std::audio::buffer::silent(1000, 2, 1000);
+    for (usize i : 0..1000) {
+        f32 v = (cast::round<f32>(i) * 0.0628).sin();
+        tone.samples[2 * i] = v;
+        tone.samples[2 * i + 1] = v * 0.5;
+    }
+    mut im::context ctx = im::context::create(ui::theme::dark());
+    shown a = frame(mut ctx, std::audio::meter{ .peak = 1.5, .rms = 0.7 }, tone, frame_input(0.016));
+    std::println(f"frame 1: rms {db(a.reading.rms_db)} clipped {a.reading.clipped} clicked {a.clicked.is_some()}");
+    shown b = frame(mut ctx, std::audio::meter{ .peak = 0.0, .rms = 0.0 }, tone, frame_input(1.0));
+    std::println(f"frame 2: rms {db(b.reading.rms_db)} hold {db(b.reading.hold_db)} clipped {b.reading.clipped}");
+    // Click the lamp at the meter's right end (the window's content starts inside its padding).
+    mut ui::vec2 lamp = default;
+    mut ui::vec2 wave = default;
+    {
+        // Where the widgets are: found from the window's layout in the last frame.
+        mut im::frame f = ctx.begin_frame(frame_input(0.0), ui::vec2{ .x = 800.0, .y = 600.0 });
+        {
+            mut im::scope w = f.window("Sound", ui::rect{ .x = 0.0, .y = 0.0, .width = 500.0 });
+            f32 width = w.available_width();
+            ui::rect m = w.allocate(ui::vec2{ .x = width, .y = 14.0 });
+            ui::rect v = w.allocate(ui::vec2{ .x = width, .y = 96.0 });
+            lamp = ui::vec2{ .x = m.x + m.width - 7.0, .y = m.y + 7.0 };
+            wave = ui::vec2{ .x = v.x + v.width * 0.25, .y = v.y + 48.0 };
+        }
+        f.finish();
+    }
+    // A frame of the real window again (the one above is another window: its call site differs).
+    _ = frame(mut ctx, std::audio::meter{}, tone, frame_input(0.016));
+    _ = frame(mut ctx, std::audio::meter{}, tone, click_at(lamp, true, true, false));
+    shown c = frame(mut ctx, std::audio::meter{}, tone, click_at(lamp, false, false, true));
+    std::println(f"after the click: clipped {c.reading.clipped}");
+    shown d = frame(mut ctx, std::audio::meter{}, tone, click_at(wave, true, true, false));
+    match (d.clicked) {
+        std::some(t) => std::println(f"seek to {cast::saturate<i32>((t * 100.0).round())} / 100 s"),
+        std::none => std::println("no seek"),
+    }
+    return 0;
+}

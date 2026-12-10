@@ -1,0 +1,28 @@
+exit: 0
+--- stdout
+int16: -1.0 0.9999695, round trip true
+int24 round trip: true
+int16 dithered: about -87.0 dB
+uint8: about -44.0 dB
+remix: 1 -> 2 -> 6 -> 2 -> 1, same signal true
+layouts: true true
+resample 0: 48000 frames, then 44100; error below -50.0 dB true, round trip true
+resample 1: 48000 frames, then 44100; error below -80.0 dB true, round trip true
+resample 2: 48000 frames, then 44100; error below -105.0 dB true, round trip true
+resampled in blocks: the same true
+ratio 2: 22050 frames, 1999 zero crossings
+spectrum: loudest bin 93 of 2049 (1001.0 Hz)
+peak 0.5, rms 0.3536, 1999 zero crossings, 1000 ms
+wav: 44212 bytes, 22050 frames x 2 at 44100 Hz, loop 1000..20000, error -36.0 dB
+wav: 88312 bytes, 22050 frames x 2 at 44100 Hz, loop 1000..20000, error -84.0 dB
+wav: 132412 bytes, 22050 frames x 2 at 44100 Hz, loop 1000..20000, error -137.0 dB
+wav: 176512 bytes, 22050 frames x 2 at 44100 Hz, loop 1000..20000, error -205.0 dB
+wav: 176512 bytes, 22050 frames x 2 at 44100 Hz, loop 1000..20000, error -inf dB
+wav, 6 channels (extensible): 6 channels, 22050 frames
+qoa: 17856 bytes (3.24 bits a sample), 22050 frames x 2, signal to noise above 40 dB true
+qoa: encoding the decoded sound again changes it little true
+text: wrong format true
+wav header only: the sound file is damaged or cut short
+wav cut short: 2500 frames kept
+qoa cut short: the sound file is damaged or cut short
+--- stderr

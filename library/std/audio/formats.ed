@@ -1,0 +1,859 @@
+// The Edax standard library: module std::audio::formats (see formats.edh). The QOA encoder follows
+// qoa.h, Copyright (c) 2023, Dominic Szablewski - https://phoboslab.org, MIT (audio/licenses/LICENSE-qoa.txt).
+
+namespace std::audio {
+    std::static_str decode_error_text(decode_error e) {
+        return match (e) {
+            decode_error::wrong_format  => "not a sound file of a known format",
+            decode_error::damaged       => "the sound file is damaged or cut short",
+            decode_error::unsupported   => "the sound file uses a variant that can't be read",
+            decode_error::too_large     => "the sound is too long or has too many channels",
+        };
+    }
+
+    // Above this many frames per channel, or channels, a file is too_large (4 hours at 48 kHz)
+    private compile_time u64 most_frames = 691200000;
+    private compile_time u32 most_channels = 64;
+
+    // Reads numbers from a file's bytes; past the end it reads zeros and remembers it
+    private view struct byte_reader {
+        std::span<u8>   bytes;
+        usize           at = 0;
+        bool            short = false;
+
+        bool has(usize n) { return this.at + n <= this.bytes.length(); }
+
+        u8 u8_at(usize i) {
+            if (i < this.bytes.length()) { return this.bytes[i]; }
+            return 0;
+        }
+
+        u32 u16_le() mut {
+            if (!this.has(2)) { this.short = true; }
+            u32 v = cast<u32>(this.u8_at(this.at)) | (cast<u32>(this.u8_at(this.at + 1)) << 8);
+            this.at += 2;
+            return v;
+        }
+
+        u32 u32_le() mut {
+            if (!this.has(4)) { this.short = true; }
+            u32 v = cast<u32>(this.u8_at(this.at)) | (cast<u32>(this.u8_at(this.at + 1)) << 8)
+                | (cast<u32>(this.u8_at(this.at + 2)) << 16) | (cast<u32>(this.u8_at(this.at + 3)) << 24);
+            this.at += 4;
+            return v;
+        }
+
+        u64 u64_be() mut {
+            if (!this.has(8)) { this.short = true; }
+            mut u64 v = 0;
+            for (usize i : 0..8) { v = (v << 8) | cast<u64>(this.u8_at(this.at + i)); }
+            this.at += 8;
+            return v;
+        }
+
+        bool tag(std::static_str text) {
+            if (!this.has(4)) { return false; }
+            for (usize i : 0..4) {
+                u8 want = unsafe { *text.as_ptr().offset(i) };
+                if (this.bytes[this.at + i] != want) { return false; }
+            }
+            return true;
+        }
+    }
+
+    // Appends numbers to a file's bytes
+    private struct byte_writer {
+        std::darray<u8> bytes = default;
+
+        void tag(std::static_str text) mut {
+            for (usize i : 0..text.length()) { this.bytes.push(unsafe { *text.as_ptr().offset(i) }); }
+        }
+        void u16_le(u32 v) mut {
+            this.bytes.push(cast::truncate<u8>(v));
+            this.bytes.push(cast::truncate<u8>(v >> 8));
+        }
+        void u32_le(u32 v) mut {
+            for (u32 i : 0..4) { this.bytes.push(cast::truncate<u8>(v >> (i * 8))); }
+        }
+        void u64_be(u64 v) mut {
+            for (u32 i : 0..8) { this.bytes.push(cast::truncate<u8>(v >> ((7 - i) * 8))); }
+        }
+        void put_u32_le(usize at, u32 v) mut {
+            for (u32 i : 0..4) { this.bytes[at + cast<usize>(i)] = cast::truncate<u8>(v >> (i * 8)); }
+        }
+    }
+
+    // Whether `file` is FLAC behind an ID3v2 tag
+    private bool flac_after_id3(std::span<u8> file) {
+        usize tag = id3_size(file);
+        return tag > 0 && file.length() >= tag + 4 && file[tag] == 102 && file[tag + 1] == 76 && file[tag + 2] == 97 && file[tag + 3] == 67;
+    }
+
+    std::result<sound, decode_error> decode(std::span<u8> file) {
+        byte_reader r = byte_reader{ .bytes = file };
+        if (r.tag("RIFF")) { return decode_wav(file); }
+        if (r.tag("qoaf")) { return decode_qoa(file); }
+        if (r.tag("fLaC") || flac_after_id3(file)) { return decode_flac(file); }
+        if (r.tag("OggS")) { return decode_vorbis(file); }
+        if (looks_like_mp3(file)) { return decode_mp3(file); }
+        return std::error(decode_error::wrong_format);
+    }
+
+    std::result<sound, decode_error> decode_flac(std::span<u8> file) {
+        mut std::darray<u8> copy = default;
+        copy.reserve(file.length());
+        for (u8 b : file) { copy.push(b); }
+        mut flac_stream stream = flac_stream::open(move copy)?;
+        mut std::darray<f32> samples = default;
+        match (stream.length()) {
+            std::some(n) => { samples.reserve(cast::truncate<usize>(n) * cast<usize>(stream.channels())); },
+            std::none => {},
+        }
+        while (stream.next(mut samples)? > 0) {}
+        return std::ok(sound{ .audio = buffer{ .rate = stream.rate(), .channels = stream.channels(), .samples = move samples }, .loop = stream.loop() });
+    }
+
+    std::result<sound, decode_error> decode_vorbis(std::span<u8> file) {
+        mut std::darray<u8> copy = default;
+        copy.reserve(file.length());
+        for (u8 b : file) { copy.push(b); }
+        mut vorbis_stream stream = vorbis_stream::open(move copy)?;
+        mut std::darray<f32> samples = default;
+        match (stream.length()) {
+            std::some(n) => { samples.reserve(cast::truncate<usize>(n) * cast<usize>(stream.channels())); },
+            std::none => {},
+        }
+        while (stream.next(mut samples)?.is_some()) {}
+        return std::ok(sound{ .audio = buffer{ .rate = stream.rate(), .channels = stream.channels(), .samples = move samples }, .loop = stream.loop() });
+    }
+
+    std::result<sound, decode_error> decode_mp3(std::span<u8> file) {
+        mut std::darray<u8> copy = default;
+        copy.reserve(file.length());
+        for (u8 b : file) { copy.push(b); }
+        mut mp3_stream stream = mp3_stream::open(move copy)?;
+        mut std::darray<f32> samples = default;
+        match (stream.length()) {
+            std::some(n) => { samples.reserve(cast::truncate<usize>(n) * cast<usize>(stream.channels())); },
+            std::none => {},
+        }
+        while (stream.next(mut samples)?.is_some()) {}
+        return std::ok(sound{ .audio = buffer{ .rate = stream.rate(), .channels = stream.channels(), .samples = move samples }, .loop = std::none });
+    }
+
+    // ---- WAV ---------------------------------------------------------------------------------------
+
+    private compile_time u32 wave_pcm = 1;
+    private compile_time u32 wave_float = 3;
+    private compile_time u32 wave_extensible = 0xfffe;
+
+    // What a WAV file's chunks say: its samples' format, where they are, its loop
+    private struct wav_info {
+        u32                     format = 0;
+        u32                     channels = 0;
+        u32                     rate = 0;
+        u32                     bits = 0;
+        usize                   data = 0;           // the first sample's byte
+        usize                   frames = 0;
+        std::option<loop_range> loop = std::none;   // kept inside the frames
+    }
+
+    private std::result<wav_info, decode_error> read_wav_info(std::span<u8> file) {
+        mut byte_reader r = byte_reader{ .bytes = file };
+        if (!r.tag("RIFF")) { return std::error(decode_error::wrong_format); }
+        r.at = 8;
+        if (!r.tag("WAVE")) { return std::error(decode_error::wrong_format); }
+        r.at = 12;
+        mut u32 format = 0;
+        mut u32 channels = 0;
+        mut u32 rate = 0;
+        mut u32 bits = 0;
+        mut bool have_format = false;
+        mut std::option<(usize, usize)> data = std::none;
+        mut std::option<loop_range> loop = std::none;
+        while (r.has(8)) {
+            byte_reader name = r;
+            r.at += 4;
+            usize size = cast<usize>(r.u32_le());
+            usize body = r.at;
+            // a chunk past the end: the file was cut; keep what is there (players do)
+            usize end = (body + size).min(file.length());
+            if (name.tag("fmt ")) {
+                if (size < 16) { return std::error(decode_error::damaged); }
+                format = r.u16_le();
+                channels = r.u16_le();
+                rate = r.u32_le();
+                r.at += 6;              // bytes per second, block align
+                bits = r.u16_le();
+                if (format == wave_extensible) {
+                    if (size < 40) { return std::error(decode_error::damaged); }
+                    r.at = body + 24;   // the sub-format GUID starts with the format's tag
+                    format = r.u16_le();
+                }
+                have_format = true;
+            } else if (name.tag("data")) {
+                data = std::some((body, end - body));
+            } else if (name.tag("smpl") && size >= 36) {
+                r.at = body + 28;
+                u32 loops = r.u32_le();
+                if (loops > 0 && size >= 60) {
+                    r.at = body + 36 + 8;   // the first loop: cue id and type skipped
+                    u64 start = cast<u64>(r.u32_le());
+                    u64 last = cast<u64>(r.u32_le());
+                    if (last >= start) { loop = std::some(loop_range{ .start = start, .end = last + 1 }); }
+                }
+            }
+            r.at = body + size + (size & 1);
+        }
+        if (!have_format) { return std::error(decode_error::damaged); }
+        mut usize data_at = 0;
+        mut usize data_size = 0;
+        match (data) {
+            std::some(d) => {
+                (usize where_at, usize size) = d;
+                data_at = where_at;
+                data_size = size;
+            },
+            std::none => { return std::error(decode_error::damaged); },
+        }
+        if (channels == 0 || rate == 0) { return std::error(decode_error::damaged); }
+        if (channels > most_channels) { return std::error(decode_error::too_large); }
+        usize bytes_per_sample = cast<usize>((bits + 7) / 8);
+        if (bytes_per_sample == 0) { return std::error(decode_error::damaged); }
+        usize frame_bytes = bytes_per_sample * cast<usize>(channels);
+        usize frames = data_size / frame_bytes;
+        if (cast<u64>(frames) > most_frames) { return std::error(decode_error::too_large); }
+        bool known = (format == wave_pcm && (bits == 8 || bits == 16 || bits == 24 || bits == 32)) || (format == wave_float && (bits == 32 || bits == 64));
+        if (!known) { return std::error(decode_error::unsupported); }
+        // a loop past the end is kept inside it
+        mut std::option<loop_range> kept = std::none;
+        match (loop) {
+            std::some(l) => {
+                u64 last = cast<u64>(frames);
+                if (l.start < last) { kept = std::some(loop_range{ .start = l.start, .end = l.end.min(last) }); }
+            },
+            std::none => {},
+        }
+        return std::ok(wav_info{ .format = format, .channels = channels, .rate = rate, .bits = bits, .data = data_at, .frames = frames, .loop = kept });
+    }
+
+    // Frames [from, from + count) of a WAV file as f32, appended to `out`
+    private void wav_samples(std::span<u8> file, wav_info& info, usize from, usize count, mut std::darray<f32>& out) {
+        usize bytes_per_sample = cast<usize>(info.bits / 8);
+        usize c = cast<usize>(info.channels);
+        usize n = count * c;
+        usize start = info.data + from * c * bytes_per_sample;
+        std::span<u8> whole = file.slice(start, start + n * bytes_per_sample);
+        u32 format = info.format;
+        u32 bits = info.bits;
+        mut std::darray<f32>& samples = out;
+        if (format == wave_pcm && bits == 8) {
+            for (f32 v : from_uint8(whole)) { samples.push(v); }
+        } else if (format == wave_pcm && bits == 16) {
+            samples.reserve(n);
+            for (usize i : 0..n) {
+                u32 raw = cast<u32>(whole[i * 2]) | (cast<u32>(whole[i * 2 + 1]) << 8);
+                mut i64 v = cast<i64>(raw);
+                if (v >= 0x8000) { v -= 0x10000; }
+                samples.push(cast::round<f32>(v) / 32768.0);
+            }
+        } else if (format == wave_pcm && bits == 24) {
+            for (f32 v : from_int24(whole)) { samples.push(v); }
+        } else if (format == wave_pcm && bits == 32) {
+            samples.reserve(n);
+            for (usize i : 0..n) {
+                u32 raw = cast<u32>(whole[i * 4]) | (cast<u32>(whole[i * 4 + 1]) << 8) | (cast<u32>(whole[i * 4 + 2]) << 16) | (cast<u32>(whole[i * 4 + 3]) << 24);
+                mut i64 v = cast<i64>(raw);
+                if (v >= 0x80000000) { v -= 0x100000000; }
+                samples.push(cast::round<f32>(cast::round<f64>(v) / 2147483648.0));
+            }
+        } else if (format == wave_float && bits == 32) {
+            samples.reserve(n);
+            for (usize i : 0..n) {
+                u32 raw = cast<u32>(whole[i * 4]) | (cast<u32>(whole[i * 4 + 1]) << 8) | (cast<u32>(whole[i * 4 + 2]) << 16) | (cast<u32>(whole[i * 4 + 3]) << 24);
+                samples.push(std::bit_cast<f32>(raw));
+            }
+        } else if (format == wave_float && bits == 64) {
+            samples.reserve(n);
+            for (usize i : 0..n) {
+                mut u64 raw = 0;
+                for (usize b : 0..8) { raw |= cast<u64>(whole[i * 8 + b]) << (cast<u64>(b) * 8); }
+                samples.push(cast::round<f32>(std::bit_cast<f64>(raw)));
+            }
+        }
+    }
+
+    std::result<sound, decode_error> decode_wav(std::span<u8> file) {
+        wav_info info = read_wav_info(file)?;
+        mut std::darray<f32> samples = default;
+        samples.reserve(info.frames * cast<usize>(info.channels));
+        wav_samples(file, info, 0, info.frames, mut samples);
+        return std::ok(sound{ .audio = buffer{ .rate = info.rate, .channels = info.channels, .samples = move samples }, .loop = info.loop });
+    }
+
+    // The speakers of WAVE_FORMAT_EXTENSIBLE's mask for a channel count (0: none named)
+    private u32 speaker_mask(u32 channels) {
+        return match (channels) {
+            1 => 0x4,
+            2 => 0x3,
+            4 => 0x33,
+            6 => 0x3f,
+            8 => 0x63f,
+            _ => 0,
+        };
+    }
+
+    std::darray<u8> encode_wav(sound& s, wav_encoding encoding) {
+        buffer& b = s.audio;
+        u32 bits = match (encoding) {
+            wav_encoding::uint8 => 8,
+            wav_encoding::int16 => 16,
+            wav_encoding::int24 => 24,
+            wav_encoding::int32 => 32,
+            wav_encoding::float32 => 32,
+        };
+        u32 tag = if (encoding == wav_encoding::float32) { wave_float } else { wave_pcm };
+        bool extensible = b.channels > 2;
+        u32 block = b.channels * bits / 8;
+        mut byte_writer w = default;
+        w.tag("RIFF");
+        w.u32_le(0);                    // filled in at the end
+        w.tag("WAVE");
+        w.tag("fmt ");
+        w.u32_le(if (extensible) { 40 } else { 16 });
+        w.u16_le(if (extensible) { wave_extensible } else { tag });
+        w.u16_le(b.channels);
+        w.u32_le(b.rate);
+        w.u32_le(b.rate * block);
+        w.u16_le(block);
+        w.u16_le(bits);
+        if (extensible) {
+            w.u16_le(22);
+            w.u16_le(bits);             // valid bits
+            w.u32_le(speaker_mask(b.channels));
+            // the sub-format GUID: the tag, then 0000-0010-8000-00aa00389b71
+            w.u16_le(tag);
+            std::array<u8, 14> rest = [0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71];
+            for (u8 x : rest) { w.bytes.push(x); }
+        }
+        w.tag("data");
+        usize data_size_at = w.bytes.length();
+        w.u32_le(0);
+        usize start = w.bytes.length();
+        std::span<f32> samples = b.samples.as_span();
+        match (encoding) {
+            wav_encoding::uint8 => { for (u8 x : to_uint8(samples, true, 1)) { w.bytes.push(x); } },
+            wav_encoding::int16 => {
+                for (i16 x : to_int16(samples, true, 1)) {
+                    u16 u = std::bit_cast<u16>(x);
+                    w.bytes.push(cast::truncate<u8>(u));
+                    w.bytes.push(cast::truncate<u8>(u >> 8));
+                }
+            },
+            wav_encoding::int24 => { for (u8 x : to_int24(samples)) { w.bytes.push(x); } },
+            wav_encoding::int32 => {
+                for (i32 x : to_int32(samples)) {
+                    u32 u = std::bit_cast<u32>(x);
+                    for (u32 i : 0..4) { w.bytes.push(cast::truncate<u8>(u >> (i * 8))); }
+                }
+            },
+            wav_encoding::float32 => {
+                for (f32 x : samples) {
+                    u32 u = std::bit_cast<u32>(x);
+                    for (u32 i : 0..4) { w.bytes.push(cast::truncate<u8>(u >> (i * 8))); }
+                }
+            },
+        }
+        usize data_size = w.bytes.length() - start;
+        w.put_u32_le(data_size_at, cast::truncate<u32>(data_size));
+        if ((data_size & 1) != 0) { w.bytes.push(0); }
+        match (s.loop) {
+            std::some(l) => {
+                if (l.end > l.start) {
+                    w.tag("smpl");
+                    w.u32_le(60);
+                    for (u32 i : 0..7) { w.u32_le(0); }     // manufacturer .. SMPTE offset
+                    w.u32_le(1);                            // loops
+                    w.u32_le(0);                            // sampler data
+                    w.u32_le(0);                            // cue id
+                    w.u32_le(0);                            // type: forward
+                    w.u32_le(cast::truncate<u32>(l.start));
+                    w.u32_le(cast::truncate<u32>(l.end - 1));
+                    w.u32_le(0);                            // fraction
+                    w.u32_le(0);                            // play count: forever
+                }
+            },
+            std::none => {},
+        }
+        w.put_u32_le(4, cast::truncate<u32>(w.bytes.length() - 8));
+        return std::take(mut w.bytes);
+    }
+
+    // ---- QOA ---------------------------------------------------------------------------------------
+
+    private compile_time usize qoa_slice_length = 20;
+    private compile_time usize qoa_slices_per_frame = 256;
+    private compile_time usize qoa_frame_length = 5120;            // samples per channel in a frame
+
+    // round((s + 1) ^ 2.75) for the 16 scale factors
+    private std::array<i64, 16> qoa_scalefactors() {
+        return [1, 7, 21, 45, 84, 138, 211, 304, 421, 562, 731, 928, 1157, 1419, 1715, 2048];
+    }
+
+    // ((1 << 16) + s - 1) / s: dividing by a scale factor as a multiplication
+    private std::array<i64, 16> qoa_reciprocals() {
+        return [65536, 9363, 3121, 1457, 781, 475, 311, 216, 156, 117, 90, 71, 57, 47, 39, 32];
+    }
+
+    // A residual's 3-bit code from its scaled value (-8..8)
+    private std::array<i64, 17> qoa_quantize() {
+        return [7, 7, 7, 5, 5, 3, 3, 1, 0, 0, 2, 2, 4, 4, 6, 6, 6];
+    }
+
+    // The residual of each scale factor and 3-bit code: round(factor * {0.75, -0.75, 2.5, -2.5,
+    // 4.5, -4.5, 7, -7}), halves away from zero
+    private std::array<i64, 128> qoa_dequantize() {
+        std::array<i64, 16> factors = qoa_scalefactors();
+        std::array<f64, 8> steps = [0.75, -0.75, 2.5, -2.5, 4.5, -4.5, 7.0, -7.0];
+        mut std::array<i64, 128> table = default;
+        for (usize s : 0..16) {
+            for (usize q : 0..8) {
+                f64 v = cast::round<f64>(factors[s]) * steps[q];
+                table[s * 8 + q] = cast::truncate<i64>(if (v < 0.0) { -((-v + 0.5).floor()) } else { (v + 0.5).floor() });
+            }
+        }
+        return table;
+    }
+
+    // A channel's predictor: the last four samples and their weights
+    private struct qoa_lms {
+        std::array<i64, 4> history = [0, 0, 0, 0];
+        std::array<i64, 4> weights = [0, 0, 0, 0];
+
+        i64 predict() {
+            mut i64 p = 0;
+            for (usize i : 0..4) { p = wrap_i32(p + wrap_i32(this.weights[i] * this.history[i])); }
+            return p >> 13;
+        }
+
+        void update(i64 sample, i64 residual) mut {
+            i64 delta = residual >> 4;
+            for (usize i : 0..4) { this.weights[i] = wrap_i32(this.weights[i] + (if (this.history[i] < 0) { -delta } else { delta })); }
+            this.history[0] = this.history[1];
+            this.history[1] = this.history[2];
+            this.history[2] = this.history[3];
+            this.history[3] = sample;
+        }
+    }
+
+    private i64 clamp_i16(i64 v) { return v.clamp(-32768, 32767); }
+
+    // `v` as the reference implementation's 32-bit C ints compute it (wrapping), so files are
+    // the same bytes as its
+    private i64 wrap_i32(i64 v) {
+        i64 low = v & 0xffffffff;
+        return if (low >= 0x80000000) { low - 0x100000000 } else { low };
+    }
+
+    // -1, 0 or 1
+    private i64 sign(i64 v) {
+        if (v > 0) { return 1; }
+        if (v < 0) { return -1; }
+        return 0;
+    }
+
+    // A 16-bit field of a packed QOA number as a signed value
+    private i64 signed_16(u64 v) {
+        mut i64 x = cast::truncate<i64>(v & 0xffff);
+        if (x >= 0x8000) { x -= 0x10000; }
+        return x;
+    }
+
+    // What a QOA file's header and first frame say
+    private struct qoa_info {
+        u32 channels = 0;
+        u32 rate = 0;
+        u64 total = 0;          // frames per channel; 0: a stream, read to its end
+    }
+
+    private std::result<qoa_info, decode_error> read_qoa_info(std::span<u8> file) {
+        mut byte_reader r = byte_reader{ .bytes = file };
+        if (!r.tag("qoaf")) { return std::error(decode_error::wrong_format); }
+        if (file.length() < 16) { return std::error(decode_error::damaged); }
+        mut u64 total = 0;
+        for (usize i : 0..4) { total = (total << 8) | cast<u64>(file[4 + i]); }
+        if (total > most_frames) { return std::error(decode_error::too_large); }
+        r.at = 8;
+        u64 frame = r.u64_be();
+        u32 channels = cast::truncate<u32>(frame >> 56);
+        u32 rate = cast::truncate<u32>((frame >> 32) & 0xffffff);
+        if (channels == 0 || rate == 0) { return std::error(decode_error::damaged); }
+        if (channels > most_channels) { return std::error(decode_error::too_large); }
+        return std::ok(qoa_info{ .channels = channels, .rate = rate, .total = total });
+    }
+
+    // The QOA frame at `at` decoded and appended to `out` (as f32), `at` moved past it; its
+    // frame count, 0 at the end of the file
+    private std::result<usize, decode_error> qoa_frame(std::span<u8> file, mut usize& at, qoa_info& info,
+        std::array<i64, 128>& dequantize, mut std::darray<qoa_lms>& lms, mut std::darray<f32>& out) {
+        mut byte_reader r = byte_reader{ .bytes = file };
+        r.at = at;
+        if (!r.has(8)) { return std::ok(0); }
+        u64 frame = r.u64_be();
+        u32 frame_channels = cast::truncate<u32>(frame >> 56);
+        u32 frame_rate = cast::truncate<u32>((frame >> 32) & 0xffffff);
+        usize frame_samples = cast::truncate<usize>((frame >> 16) & 0xffff);
+        usize frame_size = cast::truncate<usize>(frame & 0xffff);
+        if (frame_channels == 0 || frame_rate == 0 || frame_samples == 0 || frame_samples > qoa_frame_length) {
+            return std::error(decode_error::damaged);
+        }
+        // QOA allows the format to change between frames; one sound can't hold it
+        if (frame_channels != info.channels || frame_rate != info.rate) { return std::error(decode_error::unsupported); }
+        usize c = cast<usize>(info.channels);
+        usize slices = (frame_samples + qoa_slice_length - 1) / qoa_slice_length;
+        // (a frame may say it is larger than it is: the reference reader allows it too)
+        if (frame_size < 8 + c * 16 + slices * c * 8) { return std::error(decode_error::damaged); }
+        if (!r.has(c * 16 + slices * c * 8)) { return std::error(decode_error::damaged); }
+        lms.resize(c, qoa_lms{});
+        for (usize ch : 0..c) {
+            mut u64 history = r.u64_be();
+            mut u64 weights = r.u64_be();
+            for (usize i : 0..4) {
+                lms[ch].history[i] = signed_16(history >> 48);
+                lms[ch].weights[i] = signed_16(weights >> 48);
+                history <<= 16;
+                weights <<= 16;
+            }
+        }
+        usize first = out.length();
+        out.resize(first + frame_samples * c, 0.0);
+        for (usize slice_at : 0..slices) {
+            usize sample_index = slice_at * qoa_slice_length;
+            usize count = qoa_slice_length.min(frame_samples - sample_index);
+            for (usize ch : 0..c) {
+                mut u64 slice = r.u64_be();
+                usize factor = cast::truncate<usize>(slice >> 60);
+                slice <<= 4;
+                for (usize k : 0..count) {
+                    i64 predicted = lms[ch].predict();
+                    usize code = cast::truncate<usize>(slice >> 61);
+                    i64 residual = dequantize[factor * 8 + code];
+                    i64 value = clamp_i16(predicted + residual);
+                    out[first + (sample_index + k) * c + ch] = cast::round<f32>(value) / 32768.0;
+                    slice <<= 3;
+                    lms[ch].update(value, residual);
+                }
+            }
+        }
+        at = r.at;
+        return std::ok(frame_samples);
+    }
+
+    std::result<sound, decode_error> decode_qoa(std::span<u8> file) {
+        qoa_info info = read_qoa_info(file)?;
+        std::array<i64, 128> dequantize = qoa_dequantize();
+        mut std::darray<f32> samples = default;
+        if (info.total > 0) { samples.reserve(cast::truncate<usize>(info.total) * cast<usize>(info.channels)); }
+        mut std::darray<qoa_lms> lms = default;
+        mut usize at = 8;
+        mut u64 decoded = 0;
+        while (info.total == 0 || decoded < info.total) {
+            usize n = qoa_frame(file, mut at, info, dequantize, mut lms, mut samples)?;
+            if (n == 0) { break; }
+            decoded += cast<u64>(n);
+        }
+        if (info.total > 0 && decoded < info.total) { return std::error(decode_error::damaged); }
+        return std::ok(sound{ .audio = buffer{ .rate = info.rate, .channels = info.channels, .samples = move samples }, .loop = std::none });
+    }
+
+    std::darray<u8> encode_qoa(sound& s) {
+        buffer& b = s.audio;
+        run_time check (b.channels >= 1 && b.channels <= 255) else "std::audio::encode_qoa: QOA holds 1 to 255 channels";
+        run_time check (b.rate >= 1 && b.rate <= 16777215) else "std::audio::encode_qoa: QOA's rate is 1 to 16777215 Hz";
+        usize c = cast<usize>(b.channels);
+        usize frames = b.frames();
+        std::darray<i16> pcm = to_int16(b.samples.as_span(), false, 0);
+        std::array<i64, 16> factors = qoa_scalefactors();
+        std::array<i64, 16> reciprocals = qoa_reciprocals();
+        std::array<i64, 17> quantize = qoa_quantize();
+        std::array<i64, 128> dequantize = qoa_dequantize();
+        mut std::darray<qoa_lms> lms = default;
+        mut std::darray<usize> previous_factor = default;
+        for (usize ch : 0..c) {
+            lms.push(qoa_lms{ .weights = [0, 0, -(1 << 13), 1 << 14] });
+            previous_factor.push(0);
+        }
+        mut byte_writer w = default;
+        w.tag("qoaf");
+        for (u32 i : 0..4) { w.bytes.push(cast::truncate<u8>(cast<u64>(frames) >> ((3 - cast<u64>(i)) * 8))); }
+        mut usize frame_start = 0;
+        while (frame_start < frames) {
+            usize frame_samples = qoa_frame_length.min(frames - frame_start);
+            usize slices = (frame_samples + qoa_slice_length - 1) / qoa_slice_length;
+            usize frame_size = 8 + c * 16 + slices * c * 8;
+            // each frame starts its search for scale factors from 0 again (as the reference does)
+            for (usize ch : 0..c) { previous_factor[ch] = 0; }
+            w.u64_be((cast<u64>(b.channels) << 56) | (cast<u64>(b.rate) << 32) | (cast<u64>(frame_samples) << 16) | cast<u64>(frame_size));
+            for (usize ch : 0..c) {
+                mut u64 history = 0;
+                mut u64 weights = 0;
+                for (usize i : 0..4) {
+                    history = (history << 16) | (std::bit_cast<u64>(lms[ch].history[i]) & 0xffff);
+                    weights = (weights << 16) | (std::bit_cast<u64>(lms[ch].weights[i]) & 0xffff);
+                }
+                w.u64_be(history);
+                w.u64_be(weights);
+            }
+            for (usize at : 0..slices) {
+                usize sample_index = at * qoa_slice_length;
+                usize count = qoa_slice_length.min(frame_samples - sample_index);
+                for (usize ch : 0..c) {
+                    // every scale factor tried (the last one first), the one with the least error kept
+                    mut u64 best_rank = 0xffffffffffffffff;
+                    mut u64 best_slice = 0;
+                    mut qoa_lms best_lms = lms[ch];
+                    mut usize best_factor = 0;
+                    for (usize tried : 0..16) {
+                        usize factor = (tried + previous_factor[ch]) % 16;
+                        mut qoa_lms state = lms[ch];
+                        mut u64 slice = cast<u64>(factor);
+                        mut u64 rank = 0;
+                        for (usize k : 0..count) {
+                            i64 sample = cast<i64>(pcm[(frame_start + sample_index + k) * c + ch]);
+                            i64 predicted = state.predict();
+                            i64 residual = sample - predicted;
+                            // residual / factor, rounded away from zero
+                            mut i64 scaled = wrap_i32(wrap_i32(residual * reciprocals[factor]) + (1 << 15)) >> 16;
+                            scaled = scaled + sign(residual) - sign(scaled);
+                            usize code = cast::truncate<usize>(quantize[cast::truncate<usize>(scaled.clamp(-8, 8) + 8)]);
+                            i64 dequantized = dequantize[factor * 8 + code];
+                            i64 reconstructed = clamp_i16(predicted + dequantized);
+                            // large weights make the predictor unstable: they count as error
+                            mut i64 squares = 0;
+                            for (usize i : 0..4) { squares = wrap_i32(squares + wrap_i32(state.weights[i] * state.weights[i])); }
+                            mut i64 penalty = (squares >> 18) - 0x8ff;
+                            if (penalty < 0) { penalty = 0; }
+                            i64 error = sample - reconstructed;
+                            rank += cast::truncate<u64>(error * error + wrap_i32(penalty * penalty));
+                            if (rank > best_rank) { break; }
+                            state.update(reconstructed, dequantized);
+                            slice = (slice << 3) | cast<u64>(code);
+                        }
+                        if (rank < best_rank) {
+                            best_rank = rank;
+                            best_slice = slice;
+                            best_lms = state;
+                            best_factor = factor;
+                        }
+                    }
+                    previous_factor[ch] = best_factor;
+                    lms[ch] = best_lms;
+                    best_slice <<= cast<u64>((qoa_slice_length - count) * 3);
+                    w.u64_be(best_slice);
+                }
+            }
+            frame_start += frame_samples;
+        }
+        return std::take(mut w.bytes);
+    }
+
+    // ---- streaming -----------------------------------------------------------------------------
+
+    // What a decoder reads from
+    private enum decoder_source : u8 {
+        wav(wav_info),
+        qoa(qoa_info),
+        flac(flac_stream),
+        vorbis(vorbis_stream),
+        mp3(mp3_stream),
+    }
+
+    class decoder {
+    public:
+        static std::result<decoder, decode_error> open(std::darray<u8> file) {
+            byte_reader r = byte_reader{ .bytes = file.as_span() };
+            if (r.tag("RIFF")) {
+                wav_info info = read_wav_info(file.as_span())?;
+                mut decoder d = decoder::made(move file, decoder_source::wav(info));
+                d.next_byte = 0;
+                return std::ok(move d);
+            }
+            if (r.tag("qoaf")) {
+                qoa_info info = read_qoa_info(file.as_span())?;
+                return std::ok(decoder::made(move file, decoder_source::qoa(info)));
+            }
+            if (r.tag("fLaC") || flac_after_id3(file.as_span())) {
+                flac_stream s = flac_stream::open(move file)?;
+                return std::ok(decoder::made(default, decoder_source::flac(move s)));
+            }
+            if (r.tag("OggS")) {
+                vorbis_stream s = vorbis_stream::open(move file)?;
+                return std::ok(decoder::made(default, decoder_source::vorbis(move s)));
+            }
+            if (looks_like_mp3(file.as_span())) {
+                mp3_stream s = mp3_stream::open(move file)?;
+                return std::ok(decoder::made(default, decoder_source::mp3(move s)));
+            }
+            return std::error(decode_error::wrong_format);
+        }
+
+        u32 rate() {
+            return match (this.source) {
+                decoder_source::wav(w) => w.rate,
+                decoder_source::qoa(q) => q.rate,
+                decoder_source::flac(f) => f.rate(),
+                decoder_source::vorbis(v) => v.rate(),
+                decoder_source::mp3(m) => m.rate(),
+            };
+        }
+
+        u32 channels() {
+            return match (this.source) {
+                decoder_source::wav(w) => w.channels,
+                decoder_source::qoa(q) => q.channels,
+                decoder_source::flac(f) => f.channels(),
+                decoder_source::vorbis(v) => v.channels(),
+                decoder_source::mp3(m) => m.channels(),
+            };
+        }
+
+        std::option<u64> length() {
+            return match (this.source) {
+                decoder_source::wav(w) => std::some(cast<u64>(w.frames)),
+                decoder_source::qoa(q) => if (q.total == 0) { std::none } else { std::some(q.total) },
+                decoder_source::flac(f) => f.length(),
+                decoder_source::vorbis(v) => v.length(),
+                decoder_source::mp3(m) => m.length(),
+            };
+        }
+
+        std::option<loop_range> loop() {
+            return match (this.source) {
+                decoder_source::wav(w) => w.loop,
+                decoder_source::qoa(q) => std::none,
+                decoder_source::flac(f) => f.loop(),
+                decoder_source::vorbis(v) => v.loop(),
+                decoder_source::mp3(m) => std::none,
+            };
+        }
+
+        u64 position() { return this.at_frame; }
+
+        std::result<usize, decode_error> read(usize frames, mut std::darray<f32>& out) mut {
+            usize c = cast<usize>(this.channels());
+            mut usize given = 0;
+            while (given < frames) {
+                usize ready = (this.pending.length() - this.pending_at) / c;
+                if (ready == 0) {
+                    this.pending.clear();
+                    this.pending_at = 0;
+                    if (!this.refill()?) { break; }
+                    continue;
+                }
+                usize take = ready.min(frames - given);
+                for (usize i : 0..take * c) { out.push(this.pending[this.pending_at + i]); }
+                this.pending_at += take * c;
+                given += take;
+                this.at_frame += cast<u64>(take);
+            }
+            return std::ok(given);
+        }
+
+        std::result<void, decode_error> seek(u64 frame) mut {
+            this.pending.clear();
+            this.pending_at = 0;
+            this.ended = false;
+            // where decoding starts again, at or before `frame`
+            mut u64 from = 0;
+            match (mut this.source) {
+                decoder_source::wav(w) => {
+                    from = frame.min(cast<u64>(w.frames));
+                    this.next_byte = cast::truncate<usize>(from);
+                },
+                decoder_source::qoa(q) => {
+                    // every frame but the last holds 5120 frames, so a frame's place is known
+                    u64 index = frame / cast<u64>(qoa_frame_length);
+                    usize c = cast<usize>(q.channels);
+                    usize full = 8 + c * 16 + (qoa_frame_length / qoa_slice_length) * c * 8;
+                    from = index * cast<u64>(qoa_frame_length);
+                    this.next_byte = 8 + cast::truncate<usize>(index) * full;
+                    if (q.total > 0 && from > q.total) {
+                        from = q.total;
+                        this.ended = true;
+                    }
+                },
+                decoder_source::flac(f) => { from = f.rewind_to(frame); },
+                decoder_source::vorbis(v) => { from = v.seek_near(frame)?; },
+                decoder_source::mp3(m) => { from = m.seek_near(frame)?; },
+            }
+            this.at_frame = from;
+            // then decoded up to `frame`, the rest of the block kept
+            mut std::darray<f32> skipped = default;
+            while (this.at_frame < frame) {
+                skipped.clear();
+                usize n = this.read(cast::truncate<usize>((frame - this.at_frame).min(65536)), mut skipped)?;
+                if (n == 0) { break; }
+            }
+            return std::ok();
+        }
+
+    private:
+        std::darray<u8>             file;           // WAV and QOA (FLAC and Vorbis keep theirs)
+        decoder_source              source;
+        std::darray<f32>            pending;        // decoded, not yet read
+        usize                       pending_at;
+        u64                         at_frame;
+        usize                       next_byte;      // WAV: the next frame; QOA: the next frame's byte
+        bool                        ended;
+        std::darray<qoa_lms>        lms;
+        std::array<i64, 128>        dequantize;
+
+        static decoder made(std::darray<u8> file, decoder_source source) {
+            return decoder{ .file = move file, .source = move source, .pending = default, .pending_at = 0, .at_frame = 0,
+                .next_byte = 8, .ended = false, .lms = default, .dequantize = qoa_dequantize() };
+        }
+
+        // The next block into `pending`; false at the end
+        std::result<bool, decode_error> refill() mut {
+            if (this.ended) { return std::ok(false); }
+            match (mut this.source) {
+                decoder_source::wav(w) => {
+                    usize from = this.next_byte;
+                    usize n = (w.frames - from.min(w.frames)).min(4096);
+                    if (n == 0) { return std::ok(false); }
+                    wav_samples(this.file.as_span(), w, from, n, mut this.pending);
+                    this.next_byte = from + n;
+                    return std::ok(true);
+                },
+                decoder_source::qoa(q) => {
+                    usize n = qoa_frame(this.file.as_span(), mut this.next_byte, q, this.dequantize, mut this.lms, mut this.pending)?;
+                    return std::ok(n > 0);
+                },
+                decoder_source::flac(f) => {
+                    usize n = f.next(mut this.pending)?;
+                    return std::ok(n > 0);
+                },
+                decoder_source::vorbis(v) => {
+                    // the first packet only primes the overlap: 0 frames, but more follow
+                    while (true) {
+                        match (v.next(mut this.pending)?) {
+                            std::some(n) => { if (n > 0) { return std::ok(true); } },
+                            std::none => { return std::ok(false); },
+                        }
+                    }
+                    return std::ok(false);
+                },
+                decoder_source::mp3(m) => {
+                    // a frame whose main data isn't all there yet gives nothing: on to the next
+                    while (true) {
+                        match (m.next(mut this.pending)?) {
+                            std::some(n) => { if (n > 0) { return std::ok(true); } },
+                            std::none => { return std::ok(false); },
+                        }
+                    }
+                    return std::ok(false);
+                },
+            }
+        }
+    }
+}

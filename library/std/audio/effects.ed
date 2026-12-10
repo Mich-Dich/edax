@@ -1,0 +1,1550 @@
+// The Edax standard library: module std::audio::effects (see effects.edh).
+
+namespace std::audio {
+    // Parameters that change filters are followed in steps of this many frames
+    private compile_time u32 control_step = 16;
+
+    private compile_time f64 two_pi = 6.283185307179586;
+
+    private f32 from_decibels(f32 db) { return (db * 0.115129255).exp(); }
+
+    private f32 to_decibels(f32 level) { return 20.0 * level.max(0.000000001).log10(); }
+
+    // 20 log10(level), to about 0.0001 dB, without a library call
+    private f32 quick_decibels(f32 level) {
+        f32 x = level.max(0.000000001);
+        u32 bits = std::bit_cast<u32>(x);
+        f32 e = cast::round<f32>((bits >> 23) & 255) - 127.0;
+        f32 m = std::bit_cast<f32>((bits & 8388607) | 1065353216);     // the mantissa, 1 to 2
+        f32 t = (m - 1.0) / (m + 1.0);
+        f32 t2 = t * t;
+        f32 ln_m = 2.0 * t * (1.0 + t2 * (0.33333333 + t2 * (0.2 + t2 * (0.14285714 + t2 * 0.11111111))));
+        return 6.02059991 * e + 8.68588964 * ln_m;
+    }
+
+    // 10^(db / 20), to about 1e-6 relative, without a library call
+    private f32 quick_from_decibels(f32 db) {
+        f32 x = (db * 0.166096405).clamp(-126.0, 126.0);   // log2 of the factor
+        f32 whole = x.floor();
+        f32 f = (x - whole) * 0.693147181;                 // the fraction, as a natural exponent
+        f32 p = 1.0 + f * (1.0 + f * (0.5 + f * (0.16666667 + f * (0.041666668 + f * (0.0083333338 + f * 0.0013888889)))));
+        u32 scale = cast::truncate<u32>(cast::truncate<i32>(whole) + 127) << 23;
+        return p * std::bit_cast<f32>(scale);
+    }
+
+    // tanh(x), with e^(2x) from quick_from_decibels (about 1e-6 relative)
+    private f32 soft_clip(f32 x) {
+        f32 c = x.clamp(-20.0, 20.0);
+        f32 e = quick_from_decibels(c * 17.3717793);
+        return (e - 1.0) / (e + 1.0);
+    }
+
+    // The coefficient of a one-pole low pass at `hertz`
+    private f32 one_pole(f32 hertz, u32 rate) {
+        return 1.0 - (-6.2831853 * hertz.min(cast::round<f32>(rate) * 0.49) / cast::round<f32>(rate)).exp();
+    }
+
+    struct parameter {
+        static parameter of(f32 start) { return parameter{ .value = start, .target = start }; }
+
+        void to(f32 goal, u32 frames) mut {
+            this.target = goal;
+            if (frames == 0) {
+                this.value = goal;
+                this.step = 0.0;
+                this.left = 0;
+                return;
+            }
+            this.step = (goal - this.value) / cast::round<f32>(frames);
+            this.left = frames;
+        }
+
+        f32 next() mut {
+            f32 v = this.value;
+            if (this.left > 0) {
+                this.left -= 1;
+                this.value = if (this.left == 0) { this.target } else { this.value + this.step };
+            }
+            return v;
+        }
+
+        void skip(u32 frames) mut {
+            if (frames >= this.left) {
+                this.value = this.target;
+                this.left = 0;
+            } else {
+                this.left -= frames;
+                this.value += this.step * cast::round<f32>(frames);
+            }
+        }
+
+        bool moving() { return this.left > 0; }
+    }
+
+    template<type E>
+    std::darray<control_info> controls(E& effect_value) {
+        mut std::darray<control_info> out = default;
+        for compile_time (std::meta::field f : std::meta::fields<E>()) {
+            compile_time type ft = f.type;
+            if compile_time (std::is_same<ft, parameter>()) {
+                control c = f.annotation<control>().value_or(control{});
+                out.push(control_info{ .name = f.name, .unit = c.unit, .min = c.min, .max = c.max,
+                    .logarithmic = c.logarithmic, .value = f.get(effect_value).target });
+            }
+        }
+        return out;
+    }
+
+    template<type E>
+    usize control_index(std::str name) {
+        mut usize at = 0;
+        for compile_time (std::meta::field f : std::meta::fields<E>()) {
+            compile_time type ft = f.type;
+            if compile_time (std::is_same<ft, parameter>()) {
+                if (f.name == name) { return at; }
+                at += 1;
+            }
+        }
+        run_time check (false) else f"std::audio::control_index: no control '{name}'";
+        return 0;
+    }
+
+    template<type E>
+    bool set_control(mut E& effect_value, usize index, f32 value, u32 frames) {
+        mut usize at = 0;
+        for compile_time (std::meta::field f : std::meta::fields<E>()) {
+            compile_time type ft = f.type;
+            if compile_time (std::is_same<ft, parameter>()) {
+                if (at == index) {
+                    control c = f.annotation<control>().value_or(control{});
+                    f.get(mut effect_value).to(value.clamp(c.min, c.max), frames);
+                    return true;
+                }
+                at += 1;
+            }
+        }
+        return false;
+    }
+
+    // ---- filters ---------------------------------------------------------------------------------
+
+    // A biquad's coefficients (a0 divided out)
+    private struct coefficients {
+        f64 b0 = 1.0;
+        f64 b1 = 0.0;
+        f64 b2 = 0.0;
+        f64 a1 = 0.0;
+        f64 a2 = 0.0;
+
+        static coefficients design(filter_shape shape, f32 hertz, f32 q, f32 db, u32 rate) {
+            f64 fs = cast::round<f64>(rate);
+            f64 f = cast<f64>(hertz).clamp(1.0, fs * 0.49);
+            f64 w0 = two_pi * f / fs;
+            f64 cw = w0.cos();
+            f64 alpha = w0.sin() / (2.0 * cast<f64>(q).max(0.01));
+            f64 a = (cast<f64>(db) * 0.057564627).exp();         // 10^(db / 40)
+            f64 sa = 2.0 * a.sqrt() * alpha;
+            mut f64 b0 = 1.0;
+            mut f64 b1 = 0.0;
+            mut f64 b2 = 0.0;
+            mut f64 a0 = 1.0;
+            mut f64 a1 = 0.0;
+            mut f64 a2 = 0.0;
+            match (shape) {
+                filter_shape::low_pass => {
+                    b0 = (1.0 - cw) * 0.5; b1 = 1.0 - cw; b2 = b0;
+                    a0 = 1.0 + alpha; a1 = -2.0 * cw; a2 = 1.0 - alpha;
+                },
+                filter_shape::high_pass => {
+                    b0 = (1.0 + cw) * 0.5; b1 = -(1.0 + cw); b2 = b0;
+                    a0 = 1.0 + alpha; a1 = -2.0 * cw; a2 = 1.0 - alpha;
+                },
+                filter_shape::band_pass => {
+                    b0 = alpha; b1 = 0.0; b2 = -alpha;
+                    a0 = 1.0 + alpha; a1 = -2.0 * cw; a2 = 1.0 - alpha;
+                },
+                filter_shape::notch => {
+                    b0 = 1.0; b1 = -2.0 * cw; b2 = 1.0;
+                    a0 = 1.0 + alpha; a1 = -2.0 * cw; a2 = 1.0 - alpha;
+                },
+                filter_shape::peak => {
+                    b0 = 1.0 + alpha * a; b1 = -2.0 * cw; b2 = 1.0 - alpha * a;
+                    a0 = 1.0 + alpha / a; a1 = -2.0 * cw; a2 = 1.0 - alpha / a;
+                },
+                filter_shape::low_shelf => {
+                    b0 = a * ((a + 1.0) - (a - 1.0) * cw + sa);
+                    b1 = 2.0 * a * ((a - 1.0) - (a + 1.0) * cw);
+                    b2 = a * ((a + 1.0) - (a - 1.0) * cw - sa);
+                    a0 = (a + 1.0) + (a - 1.0) * cw + sa;
+                    a1 = -2.0 * ((a - 1.0) + (a + 1.0) * cw);
+                    a2 = (a + 1.0) + (a - 1.0) * cw - sa;
+                },
+                filter_shape::high_shelf => {
+                    b0 = a * ((a + 1.0) + (a - 1.0) * cw + sa);
+                    b1 = -2.0 * a * ((a - 1.0) + (a + 1.0) * cw);
+                    b2 = a * ((a + 1.0) + (a - 1.0) * cw - sa);
+                    a0 = (a + 1.0) - (a - 1.0) * cw + sa;
+                    a1 = 2.0 * ((a - 1.0) - (a + 1.0) * cw);
+                    a2 = (a + 1.0) - (a - 1.0) * cw - sa;
+                },
+                filter_shape::all_pass => {
+                    b0 = 1.0 - alpha; b1 = -2.0 * cw; b2 = 1.0 + alpha;
+                    a0 = 1.0 + alpha; a1 = -2.0 * cw; a2 = 1.0 - alpha;
+                },
+            }
+            return coefficients{ .b0 = b0 / a0, .b1 = b1 / a0, .b2 = b2 / a0, .a1 = a1 / a0, .a2 = a2 / a0 };
+        }
+
+        f64 magnitude(f32 hertz, u32 rate) {
+            f64 w = two_pi * cast<f64>(hertz) / cast::round<f64>(rate);
+            f64 c1 = w.cos();
+            f64 s1 = w.sin();
+            f64 c2 = (2.0 * w).cos();
+            f64 s2 = (2.0 * w).sin();
+            f64 nr = this.b0 + this.b1 * c1 + this.b2 * c2;
+            f64 ni = -(this.b1 * s1 + this.b2 * s2);
+            f64 dr = 1.0 + this.a1 * c1 + this.a2 * c2;
+            f64 di = -(this.a1 * s1 + this.a2 * s2);
+            return ((nr * nr + ni * ni) / (dr * dr + di * di)).sqrt();
+        }
+
+        // One sample through, with its state at state[at], state[at + 1]
+        f32 run_at(f32 x, mut std::darray<f64>& state, usize at) {
+            f64 v = cast<f64>(x);
+            f64 y = this.b0 * v + state[at];
+            state[at] = this.b1 * v - this.a1 * y + state[at + 1];
+            state[at + 1] = this.b2 * v - this.a2 * y;
+            return cast::round<f32>(y);
+        }
+
+        // One sample through, with its state (transposed direct form II)
+        f32 run(f32 x, mut f64& z1, mut f64& z2) {
+            f64 v = cast<f64>(x);
+            f64 y = this.b0 * v + z1;
+            z1 = this.b1 * v - this.a1 * y + z2;
+            z2 = this.b2 * v - this.a2 * y;
+            return cast::round<f32>(y);
+        }
+    }
+
+    // One sample through a biquad whose state is z[at], z[at + 1]
+    private f32 section(coefficients k, f32 x, mut std::array<f64, 18>& z, usize at) {
+        f64 v = cast<f64>(x);
+        f64 y = k.b0 * v + z[at];
+        z[at] = k.b1 * v - k.a1 * y + z[at + 1];
+        z[at + 1] = k.b2 * v - k.a2 * y;
+        return cast::round<f32>(y);
+    }
+
+    // A biquad's coefficients in both lanes of a pair of channels
+    private struct wide_section {
+        f64x2 b0 = default;
+        f64x2 b1 = default;
+        f64x2 b2 = default;
+        f64x2 a1 = default;
+        f64x2 a2 = default;
+
+        static wide_section of(coefficients k) {
+            return wide_section{ .b0 = f64x2::splat(k.b0), .b1 = f64x2::splat(k.b1), .b2 = f64x2::splat(k.b2),
+                .a1 = f64x2::splat(k.a1), .a2 = f64x2::splat(k.a2) };
+        }
+
+        // The pair through the section whose state is z[at], z[at + 1] (rounded to f32 between
+        // sections, as `section` does)
+        f64x2 run(f64x2 x, mut std::array<f64x2, 18>& z, usize at) {
+            f64x2 y = this.b0 * x + z[at];
+            z[at] = this.b1 * x - this.a1 * y + z[at + 1];
+            z[at + 1] = this.b2 * x - this.a2 * y;
+            return cast<f64x2>(cast::round<f32x2>(y));
+        }
+    }
+
+    // ---- gain, panner ----------------------------------------------------------------------------
+
+    class gain {
+    public:
+        static gain make(f32 decibels) { return gain{ .decibels = parameter::of(decibels) }; }
+
+        void prepare(u32 rate, u32 channels, u32 frames) mut override {}
+
+        void process(std::span<mut f32> samples, block_info b) mut override {
+            usize ch = cast<usize>(b.channels);
+            if (!this.decibels.moving()) {
+                f32 g = from_decibels(this.decibels.value);
+                for (usize i : 0..cast<usize>(b.frames) * ch) { samples[i] *= g; }
+                return;
+            }
+            for (usize f : 0..cast<usize>(b.frames)) {
+                f32 g = from_decibels(this.decibels.next());
+                for (usize c : 0..ch) { samples[f * ch + c] *= g; }
+            }
+        }
+
+        void reset() mut override {}
+
+        bool set(usize index, f32 value, u32 frames) mut override { return set_control(mut this, index, value, frames); }
+    }
+
+    class panner {
+    public:
+        static panner make(f32 pan, f32 width) { return panner{ .pan = parameter::of(pan), .width = parameter::of(width) }; }
+
+        void prepare(u32 rate, u32 channels, u32 frames) mut override {}
+
+        void process(std::span<mut f32> samples, block_info b) mut override {
+            if (b.channels != 2) {
+                this.pan.skip(b.frames);
+                this.width.skip(b.frames);
+                return;
+            }
+            for (usize f : 0..cast<usize>(b.frames)) {
+                f32 p = this.pan.next();
+                f32 w = this.width.next();
+                f32 l = samples[f * 2];
+                f32 r = samples[f * 2 + 1];
+                f32 m = (l + r) * 0.5;
+                f32 s = (l - r) * 0.5 * w;
+                samples[f * 2] = (m + s) * (1.0 - p).min(1.0);
+                samples[f * 2 + 1] = (m - s) * (1.0 + p).min(1.0);
+            }
+        }
+
+        void reset() mut override {}
+
+        bool set(usize index, f32 value, u32 frames) mut override { return set_control(mut this, index, value, frames); }
+    }
+
+    // ---- biquad, three_band ----------------------------------------------------------------------
+
+    class biquad {
+    public:
+        static biquad make(filter_shape shape, f32 frequency, f32 q, f32 decibels) {
+            return biquad{ .shape = shape, .frequency = parameter::of(frequency), .q = parameter::of(q),
+                .decibels = parameter::of(decibels), .sample_rate = 48000, .state = default, .now = default };
+        }
+
+        f32 response(f32 hertz, u32 rate) {
+            return cast::round<f32>(coefficients::design(this.shape, this.frequency.target, this.q.target, this.decibels.target, rate).magnitude(hertz, rate));
+        }
+
+        void prepare(u32 rate, u32 channels, u32 frames) mut override {
+            this.sample_rate = rate;
+            this.state.clear();
+            this.state.resize(cast<usize>(channels) * 2, 0.0);
+            this.now = coefficients::design(this.shape, this.frequency.value, this.q.value, this.decibels.value, rate);
+        }
+
+        void process(std::span<mut f32> samples, block_info b) mut override {
+            usize ch = cast<usize>(b.channels);
+            mut usize f = 0;
+            while (f < cast<usize>(b.frames)) {
+                usize n = (cast<usize>(b.frames) - f).min(cast<usize>(control_step));
+                if (this.frequency.moving() || this.q.moving() || this.decibels.moving()) {
+                    this.frequency.skip(cast::truncate<u32>(n));
+                    this.q.skip(cast::truncate<u32>(n));
+                    this.decibels.skip(cast::truncate<u32>(n));
+                    this.now = coefficients::design(this.shape, this.frequency.value, this.q.value, this.decibels.value, this.sample_rate);
+                }
+                for (usize c : 0..ch) {
+                    mut f64 z1 = this.state[c * 2];
+                    mut f64 z2 = this.state[c * 2 + 1];
+                    for (usize k : f..f + n) {
+                        samples[k * ch + c] = this.now.run(samples[k * ch + c], mut z1, mut z2);
+                    }
+                    this.state[c * 2] = z1;
+                    this.state[c * 2 + 1] = z2;
+                }
+                f += n;
+            }
+        }
+
+        void reset() mut override {
+            for (usize i : 0..this.state.length()) { this.state[i] = 0.0; }
+        }
+
+        bool set(usize index, f32 value, u32 frames) mut override { return set_control(mut this, index, value, frames); }
+
+    private:
+        u32                 sample_rate;
+        std::darray<f64>    state;          // z1, z2 per channel
+        coefficients        now;
+    }
+
+    class three_band {
+    public:
+        static three_band make(f32 low, f32 mid, f32 high) {
+            return three_band{ .low = parameter::of(low), .mid = parameter::of(mid), .high = parameter::of(high),
+                .low_crossover = parameter::of(300.0), .high_crossover = parameter::of(3000.0),
+                .sample_rate = 48000, .state = default, .filters = default, .gains = default };
+        }
+
+        void prepare(u32 rate, u32 channels, u32 frames) mut override {
+            this.sample_rate = rate;
+            this.state.clear();
+            this.state.resize(cast<usize>(channels) * 18, 0.0);
+            this.design();
+            this.gains = [from_decibels(this.low.value), from_decibels(this.mid.value), from_decibels(this.high.value)];
+        }
+
+        void process(std::span<mut f32> samples, block_info b) mut override {
+            usize ch = cast<usize>(b.channels);
+            mut usize f = 0;
+            while (f < cast<usize>(b.frames)) {
+                usize n = (cast<usize>(b.frames) - f).min(cast<usize>(control_step));
+                u32 n32 = cast::truncate<u32>(n);
+                if (this.low_crossover.moving() || this.high_crossover.moving()) {
+                    this.low_crossover.skip(n32);
+                    this.high_crossover.skip(n32);
+                    this.design();
+                }
+                std::array<f32, 3> from = this.gains;
+                mut std::array<f32, 3> to = from;
+                if (this.low.moving() || this.mid.moving() || this.high.moving()) {
+                    this.low.skip(n32);
+                    this.mid.skip(n32);
+                    this.high.skip(n32);
+                    to = [from_decibels(this.low.value), from_decibels(this.mid.value), from_decibels(this.high.value)];
+                }
+                f32 inv = 1.0 / cast::round<f32>(n);
+                std::array<coefficients, 5> fl = this.filters;
+                if (ch == 2) {
+                    // both channels at once, a lane each
+                    mut std::array<wide_section, 5> wide = default;
+                    for (usize i : 0..5) { wide[i] = wide_section::of(fl[i]); }
+                    mut std::array<f64x2, 18> z = default;
+                    for (usize i : 0..18) { z[i] = [this.state[i], this.state[18 + i]]; }
+                    for (usize j : 0..n) {
+                        usize k = (f + j) * 2;
+                        f32 w = cast::round<f32>(j + 1) * inv;
+                        f64x2 x = [cast<f64>(samples[k]), cast<f64>(samples[k + 1])];
+                        f64x2 l1 = wide[0].run(x, mut z, 0);
+                        f64x2 l2 = wide[0].run(l1, mut z, 2);
+                        f64x2 lo = wide[2].run(l2, mut z, 4);
+                        f64x2 h1 = wide[1].run(x, mut z, 6);
+                        f64x2 rest = wide[1].run(h1, mut z, 8);
+                        f64x2 m1 = wide[3].run(rest, mut z, 10);
+                        f64x2 mi = wide[3].run(m1, mut z, 12);
+                        f64x2 t1 = wide[4].run(rest, mut z, 14);
+                        f64x2 hi = wide[4].run(t1, mut z, 16);
+                        f32 gl = from[0] + (to[0] - from[0]) * w;
+                        f32 gm = from[1] + (to[1] - from[1]) * w;
+                        f32 gh = from[2] + (to[2] - from[2]) * w;
+                        for (usize c : 0..2) {
+                            samples[k + c] = cast::round<f32>(lo[c]) * gl + cast::round<f32>(mi[c]) * gm + cast::round<f32>(hi[c]) * gh;
+                        }
+                    }
+                    for (usize i : 0..18) {
+                        this.state[i] = z[i][0];
+                        this.state[18 + i] = z[i][1];
+                    }
+                } else {
+                    for (usize c : 0..ch) {
+                        mut std::array<f64, 18> z = default;
+                        for (usize i : 0..18) { z[i] = this.state[c * 18 + i]; }
+                        for (usize j : 0..n) {
+                            usize k = (f + j) * ch + c;
+                            f32 w = cast::round<f32>(j + 1) * inv;
+                            f32 x = samples[k];
+                            // low: two low passes at the low crossover, then the high crossover's all pass (to stay in phase)
+                            f32 l1 = section(fl[0], x, mut z, 0);
+                            f32 l2 = section(fl[0], l1, mut z, 2);
+                            f32 lo = section(fl[2], l2, mut z, 4);
+                            f32 h1 = section(fl[1], x, mut z, 6);
+                            f32 rest = section(fl[1], h1, mut z, 8);
+                            f32 m1 = section(fl[3], rest, mut z, 10);
+                            f32 mi = section(fl[3], m1, mut z, 12);
+                            f32 t1 = section(fl[4], rest, mut z, 14);
+                            f32 hi = section(fl[4], t1, mut z, 16);
+                            samples[k] = lo * (from[0] + (to[0] - from[0]) * w) + mi * (from[1] + (to[1] - from[1]) * w)
+                                + hi * (from[2] + (to[2] - from[2]) * w);
+                        }
+                        for (usize i : 0..18) { this.state[c * 18 + i] = z[i]; }
+                    }
+                }
+                this.gains = to;
+                f += n;
+            }
+        }
+
+        void reset() mut override {
+            for (usize i : 0..this.state.length()) { this.state[i] = 0.0; }
+        }
+
+        bool set(usize index, f32 value, u32 frames) mut override { return set_control(mut this, index, value, frames); }
+
+    private:
+        u32                         sample_rate;
+        std::darray<f64>            state;      // 9 sections' z1, z2 per channel
+        std::array<coefficients, 5> filters;    // low pass and high pass at the low crossover, all pass, low pass and high pass at the high one
+        std::array<f32, 3>          gains;      // the bands' gains the last step ended with
+
+        void design() mut {
+            f32 lc = this.low_crossover.value;
+            f32 hc = this.high_crossover.value.max(lc * 1.5);
+            this.filters[0] = coefficients::design(filter_shape::low_pass, lc, 0.70710678, 0.0, this.sample_rate);
+            this.filters[1] = coefficients::design(filter_shape::high_pass, lc, 0.70710678, 0.0, this.sample_rate);
+            this.filters[2] = coefficients::design(filter_shape::all_pass, hc, 0.70710678, 0.0, this.sample_rate);
+            this.filters[3] = coefficients::design(filter_shape::low_pass, hc, 0.70710678, 0.0, this.sample_rate);
+            this.filters[4] = coefficients::design(filter_shape::high_pass, hc, 0.70710678, 0.0, this.sample_rate);
+        }
+    }
+
+    // ---- delay, chorus ---------------------------------------------------------------------------
+
+    // Reads a line of interleaved frames `back` frames (fractional) before frame `write`
+    private f32 read_line(std::span<f32> line, usize frames, usize ch, usize c, usize write, f32 back) {
+        f32 whole = back.floor();
+        f32 t = back - whole;
+        usize d = cast::truncate<usize>(whole);
+        usize i0 = if (d <= write) { write - d } else { write + frames - d };
+        usize i1 = if (i0 == 0) { frames - 1 } else { i0 - 1 };
+        return line[i0 * ch + c] * (1.0 - t) + line[i1 * ch + c] * t;
+    }
+
+    class delay {
+    public:
+        static delay make(f32 time, f32 feedback, f32 mix) {
+            return delay{ .longest = time.max(2.0), .time = parameter::of(time), .feedback = parameter::of(feedback),
+                .mix = parameter::of(mix), .damping = parameter::of(8000.0), .sample_rate = 48000, .line = default,
+                .line_frames = 0, .write = 0, .low = default };
+        }
+
+        void prepare(u32 rate, u32 channels, u32 frames) mut override {
+            this.sample_rate = rate;
+            this.line_frames = cast::truncate<usize>(this.longest * cast::round<f32>(rate)) + 4;
+            this.line.clear();
+            this.line.resize(this.line_frames * cast<usize>(channels), 0.0);
+            this.low.clear();
+            this.low.resize(cast<usize>(channels), 0.0);
+            this.write = 0;
+        }
+
+        void process(std::span<mut f32> samples, block_info b) mut override {
+            usize ch = cast<usize>(b.channels);
+            f32 fs = cast::round<f32>(this.sample_rate);
+            f32 most = cast::round<f32>(this.line_frames - 3);
+            mut usize f = 0;
+            while (f < cast<usize>(b.frames)) {
+                usize n = (cast<usize>(b.frames) - f).min(cast<usize>(control_step));
+                this.damping.skip(cast::truncate<u32>(n));
+                f32 a = one_pole(this.damping.value, this.sample_rate);
+                if (!(this.time.moving() || this.feedback.moving() || this.mix.moving())) {
+                    // the same delay for the whole step: where to read is worked out once
+                    f32 back = (this.time.value * fs).clamp(1.0, most);
+                    f32 whole = back.floor();
+                    f32 t = back - whole;
+                    usize d = cast::truncate<usize>(whole);
+                    f32 fb = this.feedback.value;
+                    f32 wet = this.mix.value;
+                    usize lf = this.line_frames;
+                    for (usize k : f..f + n) {
+                        usize i0 = if (d <= this.write) { this.write - d } else { this.write + lf - d };
+                        usize i1 = if (i0 == 0) { lf - 1 } else { i0 - 1 };
+                        for (usize c : 0..ch) {
+                            f32 x = samples[k * ch + c];
+                            f32 y = this.line[i0 * ch + c] * (1.0 - t) + this.line[i1 * ch + c] * t;
+                            this.low[c] += a * (y - this.low[c]);
+                            this.line[this.write * ch + c] = x + fb * this.low[c];
+                            samples[k * ch + c] = x + (y - x) * wet;
+                        }
+                        this.write += 1;
+                        if (this.write == lf) { this.write = 0; }
+                    }
+                    f += n;
+                    continue;
+                }
+                for (usize k : f..f + n) {
+                    f32 back = (this.time.next() * fs).clamp(1.0, most);
+                    f32 fb = this.feedback.next();
+                    f32 wet = this.mix.next();
+                    for (usize c : 0..ch) {
+                        f32 x = samples[k * ch + c];
+                        f32 y = read_line(this.line.as_span(), this.line_frames, ch, c, this.write, back);
+                        this.low[c] += a * (y - this.low[c]);
+                        this.line[this.write * ch + c] = x + fb * this.low[c];
+                        samples[k * ch + c] = x + (y - x) * wet;
+                    }
+                    this.write += 1;
+                    if (this.write == this.line_frames) { this.write = 0; }
+                }
+                f += n;
+            }
+        }
+
+        void reset() mut override {
+            for (usize i : 0..this.line.length()) { this.line[i] = 0.0; }
+            for (usize i : 0..this.low.length()) { this.low[i] = 0.0; }
+        }
+
+        bool set(usize index, f32 value, u32 frames) mut override { return set_control(mut this, index, value, frames); }
+
+    private:
+        u32                 sample_rate;
+        std::darray<f32>    line;           // interleaved frames, a ring
+        usize               line_frames;
+        usize               write;
+        std::darray<f32>    low;            // the damping's state per channel
+    }
+
+    class chorus {
+    public:
+        static chorus make(f32 speed, f32 depth, f32 mix) {
+            return chorus{ .speed = parameter::of(speed), .depth = parameter::of(depth), .center = parameter::of(12.0),
+                .feedback = parameter::of(0.0), .mix = parameter::of(mix), .sample_rate = 48000, .line = default,
+                .line_frames = 0, .write = 0, .cosine = 1.0, .sine = 0.0 };
+        }
+
+        void prepare(u32 rate, u32 channels, u32 frames) mut override {
+            this.sample_rate = rate;
+            this.line_frames = cast::truncate<usize>(0.05 * cast::round<f32>(rate)) + 4;
+            this.line.clear();
+            this.line.resize(this.line_frames * cast<usize>(channels), 0.0);
+            this.write = 0;
+        }
+
+        void process(std::span<mut f32> samples, block_info b) mut override {
+            usize ch = cast<usize>(b.channels);
+            f32 ms = cast::round<f32>(this.sample_rate) * 0.001;
+            f32 most = cast::round<f32>(this.line_frames - 3);
+            mut usize f = 0;
+            while (f < cast<usize>(b.frames)) {
+                usize n = (cast<usize>(b.frames) - f).min(cast<usize>(control_step));
+                this.speed.skip(cast::truncate<u32>(n));
+                f64 turn = two_pi * cast<f64>(this.speed.value) / cast::round<f64>(this.sample_rate);
+                f64 rc = turn.cos();
+                f64 rs = turn.sin();
+                bool steady = !(this.depth.moving() || this.center.moving() || this.feedback.moving() || this.mix.moving());
+                usize lf = this.line_frames;
+                for (usize k : f..f + n) {
+                    mut f32 d = this.depth.value;
+                    mut f32 mid = this.center.value;
+                    mut f32 fb = this.feedback.value;
+                    mut f32 wet = this.mix.value;
+                    if (!steady) {
+                        d = this.depth.next();
+                        mid = this.center.next();
+                        fb = this.feedback.next();
+                        wet = this.mix.next();
+                    }
+                    // each channel a quarter turn after the previous one
+                    f32 s0 = cast::round<f32>(this.sine);
+                    f32 c0 = cast::round<f32>(this.cosine);
+                    std::array<f32, 4> lfo = [s0, c0, -s0, -c0];
+                    for (usize c : 0..ch) {
+                        f32 back = ((mid + d * lfo[c % 4]) * ms).clamp(1.0, most);
+                        // at least 1: truncating is flooring
+                        usize dd = cast::truncate<usize>(back);
+                        f32 t = back - cast::round<f32>(dd);
+                        usize i0 = if (dd <= this.write) { this.write - dd } else { this.write + lf - dd };
+                        usize i1 = if (i0 == 0) { lf - 1 } else { i0 - 1 };
+                        f32 x = samples[k * ch + c];
+                        f32 y = this.line[i0 * ch + c] * (1.0 - t) + this.line[i1 * ch + c] * t;
+                        this.line[this.write * ch + c] = x + fb * y;
+                        samples[k * ch + c] = x + (y - x) * wet;
+                    }
+                    this.write += 1;
+                    if (this.write == lf) { this.write = 0; }
+                    f64 nc = this.cosine * rc - this.sine * rs;
+                    this.sine = this.sine * rc + this.cosine * rs;
+                    this.cosine = nc;
+                }
+                f += n;
+            }
+            f64 norm = 1.0 / (this.cosine * this.cosine + this.sine * this.sine).sqrt();
+            this.cosine *= norm;
+            this.sine *= norm;
+        }
+
+        void reset() mut override {
+            for (usize i : 0..this.line.length()) { this.line[i] = 0.0; }
+        }
+
+        bool set(usize index, f32 value, u32 frames) mut override { return set_control(mut this, index, value, frames); }
+
+    private:
+        u32                 sample_rate;
+        std::darray<f32>    line;
+        usize               line_frames;
+        usize               write;
+        f64                 cosine;         // the movement's phase, as a turning pointer
+        f64                 sine;
+    }
+
+    // ---- reverb ----------------------------------------------------------------------------------
+
+    // The lengths of the reverb's lines (ms at size 1), mutually prime in samples at common rates
+    private compile_time std::array<f32, 8> line_lengths = [29.71, 37.11, 41.13, 43.73, 53.17, 59.93, 67.79, 73.13];
+    // The early reflections: when (ms after the pre-delay, at size 1) and how loud
+    private compile_time std::array<f32, 8> tap_times = [7.1, 11.3, 17.9, 23.3, 31.1, 37.7, 43.9, 53.3];
+    private compile_time std::array<f32, 8> tap_gains = [0.84, 0.72, 0.63, 0.55, 0.47, 0.41, 0.35, 0.3];
+
+    class reverb {
+    public:
+        static reverb make(f32 decay, f32 mix) {
+            return reverb{
+                .size = parameter::of(1.0), .pre_delay = parameter::of(0.01),
+                .decay_low = parameter::of(decay * 1.2), .decay_mid = parameter::of(decay), .decay_high = parameter::of(decay * 0.55),
+                .low_crossover = parameter::of(250.0), .high_crossover = parameter::of(4000.0),
+                .early = parameter::of(0.5), .mix = parameter::of(mix), .width = parameter::of(1.0),
+                .sample_rate = 48000, .lines = default, .line_frames = 0, .write = 0, .in_at = 0, .lengths = default,
+                .input = default, .input_frames = 0, .shelves = default, .shelf_z = default, .decays = default,
+            };
+        }
+
+        void prepare(u32 rate, u32 channels, u32 frames) mut override {
+            this.sample_rate = rate;
+            f32 fs = cast::round<f32>(rate);
+            this.line_frames = cast::truncate<usize>(0.075 * 2.0 * fs) + 4;
+            this.lines.clear();
+            this.lines.resize(this.line_frames * 8, 0.0);
+            this.input_frames = cast::truncate<usize>((0.25 + 0.054 * 2.0) * fs) + 64;
+            this.input.clear();
+            this.input.resize(this.input_frames, 0.0);
+            this.write = 0;
+            this.in_at = 0;
+            this.shelf_z = default;
+            this.measure();
+        }
+
+        void process(std::span<mut f32> samples, block_info b) mut override {
+            usize ch = cast<usize>(b.channels);
+            f32 fs = cast::round<f32>(this.sample_rate);
+            f32 ms = fs * 0.001;
+            mut usize f = 0;
+            while (f < cast<usize>(b.frames)) {
+                usize n = (cast<usize>(b.frames) - f).min(cast<usize>(control_step));
+                u32 n32 = cast::truncate<u32>(n);
+                if (this.size.moving() || this.decay_low.moving() || this.decay_mid.moving() || this.decay_high.moving()
+                    || this.low_crossover.moving() || this.high_crossover.moving()) {
+                    this.size.skip(n32);
+                    this.decay_low.skip(n32);
+                    this.decay_mid.skip(n32);
+                    this.decay_high.skip(n32);
+                    this.low_crossover.skip(n32);
+                    this.high_crossover.skip(n32);
+                    this.measure();
+                }
+                f32 sz = this.size.value;
+                this.pre_delay.skip(n32);
+                f32 pre = this.pre_delay.value * fs;
+                usize lf = this.line_frames;
+                usize inf = this.input_frames;
+                // where each early reflection and each line is read: one lane each, moving on by a
+                // frame per sample and wrapping at their ring's end
+                mut std::array<u32, 8> tap_at = default;
+                mut std::array<u32, 8> line_at = default;
+                for (usize t : 0..8) {
+                    usize back = cast::truncate<usize>(pre + tap_times[t] * sz * ms).min(inf - 1);
+                    tap_at[t] = cast::truncate<u32>(if (back <= this.in_at) { this.in_at - back } else { this.in_at + inf - back });
+                    usize len = this.lengths[t];
+                    usize from = if (len <= this.write) { this.write - len } else { this.write + lf - len };
+                    line_at[t] = cast::truncate<u32>(from * 8 + t);
+                }
+                mut u32x8 taps = u32x8::load(tap_at.as_span(), 0);
+                mut u32x8 reads = u32x8::load(line_at.as_span(), 0);
+                u32x8 tap_end = u32x8::splat(cast::truncate<u32>(inf));
+                u32x8 line_end = u32x8::splat(cast::truncate<u32>(lf * 8));
+                u32x8 one = u32x8::splat(1);
+                u32x8 eight = u32x8::splat(8);
+                u32x8 seven = u32x8::splat(7);
+                usize back_in = cast::truncate<usize>(pre).min(inf - 1);
+                // the 8 lines' shelves side by side
+                mut std::array<f32, 8> lb0 = default;
+                mut std::array<f32, 8> lb1 = default;
+                mut std::array<f32, 8> lb2 = default;
+                mut std::array<f32, 8> la1 = default;
+                mut std::array<f32, 8> la2 = default;
+                mut std::array<f32, 8> hb0 = default;
+                mut std::array<f32, 8> hb1 = default;
+                mut std::array<f32, 8> hb2 = default;
+                mut std::array<f32, 8> ha1 = default;
+                mut std::array<f32, 8> ha2 = default;
+                for (usize i : 0..8) {
+                    coefficients lo = this.shelves[i * 2];
+                    coefficients hi = this.shelves[i * 2 + 1];
+                    lb0[i] = cast::round<f32>(lo.b0);
+                    lb1[i] = cast::round<f32>(lo.b1);
+                    lb2[i] = cast::round<f32>(lo.b2);
+                    la1[i] = cast::round<f32>(lo.a1);
+                    la2[i] = cast::round<f32>(lo.a2);
+                    hb0[i] = cast::round<f32>(hi.b0);
+                    hb1[i] = cast::round<f32>(hi.b1);
+                    hb2[i] = cast::round<f32>(hi.b2);
+                    ha1[i] = cast::round<f32>(hi.a1);
+                    ha2[i] = cast::round<f32>(hi.a2);
+                }
+                f32x8 vlb0 = f32x8::load(lb0.as_span(), 0);
+                f32x8 vlb1 = f32x8::load(lb1.as_span(), 0);
+                f32x8 vlb2 = f32x8::load(lb2.as_span(), 0);
+                f32x8 vla1 = f32x8::load(la1.as_span(), 0);
+                f32x8 vla2 = f32x8::load(la2.as_span(), 0);
+                f32x8 vhb0 = f32x8::load(hb0.as_span(), 0);
+                f32x8 vhb1 = f32x8::load(hb1.as_span(), 0);
+                f32x8 vhb2 = f32x8::load(hb2.as_span(), 0);
+                f32x8 vha1 = f32x8::load(ha1.as_span(), 0);
+                f32x8 vha2 = f32x8::load(ha2.as_span(), 0);
+                f32x8 decay = f32x8::load(this.decays.as_span(), 0);
+                mut f32x8 lz1 = f32x8::load(this.shelf_z[0].as_span(), 0);
+                mut f32x8 lz2 = f32x8::load(this.shelf_z[1].as_span(), 0);
+                mut f32x8 hz1 = f32x8::load(this.shelf_z[2].as_span(), 0);
+                mut f32x8 hz2 = f32x8::load(this.shelf_z[3].as_span(), 0);
+                f32x8 gains = f32x8::load(tap_gains.as_span(), 0);
+                f32x8 tails = [0.5, 0.5, -0.5, -0.5, 0.5, 0.5, -0.5, -0.5];
+                f32x8 signs = [-1.0, 1.0, 1.0, -1.0, 1.0, 1.0, -1.0, 1.0];
+                f32x8 odd_minus = [1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0, -1.0];
+                f32x8 pair_minus = [1.0, 1.0, -1.0, -1.0, 1.0, 1.0, -1.0, -1.0];
+                f32x8 half_minus = [1.0, 1.0, 1.0, 1.0, -1.0, -1.0, -1.0, -1.0];
+                f32x8 scale = f32x8::splat(0.353553391);
+                mut std::darray<f32> ring = std::take(mut this.lines);
+                mut std::darray<f32> mono = std::take(mut this.input);
+                mut usize into_at = if (back_in <= this.in_at) { this.in_at - back_in } else { this.in_at + inf - back_in };
+                mut usize w_at = this.write;
+                mut usize in_now = this.in_at;
+                mut usize k = f;
+                while (k < f + n) {
+                    // the frames before any ring's index wraps: none is checked inside the run
+                    usize line_room = cast<usize>(((line_end - reads + seven) / eight).reduce_min());
+                    usize tap_room = cast<usize>((tap_end - taps).reduce_min());
+                    usize run = (f + n - k).min(lf - w_at).min(inf - in_now).min(inf - into_at).min(line_room).min(tap_room);
+                    for (usize kk : k..k + run) {
+                        f32 er = this.early.next();
+                        f32 wet = this.mix.next();
+                        f32 w = this.width.next();
+                        f32 xl = samples[kk * ch];
+                        f32 xr = if (ch > 1) { samples[kk * ch + 1] } else { xl };
+                        mono[in_now] = (xl + xr) * 0.5;
+                        // early reflections, alternately left and right
+                        f32x8 reflected = unsafe { f32x8::gather_unchecked(mono.as_span(), taps) };
+                        f32 into = mono[into_at] * 0.35;
+                        // the network: each line's output decays per band (a low shelf, then a high
+                        // shelf, in transposed direct form II), then the lines are mixed (Hadamard)
+                        f32x8 x0 = unsafe { f32x8::gather_unchecked(ring.as_span(), reads) };
+                        f32x8 y0 = vlb0 * x0 + lz1;
+                        lz1 = vlb1 * x0 - vla1 * y0 + lz2;
+                        lz2 = vlb2 * x0 - vla2 * y0;
+                        f32x8 y1 = vhb0 * y0 + hz1;
+                        hz1 = vhb1 * y0 - vha1 * y1 + hz2;
+                        hz2 = vhb2 * y0 - vha2 * y1;
+                        mut f32x8 v = y1 * decay;
+                        // left in the even lanes, right in the odd ones: the reflections and the
+                        // lines' sum (lines 0 and 4 minus 2 and 6 on the left, 1 and 5 minus 3 and 7 on the right)
+                        f32x8 both = reflected * gains * f32x8::splat(er) + v * tails;
+                        f32x8 halves = both + both.shuffle([4, 5, 6, 7, 0, 1, 2, 3]);
+                        f32x8 sums = halves + halves.shuffle([2, 3, 0, 1, 2, 3, 0, 1]);
+                        f32 l = sums[0];
+                        f32 r = sums[1];
+                        v = v.shuffle([0, 0, 2, 2, 4, 4, 6, 6]) + v.shuffle([1, 1, 3, 3, 5, 5, 7, 7]) * odd_minus;
+                        v = v.shuffle([0, 1, 0, 1, 4, 5, 4, 5]) + v.shuffle([2, 3, 2, 3, 6, 7, 6, 7]) * pair_minus;
+                        v = v.shuffle([0, 1, 2, 3, 0, 1, 2, 3]) + v.shuffle([4, 5, 6, 7, 4, 5, 6, 7]) * half_minus;
+                        v = v * scale + f32x8::splat(into) * signs;
+                        v.store(mut ring.as_mut_span(), w_at * 8);
+                        f32 a = (1.0 + w) * 0.5;
+                        f32 c2 = (1.0 - w) * 0.5;
+                        f32 ol = l * a + r * c2;
+                        f32 orr = r * a + l * c2;
+                        samples[kk * ch] = xl + (ol - xl) * wet;
+                        if (ch > 1) { samples[kk * ch + 1] = xr + (orr - xr) * wet; }
+                        w_at += 1;
+                        in_now += 1;
+                        into_at += 1;
+                        taps = taps + one;
+                        reads = reads + eight;
+                    }
+                    k += run;
+                    if (w_at == lf) { w_at = 0; }
+                    if (in_now == inf) { in_now = 0; }
+                    if (into_at == inf) { into_at = 0; }
+                    taps = (taps >= tap_end).select(taps -% tap_end, taps);
+                    reads = (reads >= line_end).select(reads -% line_end, reads);
+                }
+                this.write = w_at;
+                this.in_at = in_now;
+                this.lines = move ring;
+                this.input = move mono;
+                for (usize i : 0..8) {
+                    this.shelf_z[0][i] = lz1[i];
+                    this.shelf_z[1][i] = lz2[i];
+                    this.shelf_z[2][i] = hz1[i];
+                    this.shelf_z[3][i] = hz2[i];
+                }
+                f += n;
+            }
+        }
+
+        void reset() mut override {
+            for (usize i : 0..this.lines.length()) { this.lines[i] = 0.0; }
+            for (usize i : 0..this.input.length()) { this.input[i] = 0.0; }
+            this.shelf_z = default;
+        }
+
+        bool set(usize index, f32 value, u32 frames) mut override { return set_control(mut this, index, value, frames); }
+
+    private:
+        u32                     sample_rate;
+        std::darray<f32>        lines;          // 8 lines side by side: frame f of line i at f * 8 + i
+        usize                   line_frames;
+        usize                   write;          // where the lines are written now
+        usize                   in_at;          // where the input is written now
+        std::array<usize, 8>    lengths;        // the lines' lengths in frames at the current size
+        std::darray<f32>        input;          // the input (mono), for the pre-delay and the early reflections
+        usize                   input_frames;
+        std::array<coefficients, 16> shelves;   // per line: a low shelf and a high shelf, the bands' decays relative to the mid band's
+        std::array<std::array<f32, 8>, 4> shelf_z; // their state per line: the low shelf's z1, z2, the high one's
+        std::array<f32, 8>      decays;         // per line: the mid band's gain per pass
+
+        // The lines' lengths and their gains per band for the decay times
+        void measure() mut {
+            f32 fs = cast::round<f32>(this.sample_rate);
+            std::array<f32, 3> times = [this.decay_low.value, this.decay_mid.value, this.decay_high.value];
+            for (usize i : 0..8) {
+                usize len = cast::truncate<usize>(line_lengths[i] * this.size.value * fs * 0.001).clamp(8, this.line_frames - 2);
+                this.lengths[i] = len;
+                // -60 dB after `time` seconds: each pass of `len` frames loses 60 dB x len / (time x rate)
+                f32 loss = -60.0 * cast::round<f32>(len) / fs;
+                f32 low_db = loss / times[0];
+                f32 mid_db = loss / times[1];
+                f32 high_db = loss / times[2];
+                this.decays[i] = from_decibels(mid_db);
+                this.shelves[i * 2] = coefficients::design(filter_shape::low_shelf, this.low_crossover.value, 0.70710678, low_db - mid_db, this.sample_rate);
+                this.shelves[i * 2 + 1] = coefficients::design(filter_shape::high_shelf, this.high_crossover.value, 0.70710678, high_db - mid_db, this.sample_rate);
+            }
+        }
+    }
+
+    // ---- compressor, limiter ---------------------------------------------------------------------
+
+    class compressor {
+    public:
+        static compressor make(f32 threshold, f32 ratio) {
+            return compressor{ .threshold = parameter::of(threshold), .ratio = parameter::of(ratio),
+                .attack = parameter::of(0.005), .release = parameter::of(0.15), .knee = parameter::of(6.0),
+                .makeup = parameter::of(0.0), .sample_rate = 48000, .reduction = 0.0, .up = 0.0, .down = 0.0, .timed_at = 0 };
+        }
+
+        f32 curve(f32 decibels) { return this.computed(decibels, this.threshold.target, this.ratio.target, this.knee.target) + this.makeup.target; }
+
+        void prepare(u32 rate, u32 channels, u32 frames) mut override { this.sample_rate = rate; }
+
+        void process(std::span<mut f32> samples, block_info b) mut override {
+            usize ch = cast<usize>(b.channels);
+            f32 fs = cast::round<f32>(this.sample_rate);
+            mut usize f = 0;
+            while (f < cast<usize>(b.frames)) {
+                usize n = (cast<usize>(b.frames) - f).min(cast<usize>(control_step));
+                u32 n32 = cast::truncate<u32>(n);
+                if (this.attack.moving() || this.release.moving() || this.timed_at != this.sample_rate) {
+                    this.attack.skip(n32);
+                    this.release.skip(n32);
+                    this.up = (-1.0 / (this.attack.value * fs)).exp();
+                    this.down = (-1.0 / (this.release.value * fs)).exp();
+                    this.timed_at = this.sample_rate;
+                }
+                f32 attack_coef = this.up;
+                f32 release_coef = this.down;
+                bool steady = !(this.threshold.moving() || this.ratio.moving() || this.knee.moving() || this.makeup.moving());
+                f32 t0 = this.threshold.value;
+                f32 r0 = this.ratio.value;
+                f32 kn0 = this.knee.value;
+                f32 mk0 = this.makeup.value;
+                f32 quiet0 = quick_from_decibels(t0 - kn0 * 0.5);
+                for (usize k : f..f + n) {
+                    mut f32 t = t0;
+                    mut f32 r = r0;
+                    mut f32 kn = kn0;
+                    mut f32 mk = mk0;
+                    mut f32 quiet = quiet0;
+                    if (!steady) {
+                        t = this.threshold.next();
+                        r = this.ratio.next();
+                        kn = this.knee.next();
+                        mk = this.makeup.next();
+                        quiet = quick_from_decibels(t - kn * 0.5);
+                    }
+                    mut f32 level = 0.0;
+                    for (usize c : 0..ch) { level = level.max(samples[k * ch + c].abs()); }
+                    // below the knee nothing is turned down: no logarithm needed
+                    f32 want = if (level <= quiet) { 0.0 } else {
+                        f32 db = quick_decibels(level);
+                        this.computed(db, t, r, kn) - db
+                    };
+                    f32 coef = if (want < this.reduction) { attack_coef } else { release_coef };
+                    this.reduction = want + (this.reduction - want) * coef;
+                    if (this.reduction > -0.0001) { this.reduction = 0.0; }
+                    f32 total = this.reduction + mk;
+                    if (total != 0.0) {
+                        f32 g = quick_from_decibels(total);
+                        for (usize c : 0..ch) { samples[k * ch + c] *= g; }
+                    }
+                }
+                f += n;
+            }
+        }
+
+        void reset() mut override { this.reduction = 0.0; }
+
+        bool set(usize index, f32 value, u32 frames) mut override { return set_control(mut this, index, value, frames); }
+
+    private:
+        u32 sample_rate;
+        f32 reduction;          // dB, 0 or less
+        f32 up;                 // the attack's and the release's coefficients per sample
+        f32 down;
+        u32 timed_at;           // the rate they were worked out for (0: not yet)
+
+        f32 computed(f32 db, f32 t, f32 r, f32 kn) {
+            f32 over = db - t;
+            if (2.0 * over < -kn) { return db; }
+            if (kn > 0.0 && 2.0 * over.abs() <= kn) {
+                f32 x = over + kn * 0.5;
+                return db + (1.0 / r - 1.0) * x * x / (2.0 * kn);
+            }
+            return t + over / r;
+        }
+    }
+
+    class limiter {
+    public:
+        static limiter make(f32 ceiling) {
+            return limiter{ .ceiling = parameter::of(ceiling), .release = parameter::of(0.1), .sample_rate = 48000,
+                .ahead = 1, .delayed = default, .needed = default, .held = default, .at = 0, .sum = 0.0, .letting_go = 1.0, .least = 1.0 };
+        }
+
+        u32 latency() override { return cast::truncate<u32>(this.ahead - 1); }
+
+        void prepare(u32 rate, u32 channels, u32 frames) mut override {
+            this.sample_rate = rate;
+            this.ahead = cast::truncate<usize>(0.0015 * cast::round<f32>(rate)).max(2);
+            this.delayed.clear();
+            this.delayed.resize(this.ahead * cast<usize>(channels), 0.0);
+            this.needed.clear();
+            this.needed.resize(this.ahead, 1.0);
+            this.held.clear();
+            this.held.resize(this.ahead, 1.0);
+            this.sum = cast::round<f64>(this.ahead);
+            this.at = 0;
+            this.letting_go = 1.0;
+            this.least = 1.0;
+        }
+
+        void process(std::span<mut f32> samples, block_info b) mut override {
+            usize ch = cast<usize>(b.channels);
+            usize len = this.ahead;
+            f32 fs = cast::round<f32>(this.sample_rate);
+            mut usize f = 0;
+            while (f < cast<usize>(b.frames)) {
+                usize n = (cast<usize>(b.frames) - f).min(cast<usize>(control_step));
+                this.release.skip(cast::truncate<u32>(n));
+                f32 rise = 1.0 - (-1.0 / (this.release.value * fs)).exp();
+                bool steady = !this.ceiling.moving();
+                f32 steady_top = from_decibels(this.ceiling.value) * 0.99999;
+                for (usize k : f..f + n) {
+                    f32 top = if (steady) { steady_top } else { from_decibels(this.ceiling.next()) * 0.99999 };
+                    mut f32 level = 0.0;
+                    for (usize c : 0..ch) { level = level.max(samples[k * ch + c].abs()); }
+                    f32 leaving = this.needed[this.at];
+                    f32 need = if (level > top) { top / level } else { 1.0 };
+                    this.needed[this.at] = need;
+                    // the smallest gain any sample in the window needs (searched again only when the smallest left),
+                    // let go no faster than `release`
+                    if (need <= this.least) {
+                        this.least = need;
+                    } else if (leaving <= this.least) {
+                        mut f32 m = 1.0;
+                        for (usize i : 0..len) { m = m.min(this.needed[i]); }
+                        this.least = m;
+                    }
+                    f32 smallest = this.least;
+                    this.letting_go = smallest.min(this.letting_go + (1.0 - this.letting_go) * rise);
+                    this.sum += cast<f64>(this.letting_go) - cast<f64>(this.held[this.at]);
+                    this.held[this.at] = this.letting_go;
+                    f32 g = cast::round<f32>(this.sum / cast::round<f64>(len)).min(1.0);
+                    // the oldest frame in the window goes out
+                    usize oldest = if (this.at + 1 == len) { 0 } else { this.at + 1 };
+                    for (usize c : 0..ch) {
+                        f32 x = samples[k * ch + c];
+                        samples[k * ch + c] = this.delayed[oldest * ch + c] * g;
+                        this.delayed[this.at * ch + c] = x;
+                    }
+                    this.at = oldest;
+                }
+                f += n;
+            }
+            // the running sum drifts: summed again once a block
+            mut f64 s = 0.0;
+            for (usize i : 0..len) { s += cast<f64>(this.held[i]); }
+            this.sum = s;
+        }
+
+        void reset() mut override {
+            for (usize i : 0..this.delayed.length()) { this.delayed[i] = 0.0; }
+            for (usize i : 0..this.ahead) {
+                this.needed[i] = 1.0;
+                this.held[i] = 1.0;
+            }
+            this.sum = cast::round<f64>(this.ahead);
+            this.letting_go = 1.0;
+            this.least = 1.0;
+        }
+
+        bool set(usize index, f32 value, u32 frames) mut override { return set_control(mut this, index, value, frames); }
+
+    private:
+        u32                 sample_rate;
+        usize               ahead;          // the window, in frames
+        std::darray<f32>    delayed;        // the window's frames, a ring
+        std::darray<f32>    needed;         // the gain each frame of the window needs
+        std::darray<f32>    held;           // the gains averaged into the one applied
+        usize               at;
+        f64                 sum;
+        f32                 letting_go;     // the gain coming back up after a peak
+        f32                 least;          // the smallest of `needed`
+    }
+
+    // ---- distortion ------------------------------------------------------------------------------
+
+    class distortion {
+    public:
+        static distortion make(distortion_shape shape, f32 drive) {
+            return distortion{ .shape = shape, .drive = parameter::of(drive), .tone = parameter::of(8000.0),
+                .output = parameter::of(-6.0), .mix = parameter::of(1.0), .sample_rate = 48000, .low = default };
+        }
+
+        void prepare(u32 rate, u32 channels, u32 frames) mut override {
+            this.sample_rate = rate;
+            this.low.clear();
+            this.low.resize(cast<usize>(channels), 0.0);
+        }
+
+        void process(std::span<mut f32> samples, block_info b) mut override {
+            usize ch = cast<usize>(b.channels);
+            mut usize f = 0;
+            while (f < cast<usize>(b.frames)) {
+                usize n = (cast<usize>(b.frames) - f).min(cast<usize>(control_step));
+                u32 n32 = cast::truncate<u32>(n);
+                this.drive.skip(n32);
+                this.tone.skip(n32);
+                this.output.skip(n32);
+                f32 pre = from_decibels(this.drive.value);
+                f32 post = from_decibels(this.output.value);
+                f32 a = one_pole(this.tone.value, this.sample_rate);
+                for (usize k : f..f + n) {
+                    f32 wet = this.mix.next();
+                    for (usize c : 0..ch) {
+                        f32 x = samples[k * ch + c];
+                        f32 d = x * pre;
+                        f32 bent = match (this.shape) {
+                            distortion_shape::soft => soft_clip(d),
+                            distortion_shape::hard => d.clamp(-1.0, 1.0),
+                            distortion_shape::fold => {
+                                f32 t = (d + 1.0) * 0.25;
+                                1.0 - 4.0 * (t - t.floor() - 0.5).abs()
+                            },
+                        };
+                        this.low[c] += a * (bent - this.low[c]);
+                        samples[k * ch + c] = x + (this.low[c] * post - x) * wet;
+                    }
+                }
+                f += n;
+            }
+        }
+
+        void reset() mut override {
+            for (usize i : 0..this.low.length()) { this.low[i] = 0.0; }
+        }
+
+        bool set(usize index, f32 value, u32 frames) mut override { return set_control(mut this, index, value, frames); }
+
+    private:
+        u32                 sample_rate;
+        std::darray<f32>    low;            // the tone filter's state per channel
+    }
+
+    // ---- convolution -----------------------------------------------------------------------------
+
+    // The convolution's two levels: the response's start in blocks of `head_block` frames (the
+    // latency), the rest in blocks of `tail_block` frames, computed just in time (the rest starts
+    // `tail_block` frames in)
+    private compile_time usize head_block = 128;
+    private compile_time usize tail_block = 2048;
+
+    // Uniformly partitioned convolution of one part of a response, overlap-save, by FFT of twice its block
+    private struct partitioned {
+        usize               block = 0;
+        usize               size = 0;           // the FFT's: 2 x block
+        usize               bins = 0;           // block + 1
+        usize               partitions = 0;
+        usize               response_count = 1; // the response's channels
+        std::darray<f32>    spectra_re = default;   // per response channel, per partition: bins
+        std::darray<f32>    spectra_im = default;
+        std::darray<f32>    history_re = default;   // per channel: the input's last `partitions` spectra, a ring
+        std::darray<f32>    history_im = default;
+        usize               head = 0;           // the newest spectrum in the rings
+        std::darray<f32>    inputs = default;   // per channel: the previous and the current block of input
+        std::darray<f32>    outputs = default;  // per channel: the block being played
+        std::darray<f32>    work_re = default;
+        std::darray<f32>    work_im = default;
+        std::darray<f32>    sum_re = default;
+        std::darray<f32>    sum_im = default;
+        std::darray<f32>    cosines = default;
+        std::darray<f32>    sines = default;
+        std::darray<u32>    order = default;    // bit-reversed indices
+
+        // Frames [from, to) of `r` in blocks of `frames`, for `channels` channels of input
+        void prepare(buffer& r, usize from, usize to, usize frames, usize channels) mut {
+            this.block = frames;
+            this.size = frames * 2;
+            this.bins = frames + 1;
+            usize length = if (to > from) { to - from } else { 0 };
+            this.partitions = ((length + frames - 1) / frames).max(1);
+            this.response_count = cast<usize>(r.channels.max(1));
+            mut usize bits = 0;
+            while ((1 << bits) < this.size) { bits += 1; }
+            this.cosines.clear();
+            this.sines.clear();
+            this.order.clear();
+            for (usize i : 0..this.size) {
+                f64 angle = two_pi * cast::round<f64>(i) / cast::round<f64>(this.size);
+                this.cosines.push(cast::round<f32>(angle.cos()));
+                this.sines.push(cast::round<f32>(angle.sin()));
+                mut u32 rev = 0;
+                mut usize v = i;
+                for (usize b : 0..bits) {
+                    rev = (rev << 1) | cast::truncate<u32>(v & 1);
+                    v = v >> 1;
+                }
+                this.order.push(rev);
+            }
+            this.work_re.clear();
+            this.work_re.resize(this.size, 0.0);
+            this.work_im.clear();
+            this.work_im.resize(this.size, 0.0);
+            usize rc = this.response_count;
+            usize count = rc * this.partitions * this.bins;
+            this.spectra_re.clear();
+            this.spectra_re.resize(count, 0.0);
+            this.spectra_im.clear();
+            this.spectra_im.resize(count, 0.0);
+            for (usize c : 0..rc) {
+                for (usize p : 0..this.partitions) {
+                    for (usize i : 0..this.size) {
+                        usize frame = from + p * frames + i;
+                        this.work_re[i] = if (i < frames && frame < to) { r.samples[frame * rc + c] } else { 0.0 };
+                        this.work_im[i] = 0.0;
+                    }
+                    this.transform(false);
+                    usize at = (c * this.partitions + p) * this.bins;
+                    for (usize k : 0..this.bins) {
+                        this.spectra_re[at + k] = this.work_re[k];
+                        this.spectra_im[at + k] = this.work_im[k];
+                    }
+                }
+            }
+            this.history_re.clear();
+            this.history_re.resize(channels * this.partitions * this.bins, 0.0);
+            this.history_im.clear();
+            this.history_im.resize(channels * this.partitions * this.bins, 0.0);
+            this.inputs.clear();
+            this.inputs.resize(channels * this.size, 0.0);
+            this.outputs.clear();
+            this.outputs.resize(channels * frames, 0.0);
+            this.sum_re.clear();
+            this.sum_re.resize(this.bins, 0.0);
+            this.sum_im.clear();
+            this.sum_im.resize(this.bins, 0.0);
+            this.head = 0;
+        }
+
+        void clear() mut {
+            for (usize i : 0..this.history_re.length()) {
+                this.history_re[i] = 0.0;
+                this.history_im[i] = 0.0;
+            }
+            for (usize i : 0..this.inputs.length()) { this.inputs[i] = 0.0; }
+            for (usize i : 0..this.outputs.length()) { this.outputs[i] = 0.0; }
+        }
+
+        // A complex FFT of `size` points of work_re, work_im, in place; `inverse` without the 1 / n
+        void transform(bool inverse) mut {
+            usize n = this.size;
+            for (usize i : 0..n) {
+                usize j = cast<usize>(this.order[i]);
+                if (j > i) {
+                    f32 tr = this.work_re[i];
+                    this.work_re[i] = this.work_re[j];
+                    this.work_re[j] = tr;
+                    f32 ti = this.work_im[i];
+                    this.work_im[i] = this.work_im[j];
+                    this.work_im[j] = ti;
+                }
+            }
+            f32 sign = if (inverse) { 1.0 } else { -1.0 };
+            mut usize half = 1;
+            while (half < n) {
+                usize stride = n / (half * 2);
+                mut usize start = 0;
+                while (start < n) {
+                    for (usize k : 0..half) {
+                        f32 wr = this.cosines[k * stride];
+                        f32 wi = sign * this.sines[k * stride];
+                        usize a = start + k;
+                        usize b = a + half;
+                        f32 xr = this.work_re[b] * wr - this.work_im[b] * wi;
+                        f32 xi = this.work_re[b] * wi + this.work_im[b] * wr;
+                        this.work_re[b] = this.work_re[a] - xr;
+                        this.work_im[b] = this.work_im[a] - xi;
+                        this.work_re[a] += xr;
+                        this.work_im[a] += xi;
+                    }
+                    start += half * 2;
+                }
+                half *= 2;
+            }
+        }
+
+        // The current block of every channel is in: the next block of output, from every partition
+        void compute(usize channels) mut {
+            usize pc = this.partitions;
+            usize nb = this.bins;
+            usize bl = this.block;
+            usize sz = this.size;
+            this.head = if (this.head + 1 == pc) { 0 } else { this.head + 1 };
+            for (usize c : 0..channels) {
+                usize in_at = c * sz;
+                for (usize i : 0..sz) {
+                    this.work_re[i] = this.inputs[in_at + i];
+                    this.work_im[i] = 0.0;
+                }
+                this.transform(false);
+                usize hist = c * pc * nb;
+                for (usize k : 0..nb) {
+                    this.history_re[hist + this.head * nb + k] = this.work_re[k];
+                    this.history_im[hist + this.head * nb + k] = this.work_im[k];
+                    this.sum_re[k] = 0.0;
+                    this.sum_im[k] = 0.0;
+                }
+                usize rch = c.min(this.response_count - 1);
+                for (usize p : 0..pc) {
+                    usize slot = if (p <= this.head) { this.head - p } else { this.head + pc - p };
+                    usize xa = hist + slot * nb;
+                    usize ha = (rch * pc + p) * nb;
+                    for (usize k : 0..nb) {
+                        f32 xr = this.history_re[xa + k];
+                        f32 xi = this.history_im[xa + k];
+                        f32 hr = this.spectra_re[ha + k];
+                        f32 hi = this.spectra_im[ha + k];
+                        this.sum_re[k] += xr * hr - xi * hi;
+                        this.sum_im[k] += xr * hi + xi * hr;
+                    }
+                }
+                // the whole spectrum from its first half (the signal is real), back to time
+                for (usize k : 0..nb) {
+                    this.work_re[k] = this.sum_re[k];
+                    this.work_im[k] = this.sum_im[k];
+                }
+                for (usize k : nb..sz) {
+                    this.work_re[k] = this.sum_re[sz - k];
+                    this.work_im[k] = -this.sum_im[sz - k];
+                }
+                this.transform(true);
+                f32 scale = 1.0 / cast::round<f32>(sz);
+                for (usize i : 0..bl) {
+                    this.outputs[c * bl + i] = this.work_re[bl + i] * scale;
+                    // this block becomes the previous one
+                    this.inputs[in_at + i] = this.inputs[in_at + bl + i];
+                }
+            }
+        }
+    }
+
+    // The late part of a convolution and the state of its block between the audio thread and
+    // its worker: 0 nothing handed over yet, 1 a block is in, 2 being computed, 3 its output ready
+    private struct tail_job {
+        partitioned         part = default;
+        usize               channels = 0;
+        std::atomic<u32>    state = default;
+        std::atomic<u32>    stop = default;
+    }
+
+    // The job as the worker thread holds it (the effect frees it after the worker ended)
+    private class tail_link : unsafe std::sendable {
+    public:
+        std::raw_ptr<mut tail_job> job;
+    }
+
+    // The worker: computes each block handed over, polling between them (a block of `tail_block`
+    // frames leaves it tens of milliseconds)
+    private void tail_worker(tail_link link) {
+        unsafe {
+            std::raw_ptr<mut tail_job> j = link.job;
+            while ((*j).stop.load(std::memory_order::acquire) == 0) {
+                if ((*j).state.load(std::memory_order::acquire) == 1) {
+                    match ((*j).state.compare_exchange(1, 2, std::memory_order::acquire, std::memory_order::relaxed)) {
+                        std::ok(_) => {
+                            (*j).part.compute((*j).channels);
+                            (*j).state.store(3, std::memory_order::release);
+                        },
+                        std::error(_) => {},
+                    }
+                    continue;
+                }
+                std::thread::sleep(std::time::duration::milliseconds(1));
+            }
+        }
+    }
+
+    // The job's block computed: by the worker, or here when the worker hasn't started it (an
+    // offline render runs faster than the worker polls)
+    private unsafe void finish_tail(std::raw_ptr<mut tail_job> j) {
+        while (true) {
+            u32 now = (*j).state.load(std::memory_order::acquire);
+            if (now == 0 || now == 3) { return; }
+            if (now == 1) {
+                match ((*j).state.compare_exchange(1, 2, std::memory_order::acquire, std::memory_order::relaxed)) {
+                    std::ok(_) => {
+                        (*j).part.compute((*j).channels);
+                        (*j).state.store(3, std::memory_order::release);
+                        return;
+                    },
+                    std::error(_) => {},
+                }
+            }
+        }
+    }
+
+    class convolution {
+    public:
+        static convolution make(sound& response) {
+            return convolution{ .mix = parameter::of(1.0), .decibels = parameter::of(0.0), .source = response.audio.clone(),
+                .response_length = 0, .early = default, .tail = tail_link{ .job = nullptr }, .tail_thread = std::none, .late_in = default,
+                .late_out = default, .early_filled = 0, .late_filled = 0 };
+        }
+
+        usize response_frames() { return this.response_length; }
+
+        u32 latency() override { return cast::truncate<u32>(head_block); }
+
+        void prepare(u32 rate, u32 channels, u32 frames) mut override {
+            this.end_tail();
+            buffer r = if (this.source.rate == rate) { this.source.clone() } else { resample(this.source, rate, resample_quality::best) };
+            this.response_length = r.frames();
+            usize ch = cast<usize>(channels);
+            // the late part plays a block two blocks after its input started (one block to fill,
+            // one to compute on the worker), the early part `head_block` frames late: the early
+            // part takes the response up to 2 x tail_block - head_block, the late part the rest
+            usize split = 2 * tail_block - head_block;
+            this.early.prepare(r, 0, this.response_length.min(split), head_block, ch);
+            if (this.response_length > split) {
+                mut partitioned late = default;
+                late.prepare(r, split, this.response_length, tail_block, ch);
+                unsafe {
+                    std::raw_ptr<mut tail_job> j = std::raw::allocate<tail_job>(1);
+                    std::raw::write(j, tail_job{ .part = move late, .channels = ch });
+                    this.tail = tail_link{ .job = j };
+                }
+                this.late_in.clear();
+                this.late_in.resize(ch * tail_block, 0.0);
+                this.late_out.clear();
+                this.late_out.resize(ch * tail_block, 0.0);
+                tail_link link = tail_link{ .job = this.tail.job };
+                this.tail_thread = std::some(std::thread::spawn(std::thread::options{ .name = "edax convolution" }, [move link]() {
+                    tail_worker(link);
+                }));
+            }
+            this.early_filled = 0;
+            this.late_filled = 0;
+        }
+
+        void process(std::span<mut f32> samples, block_info b) mut override {
+            usize ch = cast<usize>(b.channels);
+            bool has_late = this.tail.job != nullptr;
+            for (usize k : 0..cast<usize>(b.frames)) {
+                f32 wet = this.mix.next();
+                f32 g = from_decibels(this.decibels.next());
+                for (usize c : 0..ch) {
+                    f32 x = samples[k * ch + c];
+                    this.early.inputs[c * 2 * head_block + head_block + this.early_filled] = x;
+                    mut f32 y = this.early.outputs[c * head_block + this.early_filled];
+                    if (has_late) {
+                        this.late_in[c * tail_block + this.late_filled] = x;
+                        y += this.late_out[c * tail_block + this.late_filled];
+                    }
+                    samples[k * ch + c] = x + (y * g - x) * wet;
+                }
+                this.early_filled += 1;
+                if (this.early_filled == head_block) {
+                    this.early.compute(ch);
+                    this.early_filled = 0;
+                }
+                if (has_late) {
+                    this.late_filled += 1;
+                    if (this.late_filled == tail_block) {
+                        this.hand_over(ch);
+                        this.late_filled = 0;
+                    }
+                }
+            }
+        }
+
+        void reset() mut override {
+            this.early.clear();
+            if (this.tail.job != nullptr) {
+                unsafe {
+                    finish_tail(this.tail.job);
+                    (*this.tail.job).part.clear();
+                    (*this.tail.job).state.store(0, std::memory_order::release);
+                }
+                for (usize i : 0..this.late_in.length()) { this.late_in[i] = 0.0; }
+                for (usize i : 0..this.late_out.length()) { this.late_out[i] = 0.0; }
+            }
+            this.early_filled = 0;
+            this.late_filled = 0;
+        }
+
+        bool set(usize index, f32 value, u32 frames) mut override { return set_control(mut this, index, value, frames); }
+
+        ~convolution() { this.end_tail(); }
+
+    private:
+        buffer              source;         // the response as given
+        usize               response_length;
+        partitioned         early;
+        tail_link           tail;           // the late part (null: the response is short)
+        std::option<std::thread::handle<void>> tail_thread;
+        std::darray<f32>    late_in;        // per channel: the late part's block being filled
+        std::darray<f32>    late_out;       // per channel: its block being played
+        usize               early_filled;   // frames of the current early block so far
+        usize               late_filled;
+
+        // A late block is full: the output of the one before is taken (computed by now, or here),
+        // and this one is handed to the worker
+        void hand_over(usize ch) mut {
+            unsafe {
+                std::raw_ptr<mut tail_job> j = this.tail.job;
+                finish_tail(j);
+                usize sz = 2 * tail_block;
+                for (usize c : 0..ch) {
+                    for (usize i : 0..tail_block) {
+                        this.late_out[c * tail_block + i] = (*j).part.outputs[c * tail_block + i];
+                        (*j).part.inputs[c * sz + tail_block + i] = this.late_in[c * tail_block + i];
+                    }
+                }
+                (*j).state.store(1, std::memory_order::release);
+            }
+        }
+
+        // Stops the worker and frees the late part
+        void end_tail() mut {
+            if (this.tail.job == nullptr) { return; }
+            unsafe { (*this.tail.job).stop.store(1, std::memory_order::release); }
+            match (std::take(mut this.tail_thread)) {
+                std::some(h) => { h.join(); },
+                std::none => {},
+            }
+            unsafe {
+                std::raw::drop(this.tail.job);
+                std::raw::free(this.tail.job);
+            }
+            this.tail = tail_link{ .job = nullptr };
+        }
+    }
+}

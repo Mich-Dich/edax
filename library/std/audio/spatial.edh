@@ -1,0 +1,105 @@
+// The Edax standard library: module std::audio::spatial, sound in a 3-D world (part of std::audio).
+//
+//     mix.set_listener(std::audio::listener{ .position = camera.position, .orientation = camera.rotation });
+//     std::audio::voice engine = mix.play(engine_loop, std::audio::voice_options{ .loop = true,
+//         .emitter = std::some(std::audio::emitter{ .position = car.position, .velocity = car.velocity }) });
+//     mix.set_emitter(engine, std::audio::emitter{ .position = car.position, .velocity = car.velocity });
+//     mix.set_acoustics(engine, std::audio::acoustics{ .bands = [0.8, 0.4, 0.1] });     // behind a wall
+//
+// A voice with an emitter is placed in the world: its distance from the listener turns it down
+// (`falloff`), its direction pans it across the speakers (equal power in stereo, vector base
+// amplitude panning on surround layouts), its speed and the listener's change its pitch (Doppler),
+// air takes its highs over distance, and a cone turns it down behind its source.
+//
+// What the world does to it on top (walls, doorways, rooms) comes as `acoustics`, from whatever
+// found it: zones, physics rays, a ray tracer. std doesn't look at the world; the engine fills
+// these values a few times a second and the mixer smooths them.
+//
+// Positions are `f64` and subtracted before anything else, so a sound a million meters from the
+// origin is placed as precisely as one beside it. Coordinates as in std::math: right-handed, y up,
+// -z forward, meters.
+
+namespace std::audio {
+    // Where the ears are and which way they face (-z forward, +y up, +x right of `orientation`).
+    struct listener {
+        std::math::vec3<f64>    position = default;
+        std::math::quat<f64>    orientation = default;
+        std::math::vec3<f64>    velocity = default;     // m/s, for Doppler
+    }
+
+    // How a sound gets quieter with distance.
+    enum falloff_curve : u8 {
+        none,                   // not at all
+        inverse,                // min_distance / distance (-6 dB each doubling at rolloff 1), held beyond max_distance
+        linear,                 // from 1 at min_distance to 0 at max_distance
+        custom,                 // `points`: gains at 9 distances evenly from min_distance to max_distance
+    }
+
+    struct falloff {
+        falloff_curve           curve = falloff_curve::inverse;
+        f32                     min_distance = 1.0;     // full volume up to here
+        f32                     max_distance = 100.0;
+        f32                     rolloff = 1.0;          // how fast `inverse` and `linear` fall
+        std::array<f32, 9>      points = [1.0, 0.5, 0.25, 0.125, 0.06, 0.03, 0.015, 0.007, 0.0];
+    }
+
+    // A sound louder in front of its source than behind it (a loudspeaker, a voice): full inside
+    // `inner` degrees around `direction`, `outer_gain` outside `outer`, in between from one to the other.
+    struct cone {
+        f32 inner = 360.0;
+        f32 outer = 360.0;
+        f32 outer_gain = 0.0;
+    }
+
+    // A voice's place in the world.
+    struct emitter {
+        std::math::vec3<f64>    position = default;
+        std::math::vec3<f64>    velocity = default;     // m/s, for Doppler
+        std::math::vec3<f32>    direction = std::math::vec3<f32>::make(0.0, 0.0, -1.0);   // where its cone points
+        falloff                 distance = default;
+        cone                    cone = default;
+        f32                     spread = 0.0;           // degrees the source covers (0: a point, 360: all around)
+        f32                     doppler = 1.0;          // how much Doppler (0: none)
+        f32                     air = 1.0;              // how much the air takes the highs (0: none)
+    }
+
+    // A send from a voice to a bus (a reverb's), at a level: what reaches the room.
+    struct send {
+        bus     target = bus::master();
+        f32     level = 0.0;
+    }
+
+    // Another way a voice reaches the listener (a reflection off a wall): later, filtered, from elsewhere.
+    struct sound_path {
+        f32                     delay = 0.0;            // seconds late, counted like `extra_delay` (at most `mixer_options.path_delay`)
+        std::array<f32, 3>      bands = [0.0, 0.0, 0.0];  // gain in the low, mid and high bands (0: no path)
+        std::math::vec3<f64>    from = default;         // where it seems to come from (a point in the world)
+    }
+
+    // What the world does to a voice, as zones, rays or a tracer found it. Every value is smoothed
+    // over a block when it changes.
+    struct acoustics {
+        std::array<f32, 3>              bands = [1.0, 1.0, 1.0];    // the direct sound's gain per band (below 250 Hz, to 4 kHz, above): occlusion, transmission
+        std::option<std::math::vec3<f64>> apparent = std::none;     // heard from here instead (the doorway, not the wall)
+        f32                             extra_delay = 0.0;          // seconds the direct sound takes longer (the way around)
+        std::array<send, 4>             sends = default;            // to reverb buses
+        std::array<sound_path, 4>       paths = default;            // early reflections
+    }
+
+    // The gain of `f` at `meters`.
+    f32 distance_gain(falloff& f, f32 meters);
+
+    // The gain of `c` for a listener `degrees` off the cone's direction.
+    f32 cone_gain(cone& c, f32 degrees);
+
+    // The pitch factor of Doppler for a source and a listener moving with these velocities;
+    // `toward` is the unit vector from the source to the listener.
+    f32 doppler_factor(std::math::vec3<f64> source_velocity, std::math::vec3<f64> listener_velocity,
+                       std::math::vec3<f64> toward, f32 speed_of_sound);
+
+    // The gains of a sound at `azimuth` degrees (0 ahead, 90 right, -90 left, 180 behind) on a
+    // device with `channels` channels in WAV order (2 stereo, 4 quad, 6 5.1, 8 7.1; 1 mono; others:
+    // stereo on the first two), spread over `spread` degrees. Their squares sum to 1. The LFE channel
+    // gets nothing.
+    std::array<f32, 8> speaker_gains(u32 channels, f32 azimuth, f32 spread);
+}

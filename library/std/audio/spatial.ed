@@ -1,0 +1,146 @@
+// The Edax standard library: module std::audio::spatial (see spatial.edh).
+
+namespace std::audio {
+    private compile_time f32 degrees_per_radian = 57.2957795;
+
+    f32 distance_gain(falloff& f, f32 meters) {
+        f32 lo = f.min_distance.max(0.0001);
+        f32 hi = f.max_distance.max(lo);
+        f32 d = meters.clamp(lo, hi);
+        return match (f.curve) {
+            falloff_curve::none => 1.0,
+            falloff_curve::inverse => lo / (lo + f.rolloff * (d - lo)),
+            falloff_curve::linear => {
+                if (hi <= lo) { 1.0 } else { (1.0 - f.rolloff * (d - lo) / (hi - lo)).clamp(0.0, 1.0) }
+            },
+            falloff_curve::custom => {
+                f32 t = if (hi <= lo) { 0.0 } else { (d - lo) / (hi - lo) * 8.0 };
+                usize i = cast::truncate<usize>(t).min(7);
+                f32 w = t - cast::round<f32>(i);
+                f.points[i] + (f.points[i + 1] - f.points[i]) * w
+            },
+        };
+    }
+
+    f32 cone_gain(cone& c, f32 degrees) {
+        f32 half_in = c.inner * 0.5;
+        f32 half_out = c.outer.max(c.inner) * 0.5;
+        f32 a = degrees.abs();
+        if (a <= half_in) { return 1.0; }
+        if (a >= half_out) { return c.outer_gain; }
+        f32 t = (a - half_in) / (half_out - half_in);
+        return 1.0 + (c.outer_gain - 1.0) * t;
+    }
+
+    f32 doppler_factor(std::math::vec3<f64> source_velocity, std::math::vec3<f64> listener_velocity,
+                       std::math::vec3<f64> toward, f32 speed_of_sound) {
+        f64 c = cast<f64>(speed_of_sound);
+        // speeds along the line between them, toward the other one positive; never at or past the speed of sound
+        f64 source = std::math::dot(source_velocity, toward).clamp(-0.9 * c, 0.9 * c);
+        f64 hearer = (-std::math::dot(listener_velocity, toward)).clamp(-0.9 * c, 0.9 * c);
+        return cast::round<f32>((c + hearer) / (c - source));
+    }
+
+    // The speakers' angles for a channel count (WAV order), the LFE as none
+    private (usize, std::array<f32, 8>, std::array<bool, 8>) speaker_layout(u32 channels) {
+        mut std::array<f32, 8> angles = default;
+        mut std::array<bool, 8> used = default;
+        mut usize n = 2;
+        if (channels == 4) {
+            n = 4;
+            angles = [-45.0, 45.0, -135.0, 135.0, 0.0, 0.0, 0.0, 0.0];
+        } else if (channels == 6) {
+            n = 6;
+            angles = [-30.0, 30.0, 0.0, 0.0, -110.0, 110.0, 0.0, 0.0];
+        } else if (channels == 8) {
+            n = 8;
+            angles = [-30.0, 30.0, 0.0, 0.0, -150.0, 150.0, -90.0, 90.0];
+        } else {
+            angles = [-30.0, 30.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        }
+        for (usize i : 0..n) { used[i] = true; }
+        if (n >= 6) { used[3] = false; }
+        return (n, angles, used);
+    }
+
+    // The angle from `a` to `b` going clockwise (right), 0 to 360
+    private f32 clockwise(f32 a, f32 b) {
+        mut f32 d = b - a;
+        while (d < 0.0) { d += 360.0; }
+        while (d >= 360.0) { d -= 360.0; }
+        return d;
+    }
+
+    std::array<f32, 8> speaker_gains(u32 channels, f32 azimuth, f32 spread) {
+        mut std::array<f32, 8> g = default;
+        if (channels == 1) {
+            g[0] = 1.0;
+            return g;
+        }
+        (usize n, std::array<f32, 8> angles, std::array<bool, 8> used) = speaker_layout(channels);
+        mut usize count = 0;
+        for (usize i : 0..n) { if (used[i]) { count += 1; } }
+        if (n == 2) {
+            // stereo: equal power across the front; a sound behind is mirrored to the front
+            f32 s = (azimuth / degrees_per_radian).sin().clamp(-1.0, 1.0);
+            f32 angle = (s + 1.0) * 0.785398163;
+            g[0] = angle.cos().max(0.0);
+            g[1] = angle.sin().max(0.0);
+        } else {
+            // the two neighbouring speakers around the sound (vector base amplitude panning in the plane)
+            mut usize left = 8;
+            mut usize right = 8;
+            mut f32 best_left = 361.0;
+            mut f32 best_right = 361.0;
+            for (usize i : 0..n) {
+                if (!used[i]) { continue; }
+                f32 to_speaker = clockwise(azimuth, angles[i]);
+                if (to_speaker < best_right) {
+                    best_right = to_speaker;
+                    right = i;
+                }
+                f32 from_speaker = clockwise(angles[i], azimuth);
+                if (from_speaker < best_left) {
+                    best_left = from_speaker;
+                    left = i;
+                }
+            }
+            if (left == right) {
+                g[left] = 1.0;
+            } else {
+                // solve for the pair: the sound's direction as a sum of the speakers' directions
+                f32 a1 = angles[left] / degrees_per_radian;
+                f32 a2 = angles[right] / degrees_per_radian;
+                f32 az = azimuth / degrees_per_radian;
+                f32 px = az.sin();
+                f32 py = az.cos();
+                f32 l1x = a1.sin();
+                f32 l1y = a1.cos();
+                f32 l2x = a2.sin();
+                f32 l2y = a2.cos();
+                f32 det = l1x * l2y - l2x * l1y;
+                mut f32 g1 = (px * l2y - l2x * py) / det;
+                mut f32 g2 = (l1x * py - px * l1y) / det;
+                g1 = g1.max(0.0);
+                g2 = g2.max(0.0);
+                f32 norm = (g1 * g1 + g2 * g2).sqrt().max(0.000001);
+                g[left] = g1 / norm;
+                g[right] = g2 / norm;
+            }
+        }
+        // spread: toward the same power from every speaker
+        f32 s = (spread / 360.0).clamp(0.0, 1.0);
+        if (s > 0.0) {
+            f32 even = 1.0 / cast::round<f32>(count).sqrt();
+            mut f32 power = 0.0;
+            for (usize i : 0..n) {
+                if (!used[i]) { continue; }
+                g[i] = g[i] * (1.0 - s) + even * s;
+                power += g[i] * g[i];
+            }
+            f32 norm = 1.0 / power.sqrt();
+            for (usize i : 0..n) { g[i] *= norm; }
+        }
+        return g;
+    }
+}

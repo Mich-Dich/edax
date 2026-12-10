@@ -134,7 +134,34 @@ namespace std {
     // The C library's size of a block (for std::trace's heap counters).
     private extern(std::build::language::c) usize malloc_usable_size(std::raw_ptr<mut u8> block);
 
+    // How many std::no_allocations are alive on this thread
+    private thread_local mut u32 heap_banned = 0;
+
+    // Stops on a heap call while a std::no_allocations is alive (the ban lifted first: the panic's
+    // message may allocate)
+    private void check_heap_ban(std::static_str what) {
+        if (heap_banned != 0) {
+            heap_banned = 0;
+            std::panic(f"{what} on a thread that forbids it (a std::no_allocations is alive: an audio thread's function?)");
+        }
+    }
+
+    class no_allocations {
+    public:
+        static no_allocations begin() {
+            if compile_time (std::trace::allocations_compiled()) { heap_banned += 1; }
+            return no_allocations{};
+        }
+
+        ~no_allocations() {
+            if compile_time (std::trace::allocations_compiled()) {
+                if (heap_banned > 0) { heap_banned -= 1; }
+            }
+        }
+    }
+
     private std::raw_ptr<mut u8> raw_heap_allocate(usize bytes) {
+        if compile_time (std::trace::allocations_compiled()) { check_heap_ban("an allocation"); }
         if compile_time (custom_heap()) {
             mut chosen_heap h = default;
             std::raw_ptr<mut u8> p = h.allocate(bytes + 16, 16);
@@ -157,6 +184,7 @@ namespace std {
 
     private std::raw_ptr<mut u8> raw_heap_reallocate(std::raw_ptr<mut u8> block, usize bytes) {
         if (!block) { return raw_heap_allocate(bytes); }
+        if compile_time (std::trace::allocations_compiled()) { check_heap_ban("a reallocation"); }
         if compile_time (custom_heap()) {
             mut chosen_heap h = default;
             unsafe {
@@ -188,6 +216,7 @@ namespace std {
 
     private void raw_heap_free(std::raw_ptr<mut u8> block) {
         if (!block) { return; }
+        if compile_time (std::trace::allocations_compiled()) { check_heap_ban("a free"); }
         if compile_time (custom_heap()) {
             mut chosen_heap h = default;
             unsafe {
@@ -2103,6 +2132,35 @@ namespace std {
                 std::raw_ptr<u8> address = dlsym(this.handle, symbol);
                 if (!address) { return std::error(c_library_error::symbol_not_found); }
                 return std::ok(cast::reinterpret<F>(address));
+            }
+        }
+
+        template<type T>
+        std::result<T, std::static_str> table() {
+            unsafe {
+                // Built in raw memory, one field at a time at its offset, then moved out: function
+                // pointers have no "empty" value to start from.
+                std::raw_ptr<mut T> block = std::raw::allocate<T>(1);
+                std::raw_ptr<mut u8> base = cast::reinterpret<std::raw_ptr<mut u8>>(block);
+                for compile_time (std::meta::field f : std::meta::fields<T>()) {
+                    compile_time type field_type = f.type;
+                    // dlsym wants a NUL-terminated name: copied to the stack (symbol names are short)
+                    mut std::raw::array<u8, 128> name = default;
+                    run_time check (f.name.length() < 128) else f"std::c_library: symbol name too long: {f.name}";
+                    std::raw_ptr<mut u8> bytes = cast::reinterpret<std::raw_ptr<mut u8>>(mut &name);
+                    std::raw::copy(bytes, f.name.as_ptr(), f.name.length());
+                    std::raw::write(bytes.offset(f.name.length()), 0u8);
+                    std::raw_ptr<u8> address = dlsym(this.handle, bytes);
+                    if (!address) {
+                        std::raw::free(block);
+                        return std::error(f.name);
+                    }
+                    std::raw::write(cast::reinterpret<std::raw_ptr<mut field_type>>(base.offset(f.offset)),
+                                    cast::reinterpret<field_type>(address));
+                }
+                T result = std::raw::read(block);
+                std::raw::free(block);
+                return std::ok(move result);
             }
         }
 

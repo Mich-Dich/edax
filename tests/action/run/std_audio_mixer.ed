@@ -1,0 +1,349 @@
+// RUN: edaxc run %s
+// std::audio::mixer, offline and with the heap banned while it mixes: voices summed to the sample,
+// started to the sample (`at`), pitch and other rates through the interpolation, loops, fades,
+// stops and pauses, a volume changed 1000 times a second without a click, virtual voices, the
+// voice limit of a sound, buses (volume, mute, solo, meters), stale voices, sounds let go on the
+// mixer's side; effect chains on buses (controls changed to the sample, bypass, crossfaded
+// replacing, removing: effects destroyed on the mixer's side), ducking, a limiter on the master bus.
+import std;
+
+std::shared_ptr<std::audio::sound> make_sound(u32 rate, u32 channels, usize frames, f32 tilt) {
+    mut std::audio::buffer b = std::audio::buffer::silent(rate, channels, frames);
+    for (usize f : 0..frames) {
+        for (usize c : 0..cast<usize>(channels)) {
+            b.samples[f * cast<usize>(channels) + c] = (cast::round<f32>(f) * 0.37 + cast::round<f32>(c) * tilt).sin() * 0.5;
+        }
+    }
+    return std::shared_ptr<std::audio::sound>::make(std::audio::sound{ .audio = move b });
+}
+
+std::shared_ptr<std::audio::sound> constant(usize frames, f32 value) {
+    mut std::audio::buffer b = std::audio::buffer::silent(48000, 1, frames);
+    for (usize f : 0..frames) { b.samples[f] = value; }
+    return std::shared_ptr<std::audio::sound>::make(std::audio::sound{ .audio = move b });
+}
+
+f32 largest_difference(std::span<f32> a, std::span<f32> b) {
+    mut f32 d = 0.0;
+    for (usize i : 0..a.length()) { d = d.max((a[i] - b[i]).abs()); }
+    return d;
+}
+
+bool still(mut std::audio::mixer& m, std::audio::voice v) {
+    m.update();
+    return m.playing(v);
+}
+
+// An effect that only holds a shared value: it shows where effects are destroyed
+struct probe : std::audio::effect {
+    std::shared_ptr<u32> held;
+    void prepare(u32 rate, u32 channels, u32 frames) mut override {}
+    void process(std::span<mut f32> samples, std::audio::block_info b) mut override {}
+    void reset() mut override {}
+    bool set(usize index, f32 value, u32 frames) mut override { return false; }
+}
+
+f32 hundredths(f32 x) { return (x * 100.0).round() / 100.0; }
+
+bool tiny(f32 d) { return d < 0.000001; }
+
+i32 main() {
+    std::shared_ptr<std::audio::sound> a = make_sound(48000, 2, 3000, 1.0);
+    std::shared_ptr<std::audio::sound> b = make_sound(48000, 2, 2000, 2.0);
+
+    // two stereo voices summed; the second starts at frame 333, to the sample
+    {
+        (std::audio::mixer made, std::audio::mixer_renderer r) = std::audio::mixer::make(std::audio::mixer_options{ .block = 256 });
+        mut std::audio::mixer m = move made;
+        mut auto o = std::audio::offline(std::audio::stream_options{ .channels = 2, .block = 100 },
+            [mut move r](std::span<mut f32> samples, std::audio::block_info bi) {
+                std::no_allocations ban = std::no_allocations::begin();
+                r.render(samples, bi);
+            });
+        std::audio::voice va = m.play(a, std::audio::voice_options{ .volume = 0.5 });
+        std::audio::voice vb = m.play(b, std::audio::voice_options{ .volume = 0.25, .at = std::some(333u64) });
+        std::darray<f32> out = o.render(4000);
+        mut std::darray<f32> expected = default;
+        expected.resize(8000, 0.0);
+        for (usize f : 0..3000) {
+            for (usize c : 0..2) { expected[f * 2 + c] += 0.5 * (*a).audio.samples[f * 2 + c]; }
+        }
+        for (usize f : 0..2000) {
+            for (usize c : 0..2) { expected[(f + 333) * 2 + c] += 0.25 * (*b).audio.samples[f * 2 + c]; }
+        }
+        std::println(f"two voices, one at frame 333: like the sum {tiny(largest_difference(out.as_span(), expected.as_span()))}");
+        std::println(f"  owners while playing: {(*a).audio.frames()} frames, {a.owners()} owners");
+        m.update();
+        std::println(f"  after: playing {m.playing(va)} {m.playing(vb)}, {m.playing_count()} voices, owners {a.owners()} {b.owners()}, time {m.time()}");
+    }
+
+    // pitch and rate: a ramp at half speed, and a 24 kHz ramp in a 48 kHz mixer, stay a ramp (the interpolation is exact on lines)
+    {
+        mut std::audio::buffer ramp48 = std::audio::buffer::silent(48000, 1, 1000);
+        mut std::audio::buffer ramp24 = std::audio::buffer::silent(24000, 1, 1000);
+        for (usize f : 0..1000) {
+            ramp48.samples[f] = cast::round<f32>(f) / 1000.0;
+            ramp24.samples[f] = cast::round<f32>(f) / 1000.0;
+        }
+        std::shared_ptr<std::audio::sound> r48 = std::shared_ptr<std::audio::sound>::make(std::audio::sound{ .audio = move ramp48 });
+        std::shared_ptr<std::audio::sound> r24 = std::shared_ptr<std::audio::sound>::make(std::audio::sound{ .audio = move ramp24 });
+        for (u32 which : 0..2) {
+            (std::audio::mixer made, std::audio::mixer_renderer r) = std::audio::mixer::make(std::audio::mixer_options{ .channels = 1 });
+            mut std::audio::mixer m = move made;
+            mut auto o = std::audio::offline(std::audio::stream_options{ .channels = 1, .block = 128 },
+            [mut move r](std::span<mut f32> samples, std::audio::block_info bi) {
+                std::no_allocations ban = std::no_allocations::begin();
+                r.render(samples, bi);
+            });
+            std::audio::voice v = if (which == 0) { m.play(r48, std::audio::voice_options{ .pitch = 0.5 }) } else { m.play(r24, std::audio::voice_options{}) };
+            std::darray<f32> out = o.render(1500);
+            mut f32 worst = 0.0;
+            for (usize f : 2..1500) { worst = worst.max((out[f] - cast::round<f32>(f) / 2000.0).abs()); }
+            std::print(if (which == 0) { "pitch 0.5" } else { "24 kHz in 48 kHz" });
+            std::println(f": a ramp at half speed {worst < 0.00001}, last {(out[1499] * 1000.0).round() / 1000.0}, still playing {still(mut m, v)}");
+        }
+    }
+
+    // a loop between the sound's loop points; a stop fades out and lets the sound go
+    {
+        mut std::audio::buffer b4 = std::audio::buffer::silent(48000, 1, 400);
+        for (usize f : 0..400) { b4.samples[f] = cast::round<f32>(f % 100) / 100.0 - 0.5; }
+        std::shared_ptr<std::audio::sound> looped = std::shared_ptr<std::audio::sound>::make(
+            std::audio::sound{ .audio = move b4, .loop = std::some(std::audio::loop_range{ .start = 100, .end = 300 }) });
+        (std::audio::mixer made, std::audio::mixer_renderer r) = std::audio::mixer::make(std::audio::mixer_options{ .channels = 1 });
+        mut std::audio::mixer m = move made;
+        mut auto o = std::audio::offline(std::audio::stream_options{ .channels = 1, .block = 64 },
+            [mut move r](std::span<mut f32> samples, std::audio::block_info bi) {
+                std::no_allocations ban = std::no_allocations::begin();
+                r.render(samples, bi);
+            });
+        std::audio::voice v = m.play(looped, std::audio::voice_options{ .loop = true });
+        std::darray<f32> out = o.render(2000);
+        mut bool repeats = true;
+        for (usize f : 300..2000) { repeats = repeats && out[f] == out[f - 200]; }
+        std::println(f"loop 100..300: repeats {repeats}, frame 1234 {out[1234] == (*looped).audio.samples[134]}, playing {still(mut m, v)}, owners {looped.owners()}");
+        m.stop(v, 0.01);
+        std::darray<f32> fading = o.render(1000);
+        mut f32 last_loud = 0.0;
+        mut usize silent_from = 0;
+        for (usize f : 0..1000) {
+            if (fading[f] != 0.0) { silent_from = f + 1; }
+            if (f < 10) { last_loud = last_loud.max(fading[f].abs()); }
+        }
+        m.update();
+        std::println(f"  stop over 10 ms: loud at first {last_loud > 0.3}, silent within a block of 10 ms {silent_from > 400 && silent_from <= 480 + 64}, playing {m.playing(v)}, owners {looped.owners()}");
+    }
+
+    // a volume changed 1000 times a second: no step larger than the 5 ms smoothing allows
+    {
+        std::shared_ptr<std::audio::sound> dc = constant(48000, 1.0);
+        (std::audio::mixer made, std::audio::mixer_renderer r) = std::audio::mixer::make(std::audio::mixer_options{ .channels = 1 });
+        mut std::audio::mixer m = move made;
+        mut auto o = std::audio::offline(std::audio::stream_options{ .channels = 1, .block = 48 },
+            [mut move r](std::span<mut f32> samples, std::audio::block_info bi) {
+                std::no_allocations ban = std::no_allocations::begin();
+                r.render(samples, bi);
+            });
+        std::audio::voice v = m.play(dc, std::audio::voice_options{});
+        mut std::darray<f32> all = default;
+        mut u64 seed = 12345;
+        for (u32 k : 0..500) {
+            seed = seed *% 6364136223846793005 +% 1442695040888963407;
+            f32 goal = cast::round<f32>(seed >> 40) / 16777216.0;
+            m.set_volume(v, goal, 0.0);
+            std::darray<f32> part = o.render(48);
+            for (f32 x : part) { all.push(x); }
+        }
+        mut f32 step = 0.0;
+        for (usize i : 1..all.length()) { step = step.max((all[i] - all[i - 1]).abs()); }
+        std::println(f"volume changed 1000 times a second: largest step between samples {step <= 1.0 / 240.0 + 0.00001} (a click would be up to 1)");
+    }
+
+    // virtual voices: 8 voices, 4 real; the 4 loudest are mixed; the others come back when the loud ones stop
+    {
+        (std::audio::mixer made, std::audio::mixer_renderer r) = std::audio::mixer::make(std::audio::mixer_options{ .channels = 1, .real_voices = 4 });
+        mut std::audio::mixer m = move made;
+        mut auto o = std::audio::offline(std::audio::stream_options{ .channels = 1, .block = 64 },
+            [mut move r](std::span<mut f32> samples, std::audio::block_info bi) {
+                std::no_allocations ban = std::no_allocations::begin();
+                r.render(samples, bi);
+            });
+        std::shared_ptr<std::audio::sound> one = constant(48000, 0.01);
+        mut std::darray<std::audio::voice> vs = default;
+        for (u32 i : 0..8) {
+            vs.push(m.play(one, std::audio::voice_options{ .volume = cast::round<f32>(i + 1), .priority = if (i == 0) { 1 } else { 0 } }));
+        }
+        std::darray<f32> out = o.render(256);
+        m.update();
+        mut std::audio::mixer_stats st = m.stats();
+        // the quietest has priority: it and the three loudest (6, 7, 8) are mixed
+        std::println(f"virtual voices: {st.mixed} mixed, {st.virtualized} virtual, the sum {(out[100] * 1000.0).round() / 1000.0} (0.01 x (1 + 6 + 7 + 8) = 0.22)");
+        for (usize i : 5..8) { m.stop(vs[i], 0.0); }
+        std::darray<f32> later = o.render(1024);
+        m.update();
+        st = m.stats();
+        std::println(f"  the loud ones stopped: {st.mixed} mixed, {st.virtualized} virtual, the sum {(later[1000] * 1000.0).round() / 1000.0} (0.01 x (1 + 3 + 4 + 5) = 0.13), {m.playing_count()} playing");
+    }
+
+    // the voice limit of one sound: a third voice stops the oldest; every voice taken gives voice::null()
+    {
+        (std::audio::mixer made, std::audio::mixer_renderer r) = std::audio::mixer::make(std::audio::mixer_options{ .channels = 1, .voices = 3, .per_sound = 2 });
+        mut std::audio::mixer m = move made;
+        mut auto o = std::audio::offline(std::audio::stream_options{ .channels = 1, .block = 64 },
+            [mut move r](std::span<mut f32> samples, std::audio::block_info bi) {
+                std::no_allocations ban = std::no_allocations::begin();
+                r.render(samples, bi);
+            });
+        std::shared_ptr<std::audio::sound> step = constant(48000, 0.1);
+        std::shared_ptr<std::audio::sound> other = constant(48000, 0.1);
+        std::audio::voice v1 = m.play(step, std::audio::voice_options{});
+        std::audio::voice v2 = m.play(step, std::audio::voice_options{});
+        std::audio::voice v3 = m.play(step, std::audio::voice_options{});
+        _ = o.render(2048);
+        m.update();
+        std::println(f"per sound 2: first {m.playing(v1)}, second {m.playing(v2)}, third {m.playing(v3)}");
+        std::audio::voice v4 = m.play(other, std::audio::voice_options{});
+        std::audio::voice v5 = m.play(other, std::audio::voice_options{});
+        std::println(f"  3 voices: a fourth {!v4.is_null()} (in the first's slot: {v4.index == v1.index}), a fifth {!v5.is_null()}");
+        m.set_volume(v1, 0.0, 0.0);
+        std::println(f"  the first's old voice: playing {m.playing(v1)}, the slot's new one {m.playing(v4)}");
+    }
+
+    // buses: a music bus at half volume, muted, soloed against another; meters
+    {
+        (std::audio::mixer made, std::audio::mixer_renderer r) = std::audio::mixer::make(std::audio::mixer_options{ .channels = 1 });
+        mut std::audio::mixer m = move made;
+        mut auto o = std::audio::offline(std::audio::stream_options{ .channels = 1, .block = 256 },
+            [mut move r](std::span<mut f32> samples, std::audio::block_info bi) {
+                std::no_allocations ban = std::no_allocations::begin();
+                r.render(samples, bi);
+            });
+        std::audio::bus music = m.add_bus(std::audio::bus::master());
+        std::audio::bus effects = m.add_bus(std::audio::bus::master());
+        std::audio::bus steps = m.add_bus(effects);
+        std::shared_ptr<std::audio::sound> dc = constant(96000, 0.1);
+        _ = m.play(dc, std::audio::voice_options{ .bus = music, .loop = true });
+        _ = m.play(dc, std::audio::voice_options{ .bus = steps, .volume = 2.0, .loop = true });
+        m.set_bus_volume(music, 0.5, 0.0);
+        mut std::darray<f32> out = o.render(4096);
+        m.update();
+        std::audio::meter lm = m.level(music);
+        std::audio::meter lmaster = m.level(std::audio::bus::master());
+        std::println(f"buses: music at half {(out[4000] * 1000.0).round() / 1000.0} (0.05 + 0.2), meters music {(lm.rms * 1000.0).round() / 1000.0} master peak {(lmaster.peak * 1000.0).round() / 1000.0}");
+        m.set_mute(effects, true);
+        out = o.render(4096);
+        std::println(f"  effects muted (and the steps under it) {(out[4000] * 1000.0).round() / 1000.0}");
+        m.set_mute(effects, false);
+        m.set_solo(steps, true);
+        out = o.render(4096);
+        std::println(f"  steps soloed {(out[4000] * 1000.0).round() / 1000.0}");
+        m.set_solo(steps, false);
+        m.set_solo(effects, true);
+        out = o.render(4096);
+        std::println(f"  effects soloed (the steps under it heard) {(out[4000] * 1000.0).round() / 1000.0}");
+        m.set_solo(effects, false);
+        out = o.render(4096);
+        m.update();
+        std::println(f"  no solo {(out[4000] * 1000.0).round() / 1000.0}, buses past the last {m.add_bus(std::audio::bus{ .index = 9 }) == std::audio::bus::master()}");
+    }
+
+    // fade in, pause and resume, delay
+    {
+        (std::audio::mixer made, std::audio::mixer_renderer r) = std::audio::mixer::make(std::audio::mixer_options{ .channels = 1 });
+        mut std::audio::mixer m = move made;
+        mut auto o = std::audio::offline(std::audio::stream_options{ .channels = 1, .block = 64 },
+            [mut move r](std::span<mut f32> samples, std::audio::block_info bi) {
+                std::no_allocations ban = std::no_allocations::begin();
+                r.render(samples, bi);
+            });
+        std::shared_ptr<std::audio::sound> ramp = constant(48000, 0.5);
+        std::audio::voice v = m.play(ramp, std::audio::voice_options{ .fade_in = 0.01, .delay = 0.001 });
+        std::darray<f32> out = o.render(1024);
+        std::println(f"fade in after 1 ms: silent before 48 {out[47] == 0.0}, rising {out[100] < out[300]}, full at 600 {out[600] == 0.5}");
+        m.set_paused(v, true);
+        std::darray<f32> paused = o.render(1024);
+        std::println(f"  paused: silent after 5 ms {paused[500] == 0.0 && paused[1000] == 0.0}, still playing {still(mut m, v)}");
+        m.set_paused(v, false);
+        std::darray<f32> resumed = o.render(1024);
+        std::println(f"  resumed {resumed[1000] == 0.5}");
+    }
+
+    // effects on a bus: a gain whose control moves at frame 1000, bypass, a crossfaded replacement, removal
+    {
+        (std::audio::mixer made, std::audio::mixer_renderer r) = std::audio::mixer::make(std::audio::mixer_options{ .channels = 1, .block = 256, .effects = 2 });
+        mut std::audio::mixer m = move made;
+        mut auto o = std::audio::offline(std::audio::stream_options{ .channels = 1, .block = 300 },
+            [mut move r](std::span<mut f32> samples, std::audio::block_info bi) {
+                std::no_allocations ban = std::no_allocations::begin();
+                r.render(samples, bi);
+            });
+        std::audio::bus fx = m.add_bus(std::audio::bus::master());
+        std::shared_ptr<std::audio::sound> dc = constant(48000, 0.1);
+        _ = m.play(dc, std::audio::voice_options{ .bus = fx, .loop = true });
+        std::audio::effect_id g = m.add_effect(fx, std::unique_ptr<std::audio::gain>::make(std::audio::gain::make(-6.0206)));
+        std::shared_ptr<u32> marker = std::shared_ptr<u32>::make(7);
+        std::audio::effect_id p = m.add_effect(fx, std::unique_ptr<probe>::make(probe{ .held = marker.clone() }));
+        std::audio::effect_id full = m.add_effect(fx, std::unique_ptr<std::audio::gain>::make(std::audio::gain::make(0.0)));
+        m.set_control(g, std::audio::control_index<std::audio::gain>("decibels"), 0.0, 0.0, std::some(1000u64));
+        mut std::darray<f32> out = o.render(1500);
+        std::println(f"effects: a gain of -6 dB {hundredths(out[500])}, unmoved at 999 {out[999] == out[500]}, moving at 1001 {out[1001] > out[999]}, 0 dB 5 ms later {hundredths(out[1241])}; a third in a chain of 2 {full.is_null()}");
+        m.set_control(g, 0, -20.0, 0.0, std::none);
+        m.set_bypass(g, true);
+        out = o.render(1200);
+        std::println(f"  bypassed {hundredths(out[1000])}");
+        m.set_bypass(g, false);
+        out = o.render(1200);
+        std::println(f"  back on {hundredths(out[1000])}");
+        m.replace_effect(g, std::unique_ptr<std::audio::gain>::make(std::audio::gain::make(0.0)), 0.1);
+        out = o.render(6000);
+        std::println(f"  replaced by 0 dB over 0.1 s: halfway {out[2400] > 0.02 && out[2400] < 0.09}, then {hundredths(out[5900])}");
+        std::println(f"  the probe held: {marker.owners()} owners");
+        m.remove_effect(p);
+        m.remove_effect(g);
+        out = o.render(1200);
+        m.update();
+        std::println(f"  removed: {hundredths(out[1000])}, the probe destroyed here: {marker.owners()} owner, its slot taken again {!m.add_effect(fx, std::unique_ptr<std::audio::gain>::make(std::audio::gain::make(0.0))).is_null()}");
+    }
+
+    // ducking: music drops 12 dB while the dialogue bus is above -40 dB, and comes back
+    {
+        (std::audio::mixer made, std::audio::mixer_renderer r) = std::audio::mixer::make(std::audio::mixer_options{ .channels = 1, .block = 256 });
+        mut std::audio::mixer m = move made;
+        mut auto o = std::audio::offline(std::audio::stream_options{ .channels = 1, .block = 256 },
+            [mut move r](std::span<mut f32> samples, std::audio::block_info bi) {
+                std::no_allocations ban = std::no_allocations::begin();
+                r.render(samples, bi);
+            });
+        std::audio::bus music = m.add_bus(std::audio::bus::master());
+        std::audio::bus dialogue = m.add_bus(std::audio::bus::master());
+        std::shared_ptr<std::audio::sound> song = constant(48000, 0.1);
+        std::shared_ptr<std::audio::sound> line = constant(24000, 0.02);
+        _ = m.play(song, std::audio::voice_options{ .bus = music, .loop = true });
+        m.set_ducking(music, std::audio::ducking{ .key = dialogue, .depth = -12.0, .attack = 0.02, .release = 0.1 });
+        std::darray<f32> quiet = o.render(4800);
+        _ = m.play(line, std::audio::voice_options{ .bus = dialogue });
+        std::darray<f32> talking = o.render(24000);
+        std::darray<f32> after = o.render(24000);
+        std::println(f"ducking: before {hundredths(quiet[4000])}, while talking {(talking[20000] * 1000.0).round() / 1000.0} (0.1 at -12 dB: 0.025, and the dialogue 0.02), after {hundredths(after[23000])}");
+    }
+
+    // a limiter on the master bus: 20 loud voices never clip
+    {
+        (std::audio::mixer made, std::audio::mixer_renderer r) = std::audio::mixer::make(std::audio::mixer_options{ .channels = 2 });
+        mut std::audio::mixer m = move made;
+        mut auto o = std::audio::offline(std::audio::stream_options{ .channels = 2, .block = 256 },
+            [mut move r](std::span<mut f32> samples, std::audio::block_info bi) {
+                std::no_allocations ban = std::no_allocations::begin();
+                r.render(samples, bi);
+            });
+        _ = m.add_effect(std::audio::bus::master(), std::unique_ptr<std::audio::limiter>::make(std::audio::limiter::make(-0.3)));
+        for (u32 i : 0..20) {
+            _ = m.play(a, std::audio::voice_options{ .pitch = 0.5 + cast::round<f32>(i) * 0.1, .loop = true });
+        }
+        std::darray<f32> out = o.render(48000);
+        std::println(f"limiter on the master bus: 20 voices, the largest sample under -0.3 dB {std::audio::peak(out.as_span()) <= 0.966051}, loud {std::audio::peak(out.as_span()) > 0.9}");
+    }
+
+    std::println(f"sounds let go: owners {a.owners()} {b.owners()}");
+    return 0;
+}

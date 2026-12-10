@@ -1,0 +1,4 @@
+mode=debug target= cc=cc edaxc=-4640829945000000000
+/home/mich/workspace/edax/example/audio.ed
+/home/mich/workspace/edax/example/build.ed
+/home/mich/workspace/edax/example/build.ed

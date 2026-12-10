@@ -217,6 +217,9 @@ public:
     // The bodies of struct and class methods that can wait (body_on_demand) are skipped: their
     // spans are kept for parse_body.
     void defer_member_bodies() { defer_member_bodies_ = true; }
+    // The standard library's functions and methods that can wait (body_on_demand), templates
+    // too: parsed when the program first uses them, or when an instance copies them from source.
+    void defer_library_bodies() { defer_library_bodies_ = true; }
 
     BlockPtr parse_single_block() {
         try {
@@ -1661,7 +1664,8 @@ private:
         }
     }
 
-    bool defer_member_bodies_ = false;
+    bool defer_member_bodies_  = false;
+    bool defer_library_bodies_ = false;
     bool in_generator_ = false;   // parsing a generator's body: `yield value` is a statement
     bool in_resumable_ = false;   // parsing a resumable function's body: `await value` is an expression
 
@@ -1708,8 +1712,11 @@ private:
             }
             fail_unexpected("'{' or ';' after the function signature");
         }
-        if (defer_member_bodies_ && (ctx == MemberContext::struct_ || ctx == MemberContext::class_) && ast::body_on_demand(fn) &&
-            !fn.is_template) {   // a method template is copied from its source when instantiated
+        bool defer = defer_member_bodies_ && (ctx == MemberContext::struct_ || ctx == MemberContext::class_) &&
+                     ast::body_on_demand(fn) && !fn.is_template;   // a method template is copied from its source when instantiated
+        defer = defer || (defer_library_bodies_ && ctx != MemberContext::interface && fn.annotations.empty() && ast::body_on_demand(fn) &&
+                          (!fn.is_template || ctx == MemberContext::top_level));   // a method template's instances copy its resolved code
+        if (defer) {
             Span open = cur().span, close = open;
             int  depth = 0;
             do {
@@ -1719,6 +1726,7 @@ private:
                 advance();
             } while (depth > 0 && !at(TokenKind::eof));
             fn.deferred_body = Span{open.file, open.begin, close.end};
+            fn.body          = std::make_unique<BlockExpr>(fn.deferred_body);   // empty until parse_body fills it
             reject_semicolon_after_brace("function");
             return;
         }
@@ -3783,6 +3791,12 @@ ast::File parse(const SourceFile& file, FileId id, const std::vector<Token>& tok
 ast::File parse_deferring_bodies(const SourceFile& file, FileId id, const std::vector<Token>& tokens, DiagnosticEngine& diags) {
     Parser p(file, id, tokens, diags);
     p.defer_member_bodies();
+    return p.parse_file();
+}
+
+ast::File parse_library(const SourceFile& file, FileId id, const std::vector<Token>& tokens, DiagnosticEngine& diags) {
+    Parser p(file, id, tokens, diags);
+    p.defer_library_bodies();
     return p.parse_file();
 }
 

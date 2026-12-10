@@ -1,0 +1,124 @@
+// RUN: edaxc run %s
+// std::audio reading FLAC, Ogg Vorbis and MP3 files (made with ffmpeg, libvorbis and LAME;
+// ffmpeg's decodes of them as WAV are the references): FLAC to the bit, Vorbis and MP3 within
+// float rounding, 5.1 in WAV's channel order, loop points from the comments, MP3 gapless (its
+// LAME frame); the streaming decoder giving the same samples in blocks and after seeks, for
+// every format; ID3 tags in front; damaged files.
+import std;
+
+// The largest difference between two sounds' samples (and whether their shapes match). The
+// reference may be longer: ffmpeg doesn't cut a short Ogg's last packet at its granule position
+f64 difference(std::audio::sound& a, std::audio::sound& b) {
+    if (a.audio.channels != b.audio.channels || a.audio.rate != b.audio.rate || a.audio.samples.length() > b.audio.samples.length()) { return 1.0; }
+    mut f64 worst = 0.0;
+    for (usize i : 0..a.audio.samples.length()) { worst = worst.max(cast<f64>((a.audio.samples[i] - b.audio.samples[i]).abs())); }
+    return worst;
+}
+
+// A sound as one line
+std::string describe(std::audio::sound& s) {
+    std::string looped = match (s.loop) {
+        std::some(l) => std::format(f", loop {l.start}..{l.end}"),
+        std::none => std::string::from(""),
+    };
+    return std::format(f"{s.audio.frames()} frames x {s.audio.channels} at {s.audio.rate} Hz{looped}");
+}
+
+// A file against its reference: decoded the same within `tolerance`
+void compare(std::str name, std::span<u8> file, std::span<u8> reference, f64 tolerance) {
+    std::audio::sound got = std::audio::decode(file).expect("the file");
+    std::audio::sound want = std::audio::decode(reference).expect("its reference");
+    f64 d = difference(got, want);
+    std::println(f"{name}: {describe(got)}; like its reference {d <= tolerance}");
+}
+
+// Why a file wasn't read (wrong_format when it was)
+std::audio::decode_error why(std::result<std::audio::sound, std::audio::decode_error> r) {
+    return match (r) {
+        std::ok(_) => std::audio::decode_error::wrong_format,
+        std::error(e) => e,
+    };
+}
+
+// The streaming decoder against one-shot decoding: blocks of 777 frames, then seeks
+void stream(std::str name, std::span<u8> file) {
+    std::audio::sound whole = std::audio::decode(file).expect("decodes");
+    mut std::darray<u8> copy = default;
+    for (u8 b : file) { copy.push(b); }
+    mut std::audio::decoder d = std::audio::decoder::open(move copy).expect("opens");
+    mut std::darray<f32> got = default;
+    while (d.read(777, mut got).expect("reads") > 0) {}
+    mut bool same = got.length() == whole.audio.samples.length();
+    for (usize i : 0..got.length().min(whole.audio.samples.length())) { if (got[i] != whole.audio.samples[i]) { same = false; } }
+    usize c = cast<usize>(d.channels());
+    mut usize good_seeks = 0;
+    // four fixed places (those inside the sound), then 40 spread over the sound in a scrambled order (backwards and forwards)
+    mut std::darray<u64> targets = default;
+    std::array<u64, 4> fixed = [3001, 0, 5120, 7000];
+    u64 frames = cast<u64>(whole.audio.frames());
+    for (u64 t : fixed) { if (t + 200 <= frames) { targets.push(t); } }
+    mut u64 seed = 12345;
+    for (u32 i : 0..40) {
+        seed = seed *% 6364136223846793005 +% 1442695040888963407;
+        targets.push((seed >> 33) % (frames - 200));
+    }
+    for (u64 target : targets) {
+        d.seek(target).expect("seeks");
+        mut std::darray<f32> part = default;
+        _ = d.read(200, mut part).expect("reads");
+        usize base = cast::truncate<usize>(target) * c;
+        mut bool ok = part.length() == 200 * c && d.position() == target + 200;
+        for (usize i : 0..part.length()) { if (base + i >= whole.audio.samples.length() || part[i] != whole.audio.samples[base + i]) { ok = false; } }
+        if (ok) { good_seeks += 1; }
+    }
+    d.seek(1000000).expect("seeks past the end");
+    mut std::darray<f32> none = default;
+    usize after = d.read(100, mut none).expect("reads");
+    std::println(f"  {name} streamed: same samples {same}, length known {d.length().is_some()}, {good_seeks} of {targets.length()} seeks right, past the end {after} frames");
+}
+
+i32 main() {
+    std::span<u8> stereo16 = std::embed("audio_data/stereo16.flac");
+    std::span<u8> mono24 = std::embed("audio_data/mono24.flac");
+    std::span<u8> stereo_ogg = std::embed("audio_data/stereo.ogg");
+    std::span<u8> surround_ogg = std::embed("audio_data/surround.ogg");
+    compare("flac, 16 bits, stereo", stereo16, std::embed("audio_data/stereo16.wav"), 0.0);
+    compare("flac, 24 bits, mono, LPC order 32", mono24, std::embed("audio_data/mono24.wav"), 0.0);
+    compare("vorbis, stereo", stereo_ogg, std::embed("audio_data/stereo_ogg.wav"), 0.0001);
+    compare("vorbis, 5.1", surround_ogg, std::embed("audio_data/surround_ogg.wav"), 0.0001);
+    std::span<u8> stereo_mp3 = std::embed("audio_data/stereo.mp3");
+    compare("mp3, MPEG-1, joint stereo, LAME's gapless frame", stereo_mp3, std::embed("audio_data/stereo_mp3.wav"), 0.0001);
+    compare("mp3, MPEG-2, mono, 22 kHz", std::embed("audio_data/mono22.mp3"), std::embed("audio_data/mono22_mp3.wav"), 0.0001);
+
+    // every format streamed (WAV and QOA made from the FLAC)
+    std::audio::sound source = std::audio::decode(stereo16).expect("flac");
+    std::darray<u8> wav = std::audio::encode_wav(source, std::audio::wav_encoding::int24);
+    std::darray<u8> qoa = std::audio::encode_qoa(source);
+    stream("wav", wav.as_span());
+    stream("qoa", qoa.as_span());
+    stream("flac", stereo16);
+    stream("vorbis", surround_ogg);
+    stream("mp3", stereo_mp3);
+    stream("vorbis, stereo", stereo_ogg);
+    stream("mp3, MPEG-2", std::embed("audio_data/mono22.mp3"));
+
+    // an ID3v2 tag in front (as music taggers write them): skipped
+    mut std::darray<u8> tagged = default;
+    std::array<u8, 10> id3 = [73, 68, 51, 4, 0, 0, 0, 0, 1, 0];       // "ID3", v2.4, 128 bytes of tag (another one if the file has its own)
+    for (u8 b : id3) { tagged.push(b); }
+    for (usize i : 0..128) { tagged.push(0); }
+    for (u8 b : stereo16) { tagged.push(b); }
+    std::println(f"flac behind an ID3 tag: same as without {difference(std::audio::decode(tagged.as_span()).expect("tagged"), std::audio::decode(stereo16).expect("plain")) == 0.0}");
+    stream("tagged flac", tagged.as_span());
+
+    // damaged and foreign files
+    // (the fixtures may carry ID3 tags of their own: tools copying files have added C2PA ones)
+    usize start = std::audio::id3_size(stereo16);
+    std::println(f"flac cut short: {std::audio::decode_error_text(why(std::audio::decode(stereo16.slice(0, start + 9000))))}");
+    std::println(f"flac cut in its metadata: {std::audio::decode_error_text(why(std::audio::decode(stereo16.slice(0, start + 100))))}");
+    std::println(f"ogg cut in its headers: {std::audio::decode_error_text(why(std::audio::decode(stereo_ogg.slice(0, 200))))}");
+    std::audio::sound cut = std::audio::decode(stereo_ogg.slice(0, 6500)).expect("a cut Ogg keeps its whole pages");
+    std::println(f"ogg cut in its only audio page: {cut.audio.frames()} frames (only whole pages are read)");
+    std::println(f"not a sound: {std::audio::decode_error_text(why(std::audio::decode(std::embed("audio_data/../std_audio_files.ed"))))}");
+    return 0;
+}

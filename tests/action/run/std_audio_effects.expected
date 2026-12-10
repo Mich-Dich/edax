@@ -1,0 +1,35 @@
+exit: 0
+--- stdout
+biquad low pass: within 0.05 dB of its curve true, at 3 kHz -18.5 dB
+biquad high pass: within 0.05 dB of its curve true, at 3 kHz 0.7 dB
+biquad band pass: within 0.05 dB of its curve true, at 3 kHz -12.4 dB
+biquad notch: within 0.05 dB of its curve true, at 3 kHz -0.3 dB
+biquad peak: within 0.05 dB of its curve true, at 3 kHz 0.6 dB
+biquad low shelf: within 0.05 dB of its curve true, at 3 kHz -0.8 dB
+biquad high shelf: within 0.05 dB of its curve true, at 3 kHz 9.8 dB
+biquad all pass: within 0.05 dB of its curve true, at 3 kHz 0.0 dB
+  swept 200 Hz to 5 kHz over <t>: 2 kHz quiet before true, through after true
+three bands at 0 dB: flat within 0.05 dB true
+  a wall (-3, -12, -30 dB): 60 Hz -3, 1 kHz -12, 15 kHz -30 dB
+gain -6 dB: 0.5000
+panner, width 0, pan 0.5: left 0.25 right 0.5
+delay 10 ms, feedback 0.5: before true, first echo 1.00, second 0.50
+chorus: the impulse back at true (9 to 15 ms)
+reverb at 100.0 Hz: decay time <t> asked, within 10 % true
+reverb at 1000.0 Hz: decay time <t> asked, within 10 % true
+reverb at 10000.0 Hz: decay time <t> asked, within 10 % true
+compressor -20 dB, 4:1, 6 dB knee: -40.0 dB in, -40.00 out (the curve: -40.00)
+compressor -20 dB, 4:1, 6 dB knee: -22.0 dB in, -22.06 out (the curve: -22.06)
+compressor -20 dB, 4:1, 6 dB knee: -20.0 dB in, -20.56 out (the curve: -20.56)
+compressor -20 dB, 4:1, 6 dB knee: -6.0 dB in, -16.50 out (the curve: -16.50)
+limiter at -1 dB: largest sample -1.00 dB, never above true
+  a quiet sine: unchanged true, 71 frames later
+distortion soft: 2nd harmonic true, 3rd true
+distortion hard: 2nd harmonic true, 3rd true
+distortion fold: 2nd harmonic true, 3rd true
+convolution, two taps: latency 128, like the taps true
+  a stereo response of 9000 frames: like direct convolution true, 9000 frames
+  paced like a stream (the late part on its worker): the same samples true
+reverb controls: size pre_delay (s) decay_low (s) decay_mid (s) decay_high (s) low_crossover (Hz) high_crossover (Hz) early mix width 
+gain: set 100 dB clamps to true, no control 5 true
+--- stderr

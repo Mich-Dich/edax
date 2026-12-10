@@ -1,0 +1,120 @@
+// The Edax standard library: module std::audio::pipewire, the PipeWire platform layer of std::audio.
+//
+// Programs use std::audio; this module is how std::audio talks to PipeWire, the sound server of
+// today's Linux desktops. It is plain Edax on top of libpipewire-0.3.so.0, which
+// std::audio::system::start loads (dlopen), not the program's link. PipeWire calls back on its
+// own real-time thread for every block it wants; std::audio fills the block there.
+//
+// The function table is filled by reflection (std::c_library::table), as for ALSA. PipeWire's
+// "methods" (the registry, a core's sync) are function tables inside its objects; `method`
+// reads one. Struct offsets are those of PipeWire 0.3 and 1.x on 64-bit targets. Everything here
+// is `unsafe` to call; std::audio is the safe layer on top.
+
+namespace std::audio::pipewire {
+    // The libpipewire functions std::audio uses. Every PipeWire object is `std::raw_ptr<mut u8>`.
+    struct functions {
+        std::fn_ptr<void(std::raw_ptr<mut i32>, std::raw_ptr<mut u8>)>                          pw_init;
+        std::fn_ptr<std::raw_ptr<mut u8>(std::raw_ptr<u8>)>                                     pw_main_loop_new;
+        std::fn_ptr<std::raw_ptr<mut u8>(std::raw_ptr<mut u8>)>                                 pw_main_loop_get_loop;
+        std::fn_ptr<i32(std::raw_ptr<mut u8>)>                                                  pw_main_loop_run;
+        std::fn_ptr<i32(std::raw_ptr<mut u8>)>                                                  pw_main_loop_quit;
+        std::fn_ptr<void(std::raw_ptr<mut u8>)>                                                 pw_main_loop_destroy;
+        std::fn_ptr<std::raw_ptr<mut u8>(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>, usize)>   pw_context_new;
+        std::fn_ptr<void(std::raw_ptr<mut u8>)>                                                 pw_context_destroy;
+        std::fn_ptr<std::raw_ptr<mut u8>(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>, usize)>   pw_context_connect;
+        std::fn_ptr<i32(std::raw_ptr<mut u8>)>                                                  pw_core_disconnect;
+        std::fn_ptr<void(std::raw_ptr<mut u8>)>                                                 pw_proxy_destroy;
+        std::fn_ptr<std::raw_ptr<mut u8>(std::raw_ptr<u8>, std::raw_ptr<u8>)>                   pw_thread_loop_new;
+        std::fn_ptr<std::raw_ptr<mut u8>(std::raw_ptr<mut u8>)>                                 pw_thread_loop_get_loop;
+        std::fn_ptr<i32(std::raw_ptr<mut u8>)>                                                  pw_thread_loop_start;
+        std::fn_ptr<void(std::raw_ptr<mut u8>)>                                                 pw_thread_loop_stop;
+        std::fn_ptr<void(std::raw_ptr<mut u8>)>                                                 pw_thread_loop_destroy;
+        std::fn_ptr<void(std::raw_ptr<mut u8>)>                                                 pw_thread_loop_lock;
+        std::fn_ptr<void(std::raw_ptr<mut u8>)>                                                 pw_thread_loop_unlock;
+        std::fn_ptr<std::raw_ptr<mut u8>(std::raw_ptr<u8>)>                                     pw_properties_new_string;
+        std::fn_ptr<std::raw_ptr<mut u8>(std::raw_ptr<mut u8>, std::raw_ptr<u8>, std::raw_ptr<mut u8>, std::raw_ptr<u8>, std::raw_ptr<mut u8>)> pw_stream_new_simple;
+        std::fn_ptr<i32(std::raw_ptr<mut u8>, u32, u32, u32, std::raw_ptr<std::raw_ptr<u8>>, u32)> pw_stream_connect;
+        std::fn_ptr<std::raw_ptr<mut u8>(std::raw_ptr<mut u8>)>                                 pw_stream_dequeue_buffer;
+        std::fn_ptr<i32(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>)>                            pw_stream_queue_buffer;
+        std::fn_ptr<void(std::raw_ptr<mut u8>)>                                                 pw_stream_destroy;
+    }
+
+    // pw_direction, pw_stream_flags, PW_ID_ANY, pw_stream_state
+    compile_time u32 direction_input = 0;
+    compile_time u32 direction_output = 1;
+    compile_time u32 flag_autoconnect = 1;
+    compile_time u32 flag_map_buffers = 4;
+    compile_time u32 flag_rt_process = 16;
+    compile_time u32 id_any = 4294967295;
+    compile_time i32 state_error = -1;
+    compile_time i32 state_unconnected = 0;
+    compile_time i32 state_streaming = 3;
+
+    // pw_stream_events (version 2): what PipeWire calls a stream's owner back with. Fields are
+    // C function pointers (none: not wanted); `data` of `pw_stream_new_simple` is their first argument.
+    struct stream_events {
+        u32 version = 2;
+        std::option<std::fn_ptr<void(std::raw_ptr<mut u8>)>>                                     destroy = std::none;
+        std::option<std::fn_ptr<void(std::raw_ptr<mut u8>, i32, i32, std::raw_ptr<u8>)>>        state_changed = std::none;
+        std::option<std::fn_ptr<void(std::raw_ptr<mut u8>)>>                                     control_info = std::none;
+        std::option<std::fn_ptr<void(std::raw_ptr<mut u8>)>>                                     io_changed = std::none;
+        std::option<std::fn_ptr<void(std::raw_ptr<mut u8>)>>                                     param_changed = std::none;
+        std::option<std::fn_ptr<void(std::raw_ptr<mut u8>)>>                                     add_buffer = std::none;
+        std::option<std::fn_ptr<void(std::raw_ptr<mut u8>)>>                                     remove_buffer = std::none;
+        std::option<std::fn_ptr<void(std::raw_ptr<mut u8>)>>                                     process = std::none;
+        std::option<std::fn_ptr<void(std::raw_ptr<mut u8>)>>                                     drained = std::none;
+        std::option<std::fn_ptr<void(std::raw_ptr<mut u8>)>>                                     command = std::none;
+        std::option<std::fn_ptr<void(std::raw_ptr<mut u8>)>>                                     trigger_done = std::none;
+    }
+
+    // pw_core_events (version 1): `done` answers a sync
+    struct core_events {
+        u32 version = 1;
+        std::option<std::fn_ptr<void(std::raw_ptr<mut u8>)>>                                     info = std::none;
+        std::option<std::fn_ptr<void(std::raw_ptr<mut u8>, u32, i32)>>                           done = std::none;
+        std::option<std::fn_ptr<void(std::raw_ptr<mut u8>)>>                                     ping = std::none;
+        std::option<std::fn_ptr<void(std::raw_ptr<mut u8>)>>                                     error = std::none;
+        std::option<std::fn_ptr<void(std::raw_ptr<mut u8>)>>                                     remove_id = std::none;
+        std::option<std::fn_ptr<void(std::raw_ptr<mut u8>)>>                                     bound_id = std::none;
+        std::option<std::fn_ptr<void(std::raw_ptr<mut u8>)>>                                     add_mem = std::none;
+        std::option<std::fn_ptr<void(std::raw_ptr<mut u8>)>>                                     remove_mem = std::none;
+        std::option<std::fn_ptr<void(std::raw_ptr<mut u8>)>>                                     bound_props = std::none;
+    }
+
+    // pw_registry_events (version 0): `global` names an object of the graph (id, permissions,
+    // type, version, properties as a spa_dict)
+    struct registry_events {
+        u32 version = 0;
+        std::option<std::fn_ptr<void(std::raw_ptr<mut u8>, u32, u32, std::raw_ptr<u8>, u32, std::raw_ptr<u8>)>> global = std::none;
+        std::option<std::fn_ptr<void(std::raw_ptr<mut u8>, u32)>>                                global_remove = std::none;
+    }
+
+    // Room for a spa_hook (a listener's place in a list, 48 bytes)
+    struct hook {
+        std::array<u64, 6> words = default;
+    }
+
+    // Method `offset` (bytes into its methods table) of a PipeWire object (a spa_interface: type,
+    // version, then the methods table and the pointer it is called with), and that pointer.
+    unsafe (std::raw_ptr<u8>, std::raw_ptr<mut u8>) method(std::raw_ptr<mut u8> object, usize offset);
+
+    // The value of `key` in a spa_dict (properties), or none.
+    unsafe std::option<std::string> property(std::raw_ptr<u8> dict, std::str key);
+
+    // The C string at `text` (without its NUL); empty for null.
+    unsafe std::string text_at(std::raw_ptr<u8> text);
+
+    // An EnumFormat parameter (a SPA pod) for 32-bit float samples at `rate` with `channels`
+    // channels in WAV's order.
+    std::darray<u32> float_format(u32 rate, u32 channels);
+
+    // libpipewire and its functions, shared by a system and the streams it opened.
+    class library : unsafe std::sendable, unsafe std::shareable {
+    public:
+        // libpipewire-0.3.so.0, initialized, when it is there and a PipeWire server answers;
+        // otherwise none.
+        static std::option<library> open();
+
+        functions& calls();
+    }
+}

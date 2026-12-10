@@ -1,0 +1,229 @@
+// RUN: edaxc run %s
+// std::audio in 3-D, offline with the heap banned: distance curves, cones, speaker gains (stereo,
+// 5.1, 7.1, spread), a source circling the listener without a step, Doppler within 1 % (source
+// and listener moving), the listener's orientation, occlusion per band, air, an apparent
+// position and its extra delay, an early reflection as a path, sends to a reverb bus, and
+// positions a million meters from the origin.
+import std;
+
+f32 hundredths(f32 x) { return (x * 100.0).round() / 100.0; }
+
+std::shared_ptr<std::audio::sound> tone(f32 hertz, usize frames) {
+    mut std::audio::buffer b = std::audio::buffer::silent(48000, 1, frames);
+    for (usize i : 0..frames) { b.samples[i] = 0.5 * (6.2831853 * hertz * cast::round<f32>(i) / 48000.0).sin(); }
+    return std::shared_ptr<std::audio::sound>::make(std::audio::sound{ .audio = move b });
+}
+
+std::shared_ptr<std::audio::sound> level(f32 value, usize frames) {
+    mut std::audio::buffer b = std::audio::buffer::silent(48000, 1, frames);
+    for (usize i : 0..frames) { b.samples[i] = value; }
+    return std::shared_ptr<std::audio::sound>::make(std::audio::sound{ .audio = move b });
+}
+
+std::math::vec3<f64> at(f64 x, f64 y, f64 z) { return std::math::vec3<f64>::make(x, y, z); }
+
+// The frequency of channel 0 of `samples` (frames from `from` on), by zero crossings
+f64 hertz_of(std::span<f32> samples, u32 channels, usize from) {
+    std::span<f32> part = samples.slice(from * cast<usize>(channels), samples.length());
+    usize crossings = std::audio::zero_crossings(part, channels, 0);
+    f64 seconds = cast::round<f64>(part.length() / cast<usize>(channels)) / 48000.0;
+    return cast::round<f64>(crossings) / 2.0 / seconds;
+}
+
+f32 rms_of(std::span<f32> samples, u32 channels, u32 channel, usize from, usize to) {
+    mut f64 sum = 0.0;
+    for (usize f : from..to) {
+        f32 x = samples[f * cast<usize>(channels) + cast<usize>(channel)];
+        sum += cast<f64>(x * x);
+    }
+    return cast::round<f32>((sum / cast::round<f64>(to - from)).sqrt());
+}
+
+i32 main() {
+    // curves
+    {
+        std::audio::falloff inv = std::audio::falloff{ .min_distance = 2.0, .max_distance = 50.0 };
+        std::audio::falloff lin = std::audio::falloff{ .curve = std::audio::falloff_curve::linear, .min_distance = 0.0, .max_distance = 10.0 };
+        std::audio::falloff own = std::audio::falloff{ .curve = std::audio::falloff_curve::custom, .min_distance = 0.0, .max_distance = 8.0 };
+        std::println(f"inverse from 2 m: 1 m {std::audio::distance_gain(inv, 1.0)}, 4 m {std::audio::distance_gain(inv, 4.0)}, 8 m {std::audio::distance_gain(inv, 8.0)}, 100 m {std::audio::distance_gain(inv, 100.0)} (held at 50 m)");
+        std::println(f"linear to 10 m: 5 m {hundredths(std::audio::distance_gain(lin, 5.0))}, 12 m {std::audio::distance_gain(lin, 12.0)}; custom: 1.5 m {hundredths(std::audio::distance_gain(own, 1.5))}");
+        std::audio::cone c = std::audio::cone{ .inner = 90.0, .outer = 180.0, .outer_gain = 0.2 };
+        std::println(f"cone 90/180: 30 deg {std::audio::cone_gain(c, 30.0)}, 67.5 deg {std::audio::cone_gain(c, 67.5)}, 120 deg {std::audio::cone_gain(c, 120.0)}");
+    }
+
+    // speakers
+    {
+        std::array<f32, 8> front = std::audio::speaker_gains(2, 0.0, 0.0);
+        std::array<f32, 8> right = std::audio::speaker_gains(2, 90.0, 0.0);
+        std::array<f32, 8> behind = std::audio::speaker_gains(2, 150.0, 0.0);
+        std::println(f"stereo: ahead {hundredths(front[0])} {hundredths(front[1])}, right {hundredths(right[0])} {hundredths(right[1])}, behind right like ahead right {hundredths(behind[1])}");
+        std::array<f32, 8> c = std::audio::speaker_gains(6, 0.0, 0.0);
+        std::array<f32, 8> back_left = std::audio::speaker_gains(6, -110.0, 0.0);
+        std::array<f32, 8> side = std::audio::speaker_gains(8, 90.0, 0.0);
+        std::array<f32, 8> between = std::audio::speaker_gains(6, 70.0, 0.0);
+        std::println(f"5.1: ahead the centre only {c[2] == 1.0 && c[0] == 0.0}, -110 the back left only {back_left[4] == 1.0}, 70 between right and back right {hundredths(between[1])} {hundredths(between[5])}, the LFE never {between[3] == 0.0}");
+        std::println(f"7.1: 90 the right side only {side[7] == 1.0}");
+        mut bool unit = true;
+        std::array<u32, 4> layouts = [2, 4, 6, 8];
+        for (u32 chs : layouts) {
+            for (usize k : 0..72) {
+                std::array<f32, 8> g = std::audio::speaker_gains(chs, cast::round<f32>(k) * 5.0 - 180.0, cast::round<f32>(k % 4) * 60.0);
+                mut f32 p = 0.0;
+                for (f32 x : g) { p += x * x; }
+                unit = unit && (p - 1.0).abs() < 0.0001;
+            }
+        }
+        std::array<f32, 8> wide = std::audio::speaker_gains(6, 0.0, 360.0);
+        std::println(f"power always 1 {unit}; spread 360 on 5.1: every speaker alike {hundredths(wide[0]) == hundredths(wide[4]) && hundredths(wide[2]) == hundredths(wide[1])}");
+    }
+
+    // a source circling the listener at 2 m, 3 turns a second: smooth (no step between samples), from side to side
+    {
+        (std::audio::mixer made, std::audio::mixer_renderer r) = std::audio::mixer::make(std::audio::mixer_options{ .block = 256 });
+        mut std::audio::mixer m = move made;
+        mut auto o = std::audio::offline(std::audio::stream_options{ .block = 256 },
+            [mut move r](std::span<mut f32> samples, std::audio::block_info bi) {
+                std::no_allocations ban = std::no_allocations::begin();
+                r.render(samples, bi);
+            });
+        std::shared_ptr<std::audio::sound> dc = level(0.5, 48000);
+        std::audio::emitter e = std::audio::emitter{ .position = at(0.0, 0.0, -2.0), .doppler = 0.0, .air = 0.0 };
+        std::audio::voice v = m.play(dc, std::audio::voice_options{ .loop = true, .emitter = std::some(e) });
+        mut std::darray<f32> all = default;
+        for (usize k : 0..150) {
+            f64 angle = cast::round<f64>(k) * 6.283185307 * 3.0 / 150.0;
+            m.set_emitter(v, std::audio::emitter{ .position = at(2.0 * angle.sin(), 0.0, -2.0 * angle.cos()), .doppler = 0.0, .air = 0.0 });
+            std::darray<f32> part = o.render(320);
+            for (f32 x : part) { all.push(x); }
+        }
+        mut f32 step = 0.0;
+        mut f32 most_left = 0.0;
+        mut f32 most_right = 0.0;
+        for (usize f : 1..all.length() / 2) {
+            step = step.max((all[f * 2] - all[f * 2 - 2]).abs()).max((all[f * 2 + 1] - all[f * 2 - 1]).abs());
+            most_left = most_left.max(all[f * 2] - all[f * 2 + 1]);
+            most_right = most_right.max(all[f * 2 + 1] - all[f * 2]);
+        }
+        std::println(f"circling at 3 turns a second: largest step between samples {step < 0.002}, hard left {hundredths(most_left)}, hard right {hundredths(most_right)} (0.5 at 2 m: 0.25)");
+    }
+
+    // Doppler: a 1 kHz source coming at 34.3 m/s, going away, and the listener moving instead
+    {
+        std::array<f64, 3> source_speed = [-34.3, 34.3, 0.0];
+        std::array<f64, 3> listener_speed = [0.0, 0.0, 34.3];
+        std::array<f64, 3> expected = [343.0 / 308.7 * 1000.0, 343.0 / 377.3 * 1000.0, 377.3 / 343.0 * 1000.0];
+        std::array<std::static_str, 3> names = ["coming", "going", "the listener coming"];
+        for (usize k : 0..3) {
+            (std::audio::mixer made, std::audio::mixer_renderer r) = std::audio::mixer::make(std::audio::mixer_options{ .channels = 1 });
+            mut std::audio::mixer m = move made;
+            mut auto o = std::audio::offline(std::audio::stream_options{ .channels = 1, .block = 256 },
+                [mut move r](std::span<mut f32> samples, std::audio::block_info bi) {
+                    std::no_allocations ban = std::no_allocations::begin();
+                    r.render(samples, bi);
+                });
+            // the source 100 m ahead (on -z); moving along z
+            m.set_listener(std::audio::listener{ .velocity = at(0.0, 0.0, -listener_speed[k]) });
+            _ = m.play(tone(1000.0, 96000), std::audio::voice_options{ .emitter = std::some(std::audio::emitter{
+                .position = at(0.0, 0.0, -100.0), .velocity = at(0.0, 0.0, -source_speed[k]), .air = 0.0 }) });
+            std::darray<f32> out = o.render(48000);
+            f64 heard = hertz_of(out.as_span(), 1, 4800);
+            std::println(f"Doppler, {names[k]}: {heard:.0} Hz, within 1 % of {expected[k]:.0} Hz {(heard / expected[k] - 1.0).abs() < 0.01}");
+        }
+    }
+
+    // the listener turned: a source ahead in the world is on the right for a listener facing left
+    {
+        (std::audio::mixer made, std::audio::mixer_renderer r) = std::audio::mixer::make(std::audio::mixer_options{});
+        mut std::audio::mixer m = move made;
+        mut auto o = std::audio::offline(std::audio::stream_options{ .block = 256 },
+            [mut move r](std::span<mut f32> samples, std::audio::block_info bi) { r.render(samples, bi); });
+        m.set_listener(std::audio::listener{ .orientation = std::math::quat<f64>::rotation_y(std::math::deg_f64(90.0)) });
+        _ = m.play(level(0.5, 4800), std::audio::voice_options{ .emitter = std::some(std::audio::emitter{ .position = at(0.0, 0.0, -1.0) }) });
+        std::darray<f32> out = o.render(1000);
+        std::println(f"listener facing left (-x), the source at -z: left {hundredths(out[1000]) + 0.0}, right {hundredths(out[1001])}");
+    }
+
+    // occlusion per band and air: a 100 Hz and a 10 kHz tone behind a wall (1, 0.5, 0.1); 340 m of air
+    {
+        std::array<f32, 2> tones = [100.0, 10000.0];
+        for (usize k : 0..2) {
+            (std::audio::mixer made, std::audio::mixer_renderer r) = std::audio::mixer::make(std::audio::mixer_options{ .channels = 1 });
+            mut std::audio::mixer m = move made;
+            mut auto o = std::audio::offline(std::audio::stream_options{ .channels = 1, .block = 256 },
+                [mut move r](std::span<mut f32> samples, std::audio::block_info bi) { r.render(samples, bi); });
+            std::audio::falloff flat = std::audio::falloff{ .curve = std::audio::falloff_curve::none };
+            std::audio::voice v = m.play(tone(tones[k], 48000), std::audio::voice_options{ .emitter = std::some(std::audio::emitter{
+                .position = at(0.0, 0.0, -1.0), .distance = flat, .air = 0.0 }) });
+            m.set_acoustics(v, std::audio::acoustics{ .bands = [1.0, 0.5, 0.1] });
+            std::darray<f32> out = o.render(9600);
+            f64 db = std::audio::decibels(cast<f64>(rms_of(out.as_span(), 1, 0, 4800, 9600)) / 0.35355339);
+            (std::audio::mixer made2, std::audio::mixer_renderer r2) = std::audio::mixer::make(std::audio::mixer_options{ .channels = 1 });
+            mut std::audio::mixer m2 = move made2;
+            mut auto o2 = std::audio::offline(std::audio::stream_options{ .channels = 1, .block = 256 },
+                [mut move r2](std::span<mut f32> samples, std::audio::block_info bi) { r2.render(samples, bi); });
+            _ = m2.play(tone(tones[k], 48000), std::audio::voice_options{ .emitter = std::some(std::audio::emitter{
+                .position = at(0.0, 0.0, -340.0), .distance = flat, .doppler = 0.0 }) });
+            std::darray<f32> far = o2.render(9600);
+            f64 air_db = std::audio::decibels(cast<f64>(rms_of(far.as_span(), 1, 0, 4800, 9600)) / 0.35355339);
+            std::println(f"{tones[k]} Hz behind the wall: {db.round() + 0.0} dB; through 340 m of air: {air_db.round() + 0.0} dB");
+        }
+    }
+
+    // heard through the doorway: the source on the right, its sound from the left, 10 ms later; an
+    // early reflection 20 ms after that, from behind; a send to a reverb bus
+    {
+        (std::audio::mixer made, std::audio::mixer_renderer r) = std::audio::mixer::make(std::audio::mixer_options{});
+        mut std::audio::mixer m = move made;
+        mut auto o = std::audio::offline(std::audio::stream_options{ .block = 256 },
+            [mut move r](std::span<mut f32> samples, std::audio::block_info bi) {
+                std::no_allocations ban = std::no_allocations::begin();
+                r.render(samples, bi);
+            });
+        std::audio::bus room = m.add_bus(std::audio::bus::master());
+        std::audio::falloff flat = std::audio::falloff{ .curve = std::audio::falloff_curve::none };
+        std::audio::emitter e = std::audio::emitter{ .position = at(3.0, 0.0, 0.0), .distance = flat, .doppler = 0.0, .air = 0.0 };
+        std::audio::voice v = m.play(level(0.0, 48000), std::audio::voice_options{ .emitter = std::some(e) });
+        mut std::audio::acoustics a = std::audio::acoustics{ .apparent = std::some(at(-3.0, 0.0, 0.0)), .extra_delay = 0.01 };
+        a.paths[0] = std::audio::sound_path{ .delay = 0.03, .bands = [0.5, 0.5, 0.5], .from = at(0.0, 0.0, 3.0) };
+        a.sends[0] = std::audio::send{ .target = room, .level = 0.25 };
+        m.set_acoustics(v, a);
+        _ = o.render(512);
+        // a click, on a voice of its own placed the same way
+        mut std::audio::buffer click = std::audio::buffer::silent(48000, 1, 4800);
+        click.samples[0] = 1.0;
+        std::audio::voice c = m.play(std::shared_ptr<std::audio::sound>::make(std::audio::sound{ .audio = move click }),
+            std::audio::voice_options{ .emitter = std::some(e), .at = std::some(m.time() + 1000) });
+        m.set_acoustics(c, a);
+        std::darray<f32> out = o.render(4800);
+        // the click starts at frame 1000 of this render
+        usize start = 1000;
+        mut usize first = 0;
+        mut usize second = 0;
+        for (usize f : 0..4800) {
+            if (out[f * 2].abs() > 0.3 && first == 0) { first = f; }
+            if (f > first + 10 && first > 0 && second == 0 && (out[f * 2] - out[f * 2 + 1]).abs() < 0.05 && out[f * 2].abs() > 0.1) { second = f; }
+        }
+        std::println(f"through the doorway: the send at once {out[start * 2].abs() > 0.1 && out[start * 2] == out[start * 2 + 1]}, the direct sound 10 ms later on the left {first - start} frames, left {out[first * 2] > 0.3}, right {out[first * 2 + 1].abs() < 0.01}");
+        std::println(f"  the reflection from behind {second - start} frames after the click, the same in both ears");
+    }
+
+    // a million meters from the origin: the same as beside it
+    {
+        mut std::array<std::darray<f32>, 2> outs = default;
+        std::array<f64, 2> origins = [0.0, 1000000.0];
+        for (usize k : 0..2) {
+            (std::audio::mixer made, std::audio::mixer_renderer r) = std::audio::mixer::make(std::audio::mixer_options{});
+            mut std::audio::mixer m = move made;
+            mut auto o = std::audio::offline(std::audio::stream_options{ .block = 256 },
+                [mut move r](std::span<mut f32> samples, std::audio::block_info bi) { r.render(samples, bi); });
+            f64 x0 = origins[k];
+            m.set_listener(std::audio::listener{ .position = at(x0, 0.0, x0) });
+            _ = m.play(tone(440.0, 4800), std::audio::voice_options{ .emitter = std::some(std::audio::emitter{ .position = at(x0 + 0.3, 0.0, x0 - 1.7) }) });
+            outs[k] = o.render(4000);
+        }
+        mut f32 diff = 0.0;
+        for (usize i : 0..8000) { diff = diff.max((outs[0][i] - outs[1][i]).abs()); }
+        std::println(f"a million meters out: like at the origin {diff < 0.000001}");
+    }
+    return 0;
+}

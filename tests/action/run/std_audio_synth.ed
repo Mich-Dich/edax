@@ -1,0 +1,160 @@
+// RUN: edaxc run %s
+// std::audio's procedural sound: oscillators on pitch and band-limited (little aliasing where a
+// naive square has much), white and pink noise (flat, and 3 dB an octave down), envelopes on
+// time, a synth voice rendered and played as a mixer voice that ends by itself and is destroyed
+// on the mixer's side, an engine whose pitch follows its rpm, wind in decorrelated stereo.
+import std;
+
+f64 hertz_of(std::span<f32> x, u32 channels) {
+    usize zc = std::audio::zero_crossings(x, channels, 0);
+    return cast::round<f64>(zc) / 2.0 / (cast::round<f64>(x.length() / cast<usize>(channels)) / 48000.0);
+}
+
+// The power (dB) in bins [from, to) of a spectrum
+f64 band_db(std::darray<f64>& sp, usize from, usize to) {
+    mut f64 p = 0.0;
+    for (usize k : from..to) { p += sp[k] * sp[k]; }
+    return 10.0 * (p / cast::round<f64>(to - from)).max(0.0000000000001).log10();
+}
+
+i32 main() {
+    // oscillators
+    {
+        std::array<std::audio::waveform, 4> shapes = [std::audio::waveform::sine, std::audio::waveform::square, std::audio::waveform::saw, std::audio::waveform::triangle];
+        std::array<std::static_str, 4> names = ["sine", "square", "saw", "triangle"];
+        for (usize k : 0..4) {
+            mut std::audio::oscillator o = std::audio::oscillator::make(shapes[k]);
+            mut std::darray<f32> x = default;
+            for (usize i : 0..48000) { x.push(o.next(440.0, 48000)); }
+            f64 hz = hertz_of(x.as_span().slice(0, 48000), 1);
+            std::println(f"{names[k]} at 440 Hz: {hz:.0} Hz, peak {std::audio::peak(x.as_span()):.1}");
+        }
+        // a 4.3 kHz square: its true harmonics are odd multiples; what lands between them is aliasing
+        mut std::audio::oscillator band_limited = std::audio::oscillator::make(std::audio::waveform::square);
+        mut std::darray<f32> good = default;
+        mut std::darray<f32> naive = default;
+        mut f64 phase = 0.0;
+        for (usize i : 0..8192) {
+            good.push(band_limited.next(4300.0, 48000));
+            naive.push(if (phase < 0.5) { 1.0 } else { -1.0 });
+            phase += 4300.0 / 48000.0;
+            if (phase >= 1.0) { phase -= 1.0; }
+        }
+        std::darray<f64> sg = std::audio::spectrum(good.as_span(), 1, 0, 8192);
+        std::darray<f64> sn = std::audio::spectrum(naive.as_span(), 1, 0, 8192);
+        // bins below the fundamental (4.3 kHz is bin 734) hold only aliasing
+        f64 alias_good = band_db(sg, 20, 600) - band_db(sg, 730, 738);
+        f64 alias_naive = band_db(sn, 20, 600) - band_db(sn, 730, 738);
+        std::println(f"square at 4.3 kHz, aliasing below the fundamental: band-limited at least 20 dB lower than naive {alias_good < alias_naive - 20.0}");
+    }
+
+    // noise
+    {
+        mut std::audio::noise n = std::audio::noise::make(1);
+        mut std::darray<f32> white = default;
+        mut std::darray<f32> pink = default;
+        for (usize i : 0..65536) {
+            white.push(n.white());
+            pink.push(n.pink());
+        }
+        mut f64 mean = 0.0;
+        for (f32 v : white) { mean += cast<f64>(v); }
+        mean /= 65536.0;
+        std::println(f"white noise: mean near 0 {mean.abs() < 0.01}, rms {std::audio::rms(white.as_span()):.2} (a uniform -1..1: 0.58)");
+        std::darray<f64> sw = std::audio::spectrum(white.as_span(), 1, 0, 65536);
+        std::darray<f64> sp = std::audio::spectrum(pink.as_span(), 1, 0, 65536);
+        // per-bin power from 375 to 750 Hz against 6 to 12 kHz: four octaves apart
+        f64 white_tilt = band_db(sw, 512, 1024) - band_db(sw, 8192, 16384);
+        f64 pink_tilt = band_db(sp, 512, 1024) - band_db(sp, 8192, 16384);
+        std::println(f"white flat {white_tilt.abs() < 1.0}; pink 3 dB an octave down: {pink_tilt:.0} dB over four octaves (12)");
+    }
+
+    // an envelope: 10 ms attack, 50 ms decay to 0.5, released at 0.2 s over 100 ms
+    {
+        mut std::audio::envelope e = std::audio::envelope::make(0.01, 0.05, 0.5, 0.1);
+        e.gate(true);
+        mut std::darray<f32> v = default;
+        for (usize i : 0..19200) {
+            if (i == 9600) { e.gate(false); }
+            v.push(e.next(48000));
+        }
+        mut usize silent = 0;
+        for (usize i : 9600..19200) {
+            if (silent == 0 && v[i] == 0.0) { silent = i; }
+        }
+        std::println(f"envelope: full at 10 ms {v[479] > 0.99}, 0.5 after the decay {v[3000] == 0.5}, silent 50 ms after the release (100 ms from full, 50 from 0.5) {silent >= 9600 + 2390 && silent <= 9600 + 2410}, done {e.done()}");
+    }
+
+    // a synth voice: rendered once, and as a mixer voice that ends by itself
+    {
+        mut std::audio::synth_voice blip = std::audio::synth_voice::make(std::audio::waveform::sine, 1000.0);
+        blip.length = 0.05;
+        blip.loudness = std::audio::envelope::make(0.002, 0.01, 0.8, 0.02);
+        std::audio::sound s = std::audio::render(move blip, 48000, 0.2);
+        mut usize last = 0;
+        for (usize i : 0..s.audio.frames()) { if (s.audio.samples[i] != 0.0) { last = i; } }
+        std::println(f"a 50 ms blip rendered: {s.audio.frames()} frames, at 1 kHz {(hertz_of(s.audio.samples.as_span().slice(200, 2200), 1) / 1000.0 - 1.0).abs() < 0.01}, silent after about 70 ms {last > 3000 && last < 3600}");
+        (std::audio::mixer made, std::audio::mixer_renderer r) = std::audio::mixer::make(std::audio::mixer_options{ .channels = 1 });
+        mut std::audio::mixer m = move made;
+        mut auto o = std::audio::offline(std::audio::stream_options{ .channels = 1, .block = 256 },
+            [mut move r](std::span<mut f32> samples, std::audio::block_info bi) {
+                std::no_allocations ban = std::no_allocations::begin();
+                r.render(samples, bi);
+            });
+        mut std::audio::synth_voice note = std::audio::synth_voice::make(std::audio::waveform::saw, 220.0);
+        note.length = 0.1;
+        std::audio::voice v = m.play_generator(std::unique_ptr<std::audio::synth_voice>::make(move note), std::audio::voice_options{});
+        std::darray<f32> early = o.render(2400);
+        bool playing_then = m.playing(v);
+        _ = o.render(24000);
+        m.update();
+        std::println(f"a synth voice in the mixer: sounding {std::audio::peak(early.as_span()) > 0.1}, playing {playing_then}, ended by itself {!m.playing(v)}, {m.playing_count()} voices");
+    }
+
+    // an engine: its firings follow the rpm (4 cylinders at 3000 rpm: 100 a second; at 6000: 200)
+    {
+        (std::audio::mixer made, std::audio::mixer_renderer r) = std::audio::mixer::make(std::audio::mixer_options{ .channels = 1 });
+        mut std::audio::mixer m = move made;
+        mut auto o = std::audio::offline(std::audio::stream_options{ .channels = 1, .block = 256 },
+            [mut move r](std::span<mut f32> samples, std::audio::block_info bi) { r.render(samples, bi); });
+        mut std::audio::engine car = std::audio::engine::make(4);
+        car.rpm = std::audio::parameter::of(3000.0);
+        car.roughness = std::audio::parameter::of(0.0);
+        std::audio::voice v = m.play_generator(std::unique_ptr<std::audio::engine>::make(move car), std::audio::voice_options{});
+        _ = o.render(4800);
+        std::darray<f32> slow = o.render(32768);
+        m.set_generator(v, std::audio::control_index<std::audio::engine>("rpm"), 6000.0, 0.0);
+        _ = o.render(4800);
+        std::darray<f32> fast = o.render(32768);
+        std::darray<f64> s1 = std::audio::spectrum(slow.as_span(), 1, 0, 32768);
+        std::darray<f64> s2 = std::audio::spectrum(fast.as_span(), 1, 0, 32768);
+        // the strongest bin from 60 Hz to 400 Hz (bins of 48000 / 32768 Hz)
+        mut usize p1 = 41;
+        mut usize p2 = 41;
+        for (usize k : 41..273) {
+            if (s1[k] > s1[p1]) { p1 = k; }
+            if (s2[k] > s2[p2]) { p2 = k; }
+        }
+        f64 bin = 48000.0 / 32768.0;
+        std::println(f"engine: strongest within 2 Hz of 100 Hz at 3000 rpm {(cast::round<f64>(p1) * bin - 100.0).abs() < 2.0}, of 200 Hz at 6000 rpm {(cast::round<f64>(p2) * bin - 200.0).abs() < 2.0}");
+    }
+
+    // wind: stereo, its two sides different; louder when stronger
+    {
+        std::audio::sound calm = std::audio::render(std::audio::wind::make(0.2, 5), 48000, 2.0);
+        std::audio::sound storm = std::audio::render(std::audio::wind::make(1.0, 5), 48000, 2.0);
+        mut f64 lr = 0.0;
+        mut f64 ll = 0.0;
+        mut f64 rr = 0.0;
+        for (usize f : 0..96000) {
+            f64 l = cast<f64>(storm.audio.samples[f * 2]);
+            f64 r = cast<f64>(storm.audio.samples[f * 2 + 1]);
+            lr += l * r;
+            ll += l * l;
+            rr += r * r;
+        }
+        f64 correlation = lr / (ll * rr).sqrt();
+        std::println(f"wind: {storm.audio.channels} channels, sides unlike {correlation.abs() < 0.3}, a storm louder than a breeze {std::audio::rms(storm.audio.samples.as_span()) > 2.0 * std::audio::rms(calm.audio.samples.as_span())}");
+    }
+    return 0;
+}

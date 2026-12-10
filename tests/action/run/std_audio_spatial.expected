@@ -1,0 +1,20 @@
+exit: 0
+--- stdout
+inverse from 2 m: 1 m 1.0, 4 m 0.5, 8 m 0.25, 100 m 0.04 (held at 50 m)
+linear to 10 m: 5 m 0.5, 12 m 0.0; custom: 1.5 m 0.38
+cone 90/180: 30 deg 1.0, 67.5 deg 0.6, 120 deg 0.2
+stereo: ahead 0.71 0.71, right 0.0 1.0, behind right like ahead right 0.92
+5.1: ahead the centre only true, -110 the back left only true, 70 between right and back right 0.71 0.71, the LFE never true
+7.1: 90 the right side only true
+power always 1 true; spread 360 on 5.1: every speaker alike true
+circling at 3 turns a second: largest step between samples true, hard left 0.25, hard right 0.25 (0.5 at 2 m: 0.25)
+Doppler, coming: 1111 Hz, within 1 % of 1111 Hz true
+Doppler, going: 909 Hz, within 1 % of 909 Hz true
+Doppler, the listener coming: 1099 Hz, within 1 % of 1100 Hz true
+listener facing left (-x), the source at -z: left 0.0, right 0.5
+100.0 Hz behind the wall: 0.0 dB; through 340 m of air: 0.0 dB
+10000.0 Hz behind the wall: -20.0 dB; through 340 m of air: -17.0 dB
+through the doorway: the send at once true, the direct sound 10 ms later on the left 480 frames, left true, right true
+  the reflection from behind 1440 frames after the click, the same in both ears
+a million meters out: like at the origin true
+--- stderr

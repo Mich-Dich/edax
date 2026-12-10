@@ -1,0 +1,2654 @@
+// The Edax standard library: module std::audio::mixer (see mixer.edh).
+
+namespace std::audio {
+    struct voice {
+        static voice null() { return voice{}; }
+        bool is_null() { return this.index == 4294967295; }
+    }
+
+    struct bus {
+        static bus master() { return bus{}; }
+    }
+
+    struct tempo {
+        f64 frames_per_beat() { return cast::round<f64>(this.rate) * 60.0 / this.bpm.max(1.0); }
+
+        u64 beat(u64 n) { return this.start + cast::truncate<u64>((cast::round<f64>(n) * this.frames_per_beat()).round()); }
+
+        u64 next_beat(u64 frame) {
+            if (frame <= this.start) { return this.start; }
+            mut u64 n = cast::truncate<u64>((cast::round<f64>(frame - this.start) / this.frames_per_beat()).floor());
+            while (this.beat(n) < frame) { n += 1; }
+            return this.beat(n);
+        }
+
+        u64 next_bar(u64 frame) {
+            if (frame <= this.start) { return this.start; }
+            u64 per = cast<u64>(this.beats_per_bar.max(1));
+            mut u64 n = cast::truncate<u64>((cast::round<f64>(frame - this.start) / this.frames_per_beat()).floor()) / per * per;
+            while (this.beat(n) < frame) { n += per; }
+            return this.beat(n);
+        }
+    }
+
+    struct effect_id {
+        static effect_id null() { return effect_id{}; }
+        bool is_null() { return this.slot == 4294967295; }
+    }
+
+    // No bus (a bus without ducking)
+    private compile_time u32 no_bus = 4294967295;
+
+    private compile_time f32 quarter_pi = 0.785398163;
+
+    // The shortest a change of volume, pan, pitch or fade takes, so that it doesn't click
+    private compile_time f32 shortest_change = 0.005;
+
+    // How long a voice takes to stop when a sound's voice limit takes it away
+    private compile_time f32 stolen_fade = 0.02;
+
+    // A parameter that moves to its target at a constant speed (in frames)
+    private struct smoothed {
+        f32 value = 0.0;
+        f32 target = 0.0;
+        f32 speed = 0.0;        // per frame
+        u64 wait = 0;           // frames before it starts moving
+
+        void to(f32 goal, f32 seconds, u32 rate) mut {
+            this.wait = 0;
+            this.target = goal;
+            f32 frames = seconds.max(shortest_change) * cast::round<f32>(rate);
+            this.speed = (goal - this.value).abs() / frames;
+            if (this.speed == 0.0) { this.value = goal; }
+        }
+
+        // The same after `frames` frames
+        void to_after(f32 goal, f32 seconds, u32 rate, u64 frames) mut {
+            this.target = goal;
+            f32 span = seconds.max(shortest_change) * cast::round<f32>(rate);
+            this.speed = (goal - this.value).abs() / span;
+            this.wait = frames;
+            if (this.speed == 0.0 && frames == 0) { this.value = goal; }
+        }
+
+        void jump(f32 goal) mut {
+            this.value = goal;
+            this.target = goal;
+            this.speed = 0.0;
+            this.wait = 0;
+        }
+
+        void advance(u32 frames) mut {
+            mut u64 left = cast<u64>(frames);
+            if (this.wait > 0) {
+                if (this.wait >= left) {
+                    this.wait -= left;
+                    return;
+                }
+                left -= this.wait;
+                this.wait = 0;
+            }
+            f32 d = this.speed * cast::round<f32>(left);
+            if (this.value < this.target) {
+                this.value = (this.value + d).min(this.target);
+            } else {
+                this.value = (this.value - d).max(this.target);
+            }
+        }
+    }
+
+    // What a voice slot is doing on the audio thread
+    private enum slot_state : u8 {
+        free,
+        playing,
+        ending,         // done, its sound waiting for room in the ring back to the mixer
+    }
+
+    // A voice on the audio thread
+    private struct mix_voice {
+        std::option<std::shared_ptr<sound>> source = std::none;
+        slot_state  state = slot_state::free;
+        u32         generation = 0;
+        u32         bus_index = 0;
+        u32         channels = 1;           // the sound's
+        f64         position = 0.0;         // in the sound's frames
+        f64         ratio = 1.0;            // the sound's rate over the mixer's
+        f64         length = 0.0;           // the sound's frames
+        bool        looping = false;
+        f64         loop_start = 0.0;
+        f64         loop_end = 0.0;
+        u64         start_at = 0;           // the mixer frame it starts at
+        smoothed    volume = default;
+        smoothed    pan = default;
+        smoothed    pitch = default;
+        smoothed    fade = default;         // fades in and out (stop)
+        smoothed    run = default;          // 1 playing, 0 paused
+        bool        paused = false;
+        bool        stopping = false;
+        i32         priority = 0;
+        bool        fresh = true;           // not mixed or skipped yet
+        bool        real = false;           // mixed in the last block
+        bool        chosen = false;         // to be mixed in this block
+        f32         gain_left = 0.0;        // the gains the last block ended with
+        f32         gain_right = 0.0;
+        f32         gain_all = 0.0;         // sounds of more than two channels
+        u32         stream = no_stream;     // its stream slot, for a streaming voice
+        std::option<std::unique_ptr<generator>> made = std::none;   // its generator, for a generated voice
+        bool        spatial = false;        // placed by an emitter
+        emitter     where = default;
+        acoustics   world = default;
+        f32         doppler = 1.0;          // the Doppler factor the last block ended with
+        f32         level = 1.0;            // distance, cone and occlusion together (for virtual voices)
+        std::array<f32, 8> speaker = default;     // the direct sound's gain per channel the last block ended with
+        std::array<f32, 3> bands = [1.0, 1.0, 1.0]; // and its gain per band
+        std::array<f32, 4> split = default;       // the direct sound's shelves' state
+        std::array<f32, 10> shelf = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0];  // and their coefficients
+        std::array<f32, 2> shelf_for = [1.0, 1.0];  // the factors they were made for
+        u32         line = no_line;         // its delay line, for paths and extra delay
+        f32         late = 0.0;             // the direct sound's extra delay (frames) the last block ended with
+        std::array<std::array<f32, 8>, 4> path_speaker = default;
+        std::array<std::array<f32, 3>, 4> path_bands = default;
+        std::array<f32, 4> path_late = default;   // frames
+        std::array<std::array<f32, 4>, 4> path_split = default;  // the same per path
+        std::array<std::array<f32, 10>, 4> path_shelf = default;
+        std::array<std::array<f32, 2>, 4> path_shelf_for = default;
+        std::array<f32, 4> sent = default;        // send levels the last block ended with
+    }
+
+    // No delay line
+    private compile_time u32 no_line = 4294967295;
+
+    // Where a 3-D voice is heard, at the end of a block
+    private struct spot {
+        f32                 gain = 1.0;         // distance and cone
+        f32                 azimuth = 0.0;      // degrees
+        f32                 spread = 0.0;       // degrees
+        f32                 doppler = 1.0;
+        std::array<f32, 3>  bands = [1.0, 1.0, 1.0];  // occlusion and air
+    }
+
+    // A bus on the audio thread
+    private struct mix_bus {
+        bool        active = false;
+        u32         parent = 0;
+        smoothed    volume = default;
+        smoothed    direct = default;       // 1 when its own voices are heard (solo), else 0
+        f32         volume_before = 0.0;    // this block's volume ramp
+        f32         volume_after = 0.0;
+        f32         direct_before = 0.0;
+        f32         direct_after = 0.0;
+        f32         total = 0.0;            // what reaches the master bus of a voice at 1 (for virtual voices)
+        f32         peak = 0.0;
+        f64         squares = 0.0;
+        u64         counted = 0;
+        f32         recent = 0.0;           // the RMS of its last block (a ducking key)
+        u32         duck_key = no_bus;
+        f32         duck_depth = 1.0;       // the gain while ducked
+        f32         duck_threshold = 0.0;   // the key's level (RMS) that ducks
+        f32         duck_attack = 0.05;
+        f32         duck_release = 0.5;
+        f32         duck = 1.0;             // the gain now
+    }
+
+    // An effect's place in a bus's chain on the audio thread
+    private struct chain_slot {
+        std::option<std::unique_ptr<effect>>    current = std::none;
+        std::option<std::unique_ptr<effect>>    outgoing = std::none;   // fading out (replaced or removed)
+        std::option<std::unique_ptr<effect>>    waiting = std::none;    // done with, until the ring back has room
+        smoothed                                blend = default;        // from the outgoing (0) to the current (1)
+        smoothed                                engaged = default;      // 0 bypassed, 1 running
+    }
+
+    // A control change waiting for its frame
+    private struct control_event {
+        bool    used = false;
+        u32     bus_index = 0;
+        u32     slot = 0;
+        u32     control = 0;
+        f32     value = 0.0;
+        u32     frames = 0;
+        u64     at = 0;
+    }
+
+    private struct play_command {
+        u32                     index = 0;
+        u32                     generation = 0;
+        std::option<std::shared_ptr<sound>> source = std::none;
+        voice_options           how = default;
+        u32                     stream_slot = no_stream;    // a stream instead of a sound
+        u32                     stream_channels = 0;
+        std::option<ring_reader<stream_block>>      feed = std::none;
+        std::option<std::shared_ptr<stream_control>> control = std::none;
+        std::option<std::unique_ptr<generator>>     made = std::none;      // a generator instead of a sound
+    }
+
+    // No stream
+    private compile_time u32 no_stream = 4294967295;
+
+    // Samples a stream's block holds (frames x channels)
+    private compile_time usize stream_block_samples = 4096;
+
+    // Decoded, converted and resampled frames of a stream, from the worker to the audio thread
+    private struct stream_block {
+        std::array<f32, 4096>   samples = default;
+        u32                     frames = 0;
+        bool                    last = false;   // the stream's end
+    }
+
+    // What the mixer, the worker and the audio thread know of a stream
+    private class stream_control : unsafe std::sendable, unsafe std::shareable {
+    public:
+        static stream_control make() {
+            return stream_control{
+                .stop = std::atomic<u32>::make(0),
+                .pushed = std::atomic<u64>::make(0),
+                .taken = std::atomic<u64>::make(0),
+                .finished = std::atomic<u32>::make(0),
+                .starved = std::atomic<u64>::make(0),
+            };
+        }
+
+        std::atomic<u32> stop;          // the voice ended: the worker lets it go
+        std::atomic<u64> pushed;        // blocks the worker made
+        std::atomic<u64> taken;         // blocks the audio thread took
+        std::atomic<u32> finished;      // the worker made the last block
+        std::atomic<u64> starved;       // frames played as silence (the worker was late)
+    }
+
+    // A stream for the worker
+    private struct stream_job {
+        std::option<decoder>                        music = std::none;
+        std::option<ring_writer<stream_block>>      out = std::none;
+        std::option<std::shared_ptr<stream_control>> control = std::none;
+        u32                                         channels = 2;   // what the mixer wants: its own, or 1 for 3-D
+        u32                                         rate = 48000;
+        bool                                        looping = false;
+        u64                                         from = 0;
+    }
+
+    // A stream on the audio thread
+    private struct stream_slot {
+        std::option<ring_reader<stream_block>>      feed = std::none;
+        std::option<std::shared_ptr<stream_control>> control = std::none;
+        stream_block                                current = default;
+        usize                                       used = 0;       // frames of `current` played
+        bool                                        holding = false; // `current` has frames left
+        bool                                        done = false;   // the last block was played
+        u32                                         channels = 2;
+    }
+
+    private enum voice_change_kind : u8 {
+        generator_control,
+        stop,
+        volume,
+        pan,
+        pitch,
+        pause,
+        resume,
+    }
+
+    private struct voice_change {
+        u32                 control = 0;    // a generator's control
+        u32                 index = 0;
+        u32                 generation = 0;
+        voice_change_kind   kind = voice_change_kind::stop;
+        f32                 value = 0.0;
+        f32                 seconds = 0.0;
+        u64                 at = 0;         // the frame it starts at (0: now)
+    }
+
+    private enum bus_change_kind : u8 {
+        add,
+        volume,
+        direct,
+    }
+
+    private struct bus_change {
+        u32             index = 0;
+        bus_change_kind kind = bus_change_kind::add;
+        u32             parent = 0;
+        f32             value = 0.0;
+        f32             seconds = 0.0;
+    }
+
+    private enum effect_change_kind : u8 {
+        add,
+        remove,
+        replace,
+        bypass,
+        engage,
+        control,
+    }
+
+    private struct effect_change {
+        u32                                     bus_index = 0;
+        u32                                     slot = 0;
+        effect_change_kind                      kind = effect_change_kind::add;
+        std::option<std::unique_ptr<effect>>    fresh = std::none;
+        f32                                     seconds = 0.0;
+        u32                                     control = 0;
+        f32                                     value = 0.0;
+        std::option<u64>                        at = std::none;
+    }
+
+    private struct duck_change {
+        u32         target = 0;
+        u32         key = no_bus;
+        ducking     how = default;
+    }
+
+    private struct place_change {
+        u32                         index = 0;
+        u32                         generation = 0;
+        std::option<emitter>        where = std::none;
+        std::option<acoustics>      world = std::none;
+    }
+
+    private enum mix_command : u8 {
+        listen(listener),
+        place(place_change),
+        play(play_command),
+        voice(voice_change),
+        bus(bus_change),
+        effect(effect_change),
+        duck(duck_change),
+    }
+
+    // A voice the audio thread is done with, and its sound, going back to the mixer
+    private struct ended_voice {
+        u32                                 index = 0;
+        u32                                 generation = 0;
+        std::option<std::shared_ptr<sound>> source = std::none;
+        std::option<ring_reader<stream_block>>      feed = std::none;
+        std::option<std::shared_ptr<stream_control>> control = std::none;
+        std::option<std::unique_ptr<generator>>     made = std::none;
+    }
+
+    private struct meter_report {
+        u32 bus_index = 0;
+        f32 peak = 0.0;
+        f32 rms = 0.0;
+    }
+
+    // What both sides read: the time and the counts of the last block
+    private class mixer_shared : unsafe std::sendable, unsafe std::shareable {
+    public:
+        static mixer_shared make() {
+            return mixer_shared{
+                .mixed_frames = std::atomic<u64>::make(0),
+                .mixed_voices = std::atomic<u32>::make(0),
+                .virtual_voices = std::atomic<u32>::make(0),
+                .lost_events = std::atomic<u64>::make(0),
+                .closing = std::atomic<u32>::make(0),
+            };
+        }
+
+        std::atomic<u64> mixed_frames;
+        std::atomic<u32> mixed_voices;
+        std::atomic<u32> virtual_voices;
+        std::atomic<u64> lost_events;   // control changes that found no room to wait
+        std::atomic<u32> closing;       // the mixer is going: the worker ends
+    }
+
+    // The gains of a sound's first two channels at `pan`: mono at constant power, stereo as a balance
+    private (f32, f32) pan_gains(u32 source_channels, f32 pan) {
+        if (source_channels == 1) {
+            f32 angle = (pan.clamp(-1.0, 1.0) + 1.0) * quarter_pi;
+            return (angle.cos(), angle.sin());
+        }
+        f32 p = pan.clamp(-1.0, 1.0);
+        return ((1.0 - p).min(1.0), (1.0 + p).min(1.0));
+    }
+
+    // Catmull-Rom between x0 and x1 at t
+    private f32 hermite(f32 xm1, f32 x0, f32 x1, f32 x2, f32 t) {
+        f32 c1 = 0.5 * (x1 - xm1);
+        f32 c2 = xm1 - 2.5 * x0 + 2.0 * x1 - 0.5 * x2;
+        f32 c3 = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1);
+        return ((c3 * t + c2) * t + c1) * t + x0;
+    }
+
+    // Sample `frame` of channel `c`: silence before the start and past the end, the loop's start again past its end
+    private f32 sample_at(std::span<f32> data, usize channels, i64 frame, usize c, i64 limit, bool looping, i64 loop_length) {
+        mut i64 f = frame;
+        if (looping && loop_length > 0) {
+            while (f >= limit) { f -= loop_length; }
+        }
+        if (f < 0 || f >= limit) { return 0.0; }
+        return data[cast::truncate<usize>(f) * channels + c];
+    }
+
+    // One channel of a voice at `position` (whole frame `i`, fraction `t`)
+    private f32 voice_sample(std::span<f32> data, usize channels, i64 i, f32 t, usize c, i64 limit, bool looping, i64 loop_length) {
+        if (i >= 1 && i + 2 < limit) {
+            usize at = cast::truncate<usize>(i) * channels + c;
+            if (t == 0.0) { return data[at]; }
+            return hermite(data[at - channels], data[at], data[at + channels], data[at + 2 * channels], t);
+        }
+        f32 x0 = sample_at(data, channels, i, c, limit, looping, loop_length);
+        if (t == 0.0) { return x0; }
+        return hermite(sample_at(data, channels, i - 1, c, limit, looping, loop_length), x0,
+            sample_at(data, channels, i + 1, c, limit, looping, loop_length),
+            sample_at(data, channels, i + 2, c, limit, looping, loop_length), t);
+    }
+
+    // Where a voice is in its sound and how its gains move, frame by frame
+    private struct ramp {
+        f64 pos = 0.0;
+        f64 step = 1.0;
+        f64 dstep = 0.0;
+        f32 l = 0.0;
+        f32 dl = 0.0;
+        f32 r = 0.0;
+        f32 dr = 0.0;
+        f32 a = 0.0;
+        f32 da = 0.0;
+    }
+
+    // `count` frames of a voice whose samples are all inside the sound (no edge, no loop point)
+    private void mix_inside(std::span<f32> data, usize sc, mut std::darray<f32>& out, usize at, usize ch, usize count, mut ramp& g) {
+        mut f64 pos = g.pos;
+        mut f64 step = g.step;
+        f64 dstep = g.dstep;
+        mut f32 l = g.l;
+        mut f32 r = g.r;
+        mut f32 a = g.a;   // ramps of their own here, for the frames' sums
+        f32 dl = g.dl;
+        f32 dr = g.dr;
+        f32 da = g.da;
+        mut usize o = at;
+        bool whole_steps = step == 1.0 && dstep == 0.0 && pos.floor() == pos;
+        if (sc == 1 && ch >= 2) {
+            if (whole_steps) {
+                mut usize i = cast::truncate<usize>(pos);
+                for (usize j : 0..count) {
+                    f32 x = data[i];
+                    out[o] += x * l;
+                    out[o + 1] += x * r;
+                    l += dl;
+                    r += dr;
+                    o += ch;
+                    i += 1;
+                }
+                pos += cast::round<f64>(count);
+            } else {
+                for (usize j : 0..count) {
+                    f64 whole = pos.floor();
+                    usize i = cast::truncate<usize>(whole);
+                    f32 x = hermite(data[i - 1], data[i], data[i + 1], data[i + 2], cast::round<f32>(pos - whole));
+                    out[o] += x * l;
+                    out[o + 1] += x * r;
+                    l += dl;
+                    r += dr;
+                    o += ch;
+                    pos += step;
+                    step += dstep;
+                }
+            }
+        } else if (sc == 1 && ch == 1) {
+            if (whole_steps) {
+                mut usize i = cast::truncate<usize>(pos);
+                for (usize j : 0..count) {
+                    out[o] += data[i] * a;
+                    a += da;
+                    o += 1;
+                    i += 1;
+                }
+                pos += cast::round<f64>(count);
+            } else {
+                for (usize j : 0..count) {
+                    f64 whole = pos.floor();
+                    usize i = cast::truncate<usize>(whole);
+                    out[o] += hermite(data[i - 1], data[i], data[i + 1], data[i + 2], cast::round<f32>(pos - whole)) * a;
+                    a += da;
+                    o += 1;
+                    pos += step;
+                    step += dstep;
+                }
+            }
+        } else if (sc == 2 && ch >= 2) {
+            if (whole_steps) {
+                mut usize i = cast::truncate<usize>(pos) * 2;
+                for (usize j : 0..count) {
+                    out[o] += data[i] * l;
+                    out[o + 1] += data[i + 1] * r;
+                    l += dl;
+                    r += dr;
+                    o += ch;
+                    i += 2;
+                }
+                pos += cast::round<f64>(count);
+            } else {
+                for (usize j : 0..count) {
+                    f64 whole = pos.floor();
+                    usize i = cast::truncate<usize>(whole) * 2;
+                    f32 t = cast::round<f32>(pos - whole);
+                    out[o] += hermite(data[i - 2], data[i], data[i + 2], data[i + 4], t) * l;
+                    out[o + 1] += hermite(data[i - 1], data[i + 1], data[i + 3], data[i + 5], t) * r;
+                    l += dl;
+                    r += dr;
+                    o += ch;
+                    pos += step;
+                    step += dstep;
+                }
+            }
+        } else {
+            for (usize j : 0..count) {
+                f64 whole = pos.floor();
+                usize i = cast::truncate<usize>(whole) * sc;
+                f32 t = cast::round<f32>(pos - whole);
+                if (ch == 1 && sc == 2) {
+                    f32 xl = hermite(data[i - 2], data[i], data[i + 2], data[i + 4], t);
+                    f32 xr = hermite(data[i - 1], data[i + 1], data[i + 3], data[i + 5], t);
+                    out[o] += 0.5 * (xl + xr) * a;
+                } else {
+                    for (usize c : 0..sc.min(ch)) {
+                        out[o + c] += hermite(data[i - sc + c], data[i + c], data[i + sc + c], data[i + 2 * sc + c], t) * a;
+                    }
+                }
+                a += da;
+                o += ch;
+                pos += step;
+                step += dstep;
+            }
+        }
+        f32 n = cast::round<f32>(count);
+        g.pos = pos;
+        g.step = step;
+        g.l += dl * n;
+        g.r += dr * n;
+        g.a += da * n;
+    }
+
+    // One frame of a voice near an edge of its sound or a loop point
+    private void mix_edge(std::span<f32> data, usize sc, mut std::darray<f32>& out, usize at, usize ch, i64 limit, bool looping, i64 loop_length, mut ramp& g) {
+        f64 whole = g.pos.floor();
+        i64 fi = cast::truncate<i64>(whole);
+        f32 t = cast::round<f32>(g.pos - whole);
+        if (sc == 1) {
+            f32 x = voice_sample(data, 1, fi, t, 0, limit, looping, loop_length);
+            if (ch == 1) {
+                out[at] += x * g.a;
+            } else {
+                out[at] += x * g.l;
+                out[at + 1] += x * g.r;
+            }
+        } else if (sc == 2 && ch >= 2) {
+            out[at] += voice_sample(data, 2, fi, t, 0, limit, looping, loop_length) * g.l;
+            out[at + 1] += voice_sample(data, 2, fi, t, 1, limit, looping, loop_length) * g.r;
+        } else if (sc == 2) {
+            f32 xl = voice_sample(data, 2, fi, t, 0, limit, looping, loop_length);
+            f32 xr = voice_sample(data, 2, fi, t, 1, limit, looping, loop_length);
+            out[at] += 0.5 * (xl + xr) * g.a;
+        } else {
+            for (usize c : 0..sc.min(ch)) {
+                out[at + c] += voice_sample(data, sc, fi, t, c, limit, looping, loop_length) * g.a;
+            }
+        }
+        g.l += g.dl;
+        g.r += g.dr;
+        g.a += g.da;
+        g.pos += g.step;
+        g.step += g.dstep;
+    }
+
+    // The filters giving a 3-D voice its gains per band: a low shelf at 250 Hz by `low` and a high
+    // shelf at 4 kHz by `high` (factors relative to the middle band); b0, b1, b2, a1, a2 each
+    private std::array<f32, 10> band_shelves(u32 rate, f32 low, f32 high) {
+        f64 fs = cast::round<f64>(rate);
+        mut std::array<f32, 10> k = default;
+        for (usize which : 0..2) {
+            f64 corner = if (which == 0) { 250.0 } else { 4000.0 };
+            f64 w0 = 6.283185307179586 * corner.min(fs * 0.45) / fs;
+            f64 cw = w0.cos();
+            f64 alpha = w0.sin() / (2.0 * 0.70710678);
+            f64 ratio = cast<f64>(if (which == 0) { low } else { high }).clamp(0.001, 1000.0);
+            f64 a = ratio.sqrt();
+            f64 sa = 2.0 * a.sqrt() * alpha;
+            mut f64 b0 = 0.0;
+            mut f64 b1 = 0.0;
+            mut f64 b2 = 0.0;
+            mut f64 a0 = 1.0;
+            mut f64 a1 = 0.0;
+            mut f64 a2 = 0.0;
+            if (which == 0) {
+                b0 = a * ((a + 1.0) - (a - 1.0) * cw + sa);
+                b1 = 2.0 * a * ((a - 1.0) - (a + 1.0) * cw);
+                b2 = a * ((a + 1.0) - (a - 1.0) * cw - sa);
+                a0 = (a + 1.0) + (a - 1.0) * cw + sa;
+                a1 = -2.0 * ((a - 1.0) + (a + 1.0) * cw);
+                a2 = (a + 1.0) + (a - 1.0) * cw - sa;
+            } else {
+                b0 = a * ((a + 1.0) + (a - 1.0) * cw + sa);
+                b1 = -2.0 * a * ((a - 1.0) + (a + 1.0) * cw);
+                b2 = a * ((a + 1.0) + (a - 1.0) * cw - sa);
+                a0 = (a + 1.0) - (a - 1.0) * cw + sa;
+                a1 = 2.0 * ((a - 1.0) - (a + 1.0) * cw);
+                a2 = (a + 1.0) - (a - 1.0) * cw - sa;
+            }
+            k[which * 5] = cast::round<f32>(b0 / a0);
+            k[which * 5 + 1] = cast::round<f32>(b1 / a0);
+            k[which * 5 + 2] = cast::round<f32>(b2 / a0);
+            k[which * 5 + 3] = cast::round<f32>(a1 / a0);
+            k[which * 5 + 4] = cast::round<f32>(a2 / a0);
+        }
+        return k;
+    }
+
+    // `x` through both shelves (state: z1, z2 of each)
+    private f32 shelve(std::array<f32, 10> k, f32 x, mut std::array<f32, 4>& z) {
+        f32 y = k[0] * x + z[0];
+        z[0] = k[1] * x - k[3] * y + z[1];
+        z[1] = k[2] * x - k[4] * y;
+        f32 out = k[5] * y + z[2];
+        z[2] = k[6] * y - k[8] * out + z[3];
+        z[3] = k[7] * y - k[9] * out;
+        return out;
+    }
+
+    // The shelves' factors for gains per band: the low and the high band relative to the middle one
+    private (f32, f32) band_ratios(std::array<f32, 3> bands) {
+        f32 mid = bands[1].max(0.0001);
+        return ((bands[0] / mid).clamp(0.001, 1000.0), (bands[2] / mid).clamp(0.001, 1000.0));
+    }
+
+    // Frame `f` of the block just written to a delay line (which starts at `start`, holds `frames`
+    // and was at `written` before the block), `back` frames (fractional) earlier
+    private f32 read_back(std::span<f32> lines, usize start, usize frames, usize written, usize f, f32 back) {
+        f32 whole = back.floor();
+        f32 t = back - whole;
+        usize d = cast::truncate<usize>(whole);
+        usize now_at = written + f;
+        usize i0 = (now_at + frames * 2 - d) % frames;
+        usize i1 = (now_at + frames * 2 - d - 1) % frames;
+        return lines[start + i0] * (1.0 - t) + lines[start + i1] * t;
+    }
+
+    // Plays `frames` frames of a voice's sound into `out` from `at` (frames of `ch` channels), moving
+    // its position; whether it reached its end
+    private bool play_source(mut mix_voice& v, std::span<f32> data, usize sc, mut std::darray<f32>& out, usize at, usize ch, usize frames, mut ramp& g) {
+        bool looping = v.looping;
+        i64 limit = if (looping) { cast::truncate<i64>(v.loop_end) } else { cast::truncate<i64>(v.length) };
+        i64 loop_length = cast::truncate<i64>(v.loop_end - v.loop_start);
+        f64 loop_span = v.loop_end - v.loop_start;
+        f64 safe_end = cast::round<f64>(limit - 3);
+        mut usize f = 0;
+        while (f < frames) {
+            if (looping && loop_span > 0.0) {
+                while (g.pos >= v.loop_end) { g.pos -= loop_span; }
+            } else if (g.pos >= v.length) {
+                return true;
+            }
+            if (g.pos >= 1.0 && g.pos < safe_end) {
+                f64 most = g.step.max(g.step + g.dstep * cast::round<f64>(frames - f));
+                usize count = cast::truncate<usize>(((safe_end - g.pos) / most).ceil()).clamp(1, frames - f);
+                mix_inside(data, sc, mut out, at + f * ch, ch, count, mut g);
+                f += count;
+            } else {
+                mix_edge(data, sc, mut out, at + f * ch, ch, limit, looping, loop_length, mut g);
+                f += 1;
+            }
+        }
+        return false;
+    }
+
+    // A stream the worker feeds
+    private struct feeding {
+        stream_job              job = default;
+        std::option<resampler>  converter = std::none;  // none when the file is at the mixer's rate
+        std::darray<f32>        pending = default;      // converted frames not sent yet
+        usize                   sent = 0;               // samples of `pending` sent
+        bool                    ended = false;          // nothing more comes from the file
+        u64                     loop_start = 0;
+        u64                     loop_end = 0;           // 0: the file's end
+        u64                     fed = 0;                // frames read from the file
+        u64                     dropped = 0;            // samples taken off the front of `pending`
+    }
+
+    // Reads the next frames of a stream's file into `pending`: converted to the job's channels and
+    // rate, looped where it loops. False once nothing more comes.
+    private bool read_more(mut feeding& f, mut std::darray<f32>& raw, mut std::darray<f32>& mixed) {
+        mut decoder& d = match (mut f.job.music) {
+            std::some(m) => m,
+            std::none => { return false; },
+        };
+        u32 dc = d.channels();
+        usize want = if (f.job.looping && f.loop_end > 0) {
+            cast::truncate<usize>((f.loop_end - d.position().min(f.loop_end)).min(4096))
+        } else { 4096 };
+        raw.clear();
+        usize got = if (want == 0) { 0 } else {
+            match (d.read(want, mut raw)) {
+                std::ok(n) => n,
+                std::error(_) => 0,
+            }
+        };
+        if (got == 0) {
+            if (f.job.looping && (f.loop_end > 0 || d.position() > f.loop_start)) {
+                match (d.seek(f.loop_start)) {
+                    std::ok(_) => { return true; },
+                    std::error(_) => {},
+                }
+            }
+            match (mut f.converter) {
+                std::some(c) => {
+                    c.finish(mut f.pending);
+                    // as long as the file is at the new rate, as `resample` makes it
+                    u64 jc64 = cast<u64>(f.job.channels);
+                    u64 frames = cast::truncate<u64>((cast::round<f64>(f.fed) * cast::round<f64>(f.job.rate) / cast::round<f64>(d.rate())).round());
+                    u64 made = f.dropped + cast<u64>(f.pending.length());
+                    if (made > frames * jc64) {
+                        usize cut = cast::truncate<usize>(made - frames * jc64).min(f.pending.length() - f.sent);
+                        f.pending.resize(f.pending.length() - cut, 0.0);
+                    }
+                },
+                std::none => {},
+            }
+            f.ended = true;
+            return false;
+        }
+        f.fed += cast<u64>(got);
+        // to the job's channels: mono as the mean, the same count as it is, others remixed
+        usize jc = cast<usize>(f.job.channels);
+        usize sc = cast<usize>(dc);
+        mixed.clear();
+        if (jc == sc) {
+            for (f32 x : raw) { mixed.push(x); }
+        } else if (jc == 1) {
+            for (usize i : 0..got) {
+                mut f32 sum = 0.0;
+                for (usize c : 0..sc) { sum += raw[i * sc + c]; }
+                mixed.push(sum / cast::round<f32>(sc));
+            }
+        } else {
+            buffer b = remix(buffer{ .rate = d.rate(), .channels = dc, .samples = raw.clone() }, f.job.channels);
+            for (f32 x : b.samples) { mixed.push(x); }
+        }
+        match (mut f.converter) {
+            std::some(c) => { c.process(mixed.as_span(), mut f.pending); },
+            std::none => { for (f32 x : mixed) { f.pending.push(x); } },
+        }
+        return true;
+    }
+
+    // The worker of a mixer's streams: reads, converts and resamples each stream ahead into its ring
+    private void stream_worker(mut ring_reader<stream_job>& jobs, std::shared_ptr<mixer_shared> shared) {
+        mut std::darray<feeding> feeds = default;
+        mut std::darray<f32> raw = default;
+        mut std::darray<f32> mixed = default;
+        while ((*shared).closing.load(std::memory_order::acquire) == 0) {
+            while (true) {
+                stream_job j = match (jobs.pop()) {
+                    std::some(x) => move x,
+                    std::none => { break; },
+                };
+                mut feeding f = feeding{ .job = move j };
+                match (mut f.job.music) {
+                    std::some(d) => {
+                        if (d.rate() != f.job.rate) {
+                            f.converter = std::some(resampler::make(f.job.channels, d.rate(), f.job.rate, resample_quality::good));
+                        }
+                        if (f.job.looping) {
+                            match (d.loop()) {
+                                std::some(l) => {
+                                    f.loop_start = l.start;
+                                    f.loop_end = l.end;
+                                },
+                                std::none => {},
+                            }
+                        }
+                        if (f.job.from > 0) { _ = d.seek(f.job.from); }
+                    },
+                    std::none => {},
+                }
+                feeds.push(move f);
+            }
+            mut bool busy = false;
+            mut usize k = 0;
+            while (k < feeds.length()) {
+                bool stopped = match (feeds[k].job.control) {
+                    std::some(c) => (*c).stop.load(std::memory_order::acquire) != 0,
+                    std::none => true,
+                };
+                mut bool gone = stopped;
+                if (!stopped) {
+                    usize per_block = stream_block_samples / cast<usize>(feeds[k].job.channels);
+                    usize jc = cast<usize>(feeds[k].job.channels);
+                    while (true) {
+                        usize room = match (feeds[k].job.out) {
+                            std::some(w) => w.room(),
+                            std::none => 0,
+                        };
+                        if (room == 0) { break; }
+                        while (feeds[k].pending.length() - feeds[k].sent < per_block * jc && !feeds[k].ended) {
+                            if (!read_more(mut feeds[k], mut raw, mut mixed)) { break; }
+                        }
+                        usize have = (feeds[k].pending.length() - feeds[k].sent) / jc;
+                        usize frames = have.min(per_block);
+                        bool last = feeds[k].ended && frames == have;
+                        if (frames == 0 && !last) { break; }
+                        mut stream_block b = stream_block{ .frames = cast::truncate<u32>(frames), .last = last };
+                        for (usize i : 0..frames * jc) { b.samples[i] = feeds[k].pending[feeds[k].sent + i]; }
+                        feeds[k].sent += frames * jc;
+                        match (mut feeds[k].job.out) {
+                            std::some(w) => { _ = w.push(b); },
+                            std::none => {},
+                        }
+                        match (feeds[k].job.control) {
+                            std::some(c) => {
+                                _ = (*c).pushed.fetch_wrapping_add(1, std::memory_order::release);
+                                if (last) { (*c).finished.store(1, std::memory_order::release); }
+                            },
+                            std::none => {},
+                        }
+                        busy = true;
+                        // what was sent leaves `pending` now and then
+                        if (feeds[k].sent > 65536) {
+                            usize left = feeds[k].pending.length() - feeds[k].sent;
+                            for (usize i : 0..left) { feeds[k].pending[i] = feeds[k].pending[feeds[k].sent + i]; }
+                            feeds[k].pending.resize(left, 0.0);
+                            feeds[k].dropped += cast<u64>(feeds[k].sent);
+                            feeds[k].sent = 0;
+                        }
+                        if (last) {
+                            gone = true;
+                            break;
+                        }
+                    }
+                }
+                if (gone) {
+                    feeds.swap_remove(k);
+                } else {
+                    k += 1;
+                }
+            }
+            if (!busy) { std::thread::sleep(std::time::duration::milliseconds(2)); }
+        }
+    }
+
+    // `options` checked
+    private bool sensible_mixer(mixer_options& config) {
+        return config.channels >= 1 && config.channels <= 32 && config.rate >= 8000 && config.rate <= 384000
+            && config.voices >= 1 && config.voices <= 4096 && config.buses >= 1 && config.buses <= 256
+            && config.block >= 16 && config.block <= 16384 && config.commands >= 16 && config.effects <= 64;
+    }
+
+    class mixer_renderer {
+    public:
+        void render(std::span<mut f32> samples, block_info b) mut {
+            run_time check (b.rate == this.config.rate && b.channels == this.config.channels)
+                else "std::audio::mixer_renderer::render: the block's rate or channels aren't the mixer's";
+            this.apply_commands();
+            this.retry_endings();
+            this.retry_effects();
+            usize ch = cast<usize>(this.config.channels);
+            mut u32 done = 0;
+            while (done < b.frames) {
+                u32 n = (b.frames - done).min(this.config.block);
+                this.mix_block(n);
+                usize at = cast<usize>(done) * ch;
+                for (usize i : 0..cast<usize>(n) * ch) {
+                    samples[at + i] = this.mixed[i];
+                }
+                done += n;
+            }
+            this.publish_meters();
+            (*this.shared).mixed_frames.store(this.now, std::memory_order::release);
+        }
+
+    private:
+        mixer_options                       config;
+        ring_reader<mix_command>            commands;
+        ring_writer<ended_voice>            ended;
+        ring_writer<meter_report>           meters;
+        std::shared_ptr<mixer_shared>       shared;
+        std::darray<mix_voice>              voices;
+        std::darray<mix_bus>                buses;
+        std::darray<f32>                    mixed;          // each bus's block, one after the other
+        std::darray<u32>                    candidates;     // the voices that could be mixed in this block
+        u64                                 now;            // frames mixed so far
+        ring_writer<std::unique_ptr<effect>> retired;       // effects going back to the mixer
+        std::darray<chain_slot>             chains;         // per bus: `effects` slots
+        std::darray<control_event>          events;
+        usize                               waiting_events;
+        std::darray<f32>                    dry;            // a block before an effect, for bypasses and crossfades
+        std::darray<f32>                    other;          // a block through the outgoing effect
+        listener                            hearing;        // where the ears are
+        std::darray<f32>                    mono;           // a 3-D voice's block, resampled and mono
+        std::darray<f32>                    lines;          // delay lines of 3-D voices, `line_frames` each
+        std::darray<bool>                   line_used;
+        std::darray<usize>                  line_at;        // where each line is written next
+        usize                               line_frames;
+        std::darray<stream_slot>            streams;
+        std::darray<f32>                    streamed;       // a stream's block, as it came
+
+        void apply_commands() mut {
+            while (true) {
+                mix_command c = match (this.commands.pop()) {
+                    std::some(command) => move command,
+                    std::none => { return; },
+                };
+                match (move c) {
+                    mix_command::play(p) => { this.start_voice(move p); },
+                    mix_command::listen(l) => { this.hearing = l; },
+                    mix_command::place(pc) => { this.change_place(pc); },
+                    mix_command::voice(v) => { this.change_voice(v); },
+                    mix_command::bus(b) => { this.change_bus(b); },
+                    mix_command::effect(e) => { this.change_effect(move e); },
+                    mix_command::duck(d) => { this.change_ducking(d); },
+                }
+            }
+        }
+
+        void start_voice(play_command command) mut {
+            mut play_command p = move command;
+            usize i = cast<usize>(p.index);
+            u32 rate = this.config.rate;
+            if (i >= this.voices.length() || this.voices[i].state != slot_state::free) {
+                // never happens (the mixer only hands out free slots); the sound goes back all the same
+                _ = this.ended.push(ended_voice{ .index = p.index, .generation = p.generation, .source = std::take(mut p.source) });
+                return;
+            }
+            if (p.stream_slot != no_stream || p.made.is_some()) {
+                this.start_stream(move p);
+                return;
+            }
+            std::shared_ptr<sound> keep = match (p.source) {
+                std::some(x) => x.clone(),
+                std::none => { return; },
+            };
+            sound& s = *keep;
+            u64 frames = cast<u64>(s.audio.frames());
+            mut f64 loop_start = 0.0;
+            mut f64 loop_end = cast::round<f64>(frames);
+            match (s.loop) {
+                std::some(l) => {
+                    u64 last = if (l.end == 0 || l.end > frames) { frames } else { l.end };
+                    if (l.start < last) {
+                        loop_start = cast::round<f64>(l.start);
+                        loop_end = cast::round<f64>(last);
+                    }
+                },
+                std::none => {},
+            }
+            u64 delay_frames = cast::truncate<u64>((p.how.delay.max(0.0) * cast::round<f32>(rate)).round());
+            mut voice_options how = p.how;
+            mut mix_voice v = mix_voice{
+                .state = slot_state::playing,
+                .generation = p.generation,
+                .bus_index = how.bus.index,
+                .channels = s.audio.channels,
+                .position = cast::round<f64>(how.from.min(frames)),
+                .ratio = cast::round<f64>(s.audio.rate) / cast::round<f64>(rate),
+                .length = cast::round<f64>(frames),
+                .looping = how.loop,
+                .loop_start = loop_start,
+                .loop_end = loop_end,
+                .start_at = match (how.at) {
+                    std::some(frame) => frame,
+                    std::none => this.now + delay_frames,
+                },
+                .priority = how.priority,
+            };
+            match (how.emitter) {
+                std::some(e) => {
+                    v.spatial = true;
+                    v.where = e;
+                },
+                std::none => {},
+            }
+            v.volume.jump(how.volume.max(0.0));
+            v.pan.jump(how.pan.clamp(-1.0, 1.0));
+            v.pitch.jump(how.pitch.clamp(0.01, 16.0));
+            v.run.jump(1.0);
+            if (how.fade_in > 0.0) {
+                v.fade.jump(0.0);
+                v.fade.to_after(1.0, how.fade_in, rate, if (v.start_at > this.now) { v.start_at - this.now } else { 0 });
+            } else {
+                v.fade.jump(1.0);
+            }
+            v.source = std::take(mut p.source);
+            this.voices[i] = move v;
+        }
+
+        void change_voice(voice_change c) mut {
+            usize i = cast<usize>(c.index);
+            u32 rate = this.config.rate;
+            if (i >= this.voices.length()) { return; }
+            mut mix_voice& v = this.voices[i];
+            if (v.state != slot_state::playing || v.generation != c.generation) { return; }
+            u64 later = if (c.at > this.now) { c.at - this.now } else { 0 };
+            match (c.kind) {
+                voice_change_kind::stop => {
+                    v.stopping = true;
+                    v.fade.to_after(0.0, c.seconds, rate, later);
+                },
+                voice_change_kind::volume => { v.volume.to_after(c.value.max(0.0), c.seconds, rate, later); },
+                voice_change_kind::generator_control => {
+                    u32 frames = cast::truncate<u32>((c.seconds.max(shortest_change) * cast::round<f32>(rate)).round());
+                    match (mut v.made) {
+                        std::some(g) => { _ = g->set(cast<usize>(c.control), c.value, frames); },
+                        std::none => {},
+                    }
+                },
+                voice_change_kind::pan => { v.pan.to(c.value.clamp(-1.0, 1.0), 0.0, rate); },
+                voice_change_kind::pitch => { v.pitch.to(c.value.clamp(0.01, 16.0), 0.0, rate); },
+                voice_change_kind::pause => {
+                    v.paused = true;
+                    v.run.to(0.0, 0.0, rate);
+                },
+                voice_change_kind::resume => {
+                    v.paused = false;
+                    v.run.to(1.0, 0.0, rate);
+                },
+            }
+        }
+
+        void change_bus(bus_change c) mut {
+            usize i = cast<usize>(c.index);
+            u32 rate = this.config.rate;
+            if (i >= this.buses.length()) { return; }
+            mut mix_bus& b = this.buses[i];
+            match (c.kind) {
+                bus_change_kind::add => {
+                    b.active = true;
+                    b.parent = c.parent;
+                    b.volume.jump(1.0);
+                    b.direct.jump(c.value);
+                },
+                bus_change_kind::volume => { b.volume.to(c.value.max(0.0), c.seconds, rate); },
+                bus_change_kind::direct => { b.direct.to(c.value, 0.0, rate); },
+            }
+        }
+
+        void start_stream(play_command command) mut {
+            mut play_command p = move command;
+            usize i = cast<usize>(p.index);
+            usize k = cast<usize>(p.stream_slot);
+            u32 rate = this.config.rate;
+            bool made = p.made.is_some();
+            if (!made && k >= this.streams.length()) {
+                _ = this.ended.push(ended_voice{ .index = p.index, .generation = p.generation, .feed = std::take(mut p.feed), .control = std::take(mut p.control) });
+                return;
+            }
+            if (!made) {
+                this.streams[k].feed = std::take(mut p.feed);
+                this.streams[k].control = std::take(mut p.control);
+                this.streams[k].used = 0;
+                this.streams[k].holding = false;
+                this.streams[k].done = false;
+                this.streams[k].channels = p.stream_channels;
+            }
+            voice_options how = p.how;
+            u64 delay_frames = cast::truncate<u64>((how.delay.max(0.0) * cast::round<f32>(rate)).round());
+            mut mix_voice v = mix_voice{
+                .state = slot_state::playing,
+                .generation = p.generation,
+                .bus_index = how.bus.index,
+                .channels = p.stream_channels,
+                .stream = p.stream_slot,
+                .made = std::take(mut p.made),
+                .start_at = match (how.at) {
+                    std::some(frame) => frame,
+                    std::none => this.now + delay_frames,
+                },
+                .priority = how.priority,
+            };
+            match (how.emitter) {
+                std::some(e) => {
+                    v.spatial = true;
+                    v.where = e;
+                },
+                std::none => {},
+            }
+            v.volume.jump(how.volume.max(0.0));
+            v.pan.jump(how.pan.clamp(-1.0, 1.0));
+            v.pitch.jump(1.0);
+            v.run.jump(1.0);
+            if (how.fade_in > 0.0) {
+                v.fade.jump(0.0);
+                v.fade.to_after(1.0, how.fade_in, rate, if (v.start_at > this.now) { v.start_at - this.now } else { 0 });
+            } else {
+                v.fade.jump(1.0);
+            }
+            this.voices[i] = move v;
+        }
+
+        // Up to `frames` frames of stream `k` into `streamed` (its channels): how many came, and
+        // whether its end was reached. Missing frames (the worker is late) are silence.
+        (usize, bool) take_stream(usize k, usize frames) mut {
+            usize sc = cast<usize>(this.streams[k].channels);
+            mut usize got = 0;
+            while (got < frames) {
+                if (!this.streams[k].holding) {
+                    if (this.streams[k].done) { return (got, true); }
+                    std::option<stream_block> next = match (mut this.streams[k].feed) {
+                        std::some(r) => r.pop(),
+                        std::none => std::none,
+                    };
+                    match (next) {
+                        std::some(b) => {
+                            this.streams[k].current = b;
+                            this.streams[k].used = 0;
+                            this.streams[k].holding = true;
+                            match (this.streams[k].control) {
+                                std::some(c) => { _ = (*c).taken.fetch_wrapping_add(1, std::memory_order::release); },
+                                std::none => {},
+                            }
+                        },
+                        std::none => {
+                            for (usize j : got * sc..frames * sc) { this.streamed[j] = 0.0; }
+                            match (this.streams[k].control) {
+                                std::some(c) => { _ = (*c).starved.fetch_wrapping_add(cast<u64>(frames - got), std::memory_order::relaxed); },
+                                std::none => {},
+                            }
+                            return (frames, false);
+                        },
+                    }
+                }
+                usize have = cast<usize>(this.streams[k].current.frames) - this.streams[k].used;
+                usize count = have.min(frames - got);
+                usize from = this.streams[k].used * sc;
+                for (usize j : 0..count * sc) { this.streamed[got * sc + j] = this.streams[k].current.samples[from + j]; }
+                got += count;
+                this.streams[k].used += count;
+                if (this.streams[k].used == cast<usize>(this.streams[k].current.frames)) {
+                    this.streams[k].holding = false;
+                    if (this.streams[k].current.last) { this.streams[k].done = true; }
+                }
+            }
+            return (got, this.streams[k].done && !this.streams[k].holding);
+        }
+
+        // Up to `frames` frames of a streamed or generated voice into `streamed` (its channels): how
+        // many came, and whether it ended
+        (usize, bool) take_source(usize i, usize frames) mut {
+            if (this.voices[i].stream != no_stream) {
+                return this.take_stream(cast<usize>(this.voices[i].stream), frames);
+            }
+            usize sc = cast<usize>(this.voices[i].channels);
+            u64 at = this.now;
+            u32 rate = this.config.rate;
+            mut bool going = false;
+            match (mut this.voices[i].made) {
+                std::some(g) => {
+                    for (usize j : 0..frames * sc) { this.streamed[j] = 0.0; }
+                    going = g->generate(this.streamed.as_mut_span().slice(0, frames * sc),
+                        block_info{ .frame = at, .frames = cast::truncate<u32>(frames), .rate = rate, .channels = cast::truncate<u32>(sc) });
+                },
+                std::none => {},
+            }
+            return (frames, !going);
+        }
+
+        // Mixes a streaming or generated voice (not 3-D) into its bus
+        void mix_stream(usize i, u32 n) mut {
+            usize ch = cast<usize>(this.config.channels);
+            usize stride = cast<usize>(this.config.block) * ch;
+            usize bi = cast<usize>(this.voices[i].bus_index);
+            bool fresh = this.voices[i].fresh;
+            bool was_real = this.voices[i].real;
+            bool chosen = this.voices[i].chosen;
+            (f32 l_now, f32 r_now, f32 a_now) = this.gains_now(i, this.buses[bi].direct_before);
+            bool stopped = this.advance_parameters(i, n);
+            (mut f32 l1, mut f32 r1, mut f32 a1) = this.gains_now(i, this.buses[bi].direct_after);
+            if (!chosen) {
+                l1 = 0.0;
+                r1 = 0.0;
+                a1 = 0.0;
+            }
+            f32 l0 = if (fresh) { l_now } else if (was_real) { this.voices[i].gain_left } else { 0.0 };
+            f32 r0 = if (fresh) { r_now } else if (was_real) { this.voices[i].gain_right } else { 0.0 };
+            f32 a0 = if (fresh) { a_now } else if (was_real) { this.voices[i].gain_all } else { 0.0 };
+            usize offset = if (this.voices[i].start_at > this.now) { cast::truncate<usize>(this.voices[i].start_at - this.now) } else { 0 };
+            usize frames = cast<usize>(n) - offset;
+            usize sc = cast<usize>(this.voices[i].channels);
+            (usize got, bool reached_end) = this.take_source(i, frames);
+            f32 inv = 1.0 / cast::round<f32>(frames.max(1));
+            usize out = bi * stride + offset * ch;
+            for (usize f : 0..got) {
+                f32 w = cast::round<f32>(f) * inv;
+                if (sc == 2 && ch >= 2) {
+                    this.mixed[out + f * ch] += this.streamed[f * 2] * (l0 + (l1 - l0) * w);
+                    this.mixed[out + f * ch + 1] += this.streamed[f * 2 + 1] * (r0 + (r1 - r0) * w);
+                } else {
+                    f32 g = a0 + (a1 - a0) * w;
+                    for (usize c : 0..sc.min(ch)) { this.mixed[out + f * ch + c] += this.streamed[f * sc + c] * g; }
+                }
+            }
+            mut mix_voice& v = this.voices[i];
+            v.position += cast::round<f64>(got);
+            v.gain_left = l1;
+            v.gain_right = r1;
+            v.gain_all = a1;
+            v.fresh = false;
+            v.real = chosen;
+            if (reached_end || stopped) { this.finish(i); }
+        }
+
+        void change_place(place_change c) mut {
+            usize i = cast<usize>(c.index);
+            if (i >= this.voices.length() || this.voices[i].state != slot_state::playing || this.voices[i].generation != c.generation) { return; }
+            match (c.where) {
+                std::some(e) => {
+                    this.voices[i].spatial = true;
+                    this.voices[i].where = e;
+                },
+                std::none => {},
+            }
+            match (c.world) {
+                std::some(a) => {
+                    this.voices[i].world = a;
+                    mut bool delayed = a.extra_delay > 0.0;
+                    for (sound_path& p : a.paths) {
+                        if (p.bands[0] > 0.0 || p.bands[1] > 0.0 || p.bands[2] > 0.0) { delayed = true; }
+                    }
+                    if (delayed && this.voices[i].line == no_line) {
+                        for (usize k : 0..this.line_used.length()) {
+                            if (!this.line_used[k]) {
+                                this.line_used[k] = true;
+                                for (usize j : 0..this.line_frames) { this.lines[k * this.line_frames + j] = 0.0; }
+                                this.line_at[k] = 0;
+                                this.voices[i].line = cast::truncate<u32>(k);
+                                break;
+                            }
+                        }
+                    }
+                },
+                std::none => {},
+            }
+        }
+
+        // Azimuth (degrees) and how level (1: in the horizontal plane, 0: straight above or below)
+        // `point` is for the listener
+        (f32, f32) direction_of(std::math::vec3<f64> point) {
+            std::math::vec3<f64> rel = point - this.hearing.position;
+            std::math::vec3<f64> local = std::math::conjugate(this.hearing.orientation) * rel;
+            f64 d = std::math::length(local);
+            if (d < 0.000001) { return (0.0, 0.0); }
+            f32 x = cast::round<f32>(local.x / d);
+            f32 z = cast::round<f32>(local.z / d);
+            f32 h = (x * x + z * z).sqrt();
+            f32 az = cast<f32>(std::math::atan2(x, -z)) * 57.2957795;
+            return (az, h);
+        }
+
+        // Where voice `i` is heard now
+        spot locate(usize i) {
+            mix_voice& v = this.voices[i];
+            emitter& e = v.where;
+            std::math::vec3<f64> rel = this.hearing.position - e.position;
+            f64 d = std::math::length(rel);
+            std::math::vec3<f64> toward = if (d > 0.000001) { rel / d } else { std::math::vec3<f64>::zero() };
+            f32 metres = cast::round<f32>(d);
+            // the cone: how far the listener is off the emitter's direction
+            mut f32 off = 0.0;
+            f32 dl = std::math::length(e.direction);
+            if (dl > 0.0 && d > 0.000001) {
+                std::math::vec3<f32> t = toward.to<f32>();
+                f32 c = (std::math::dot(e.direction, t) / dl).clamp(-1.0, 1.0);
+                off = cast<f32>(std::math::acos(c)) * 57.2957795;
+            }
+            f32 g = distance_gain(e.distance, metres) * cone_gain(e.cone, off);
+            f32 dop = 1.0 + (doppler_factor(e.velocity, this.hearing.velocity, toward, this.config.speed_of_sound) - 1.0) * e.doppler;
+            // air takes the highs: about 0.05 dB a meter above 4 kHz, 0.005 dB a meter in the middle
+            f32 high_air = (-0.05 * 0.115129255 * metres * e.air).exp();
+            f32 mid_air = (-0.005 * 0.115129255 * metres * e.air).exp();
+            std::math::vec3<f64> heard = match (v.world.apparent) {
+                std::some(p) => p,
+                std::none => e.position,
+            };
+            (f32 az, f32 level) = this.direction_of(heard);
+            f32 spread = e.spread.max((1.0 - level) * 360.0);
+            return spot{ .gain = g, .azimuth = az, .spread = spread, .doppler = dop.clamp(0.1, 10.0),
+                .bands = [v.world.bands[0], v.world.bands[1] * mid_air, v.world.bands[2] * high_air] };
+        }
+
+        // Mixes a 3-D voice: its sound made mono, then filtered per band, panned, delayed, sent
+        void mix_spatial(usize i, u32 n) mut {
+            usize ch = cast<usize>(this.config.channels);
+            usize stride = cast<usize>(this.config.block) * ch;
+            usize bi = cast<usize>(this.voices[i].bus_index);
+            f32 rate = cast::round<f32>(this.config.rate);
+            bool fresh = this.voices[i].fresh;
+            bool was_real = this.voices[i].real;
+            bool chosen = this.voices[i].chosen;
+            f32 base_before = this.voices[i].volume.value * this.voices[i].fade.value * this.voices[i].run.value * this.buses[bi].direct_before;
+            f32 pitch_before = this.voices[i].pitch.value;
+            bool stopped = this.advance_parameters(i, n);
+            f32 base_after = this.voices[i].volume.value * this.voices[i].fade.value * this.voices[i].run.value * this.buses[bi].direct_after;
+            spot here = this.locate(i);
+            f32 doppler_before = if (fresh) { here.doppler } else { this.voices[i].doppler };
+            // the direct sound's gains at the end of this block, and where they start
+            std::array<f32, 8> pan = speaker_gains(this.config.channels, here.azimuth, here.spread);
+            mut std::array<f32, 8> speaker1 = default;
+            mut std::array<f32, 8> speaker0 = default;
+            for (usize c : 0..ch.min(8)) {
+                speaker1[c] = if (chosen) { pan[c] * here.gain * base_after } else { 0.0 };
+                speaker0[c] = if (fresh) { pan[c] * here.gain * base_before } else if (was_real) { this.voices[i].speaker[c] } else { 0.0 };
+            }
+            std::array<f32, 3> bands1 = here.bands;
+            std::array<f32, 3> bands0 = if (fresh) { here.bands } else { this.voices[i].bands };
+            usize offset = if (this.voices[i].start_at > this.now) { cast::truncate<usize>(this.voices[i].start_at - this.now) } else { 0 };
+            usize frames = cast<usize>(n) - offset;
+            // the sound, resampled and made mono (a stream comes mono from the worker)
+            for (usize f : 0..cast<usize>(n)) { this.mono[f] = 0.0; }
+            mut bool reached_end = false;
+            if (this.voices[i].stream != no_stream || this.voices[i].made.is_some()) {
+                (usize got, bool at_end) = this.take_source(i, frames);
+                usize sc = cast<usize>(this.voices[i].channels);
+                f32 share = 1.0 / cast::round<f32>(sc);
+                for (usize f : 0..got) {
+                    mut f32 sum = 0.0;
+                    for (usize c : 0..sc) { sum += this.streamed[f * sc + c]; }
+                    this.mono[offset + f] = sum * share;
+                }
+                this.voices[i].position += cast::round<f64>(got);
+                reached_end = at_end;
+            } else {
+                std::shared_ptr<sound> keep = match (this.voices[i].source) {
+                    std::some(src) => src.clone(),
+                    std::none => { return; },
+                };
+                sound& snd = *keep;
+                f64 step0 = this.voices[i].ratio * cast<f64>(pitch_before) * cast<f64>(doppler_before);
+                f64 step1 = this.voices[i].ratio * cast<f64>(this.voices[i].pitch.value) * cast<f64>(here.doppler);
+                f64 dstep = if (frames > 0) { (step1 - step0) / cast::round<f64>(frames) } else { 0.0 };
+                mut ramp g = ramp{ .pos = this.voices[i].position, .step = step0, .dstep = dstep, .a = 1.0 };
+                reached_end = play_source(mut this.voices[i], snd.audio.samples.as_span(), cast<usize>(snd.audio.channels), mut this.mono, offset, 1, frames, mut g);
+                this.voices[i].position = g.pos;
+            }
+            // into its delay line
+            u32 line = this.voices[i].line;
+            usize lf = this.line_frames;
+            usize line_start = if (line == no_line) { 0 } else { cast<usize>(line) * lf };
+            usize written = if (line == no_line) { 0 } else { this.line_at[cast<usize>(line)] };
+            if (line != no_line) {
+                mut usize w = written;
+                for (usize f : 0..cast<usize>(n)) {
+                    this.lines[line_start + w] = this.mono[f];
+                    w += 1;
+                    if (w == lf) { w = 0; }
+                }
+                this.line_at[cast<usize>(line)] = w;
+            }
+            f32 most_late = cast::round<f32>(lf - cast<usize>(this.config.block) - 4);
+            f32 late1 = if (line == no_line) { 0.0 } else { (this.voices[i].world.extra_delay * rate).clamp(0.0, most_late) };
+            f32 late0 = if (fresh) { late1 } else { this.voices[i].late };
+            f32 inv = 1.0 / cast::round<f32>(n);
+            // the direct sound: the middle band's gain ramped, the others by shelves (made again when they change)
+            (f32 low_ratio, f32 high_ratio) = band_ratios(bands1);
+            if (low_ratio != this.voices[i].shelf_for[0] || high_ratio != this.voices[i].shelf_for[1]) {
+                this.voices[i].shelf = band_shelves(this.config.rate, low_ratio, high_ratio);
+                this.voices[i].shelf_for = [low_ratio, high_ratio];
+            }
+            std::array<f32, 10> kf = this.voices[i].shelf;
+            usize out = bi * stride;
+            mut std::array<f32, 4> z = this.voices[i].split;
+            // within 0.1 dB of flat the shelves are left out
+            bool flat = (low_ratio - 1.0).abs() < 0.012 && (high_ratio - 1.0).abs() < 0.012;
+            bool undelayed = line == no_line || (late0 == 0.0 && late1 == 0.0);
+            if (flat && undelayed && ch == 2) {
+                f32 m0 = bands0[1];
+                f32 dm = bands1[1] - bands0[1];
+                f32 g0l = speaker0[0];
+                f32 dgl = speaker1[0] - speaker0[0];
+                f32 g0r = speaker0[1];
+                f32 dgr = speaker1[1] - speaker0[1];
+                for (usize f : 0..cast<usize>(n)) {
+                    f32 w = cast::round<f32>(f + 1) * inv;
+                    f32 y = this.mono[f] * (m0 + dm * w);
+                    this.mixed[out + f * 2] += y * (g0l + dgl * w);
+                    this.mixed[out + f * 2 + 1] += y * (g0r + dgr * w);
+                }
+            } else {
+                for (usize f : 0..cast<usize>(n)) {
+                    f32 w = cast::round<f32>(f + 1) * inv;
+                    f32 x = if (undelayed) { this.mono[f] } else {
+                        read_back(this.lines.as_span(), line_start, lf, written, f, late0 + (late1 - late0) * w)
+                    };
+                    f32 y = (if (flat) { x } else { shelve(kf, x, mut z) }) * (bands0[1] + (bands1[1] - bands0[1]) * w);
+                    for (usize c : 0..ch.min(8)) {
+                        this.mixed[out + f * ch + c] += y * (speaker0[c] + (speaker1[c] - speaker0[c]) * w);
+                    }
+                }
+            }
+            this.voices[i].split = z;
+            // early reflections: later, filtered, from elsewhere
+            if (line != no_line) {
+                for (usize p : 0..4) {
+                    sound_path path = this.voices[i].world.paths[p];
+                    std::array<f32, 3> pb1 = if (chosen) { [path.bands[0] * base_after, path.bands[1] * base_after, path.bands[2] * base_after] } else { [0.0, 0.0, 0.0] };
+                    std::array<f32, 3> pb0 = this.voices[i].path_bands[p];
+                    if (pb0[0] == 0.0 && pb0[1] == 0.0 && pb0[2] == 0.0 && pb1[0] == 0.0 && pb1[1] == 0.0 && pb1[2] == 0.0) { continue; }
+                    (f32 paz, f32 plevel) = this.direction_of(path.from);
+                    std::array<f32, 8> ppan = speaker_gains(this.config.channels, paz, (1.0 - plevel) * 360.0);
+                    std::array<f32, 8> ps0 = this.voices[i].path_speaker[p];
+                    f32 pl1 = (path.delay * rate).clamp(0.0, most_late);
+                    f32 pl0 = if (pb0[0] == 0.0 && pb0[1] == 0.0 && pb0[2] == 0.0) { pl1 } else { this.voices[i].path_late[p] };
+                    (f32 pl_ratio, f32 ph_ratio) = band_ratios(path.bands);
+                    if (pl_ratio != this.voices[i].path_shelf_for[p][0] || ph_ratio != this.voices[i].path_shelf_for[p][1]) {
+                        this.voices[i].path_shelf[p] = band_shelves(this.config.rate, pl_ratio, ph_ratio);
+                        this.voices[i].path_shelf_for[p] = [pl_ratio, ph_ratio];
+                    }
+                    std::array<f32, 10> pk = this.voices[i].path_shelf[p];
+                    mut std::array<f32, 4> pz = this.voices[i].path_split[p];
+                    for (usize f : 0..cast<usize>(n)) {
+                        f32 w = cast::round<f32>(f + 1) * inv;
+                        f32 x = read_back(this.lines.as_span(), line_start, lf, written, f, pl0 + (pl1 - pl0) * w);
+                        f32 y = shelve(pk, x, mut pz) * (pb0[1] + (pb1[1] - pb0[1]) * w);
+                        for (usize c : 0..ch.min(8)) {
+                            f32 s0 = if (ps0[c] == 0.0 && ps0[0] == 0.0 && ps0[1] == 0.0) { ppan[c] } else { ps0[c] };
+                            this.mixed[out + f * ch + c] += y * (s0 + (ppan[c] - s0) * w);
+                        }
+                    }
+                    this.voices[i].path_split[p] = pz;
+                    this.voices[i].path_bands[p] = pb1;
+                    this.voices[i].path_speaker[p] = ppan;
+                    this.voices[i].path_late[p] = pl1;
+                }
+            }
+            // sends to reverb buses: the sound at the voice's volume, in the middle
+            for (usize k : 0..4) {
+                send sd = this.voices[i].world.sends[k];
+                usize target = cast<usize>(sd.target.index);
+                f32 s1 = if (chosen && target < this.buses.length() && this.buses[target].active) { sd.level * base_after } else { 0.0 };
+                f32 s0 = if (fresh) { s1 } else { this.voices[i].sent[k] };
+                if (s0 == 0.0 && s1 == 0.0) { continue; }
+                if (target >= this.buses.length() || !this.buses[target].active) { continue; }
+                usize to = target * stride;
+                f32 centre = if (ch >= 2) { 0.70710678 } else { 1.0 };
+                for (usize f : 0..cast<usize>(n)) {
+                    f32 w = cast::round<f32>(f + 1) * inv;
+                    f32 x = this.mono[f] * (s0 + (s1 - s0) * w) * centre;
+                    this.mixed[to + f * ch] += x;
+                    if (ch >= 2) { this.mixed[to + f * ch + 1] += x; }
+                }
+                this.voices[i].sent[k] = s1;
+            }
+            mut mix_voice& v = this.voices[i];
+            v.speaker = speaker1;
+            v.bands = bands1;
+            v.late = late1;
+            v.doppler = here.doppler;
+            v.level = here.gain * here.bands[0].max(here.bands[1]).max(here.bands[2]);
+            v.fresh = false;
+            v.real = chosen;
+            if (reached_end || stopped) { this.finish(i); }
+        }
+
+        void change_ducking(duck_change d) mut {
+            usize i = cast<usize>(d.target);
+            if (i >= this.buses.length()) { return; }
+            mut mix_bus& b = this.buses[i];
+            b.duck_key = d.key;
+            b.duck_depth = (d.how.depth.min(0.0) * 0.115129255).exp();
+            b.duck_threshold = (d.how.threshold * 0.115129255).exp();
+            b.duck_attack = d.how.attack.max(0.001);
+            b.duck_release = d.how.release.max(0.001);
+        }
+
+        void change_effect(effect_change command) mut {
+            mut effect_change c = move command;
+            usize i = cast<usize>(c.bus_index) * cast<usize>(this.config.effects) + cast<usize>(c.slot);
+            u32 rate = this.config.rate;
+            if (cast<usize>(c.slot) >= cast<usize>(this.config.effects) || i >= this.chains.length()) {
+                this.retire(std::take(mut c.fresh));
+                return;
+            }
+            match (c.kind) {
+                effect_change_kind::add => {
+                    this.retire(std::take(mut this.chains[i].current));
+                    this.chains[i].current = std::take(mut c.fresh);
+                    this.chains[i].engaged.jump(1.0);
+                    if (this.chains[i].outgoing.is_some()) {
+                        this.chains[i].blend.jump(0.0);
+                        this.chains[i].blend.to(1.0, 0.0, rate);
+                    } else {
+                        this.chains[i].blend.jump(1.0);
+                    }
+                },
+                effect_change_kind::remove => {
+                    this.retire(std::take(mut this.chains[i].outgoing));
+                    this.chains[i].outgoing = std::take(mut this.chains[i].current);
+                    this.chains[i].blend.jump(0.0);
+                    this.chains[i].blend.to(1.0, 0.0, rate);
+                },
+                effect_change_kind::replace => {
+                    this.retire(std::take(mut this.chains[i].outgoing));
+                    this.chains[i].outgoing = std::take(mut this.chains[i].current);
+                    this.chains[i].current = std::take(mut c.fresh);
+                    this.chains[i].blend.jump(0.0);
+                    this.chains[i].blend.to(1.0, c.seconds, rate);
+                },
+                effect_change_kind::bypass => { this.chains[i].engaged.to(0.0, 0.0, rate); },
+                effect_change_kind::engage => {
+                    if (this.chains[i].engaged.value == 0.0) {
+                        match (mut this.chains[i].current) {
+                            std::some(e) => { e->reset(); },
+                            std::none => {},
+                        }
+                    }
+                    this.chains[i].engaged.to(1.0, 0.0, rate);
+                },
+                effect_change_kind::control => {
+                    u32 frames = cast::truncate<u32>((c.seconds.max(shortest_change) * cast::round<f32>(rate)).round());
+                    match (c.at) {
+                        std::some(frame) => {
+                            if (frame > this.now) {
+                                this.wait_event(control_event{ .used = true, .bus_index = c.bus_index, .slot = c.slot,
+                                    .control = c.control, .value = c.value, .frames = frames, .at = frame });
+                                return;
+                            }
+                        },
+                        std::none => {},
+                    }
+                    this.set_now(i, c.control, c.value, frames);
+                },
+            }
+        }
+
+        void set_now(usize i, u32 control, f32 value, u32 frames) mut {
+            match (mut this.chains[i].current) {
+                std::some(e) => { _ = e->set(cast<usize>(control), value, frames); },
+                std::none => {},
+            }
+        }
+
+        void wait_event(control_event e) mut {
+            for (usize k : 0..this.events.length()) {
+                if (!this.events[k].used) {
+                    this.events[k] = e;
+                    this.waiting_events += 1;
+                    return;
+                }
+            }
+            _ = (*this.shared).lost_events.fetch_wrapping_add(1, std::memory_order::relaxed);
+        }
+
+        // Hands an effect back to the mixer; keeps it when the ring is full
+        void retire(std::option<std::unique_ptr<effect>> done) mut {
+            mut std::option<std::unique_ptr<effect>> d = move done;
+            match (std::take(mut d)) {
+                std::some(e) => {
+                    match (this.retired.push(move e)) {
+                        std::ok(_) => {},
+                        std::error(back) => {
+                            // a slot with room keeps it until the ring has room
+                            for (usize k : 0..this.chains.length()) {
+                                if (this.chains[k].waiting.is_none()) {
+                                    this.chains[k].waiting = std::some(move back);
+                                    return;
+                                }
+                            }
+                            run_time check (false) else "std::audio::mixer_renderer: no room for a retired effect";
+                        },
+                    }
+                },
+                std::none => {},
+            }
+        }
+
+        void retry_effects() mut {
+            for (usize k : 0..this.chains.length()) {
+                if (this.chains[k].waiting.is_some()) {
+                    std::option<std::unique_ptr<effect>> e = std::take(mut this.chains[k].waiting);
+                    match (move e) {
+                        std::some(x) => {
+                            match (this.retired.push(move x)) {
+                                std::ok(_) => {},
+                                std::error(back) => {
+                                    this.chains[k].waiting = std::some(move back);
+                                    return;
+                                },
+                            }
+                        },
+                        std::none => {},
+                    }
+                }
+            }
+        }
+
+        // Runs bus `bi`'s chain over its block, cut where control changes are due
+        void run_chain(usize bi, u32 n) mut {
+            mut u32 done = 0;
+            while (true) {
+                mut usize next = this.events.length();
+                if (this.waiting_events > 0) {
+                    for (usize k : 0..this.events.length()) {
+                        control_event& e = this.events[k];
+                        if (!e.used || cast<usize>(e.bus_index) != bi || e.at >= this.now + cast<u64>(n)) { continue; }
+                        if (next == this.events.length() || e.at < this.events[next].at) { next = k; }
+                    }
+                }
+                u32 until = if (next == this.events.length()) { n } else {
+                    cast::truncate<u32>(this.events[next].at.max(this.now + cast<u64>(done)) - this.now)
+                };
+                if (until > done) {
+                    this.run_segment(bi, done, until - done);
+                    done = until;
+                }
+                if (next == this.events.length()) { return; }
+                control_event e = this.events[next];
+                this.events[next].used = false;
+                this.waiting_events -= 1;
+                this.set_now(bi * cast<usize>(this.config.effects) + cast<usize>(e.slot), e.control, e.value, e.frames);
+            }
+        }
+
+        // Frames [offset, offset + n) of bus `bi`'s block through its chain
+        void run_segment(usize bi, u32 offset, u32 n) mut {
+            usize ch = cast<usize>(this.config.channels);
+            usize stride = cast<usize>(this.config.block) * ch;
+            usize from = bi * stride + cast<usize>(offset) * ch;
+            usize count = cast<usize>(n) * ch;
+            block_info b = block_info{ .frame = this.now + cast<u64>(offset), .frames = n, .rate = this.config.rate, .channels = this.config.channels };
+            usize first = bi * cast<usize>(this.config.effects);
+            for (usize k : 0..cast<usize>(this.config.effects)) {
+                usize i = first + k;
+                bool has_current = this.chains[i].current.is_some();
+                bool has_outgoing = this.chains[i].outgoing.is_some();
+                if (!has_current && !has_outgoing) { continue; }
+                f32 e0 = this.chains[i].engaged.value;
+                f32 b0 = this.chains[i].blend.value;
+                this.chains[i].engaged.advance(n);
+                this.chains[i].blend.advance(n);
+                f32 e1 = this.chains[i].engaged.value;
+                f32 b1 = this.chains[i].blend.value;
+                bool plain = !has_outgoing && e0 == 1.0 && e1 == 1.0;
+                if (plain) {
+                    match (mut this.chains[i].current) {
+                        std::some(e) => { e->process(this.mixed.as_mut_span().slice(from, from + count), b); },
+                        std::none => {},
+                    }
+                    continue;
+                }
+                if (!has_outgoing && e0 == 0.0 && e1 == 0.0) { continue; }
+                for (usize j : 0..count) { this.dry[j] = this.mixed[from + j]; }
+                if (has_current && (e0 > 0.0 || e1 > 0.0)) {
+                    match (mut this.chains[i].current) {
+                        std::some(e) => { e->process(this.mixed.as_mut_span().slice(from, from + count), b); },
+                        std::none => {},
+                    }
+                }
+                if (has_outgoing) {
+                    for (usize j : 0..count) { this.other[j] = this.dry[j]; }
+                    match (mut this.chains[i].outgoing) {
+                        std::some(e) => { e->process(this.other.as_mut_span().slice(0, count), b); },
+                        std::none => {},
+                    }
+                }
+                f32 inv = 1.0 / cast::round<f32>(n);
+                for (usize f : 0..cast<usize>(n)) {
+                    f32 w = cast::round<f32>(f + 1) * inv;
+                    f32 en = if (has_current) { e0 + (e1 - e0) * w } else { 1.0 };
+                    f32 bl = b0 + (b1 - b0) * w;
+                    for (usize c : 0..ch) {
+                        usize j = f * ch + c;
+                        f32 d = this.dry[j];
+                        f32 cur = if (has_current) { d + (this.mixed[from + j] - d) * en } else { d };
+                        this.mixed[from + j] = if (has_outgoing) { this.other[j] + (cur - this.other[j]) * bl } else { cur };
+                    }
+                }
+                if (has_outgoing && b1 >= 1.0) {
+                    this.retire(std::take(mut this.chains[i].outgoing));
+                }
+            }
+        }
+
+        // Hands a voice's sound back; keeps it when the ring is full (tried again next block)
+        void finish(usize i) mut {
+            if (this.voices[i].line != no_line) {
+                this.line_used[cast<usize>(this.voices[i].line)] = false;
+                this.voices[i].line = no_line;
+            }
+            usize k = cast<usize>(this.voices[i].stream);
+            mut std::option<ring_reader<stream_block>> feed = std::none;
+            mut std::option<std::shared_ptr<stream_control>> control = std::none;
+            if (k < this.streams.length()) {
+                feed = std::take(mut this.streams[k].feed);
+                control = std::take(mut this.streams[k].control);
+            }
+            mut mix_voice& v = this.voices[i];
+            v.state = slot_state::ending;
+            ended_voice e = ended_voice{ .index = cast::truncate<u32>(i), .generation = v.generation, .source = std::take(mut v.source),
+                .feed = move feed, .control = move control, .made = std::take(mut v.made) };
+            match (this.ended.push(move e)) {
+                std::ok(_) => {
+                    v.state = slot_state::free;
+                    v.fresh = true;
+                    v.real = false;
+                    v.stream = no_stream;
+                },
+                std::error(back) => {
+                    mut ended_voice kept = move back;
+                    v.source = std::take(mut kept.source);
+                    v.made = std::take(mut kept.made);
+                    if (k < this.streams.length()) {
+                        this.streams[k].feed = std::take(mut kept.feed);
+                        this.streams[k].control = std::take(mut kept.control);
+                    }
+                },
+            }
+        }
+
+        void retry_endings() mut {
+            for (usize i : 0..this.voices.length()) {
+                if (this.voices[i].state == slot_state::ending) { this.finish(i); }
+            }
+        }
+
+        // The voices that matter most become real: the highest priority, then the loudest
+        void choose_voices(u32 n) mut {
+            u64 end = this.now + cast<u64>(n);
+            this.candidates.clear();
+            for (usize i : 0..this.voices.length()) {
+                mut mix_voice& v = this.voices[i];
+                v.chosen = false;
+                if (v.state != slot_state::playing || v.start_at >= end) { continue; }
+                if (v.paused && v.run.value == 0.0) { continue; }
+                this.candidates.push(cast::truncate<u32>(i));
+            }
+            usize count = this.candidates.length();
+            usize real = cast<usize>(this.config.real_voices).min(count);
+            if (count > real) {
+                for (usize k : 0..real) {
+                    mut usize best = k;
+                    mut f32 best_level = this.audibility(cast<usize>(this.candidates[k]));
+                    for (usize j : k + 1..count) {
+                        usize vj = cast<usize>(this.candidates[j]);
+                        usize vb = cast<usize>(this.candidates[best]);
+                        f32 level = this.audibility(vj);
+                        i32 pj = this.voices[vj].priority;
+                        i32 pb = this.voices[vb].priority;
+                        if (pj > pb || (pj == pb && level > best_level)) {
+                            best = j;
+                            best_level = level;
+                        }
+                    }
+                    u32 t = this.candidates[k];
+                    this.candidates[k] = this.candidates[best];
+                    this.candidates[best] = t;
+                }
+            }
+            for (usize k : 0..real) {
+                this.voices[cast<usize>(this.candidates[k])].chosen = true;
+            }
+            (*this.shared).mixed_voices.store(cast::truncate<u32>(real), std::memory_order::relaxed);
+            (*this.shared).virtual_voices.store(cast::truncate<u32>(count - real), std::memory_order::relaxed);
+        }
+
+        f32 audibility(usize i) {
+            mix_voice& v = this.voices[i];
+            f32 placed = if (v.spatial) { v.level } else { 1.0 };
+            return v.volume.target * v.fade.target * v.run.target * placed * this.buses[cast<usize>(v.bus_index)].total;
+        }
+
+        void mix_block(u32 n) mut {
+            usize ch = cast<usize>(this.config.channels);
+            usize stride = cast<usize>(this.config.block) * ch;
+            for (usize bi : 0..this.buses.length()) {
+                if (!this.buses[bi].active) { continue; }
+                for (usize s : 0..cast<usize>(n) * ch) { this.mixed[bi * stride + s] = 0.0; }
+                f32 parent_total = if (bi == 0) { 1.0 } else { this.buses[cast<usize>(this.buses[bi].parent)].total };
+                mut mix_bus& b = this.buses[bi];
+                b.volume_before = b.volume.value;
+                b.direct_before = b.direct.value;
+                b.volume.advance(n);
+                b.direct.advance(n);
+                b.volume_after = b.volume.value;
+                b.direct_after = b.direct.value;
+                b.total = b.volume.target * b.direct.target * parent_total;
+            }
+            this.choose_voices(n);
+            for (usize i : 0..this.voices.length()) {
+                if (this.voices[i].state != slot_state::playing) { continue; }
+                if (this.voices[i].start_at >= this.now + cast<u64>(n)) {
+                    // not started yet: its changes keep time all the same (a fade-in waits for the start)
+                    if (this.advance_parameters(i, n)) { this.finish(i); }
+                    continue;
+                }
+                if (this.voices[i].paused && this.voices[i].run.value == 0.0) { continue; }
+                if (this.voices[i].spatial && (this.voices[i].chosen || this.voices[i].real)) {
+                    this.mix_spatial(i, n);
+                } else if ((this.voices[i].stream != no_stream || this.voices[i].made.is_some()) && (this.voices[i].chosen || this.voices[i].real)) {
+                    this.mix_stream(i, n);
+                } else if (this.voices[i].chosen || this.voices[i].real) {
+                    this.mix_voice(i, n);
+                } else {
+                    this.skip_voice(i, n);
+                }
+            }
+            for (usize k : 0..this.buses.length()) {
+                usize bi = this.buses.length() - 1 - k;
+                if (!this.buses[bi].active) { continue; }
+                this.finish_bus(bi, n);
+            }
+            this.now += cast<u64>(n);
+        }
+
+        // Applies a bus's volume, measures it and adds it to its parent
+        void finish_bus(usize bi, u32 n) mut {
+            usize ch = cast<usize>(this.config.channels);
+            usize stride = cast<usize>(this.config.block) * ch;
+            usize from = bi * stride;
+            usize to = cast<usize>(this.buses[bi].parent) * stride;
+            this.run_chain(bi, n);
+            f32 duck0 = this.buses[bi].duck;
+            usize key = cast<usize>(this.buses[bi].duck_key);
+            if (key < this.buses.length() && key != bi) {
+                mix_bus& kb = this.buses[key];
+                f32 goal = if (kb.recent > this.buses[bi].duck_threshold) { this.buses[bi].duck_depth } else { 1.0 };
+                f32 seconds = if (goal < duck0) { this.buses[bi].duck_attack } else { this.buses[bi].duck_release };
+                f32 keep = (-cast::round<f32>(n) / (seconds * cast::round<f32>(this.config.rate))).exp();
+                this.buses[bi].duck = goal + (duck0 - goal) * keep;
+            } else {
+                this.buses[bi].duck = 1.0;
+            }
+            f32 duck1 = this.buses[bi].duck;
+            f32 g0 = this.buses[bi].volume_before * duck0;
+            f32 g1 = this.buses[bi].volume_after * duck1;
+            f32 dg = (g1 - g0) / cast::round<f32>(n);
+            mut f32 peak = this.buses[bi].peak;
+            mut f64 squares = 0.0;
+            for (usize f : 0..cast<usize>(n)) {
+                f32 g = g0 + dg * cast::round<f32>(f);
+                for (usize c : 0..ch) {
+                    usize at = f * ch + c;
+                    f32 x = this.mixed[from + at] * g;
+                    this.mixed[from + at] = x;
+                    peak = peak.max(x.abs());
+                    squares += cast<f64>(x * x);
+                    if (bi != 0) { this.mixed[to + at] += x; }
+                }
+            }
+            mut mix_bus& b = this.buses[bi];
+            b.peak = peak;
+            b.squares += squares;
+            b.counted += cast<u64>(n) * cast<u64>(ch);
+            b.recent = cast::round<f32>((squares / cast::round<f64>(cast<usize>(n) * ch)).sqrt());
+        }
+
+        // The gains (left, right, all) a voice has with its parameters as they are now
+        (f32, f32, f32) gains_now(usize i, f32 direct) {
+            mix_voice& v = this.voices[i];
+            f32 base = v.volume.value * v.fade.value * v.run.value * direct;
+            (f32 l, f32 r) = pan_gains(v.channels, v.pan.value);
+            return (l * base, r * base, base);
+        }
+
+        // Moves a voice's parameters on by `n` frames; whether it is done
+        bool advance_parameters(usize i, u32 n) mut {
+            mut mix_voice& v = this.voices[i];
+            v.volume.advance(n);
+            v.pan.advance(n);
+            v.pitch.advance(n);
+            v.fade.advance(n);
+            v.run.advance(n);
+            return v.stopping && v.fade.value == 0.0;
+        }
+
+        // Mixes a real voice (or one becoming virtual: its last block, faded out) into its bus
+        void mix_voice(usize i, u32 n) mut {
+            usize ch = cast<usize>(this.config.channels);
+            usize stride = cast<usize>(this.config.block) * ch;
+            usize bi = cast<usize>(this.voices[i].bus_index);
+            f32 direct_before = this.buses[bi].direct_before;
+            f32 direct_after = this.buses[bi].direct_after;
+            bool fresh = this.voices[i].fresh;
+            bool was_real = this.voices[i].real;
+            bool chosen = this.voices[i].chosen;
+            (f32 l_now, f32 r_now, f32 a_now) = this.gains_now(i, direct_before);
+            f32 pitch_before = this.voices[i].pitch.value;
+            bool stopped = this.advance_parameters(i, n);
+            (mut f32 l1, mut f32 r1, mut f32 a1) = this.gains_now(i, direct_after);
+            if (!chosen) {
+                l1 = 0.0;
+                r1 = 0.0;
+                a1 = 0.0;
+            }
+            mut f32 l0 = 0.0;
+            mut f32 r0 = 0.0;
+            mut f32 a0 = 0.0;
+            if (fresh) {
+                l0 = l_now;
+                r0 = r_now;
+                a0 = a_now;
+            } else if (was_real) {
+                l0 = this.voices[i].gain_left;
+                r0 = this.voices[i].gain_right;
+                a0 = this.voices[i].gain_all;
+            }
+            usize offset = if (this.voices[i].start_at > this.now) { cast::truncate<usize>(this.voices[i].start_at - this.now) } else { 0 };
+            usize frames = cast<usize>(n) - offset;
+            std::shared_ptr<sound> keep = match (this.voices[i].source) {
+                std::some(s) => s.clone(),
+                std::none => { return; },
+            };
+            sound& s = *keep;
+            std::span<f32> data = s.audio.samples.as_span();
+            usize sc = cast<usize>(s.audio.channels);
+            mut mix_voice& v = this.voices[i];
+            f64 step0 = v.ratio * cast<f64>(pitch_before);
+            f64 step1 = v.ratio * cast<f64>(v.pitch.value);
+            f64 dstep = if (frames > 0) { (step1 - step0) / cast::round<f64>(frames) } else { 0.0 };
+            f32 span_f = cast::round<f32>(frames.max(1));
+            mut ramp g = ramp{
+                .pos = v.position, .step = step0, .dstep = dstep,
+                .l = l0, .dl = (l1 - l0) / span_f, .r = r0, .dr = (r1 - r0) / span_f, .a = a0, .da = (a1 - a0) / span_f,
+            };
+            usize out = bi * stride + offset * ch;
+            bool reached_end = play_source(mut v, data, sc, mut this.mixed, out, ch, frames, mut g);
+            f64 pos = g.pos;
+            v.position = pos;
+            v.gain_left = l1;
+            v.gain_right = r1;
+            v.gain_all = a1;
+            v.fresh = false;
+            v.real = chosen;
+            if (reached_end || stopped) { this.finish(i); }
+        }
+
+        // A virtual voice keeps its time
+        void skip_voice(usize i, u32 n) mut {
+            if (this.voices[i].stream != no_stream || this.voices[i].made.is_some()) {
+                // a virtual stream or generator keeps its time: its frames are taken and dropped
+                bool stopped_stream = this.advance_parameters(i, n);
+                usize offset = if (this.voices[i].start_at > this.now) { cast::truncate<usize>(this.voices[i].start_at - this.now) } else { 0 };
+                (usize got, bool at_end) = this.take_source(i, cast<usize>(n) - offset);
+                mut mix_voice& sv = this.voices[i];
+                sv.position += cast::round<f64>(got);
+                sv.fresh = false;
+                sv.real = false;
+                sv.gain_left = 0.0;
+                sv.gain_right = 0.0;
+                sv.gain_all = 0.0;
+                if (at_end || stopped_stream) { this.finish(i); }
+                return;
+            }
+            if (this.voices[i].spatial) {
+                spot here = this.locate(i);
+                this.voices[i].doppler = here.doppler;
+                this.voices[i].level = here.gain * here.bands[0].max(here.bands[1]).max(here.bands[2]);
+            }
+            f32 pitch_before = this.voices[i].pitch.value * this.voices[i].doppler;
+            bool stopped = this.advance_parameters(i, n);
+            mut mix_voice& v = this.voices[i];
+            usize offset = if (v.start_at > this.now) { cast::truncate<usize>(v.start_at - this.now) } else { 0 };
+            f64 frames = cast::round<f64>(cast<usize>(n) - offset);
+            v.position += frames * v.ratio * 0.5 * (cast<f64>(pitch_before) + cast<f64>(v.pitch.value * v.doppler));
+            f64 loop_span = v.loop_end - v.loop_start;
+            mut bool reached_end = false;
+            if (v.looping && loop_span > 0.0) {
+                if (v.position >= v.loop_end) {
+                    v.position = v.loop_start + (v.position - v.loop_start) % loop_span;
+                }
+            } else if (v.position >= v.length) {
+                reached_end = true;
+            }
+            v.fresh = false;
+            v.real = false;
+            v.gain_left = 0.0;
+            v.gain_right = 0.0;
+            v.gain_all = 0.0;
+            if (reached_end || stopped) { this.finish(i); }
+        }
+
+        void publish_meters() mut {
+            for (usize bi : 0..this.buses.length()) {
+                mut mix_bus& b = this.buses[bi];
+                if (!b.active || b.counted == 0) { continue; }
+                f32 rms = cast::round<f32>((b.squares / cast::round<f64>(b.counted)).sqrt());
+                _ = this.meters.push(meter_report{ .bus_index = cast::truncate<u32>(bi), .peak = b.peak, .rms = rms });
+                b.peak = 0.0;
+                b.squares = 0.0;
+                b.counted = 0;
+            }
+        }
+    }
+
+    // A voice slot on the mixer's side
+    private struct game_voice {
+        bool                            busy = false;
+        bool                            stopping = false;
+        u32                             generation = 0;
+        u64                             serial = 0;     // the order voices were started in
+        std::raw_ptr<sound>             key = default;  // which sound it plays (per_sound)
+        u32                             stream = no_stream;
+        std::option<std::shared_ptr<stream_control>> control = std::none;
+    }
+
+    // A bus on the mixer's side
+    private struct game_bus {
+        u32     parent = 0;
+        f32     volume = 1.0;
+        bool    muted = false;
+        bool    soloed = false;
+        f32     direct = 1.0;
+        meter   level = default;
+    }
+
+    class mixer {
+    public:
+        static (mixer, mixer_renderer) make(mixer_options config) {
+            run_time check (sensible_mixer(config))
+                else "std::audio::mixer::make: rate, channels, voices, buses or block out of range";
+            mut mixer_options c = config;
+            c.real_voices = c.real_voices.clamp(1, c.voices);
+            (ring_writer<mix_command> to_audio, ring_reader<mix_command> commands) = ring<mix_command>::make(cast<usize>(c.commands));
+            (ring_writer<ended_voice> ended, ring_reader<ended_voice> from_audio) = ring<ended_voice>::make(cast<usize>(c.voices) * 2);
+            (ring_writer<meter_report> meters, ring_reader<meter_report> levels) = ring<meter_report>::make(cast<usize>(c.buses) * 64);
+            (ring_writer<std::unique_ptr<effect>> retired, ring_reader<std::unique_ptr<effect>> effects_back) =
+                ring<std::unique_ptr<effect>>::make(cast<usize>(c.buses) * cast<usize>(c.effects) * 2 + 16);
+            std::shared_ptr<mixer_shared> shared = std::shared_ptr<mixer_shared>::make(mixer_shared::make());
+            mut std::darray<chain_slot> chains = default;
+            mut std::darray<bool> effect_used = default;
+            for (usize i : 0..cast<usize>(c.buses) * cast<usize>(c.effects)) {
+                chains.push(chain_slot{});
+                effect_used.push(false);
+            }
+            mut std::darray<control_event> events = default;
+            events.resize(cast<usize>(c.events), control_event{});
+            mut std::darray<f32> dry = default;
+            dry.resize(cast<usize>(c.block) * cast<usize>(c.channels), 0.0);
+            mut std::darray<f32> other = default;
+            other.resize(cast<usize>(c.block) * cast<usize>(c.channels), 0.0);
+            mut std::darray<f32> mono = default;
+            mono.resize(cast<usize>(c.block), 0.0);
+            usize line_frames = cast::truncate<usize>(c.path_delay.max(0.0) * cast::round<f32>(c.rate)) + cast<usize>(c.block) + 8;
+            mut std::darray<f32> lines = default;
+            lines.resize(line_frames * cast<usize>(c.path_voices), 0.0);
+            mut std::darray<bool> line_used = default;
+            line_used.resize(cast<usize>(c.path_voices), false);
+            mut std::darray<usize> line_at = default;
+            line_at.resize(cast<usize>(c.path_voices), 0);
+            mut std::darray<stream_slot> streams = default;
+            mut std::darray<bool> stream_used = default;
+            for (u32 k : 0..c.streams) {
+                streams.push(stream_slot{});
+                stream_used.push(false);
+            }
+            mut std::darray<f32> streamed = default;
+            streamed.resize(cast<usize>(c.block) * cast<usize>(c.channels.max(2)), 0.0);
+            mut std::darray<mix_voice> voices = default;
+            mut std::darray<game_voice> slots = default;
+            mut std::darray<u32> free_slots = default;
+            for (u32 i : 0..c.voices) {
+                voices.push(mix_voice{});
+                slots.push(game_voice{});
+                free_slots.push(c.voices - 1 - i);
+            }
+            mut std::darray<mix_bus> buses = default;
+            mut std::darray<game_bus> bus_state = default;
+            for (u32 i : 0..c.buses) {
+                buses.push(mix_bus{});
+                bus_state.push(game_bus{});
+            }
+            buses[0].active = true;
+            buses[0].volume.jump(1.0);
+            buses[0].direct.jump(1.0);
+            mut std::darray<f32> mixed = default;
+            mixed.resize(cast<usize>(c.buses) * cast<usize>(c.block) * cast<usize>(c.channels), 0.0);
+            mut std::darray<u32> candidates = std::darray<u32>::with_capacity(cast<usize>(c.voices));
+            mixer m = mixer{
+                .config = c,
+                .commands = move to_audio,
+                .ended = move from_audio,
+                .meters = move levels,
+                .shared = shared.clone(),
+                .slots = move slots,
+                .free_slots = move free_slots,
+                .bus_state = move bus_state,
+                .bus_count = 1,
+                .serial = 0,
+                .dropped = 0,
+                .busy = 0,
+                .effects_back = move effects_back,
+                .effect_used = move effect_used,
+                .stream_used = move stream_used,
+                .to_worker = std::none,
+                .worker = std::none,
+                .starved = 0,
+                .own = std::none,
+            };
+            mixer_renderer r = mixer_renderer{
+                .config = c,
+                .commands = move commands,
+                .ended = move ended,
+                .meters = move meters,
+                .shared = move shared,
+                .voices = move voices,
+                .buses = move buses,
+                .mixed = move mixed,
+                .candidates = move candidates,
+                .now = 0,
+                .retired = move retired,
+                .chains = move chains,
+                .events = move events,
+                .waiting_events = 0,
+                .dry = move dry,
+                .other = move other,
+                .hearing = listener{},
+                .mono = move mono,
+                .lines = move lines,
+                .line_used = move line_used,
+                .line_at = move line_at,
+                .line_frames = line_frames,
+                .streams = move streams,
+                .streamed = move streamed,
+            };
+            return (move m, move r);
+        }
+
+        static std::result<mixer, error> open(system& audio, stream_options output_options, mixer_options config) {
+            mut mixer_options c = config;
+            c.rate = output_options.rate;
+            c.channels = output_options.channels;
+            c.block = output_options.block;
+            (mixer made, mixer_renderer renderer) = mixer::make(c);
+            mut mixer m = move made;
+            stream s = audio.open_output(output_options, [mut move renderer](std::span<mut f32> samples, block_info b) {
+                renderer.render(samples, b);
+            })?;
+            m.own = std::some(move s);
+            return std::ok(move m);
+        }
+
+        mixer_options options() { return this.config; }
+
+        std::option<stream&> output() {
+            match (this.own) {
+                std::some(s) => {
+                    stream& r = s;
+                    return std::some(r);
+                },
+                std::none => { return std::none; },
+            }
+        }
+
+        u64 time() { return (*this.shared).mixed_frames.load(std::memory_order::acquire); }
+
+        voice play(std::shared_ptr<sound>& what, voice_options how) mut {
+            this.update();
+            if (how.bus.index >= this.bus_count || (*what).audio.frames() == 0) { return voice::null(); }
+            std::raw_ptr<sound> key = &*what;
+            if (this.config.per_sound > 0) {
+                mut u32 count = 0;
+                for (game_voice& g : this.slots) {
+                    if (g.busy && !g.stopping && g.key == key) { count += 1; }
+                }
+                while (count >= this.config.per_sound) {
+                    mut usize oldest = this.slots.length();
+                    for (usize i : 0..this.slots.length()) {
+                        game_voice& g = this.slots[i];
+                        if (!g.busy || g.stopping || g.key != key) { continue; }
+                        if (oldest == this.slots.length() || g.serial < this.slots[oldest].serial) { oldest = i; }
+                    }
+                    if (oldest == this.slots.length()) { break; }
+                    this.stop(voice{ .index = cast::truncate<u32>(oldest), .generation = this.slots[oldest].generation }, stolen_fade);
+                    count -= 1;
+                }
+            }
+            u32 index = match (this.free_slots.pop()) {
+                std::some(i) => i,
+                std::none => { return voice::null(); },
+            };
+            usize i = cast<usize>(index);
+            u32 generation = this.slots[i].generation + 1;
+            mix_command c = mix_command::play(play_command{ .index = index, .generation = generation, .source = std::some(what.clone()), .how = how });
+            match (this.commands.push(move c)) {
+                std::ok(_) => {},
+                std::error(_) => {
+                    this.dropped += 1;
+                    this.free_slots.push(index);
+                    return voice::null();
+                },
+            }
+            this.serial += 1;
+            this.slots[i] = game_voice{ .busy = true, .generation = generation, .serial = this.serial, .key = key };
+            this.busy += 1;
+            return voice{ .index = index, .generation = generation };
+        }
+
+        void stop(voice v, f32 fade) mut {
+            if (this.send_voice(v, voice_change_kind::stop, 0.0, fade)) {
+                this.slots[cast<usize>(v.index)].stopping = true;
+            }
+        }
+
+        void stop_at(voice v, f32 fade, u64 at) mut {
+            if (this.send_voice_at(v, voice_change_kind::stop, 0.0, fade, at)) {
+                this.slots[cast<usize>(v.index)].stopping = true;
+            }
+        }
+
+        void set_volume_at(voice v, f32 volume, f32 fade, u64 at) mut {
+            _ = this.send_voice_at(v, voice_change_kind::volume, volume, fade, at);
+        }
+
+        voice play_generator(std::unique_ptr<generator> made, voice_options how) mut {
+            this.update();
+            if (how.bus.index >= this.bus_count) { return voice::null(); }
+            u32 index = match (this.free_slots.pop()) {
+                std::some(i) => i,
+                std::none => { return voice::null(); },
+            };
+            mut std::unique_ptr<generator> g = move made;
+            g->prepare(this.config.rate, this.config.block);
+            u32 channels = g->channels().clamp(1, 2);
+            usize i = cast<usize>(index);
+            u32 generation = this.slots[i].generation + 1;
+            mix_command c = mix_command::play(play_command{ .index = index, .generation = generation, .how = how,
+                .stream_channels = channels, .made = std::some(move g) });
+            match (this.commands.push(move c)) {
+                std::ok(_) => {},
+                std::error(_) => {
+                    this.dropped += 1;
+                    this.free_slots.push(index);
+                    return voice::null();
+                },
+            }
+            this.serial += 1;
+            this.slots[i] = game_voice{ .busy = true, .generation = generation, .serial = this.serial };
+            this.busy += 1;
+            return voice{ .index = index, .generation = generation };
+        }
+
+        void set_generator(voice v, usize index, f32 value, f32 seconds) mut {
+            this.update();
+            if (!this.playing(v)) { return; }
+            _ = this.send(mix_command::voice(voice_change{ .index = v.index, .generation = v.generation, .kind = voice_change_kind::generator_control,
+                .control = cast::truncate<u32>(index), .value = value, .seconds = seconds }));
+        }
+
+        voice stream(decoder music, voice_options how) mut {
+            this.update();
+            if (how.bus.index >= this.bus_count) { return voice::null(); }
+            mut usize slot = this.stream_used.length();
+            for (usize k : 0..this.stream_used.length()) {
+                if (!this.stream_used[k]) {
+                    slot = k;
+                    break;
+                }
+            }
+            if (slot == this.stream_used.length()) { return voice::null(); }
+            u32 index = match (this.free_slots.pop()) {
+                std::some(i) => i,
+                std::none => { return voice::null(); },
+            };
+            if (this.worker.is_none()) { this.start_worker(); }
+            // the stream: frames per block for its channels, blocks for `stream_ahead` seconds
+            u32 channels = if (how.emitter.is_some()) { 1 } else { this.config.channels };
+            usize per_block = stream_block_samples / cast<usize>(channels);
+            usize ahead = cast::truncate<usize>(this.config.stream_ahead.max(0.05) * cast::round<f32>(this.config.rate)) / per_block + 2;
+            (ring_writer<stream_block> out, ring_reader<stream_block> feed) = ring<stream_block>::make(ahead);
+            std::shared_ptr<stream_control> control = std::shared_ptr<stream_control>::make(stream_control::make());
+            stream_job job = stream_job{ .music = std::some(move music), .out = std::some(move out), .control = std::some(control.clone()),
+                .channels = channels, .rate = this.config.rate, .looping = how.loop, .from = how.from };
+            mut bool queued = false;
+            match (mut this.to_worker) {
+                std::some(w) => {
+                    match (w.push(move job)) {
+                        std::ok(_) => { queued = true; },
+                        std::error(_) => {},
+                    }
+                },
+                std::none => {},
+            }
+            if (!queued) {
+                this.dropped += 1;
+                this.free_slots.push(index);
+                return voice::null();
+            }
+            usize i = cast<usize>(index);
+            u32 generation = this.slots[i].generation + 1;
+            mix_command c = mix_command::play(play_command{ .index = index, .generation = generation, .how = how,
+                .stream_slot = cast::truncate<u32>(slot), .stream_channels = channels, .feed = std::some(move feed), .control = std::some(control.clone()) });
+            match (this.commands.push(move c)) {
+                std::ok(_) => {},
+                std::error(_) => {
+                    (*control).stop.store(1, std::memory_order::release);
+                    this.dropped += 1;
+                    this.free_slots.push(index);
+                    return voice::null();
+                },
+            }
+            this.serial += 1;
+            this.stream_used[slot] = true;
+            this.slots[i] = game_voice{ .busy = true, .generation = generation, .serial = this.serial,
+                .stream = cast::truncate<u32>(slot), .control = std::some(move control) };
+            this.busy += 1;
+            return voice{ .index = index, .generation = generation };
+        }
+
+        bool stream_ready(voice v) {
+            if (!this.playing(v)) { return false; }
+            match (this.slots[cast<usize>(v.index)].control) {
+                std::some(c) => {
+                    if ((*c).finished.load(std::memory_order::acquire) != 0) { return true; }
+                    u64 pushed = (*c).pushed.load(std::memory_order::acquire);
+                    u64 taken = (*c).taken.load(std::memory_order::acquire);
+                    usize per_block = stream_block_samples / cast<usize>(this.config.channels.max(1));
+                    u64 wanted = cast<u64>(cast::truncate<usize>(this.config.stream_ahead.max(0.05) * cast::round<f32>(this.config.rate)) / per_block);
+                    return pushed - taken >= wanted;
+                },
+                std::none => { return true; },
+            }
+        }
+
+        voice crossfade(voice previous, decoder next, voice_options how, f32 seconds) mut {
+            mut voice_options o = how;
+            o.fade_in = seconds;
+            u64 when = match (how.at) {
+                std::some(frame) => frame,
+                std::none => this.time(),
+            };
+            voice v = this.stream(move next, o);
+            this.stop_at(previous, seconds, when);
+            return v;
+        }
+
+        void stop_all(f32 fade) mut {
+            for (usize i : 0..this.slots.length()) {
+                if (this.slots[i].busy && !this.slots[i].stopping) {
+                    this.stop(voice{ .index = cast::truncate<u32>(i), .generation = this.slots[i].generation }, fade);
+                }
+            }
+        }
+
+        void set_volume(voice v, f32 volume, f32 fade) mut { _ = this.send_voice(v, voice_change_kind::volume, volume, fade); }
+        void set_pan(voice v, f32 pan) mut { _ = this.send_voice(v, voice_change_kind::pan, pan, 0.0); }
+        void set_pitch(voice v, f32 pitch) mut { _ = this.send_voice(v, voice_change_kind::pitch, pitch, 0.0); }
+
+        void set_paused(voice v, bool paused) mut {
+            voice_change_kind k = if (paused) { voice_change_kind::pause } else { voice_change_kind::resume };
+            _ = this.send_voice(v, k, 0.0, 0.0);
+        }
+
+        bool playing(voice v) {
+            if (cast<usize>(v.index) >= this.slots.length()) { return false; }
+            game_voice& g = this.slots[cast<usize>(v.index)];
+            return g.busy && g.generation == v.generation;
+        }
+
+        usize playing_count() { return this.busy; }
+
+        bus add_bus(bus parent) mut {
+            this.update();
+            if (this.bus_count >= this.config.buses || parent.index >= this.bus_count) { return bus::master(); }
+            u32 index = this.bus_count;
+            f32 direct = if (this.under_solo(parent.index) || !this.any_solo()) { 1.0 } else { 0.0 };
+            if (!this.send(mix_command::bus(bus_change{ .index = index, .kind = bus_change_kind::add, .parent = parent.index, .value = direct }))) {
+                return bus::master();
+            }
+            this.bus_state[cast<usize>(index)] = game_bus{ .parent = parent.index, .direct = direct };
+            this.bus_count += 1;
+            return bus{ .index = index };
+        }
+
+        void set_bus_volume(bus b, f32 volume, f32 fade) mut {
+            this.update();
+            if (b.index >= this.bus_count) { return; }
+            mut game_bus& g = this.bus_state[cast<usize>(b.index)];
+            g.volume = volume.max(0.0);
+            if (!g.muted) {
+                _ = this.send(mix_command::bus(bus_change{ .index = b.index, .kind = bus_change_kind::volume, .value = volume.max(0.0), .seconds = fade }));
+            }
+        }
+
+        void set_mute(bus b, bool muted) mut {
+            this.update();
+            if (b.index >= this.bus_count) { return; }
+            mut game_bus& g = this.bus_state[cast<usize>(b.index)];
+            if (g.muted == muted) { return; }
+            g.muted = muted;
+            f32 v = if (muted) { 0.0 } else { g.volume };
+            _ = this.send(mix_command::bus(bus_change{ .index = b.index, .kind = bus_change_kind::volume, .value = v }));
+        }
+
+        void set_solo(bus b, bool soloed) mut {
+            this.update();
+            if (b.index >= this.bus_count) { return; }
+            this.bus_state[cast<usize>(b.index)].soloed = soloed;
+            bool any = this.any_solo();
+            for (u32 i : 0..this.bus_count) {
+                f32 direct = if (!any || this.under_solo(i)) { 1.0 } else { 0.0 };
+                if (this.bus_state[cast<usize>(i)].direct != direct) {
+                    this.bus_state[cast<usize>(i)].direct = direct;
+                    _ = this.send(mix_command::bus(bus_change{ .index = i, .kind = bus_change_kind::direct, .value = direct }));
+                }
+            }
+        }
+
+        meter level(bus b) {
+            if (b.index >= this.bus_count) { return meter{}; }
+            return this.bus_state[cast<usize>(b.index)].level;
+        }
+
+        mixer_stats stats() {
+            return mixer_stats{
+                .mixed = (*this.shared).mixed_voices.load(std::memory_order::relaxed),
+                .virtualized = (*this.shared).virtual_voices.load(std::memory_order::relaxed),
+                .dropped = this.dropped + (*this.shared).lost_events.load(std::memory_order::relaxed),
+                .starved = this.starved_now(),
+            };
+        }
+
+        void set_listener(listener l) mut {
+            this.update();
+            _ = this.send(mix_command::listen(l));
+        }
+
+        void set_emitter(voice v, emitter e) mut {
+            this.update();
+            if (!this.playing(v)) { return; }
+            _ = this.send(mix_command::place(place_change{ .index = v.index, .generation = v.generation, .where = std::some(e) }));
+        }
+
+        void set_acoustics(voice v, acoustics a) mut {
+            this.update();
+            if (!this.playing(v)) { return; }
+            _ = this.send(mix_command::place(place_change{ .index = v.index, .generation = v.generation, .world = std::some(a) }));
+        }
+
+        void set_ducking(bus target, ducking d) mut {
+            this.update();
+            if (target.index >= this.bus_count || d.key.index >= this.bus_count) { return; }
+            _ = this.send(mix_command::duck(duck_change{ .target = target.index, .key = d.key.index, .how = d }));
+        }
+
+        void clear_ducking(bus target) mut {
+            this.update();
+            if (target.index >= this.bus_count) { return; }
+            _ = this.send(mix_command::duck(duck_change{ .target = target.index, .key = no_bus }));
+        }
+
+        effect_id add_effect(bus b, std::unique_ptr<effect> e) mut {
+            this.update();
+            if (b.index >= this.bus_count) { return effect_id::null(); }
+            usize per = cast<usize>(this.config.effects);
+            usize first = cast<usize>(b.index) * per;
+            mut usize slot = 0;
+            for (usize k : 0..per) {
+                if (this.effect_used[first + k]) { slot = k + 1; }
+            }
+            if (slot >= per) { return effect_id::null(); }
+            mut std::unique_ptr<effect> fx = move e;
+            fx->prepare(this.config.rate, this.config.channels, this.config.block);
+            if (!this.send(mix_command::effect(effect_change{ .bus_index = b.index, .slot = cast::truncate<u32>(slot),
+                    .kind = effect_change_kind::add, .fresh = std::some(move fx) }))) {
+                return effect_id::null();
+            }
+            this.effect_used[first + slot] = true;
+            return effect_id{ .bus_index = b.index, .slot = cast::truncate<u32>(slot) };
+        }
+
+        void remove_effect(effect_id id) mut {
+            if (!this.send_effect(id, effect_change{ .kind = effect_change_kind::remove })) { return; }
+            this.effect_used[cast<usize>(id.bus_index) * cast<usize>(this.config.effects) + cast<usize>(id.slot)] = false;
+        }
+
+        void replace_effect(effect_id id, std::unique_ptr<effect> e, f32 blend) mut {
+            mut std::unique_ptr<effect> fx = move e;
+            fx->prepare(this.config.rate, this.config.channels, this.config.block);
+            _ = this.send_effect(id, effect_change{ .kind = effect_change_kind::replace, .fresh = std::some(move fx), .seconds = blend });
+        }
+
+        void set_bypass(effect_id id, bool bypassed) mut {
+            effect_change_kind k = if (bypassed) { effect_change_kind::bypass } else { effect_change_kind::engage };
+            _ = this.send_effect(id, effect_change{ .kind = k });
+        }
+
+        void set_control(effect_id id, usize index, f32 value, f32 seconds, std::option<u64> at) mut {
+            _ = this.send_effect(id, effect_change{ .kind = effect_change_kind::control, .control = cast::truncate<u32>(index),
+                .value = value, .seconds = seconds, .at = at });
+        }
+
+        void update() mut {
+            while (true) {
+                match (this.effects_back.pop()) {
+                    std::some(_) => {},
+                    std::none => { break; },
+                }
+            }
+            while (true) {
+                ended_voice e = match (this.ended.pop()) {
+                    std::some(x) => move x,
+                    std::none => { break; },
+                };
+                usize i = cast<usize>(e.index);
+                match (e.control) {
+                    std::some(c) => {
+                        (*c).stop.store(1, std::memory_order::release);
+                        this.starved += (*c).starved.load(std::memory_order::relaxed);
+                    },
+                    std::none => {},
+                }
+                if (i < this.slots.length() && this.slots[i].busy && this.slots[i].generation == e.generation) {
+                    if (this.slots[i].stream != no_stream) {
+                        this.stream_used[cast<usize>(this.slots[i].stream)] = false;
+                        this.slots[i].stream = no_stream;
+                        this.slots[i].control = std::none;
+                    }
+                    this.slots[i].busy = false;
+                    this.slots[i].stopping = false;
+                    this.free_slots.push(e.index);
+                    this.busy -= 1;
+                }
+            }
+            mut bool first = true;
+            while (true) {
+                meter_report r = match (this.meters.pop()) {
+                    std::some(x) => x,
+                    std::none => { break; },
+                };
+                usize i = cast<usize>(r.bus_index);
+                if (i >= this.bus_state.length()) { continue; }
+                if (first) {
+                    for (mut game_bus& g : this.bus_state) { g.level.peak = 0.0; }
+                    first = false;
+                }
+                mut game_bus& g = this.bus_state[i];
+                g.level.peak = g.level.peak.max(r.peak);
+                g.level.rms = r.rms;
+            }
+        }
+
+        ~mixer() {
+            (*this.shared).closing.store(1, std::memory_order::release);
+            match (std::take(mut this.worker)) {
+                std::some(h) => { h.join(); },
+                std::none => {},
+            }
+        }
+
+    private:
+        mixer_options                       config;
+        ring_writer<mix_command>            commands;
+        ring_reader<ended_voice>            ended;
+        ring_reader<meter_report>           meters;
+        std::shared_ptr<mixer_shared>       shared;
+        std::darray<game_voice>             slots;
+        std::darray<u32>                    free_slots;
+        std::darray<game_bus>               bus_state;
+        u32                                 bus_count;
+        u64                                 serial;
+        u64                                 dropped;
+        usize                               busy;
+        ring_reader<std::unique_ptr<effect>> effects_back;  // effects the audio thread is done with, destroyed here
+        std::darray<bool>                   effect_used;    // per bus: which chain slots hold an effect
+        std::darray<bool>                   stream_used;    // which stream slots play
+        std::option<ring_writer<stream_job>> to_worker;     // new streams for the worker (made with the first)
+        std::option<std::thread::handle<void>> worker;
+        u64                                 starved;        // frames ended streams played as silence
+        std::option<stream>                 own;            // the stream, with `open`
+
+        bool send(mix_command c) mut {
+            match (this.commands.push(move c)) {
+                std::ok(_) => { return true; },
+                std::error(_) => {
+                    this.dropped += 1;
+                    return false;
+                },
+            }
+        }
+
+        void start_worker() mut {
+            (ring_writer<stream_job> to, ring_reader<stream_job> jobs) = ring<stream_job>::make(64);
+            this.to_worker = std::some(move to);
+            std::shared_ptr<mixer_shared> s = this.shared.clone();
+            this.worker = std::some(std::thread::spawn(std::thread::options{ .name = "edax audio streams" }, [mut move jobs, move s]() {
+                stream_worker(mut jobs, s.clone());
+            }));
+        }
+
+        // Sends a change of effect `id` (its bus and slot filled in); false for an empty slot
+        bool send_effect(effect_id id, effect_change change) mut {
+            this.update();
+            if (id.is_null() || id.bus_index >= this.bus_count || id.slot >= this.config.effects) { return false; }
+            if (!this.effect_used[cast<usize>(id.bus_index) * cast<usize>(this.config.effects) + cast<usize>(id.slot)]) { return false; }
+            mut effect_change c = move change;
+            c.bus_index = id.bus_index;
+            c.slot = id.slot;
+            return this.send(mix_command::effect(move c));
+        }
+
+        bool send_voice(voice v, voice_change_kind kind, f32 value, f32 seconds) mut {
+            return this.send_voice_at(v, kind, value, seconds, 0);
+        }
+
+        bool send_voice_at(voice v, voice_change_kind kind, f32 value, f32 seconds, u64 at) mut {
+            this.update();
+            if (!this.playing(v)) { return false; }
+            return this.send(mix_command::voice(voice_change{ .index = v.index, .generation = v.generation, .kind = kind, .value = value, .seconds = seconds, .at = at }));
+        }
+
+        u64 starved_now() {
+            mut u64 total = this.starved;
+            for (game_voice& g : this.slots) {
+                match (g.control) {
+                    std::some(c) => { total += (*c).starved.load(std::memory_order::relaxed); },
+                    std::none => {},
+                }
+            }
+            return total;
+        }
+
+        bool any_solo() {
+            for (u32 i : 0..this.bus_count) {
+                if (this.bus_state[cast<usize>(i)].soloed) { return true; }
+            }
+            return false;
+        }
+
+        // Whether bus `index` or one above it is soloed
+        bool under_solo(u32 index) {
+            mut u32 at = index;
+            while (true) {
+                if (this.bus_state[cast<usize>(at)].soloed) { return true; }
+                if (at == 0) { return false; }
+                at = this.bus_state[cast<usize>(at)].parent;
+            }
+        }
+    }
+}

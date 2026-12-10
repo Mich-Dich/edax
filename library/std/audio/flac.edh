@@ -1,0 +1,42 @@
+// The Edax standard library: module std::audio::flac, FLAC files (part of std::audio).
+//
+// Programs use std::audio::decode and std::audio::decoder; this is the FLAC reader they use.
+// Plain Edax: every subframe type (constant, verbatim, fixed and LPC prediction), Rice and escaped
+// residuals, the stereo decorrelations, wasted bits, 4 to 32 bits a sample, variable block sizes.
+// Loop points come from the Vorbis comment block (LOOPSTART with LOOPLENGTH or LOOPEND, in
+// frames). Checksums (CRC-8, CRC-16, MD5) aren't verified.
+
+namespace std::audio {
+    // The loop of a Vorbis comment block (FLAC's VORBIS_COMMENT, Ogg Vorbis' comment header
+    // after its 7-byte packet header): LOOPSTART with LOOPLENGTH or LOOPEND, in frames, as
+    // game music files carry them. None without LOOPSTART.
+    std::option<loop_range> loop_from_comments(std::span<u8> block);
+
+    // The size of the ID3v2 tags at the start of `file` (0 without one). Music taggers put them
+    // in front of FLAC (and MP3) files, and so do tools that stamp files with provenance (C2PA);
+    // readers skip them, as these do.
+    usize id3_size(std::span<u8> file);
+
+    // A FLAC stream being read block by block from its bytes (after an ID3v2 tag, if any).
+    class flac_stream {
+    public:
+        // The stream info and comments read, positioned at the first frame.
+        static std::result<flac_stream, decode_error> open(std::darray<u8> file);
+
+        u32 rate();
+        u32 channels();
+
+        // Frames per channel, when the stream info says (0 there: unknown).
+        std::option<u64> length();
+
+        std::option<loop_range> loop();
+
+        // Appends the next frame's samples (interleaved f32) and returns its frame count; 0 at
+        // the end of the stream.
+        std::result<usize, decode_error> next(mut std::darray<f32>& out) mut;
+
+        // Goes back to a frame at or before `frame` (the nearest seek point, else the first) and
+        // returns which; `next` continues from there.
+        u64 rewind_to(u64 frame) mut;
+    }
+}

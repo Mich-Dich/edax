@@ -1,0 +1,1322 @@
+// The Edax standard library: module std::audio::vorbis (see vorbis.edh).
+
+namespace std::audio {
+    // Reads bits from the least significant up (Vorbis' order); past the end it reads zeros and
+    // remembers it (the end of a packet)
+    private view struct lsb_bits {
+        std::span<u8>   bytes;
+        usize           at = 0;             // in bits
+        bool            ended = false;
+
+        u32 bits(u32 n) mut {
+            mut u32 v = 0;
+            for (u32 i : 0..n) {
+                usize byte = this.at >> 3;
+                if (byte >= this.bytes.length()) {
+                    this.ended = true;
+                    return v;
+                }
+                u32 b = (cast<u32>(this.bytes[byte]) >> cast::truncate<u32>(this.at & 7)) & 1;
+                v |= b << i;
+                this.at += 1;
+            }
+            return v;
+        }
+
+        bool flag() mut { return this.bits(1) == 1; }
+
+        // The next `n` bits (up to 32) without reading them; zeros past the end
+        u32 peek(u32 n) {
+            mut u32 v = 0;
+            mut usize from = this.at;
+            mut u32 i = 0;
+            // a byte at a time once aligned
+            while (i < n) {
+                usize byte = from >> 3;
+                if (byte >= this.bytes.length()) { break; }
+                u32 shift = cast::truncate<u32>(from & 7);
+                u32 take = (8 - shift).min(n - i);
+                u32 part = (cast<u32>(this.bytes[byte]) >> shift) & ((1 << take) - 1);
+                v |= part << i;
+                i += take;
+                from += cast<usize>(take);
+            }
+            return v;
+        }
+
+        // How many bits are left
+        usize left() {
+            usize total = this.bytes.length() * 8;
+            return if (this.at >= total) { 0 } else { total - this.at };
+        }
+
+        void skip(u32 n) mut {
+            this.at += cast<usize>(n);
+            if (this.at > this.bytes.length() * 8) { this.ended = true; }
+        }
+    }
+
+    // The number of bits `v` needs (Vorbis' ilog: 0 for 0)
+    private u32 ilog(u32 v) {
+        mut u32 n = 0;
+        mut u32 x = v;
+        while (x > 0) {
+            n += 1;
+            x >>= 1;
+        }
+        return n;
+    }
+
+    // Vorbis' 32-bit float: 21 bits of mantissa, a 10-bit exponent biased by 788, a sign
+    private f32 vorbis_float(u32 x) {
+        f64 mantissa = cast<f64>(x & 0x1fffff);
+        i32 exponent = cast::truncate<i32>((x & 0x7fe00000) >> 21) - 788;
+        mut f64 v = mantissa;
+        if (exponent > 0) {
+            for (i32 i : 0..exponent) { v *= 2.0; }
+        } else {
+            for (i32 i : 0..-exponent) { v *= 0.5; }
+        }
+        return cast::round<f32>(if ((x & 0x80000000) != 0) { -v } else { v });
+    }
+
+    // The largest r with r ^ dimensions <= entries (lookup type 1's values per dimension)
+    private u32 lookup1_values(u32 entries, u32 dimensions) {
+        mut u32 r = 1;
+        while (true) {
+            mut u64 power = 1;
+            for (u32 i : 0..dimensions) {
+                power *= cast<u64>(r + 1);
+                if (power > cast<u64>(entries)) { break; }
+            }
+            if (power > cast<u64>(entries)) { return r; }
+            r += 1;
+        }
+        return r;
+    }
+
+    private compile_time u32 vorbis_fast_bits = 10;
+
+    // A codebook: its Huffman code (decoded through a table of the next 10 bits, longer codes
+    // by search) and, with a lookup, the vector of each entry
+    private struct vorbis_codebook {
+        u32                 dimensions = 0;
+        u32                 entries = 0;
+        std::darray<u8>     lengths = default;      // 0: unused
+        std::darray<u32>    codes = default;        // least significant bit first
+        std::darray<i32>    fast = default;         // 1 << vorbis_fast_bits entries; -1: a longer code
+        std::darray<u32>    long_entries = default;
+        std::darray<f32>    values = default;       // entries * dimensions, empty without a lookup
+        i32                 single = -1;            // the entry of a book with only one
+
+        // The next entry, or -1 at the end of the packet or for a code that isn't there
+        i32 decode(mut lsb_bits& r) {
+            if (this.single >= 0) {
+                r.skip(cast<u32>(this.lengths[cast::truncate<usize>(this.single)]));
+                return if (r.ended) { -1 } else { this.single };
+            }
+            u32 ahead = r.peek(vorbis_fast_bits);
+            i32 e = this.fast[cast<usize>(ahead)];
+            if (e >= 0) {
+                u32 n = cast<u32>(this.lengths[cast::truncate<usize>(e)]);
+                if (cast<usize>(n) > r.left()) {
+                    r.ended = true;
+                    return -1;
+                }
+                r.skip(n);
+                return e;
+            }
+            u32 wide = r.peek(32);
+            for (u32 entry : this.long_entries) {
+                u32 n = cast<u32>(this.lengths[cast<usize>(entry)]);
+                u32 mask = if (n >= 32) { 0xffffffff } else { (1 << n) - 1 };
+                if ((wide & mask) == this.codes[cast<usize>(entry)]) {
+                    if (cast<usize>(n) > r.left()) {
+                        r.ended = true;
+                        return -1;
+                    }
+                    r.skip(n);
+                    return cast::truncate<i32>(entry);
+                }
+            }
+            r.ended = true;
+            return -1;
+        }
+    }
+
+    // The bits of `v` in reverse order (32 of them)
+    private u32 reverse_bits(u32 v) {
+        mut u32 r = 0;
+        for (u32 i : 0..32) {
+            if ((v & (1 << i)) != 0) { r |= 1 << (31 - i); }
+        }
+        return r;
+    }
+
+    // A codebook from the setup header
+    private std::result<vorbis_codebook, decode_error> read_codebook(mut lsb_bits& r) {
+        if (r.bits(24) != 0x564342) { return std::error(decode_error::damaged); }
+        mut vorbis_codebook book = vorbis_codebook{};
+        book.dimensions = r.bits(16);
+        book.entries = r.bits(24);
+        if (book.entries == 0 || book.entries > 1 << 20 || book.dimensions == 0) { return std::error(decode_error::damaged); }
+        usize entries = cast<usize>(book.entries);
+        book.lengths.resize(entries, 0);
+        if (r.flag()) {
+            // ordered: runs of entries with lengths 1, 2, 3, ... longer
+            mut u32 length = r.bits(5) + 1;
+            mut u32 entry = 0;
+            while (entry < book.entries) {
+                u32 count = r.bits(ilog(book.entries - entry));
+                if (entry + count > book.entries || length > 32) { return std::error(decode_error::damaged); }
+                for (u32 i : 0..count) { book.lengths[cast<usize>(entry + i)] = cast::truncate<u8>(length); }
+                entry += count;
+                length += 1;
+            }
+        } else {
+            bool sparse = r.flag();
+            for (usize e : 0..entries) {
+                if (!sparse || r.flag()) { book.lengths[e] = cast::truncate<u8>(r.bits(5) + 1); }
+            }
+        }
+        // the codewords: each entry takes the lowest free leaf of its length, in entry order
+        book.codes.resize(entries, 0);
+        mut std::array<u32, 33> available = default;
+        mut bool first = true;
+        mut u32 used = 0;
+        mut i32 only = -1;
+        for (usize e : 0..entries) {
+            u32 length = cast<u32>(book.lengths[e]);
+            if (length == 0) { continue; }
+            used += 1;
+            only = cast::truncate<i32>(e);
+            if (first) {
+                first = false;
+                book.codes[e] = 0;
+                for (u32 i : 1..length + 1) { available[cast<usize>(i)] = 1 << (32 - i); }
+                continue;
+            }
+            mut u32 z = length;
+            while (z > 0 && available[cast<usize>(z)] == 0) { z -= 1; }
+            if (z == 0) { return std::error(decode_error::damaged); }
+            u32 code = available[cast<usize>(z)];
+            available[cast<usize>(z)] = 0;
+            book.codes[e] = reverse_bits(code);
+            if (z != length) {
+                mut u32 y = length;
+                while (y > z) {
+                    available[cast<usize>(y)] = code + (1 << (32 - y));
+                    y -= 1;
+                }
+            }
+        }
+        if (used == 1) { book.single = only; }
+        book.fast.resize(cast<usize>(1) << cast<usize>(vorbis_fast_bits), -1);
+        for (usize e : 0..entries) {
+            u32 length = cast<u32>(book.lengths[e]);
+            if (length == 0) { continue; }
+            if (length <= vorbis_fast_bits) {
+                u32 step = 1 << length;
+                mut u32 fill = book.codes[e];
+                while (fill < 1 << vorbis_fast_bits) {
+                    book.fast[cast<usize>(fill)] = cast::truncate<i32>(e);
+                    fill += step;
+                }
+            } else {
+                book.long_entries.push(cast::truncate<u32>(e));
+            }
+        }
+        // the lookup: each entry's vector
+        u32 lookup = r.bits(4);
+        if (lookup == 1 || lookup == 2) {
+            f32 minimum = vorbis_float(r.bits(32));
+            f32 delta = vorbis_float(r.bits(32));
+            u32 value_bits = r.bits(4) + 1;
+            bool sequence = r.flag();
+            u32 count = if (lookup == 1) { lookup1_values(book.entries, book.dimensions) } else { book.entries * book.dimensions };
+            mut std::darray<f32> multiplicands = default;
+            for (u32 i : 0..count) { multiplicands.push(cast::round<f32>(r.bits(value_bits))); }
+            usize dims = cast<usize>(book.dimensions);
+            book.values.resize(entries * dims, 0.0);
+            for (usize e : 0..entries) {
+                mut f32 last = 0.0;
+                mut usize divisor = 1;
+                for (usize i : 0..dims) {
+                    usize offset = if (lookup == 1) { (e / divisor) % cast<usize>(count) } else { e * dims + i };
+                    f32 v = multiplicands[offset] * delta + minimum + last;
+                    book.values[e * dims + i] = v;
+                    if (sequence) { last = v; }
+                    if (lookup == 1) { divisor *= cast<usize>(count); }
+                }
+            }
+        } else if (lookup != 0) {
+            return std::error(decode_error::damaged);
+        }
+        if (r.ended) { return std::error(decode_error::damaged); }
+        return std::ok(move book);
+    }
+
+    // Floor type 1: a curve through points, each predicted from its neighbours
+    private struct vorbis_floor {
+        std::darray<u32>    partition_class = default;
+        std::darray<u32>    class_dimensions = default;
+        std::darray<u32>    class_subclasses = default;
+        std::darray<i32>    class_masterbook = default;
+        std::darray<i32>    subclass_books = default;   // class * 8 + subclass; -1: none
+        u32                 multiplier = 1;
+        std::darray<i32>    xs = default;
+        std::darray<usize>  sorted = default;           // the points by x
+        std::darray<usize>  low = default;              // each point's neighbours among those before it
+        std::darray<usize>  high = default;
+    }
+
+    private std::result<vorbis_floor, decode_error> read_floor(mut lsb_bits& r, usize books) {
+        if (r.bits(16) != 1) { return std::error(decode_error::unsupported); }
+        mut vorbis_floor f = vorbis_floor{};
+        u32 partitions = r.bits(5);
+        mut u32 classes = 0;
+        for (u32 p : 0..partitions) {
+            u32 c = r.bits(4);
+            f.partition_class.push(c);
+            classes = classes.max(c + 1);
+        }
+        for (u32 c : 0..classes) {
+            f.class_dimensions.push(r.bits(3) + 1);
+            u32 sub = r.bits(2);
+            f.class_subclasses.push(sub);
+            f.class_masterbook.push(if (sub > 0) { cast::truncate<i32>(r.bits(8)) } else { -1 });
+            for (u32 j : 0..8) {
+                if (j < 1 << sub) {
+                    f.subclass_books.push(cast::truncate<i32>(r.bits(8)) - 1);
+                } else {
+                    f.subclass_books.push(-1);
+                }
+            }
+        }
+        f.multiplier = r.bits(2) + 1;
+        u32 range_bits = r.bits(4);
+        f.xs.push(0);
+        f.xs.push(cast::truncate<i32>(1 << range_bits));
+        for (u32 p : 0..partitions) {
+            u32 c = f.partition_class[cast<usize>(p)];
+            for (u32 j : 0..f.class_dimensions[cast<usize>(c)]) { f.xs.push(cast::truncate<i32>(r.bits(range_bits))); }
+        }
+        // every book named must be there
+        for (i32 b : f.class_masterbook) { if (b >= cast::truncate<i32>(books)) { return std::error(decode_error::damaged); } }
+        for (i32 b : f.subclass_books) { if (b >= cast::truncate<i32>(books)) { return std::error(decode_error::damaged); } }
+        usize n = f.xs.length();
+        if (n > 65) { return std::error(decode_error::damaged); }
+        for (usize i : 0..n) { f.sorted.push(i); }
+        for (usize i : 1..n) {
+            mut usize j = i;
+            while (j > 0 && f.xs[f.sorted[j - 1]] > f.xs[f.sorted[j]]) {
+                usize t = f.sorted[j];
+                f.sorted[j] = f.sorted[j - 1];
+                f.sorted[j - 1] = t;
+                j -= 1;
+            }
+        }
+        f.low.resize(n, 0);
+        f.high.resize(n, 1);
+        for (usize i : 2..n) {
+            mut i32 low_x = -1;
+            mut i32 high_x = 65536;
+            for (usize j : 0..i) {
+                if (f.xs[j] < f.xs[i] && f.xs[j] > low_x) {
+                    low_x = f.xs[j];
+                    f.low[i] = j;
+                }
+                if (f.xs[j] > f.xs[i] && f.xs[j] < high_x) {
+                    high_x = f.xs[j];
+                    f.high[i] = j;
+                }
+            }
+        }
+        return std::ok(move f);
+    }
+
+    // A residue: how the spectrum's fine structure is coded, in partitions
+    private struct vorbis_residue {
+        u32                 kind = 0;
+        u32                 begin = 0;
+        u32                 end = 0;
+        u32                 partition_size = 1;
+        u32                 classifications = 1;
+        u32                 classbook = 0;
+        std::darray<i32>    books = default;            // classification * 8 + pass; -1: none
+    }
+
+    private std::result<vorbis_residue, decode_error> read_residue(mut lsb_bits& r, usize books) {
+        mut vorbis_residue s = vorbis_residue{};
+        s.kind = r.bits(16);
+        if (s.kind > 2) { return std::error(decode_error::damaged); }
+        s.begin = r.bits(24);
+        s.end = r.bits(24);
+        s.partition_size = r.bits(24) + 1;
+        s.classifications = r.bits(6) + 1;
+        s.classbook = r.bits(8);
+        if (cast<usize>(s.classbook) >= books) { return std::error(decode_error::damaged); }
+        mut std::darray<u32> cascade = default;
+        for (u32 c : 0..s.classifications) {
+            mut u32 bits = r.bits(3);
+            if (r.flag()) { bits |= r.bits(5) << 3; }
+            cascade.push(bits);
+        }
+        for (u32 c : 0..s.classifications) {
+            for (u32 pass : 0..8) {
+                if ((cascade[cast<usize>(c)] & (1 << pass)) != 0) {
+                    u32 b = r.bits(8);
+                    if (cast<usize>(b) >= books) { return std::error(decode_error::damaged); }
+                    s.books.push(cast::truncate<i32>(b));
+                } else {
+                    s.books.push(-1);
+                }
+            }
+        }
+        return std::ok(move s);
+    }
+
+    // A mapping: which channels are coupled and which floor and residue each uses
+    private struct vorbis_mapping {
+        std::darray<u32>    magnitude = default;
+        std::darray<u32>    angle = default;
+        std::darray<u32>    mux = default;              // each channel's submap
+        std::darray<u32>    submap_floor = default;
+        std::darray<u32>    submap_residue = default;
+    }
+
+    private struct vorbis_mode {
+        bool    long_block = false;
+        u32     mapping = 0;
+    }
+
+    // One block size's inverse MDCT through an FFT of a quarter of its size, and its window slope
+    private struct vorbis_transform {
+        usize               size = 0;                   // the block: 2 * half coefficients in, size samples out
+        std::darray<f32>    pre_re = default;           // e^(-i pi (4n + 1) / (4 half))
+        std::darray<f32>    pre_im = default;
+        std::darray<f32>    post_re = default;          // e^(-i pi k / half)
+        std::darray<f32>    post_im = default;
+        std::darray<f32>    root_re = default;          // the FFT's roots of unity
+        std::darray<f32>    root_im = default;
+        std::darray<usize>  reversed = default;         // the FFT's bit-reversed order
+        std::darray<f32>    slope = default;            // the rising half of the window (size / 2)
+    }
+
+    private vorbis_transform make_transform(usize size) {
+        mut vorbis_transform t = vorbis_transform{ .size = size };
+        usize half = size / 2;
+        usize quarter = size / 4;
+        f64 pi = 3.141592653589793;
+        for (usize n : 0..quarter) {
+            f64 a = -pi * (4.0 * cast::round<f64>(n) + 1.0) / (4.0 * cast::round<f64>(half));
+            t.pre_re.push(cast::round<f32>(a.cos()));
+            t.pre_im.push(cast::round<f32>(a.sin()));
+            f64 b = -pi * cast::round<f64>(n) / cast::round<f64>(half);
+            t.post_re.push(cast::round<f32>(b.cos()));
+            t.post_im.push(cast::round<f32>(b.sin()));
+            f64 c = -2.0 * pi * cast::round<f64>(n) / cast::round<f64>(quarter);
+            t.root_re.push(cast::round<f32>(c.cos()));
+            t.root_im.push(cast::round<f32>(c.sin()));
+        }
+        mut usize bits = 0;
+        while ((cast<usize>(1) << bits) < quarter) { bits += 1; }
+        for (usize n : 0..quarter) {
+            mut usize r = 0;
+            for (usize b : 0..bits) { if ((n & (cast<usize>(1) << b)) != 0) { r |= cast<usize>(1) << (bits - 1 - b); } }
+            t.reversed.push(r);
+        }
+        for (usize i : 0..half) {
+            f64 x = (cast::round<f64>(i) + 0.5) / cast::round<f64>(half) * pi * 0.5;
+            f64 s = x.sin();
+            t.slope.push(cast::round<f32>((pi * 0.5 * s * s).sin()));
+        }
+        return t;
+    }
+
+    // `coefficients` (size / 2 of them) to `size` samples: the inverse MDCT, unscaled
+    private void inverse_mdct(vorbis_transform& t, std::span<f32> coefficients, mut std::darray<f32>& out,
+        mut std::darray<f32>& re, mut std::darray<f32>& im) {
+        usize half = t.size / 2;
+        usize quarter = t.size / 4;
+        re.resize(quarter, 0.0);
+        im.resize(quarter, 0.0);
+        // the DCT-IV of the coefficients, through a complex FFT of a quarter of the size
+        for (usize n : 0..quarter) {
+            f32 a = coefficients[2 * n];
+            f32 b = coefficients[half - 1 - 2 * n];
+            usize to = t.reversed[n];
+            re[to] = a * t.pre_re[n] - b * t.pre_im[n];
+            im[to] = a * t.pre_im[n] + b * t.pre_re[n];
+        }
+        mut usize length = 2;
+        while (length <= quarter) {
+            usize stride = quarter / length;
+            for (usize group : 0..quarter / length) {
+                usize start = group * length;
+                for (usize k : 0..length / 2) {
+                    f32 wr = t.root_re[k * stride];
+                    f32 wi = t.root_im[k * stride];
+                    usize a = start + k;
+                    usize b = a + length / 2;
+                    f32 xr = re[b] * wr - im[b] * wi;
+                    f32 xi = re[b] * wi + im[b] * wr;
+                    re[b] = re[a] - xr;
+                    im[b] = im[a] - xi;
+                    re[a] = re[a] + xr;
+                    im[a] = im[a] + xi;
+                }
+            }
+            length *= 2;
+        }
+        out.resize(t.size, 0.0);
+        // u[2k] = Re(c[k]), u[half - 1 - 2k] = -Im(c[k]); then the IMDCT unfolds u around it
+        for (usize k : 0..quarter) {
+            f32 cr = re[k] * t.post_re[k] - im[k] * t.post_im[k];
+            f32 ci = re[k] * t.post_im[k] + im[k] * t.post_re[k];
+            // u is kept in `out`'s second half for now
+            out[half + 2 * k] = cr;
+            out[half + half - 1 - 2 * k] = -ci;
+        }
+        // y[n] = u(n + half / 2): u(m) for m < half, -u(2 half - 1 - m) up to 2 half, -u(m - 2 half) after
+        mut std::darray<f32>& y = out;
+        usize q = half / 2;
+        // first the samples that read u's second half before it is overwritten
+        for (usize n : 0..t.size) {
+            usize m = n + q;
+            f32 v = if (m < half) {
+                y[half + m]
+            } else if (m < 2 * half) {
+                -y[half + 2 * half - 1 - m]
+            } else {
+                -y[half + m - 2 * half]
+            };
+            re.push(v);
+        }
+        for (usize n : 0..t.size) { y[n] = re[quarter + n]; }
+        re.truncate(quarter);
+    }
+
+    // The Vorbis floor curve's dB steps as amplitudes
+    private f32 inverse_db(i32 i) {
+        return cast::round<f32>((cast::round<f64>(i.clamp(0, 255) - 255) * 0.062961308689135).exp());
+    }
+
+    // The point between (x0, y0) and (x1, y1) at x, rounded as Vorbis does
+    private i32 render_point(i32 x0, i32 y0, i32 x1, i32 y1, i32 x) {
+        i32 dy = y1 - y0;
+        i32 adx = x1 - x0;
+        i32 err = dy.abs() * (x - x0);
+        i32 off = err / adx;
+        return if (dy < 0) { y0 - off } else { y0 + off };
+    }
+
+    // Vorbis' line from x0 to x1 (not including x1) into `curve`, as floor amplitudes
+    private void render_line(i32 x0, i32 y0, i32 x1, i32 y1, mut std::darray<f32>& curve) {
+        i32 dy = y1 - y0;
+        i32 adx = x1 - x0;
+        if (adx <= 0) { return; }
+        i32 base = dy / adx;
+        i32 sy = if (dy < 0) { base - 1 } else { base + 1 };
+        i32 ady = dy.abs() - base.abs() * adx;
+        mut i32 y = y0;
+        mut i32 err = 0;
+        i32 limit = cast::truncate<i32>(curve.length());
+        if (x0 < limit) { curve[cast::truncate<usize>(x0)] = inverse_db(y); }
+        for (i32 x : x0 + 1..x1) {
+            err += ady;
+            if (err >= adx) {
+                err -= adx;
+                y += sy;
+            } else {
+                y += base;
+            }
+            if (x < limit) { curve[cast::truncate<usize>(x)] = inverse_db(y); }
+        }
+    }
+
+    // Where a page starts and what it says
+    private struct ogg_page {
+        usize   data = 0;           // the first byte of its packets
+        usize   end = 0;            // the byte after it
+        usize   lacing = 0;         // its segment table
+        usize   segments = 0;
+        i64     granule = -1;
+        u32     serial = 0;
+        bool    last = false;
+        bool    continued = false;      // its first packet began on an earlier page
+    }
+
+    // Where seeking can start: an audio packet beginning on a page, and the frames given out once
+    // it is decoded (it primes the overlap when decoding starts there)
+    private struct vorbis_seek_point {
+        usize   page = 0;               // the page's first byte
+        usize   segment = 0;            // the packet's first segment on it
+        u64     end = 0;
+    }
+
+    // The page at `at`, or none (no page there, or cut short)
+    private std::option<ogg_page> read_page(std::span<u8> file, usize at) {
+        if (at + 27 > file.length()) { return std::none; }
+        if (file[at] != 79 || file[at + 1] != 103 || file[at + 2] != 103 || file[at + 3] != 83) { return std::none; }
+        usize segments = cast<usize>(file[at + 26]);
+        usize lacing = at + 27;
+        if (lacing + segments > file.length()) { return std::none; }
+        mut usize size = 0;
+        for (usize i : 0..segments) { size += cast<usize>(file[lacing + i]); }
+        mut u64 granule = 0;
+        for (usize i : 0..8) { granule |= cast<u64>(file[at + 6 + i]) << cast<u64>(i * 8); }
+        u32 serial = cast<u32>(file[at + 14]) | (cast<u32>(file[at + 15]) << 8) | (cast<u32>(file[at + 16]) << 16) | (cast<u32>(file[at + 17]) << 24);
+        usize data = lacing + segments;
+        if (data + size > file.length()) { return std::none; }
+        return std::some(ogg_page{ .data = data, .end = data + size, .lacing = lacing, .segments = segments,
+            .granule = std::bit_cast<i64>(granule), .serial = serial, .last = (file[at + 5] & 4) != 0, .continued = (file[at + 5] & 1) != 0 });
+    }
+
+    // Vorbis' channel order to WAV's (the centre comes second in Vorbis from 3 channels up)
+    private usize wav_channel(usize channels, usize vorbis) {
+        std::array<usize, 8> three = [0, 2, 1, 0, 0, 0, 0, 0];
+        std::array<usize, 8> five = [0, 2, 1, 3, 4, 0, 0, 0];
+        std::array<usize, 8> six = [0, 2, 1, 4, 5, 3, 0, 0];
+        std::array<usize, 8> seven = [0, 2, 1, 5, 6, 4, 3, 0];
+        std::array<usize, 8> eight = [0, 2, 1, 6, 7, 4, 5, 3];
+        return match (channels) {
+            3 => three[vorbis],
+            5 => five[vorbis],
+            6 => six[vorbis],
+            7 => seven[vorbis],
+            8 => eight[vorbis],
+            _ => vorbis,
+        };
+    }
+
+    class vorbis_stream {
+    public:
+        static std::result<vorbis_stream, decode_error> open(std::darray<u8> file) {
+            mut vorbis_stream s = vorbis_stream{
+                .file = move file,
+                .serial = 0,
+                .page = std::none,
+                .segment = 0,
+                .data_at = 0,
+                .stream_rate = 0,
+                .stream_channels = 0,
+                .block_sizes = [0, 0],
+                .books = default,
+                .floors = default,
+                .residues = default,
+                .mappings = default,
+                .modes = default,
+                .transforms = default,
+                .total = std::none,
+                .looping = std::none,
+                .first_audio = 0,
+                .previous = default,
+                .previous_size = 0,
+                .produced = 0,
+                .packet = default,
+                .spectra = default,
+                .curve = default,
+                .block = default,
+                .fft_re = default,
+                .fft_im = default,
+                .ys = default,
+                .final_ys = default,
+                .used = default,
+                .classes = default,
+                .seek_points = default,
+            };
+            match (read_page(s.file.as_span(), 0)) {
+                std::some(p) => { s.serial = p.serial; },
+                std::none => { return std::error(decode_error::wrong_format); },
+            }
+            s.page = std::none;
+            s.segment = 0;
+            // the identification header
+            if (!s.next_packet()) { return std::error(decode_error::damaged); }
+            {
+                mut lsb_bits r = lsb_bits{ .bytes = s.packet.as_span() };
+                if (!vorbis_header(mut r, 1)) { return std::error(decode_error::wrong_format); }
+                if (r.bits(32) != 0) { return std::error(decode_error::unsupported); }
+                s.stream_channels = r.bits(8);
+                s.stream_rate = r.bits(32);
+                r.skip(96);
+                u32 sizes = r.bits(8);
+                s.block_sizes = [cast<usize>(1) << cast<usize>(sizes & 15), cast<usize>(1) << cast<usize>(sizes >> 4)];
+                if (s.stream_channels == 0 || s.stream_rate == 0) { return std::error(decode_error::damaged); }
+                if (s.stream_channels > 64) { return std::error(decode_error::too_large); }
+                if (s.block_sizes[0] < 64 || s.block_sizes[1] > 8192 || s.block_sizes[0] > s.block_sizes[1]) { return std::error(decode_error::damaged); }
+            }
+            // the comment header: only its loop
+            if (!s.next_packet()) { return std::error(decode_error::damaged); }
+            {
+                mut lsb_bits r = lsb_bits{ .bytes = s.packet.as_span() };
+                if (!vorbis_header(mut r, 3)) { return std::error(decode_error::damaged); }
+                s.looping = loop_from_comments(s.packet.as_span().slice(7, s.packet.length()));
+            }
+            // the setup header
+            if (!s.next_packet()) { return std::error(decode_error::damaged); }
+            s.read_setup()?;
+            s.transforms.push(make_transform(s.block_sizes[0]));
+            s.transforms.push(make_transform(s.block_sizes[1]));
+            s.first_audio = s.position();
+            // the length: the last page's granule position
+            s.total = s.last_granule();
+            match (s.looping) {
+                std::some(l) => {
+                    u64 end = if (l.end == 0) { s.total.value_or(0) } else { l.end };
+                    s.looping = if (end > l.start) { std::some(loop_range{ .start = l.start, .end = end }) } else { std::none };
+                },
+                std::none => {},
+            }
+            usize c = cast<usize>(s.stream_channels);
+            for (usize ch : 0..c) {
+                s.spectra.push(default);
+                s.previous.push(default);
+                s.classes.push(default);
+            }
+            s.used.resize(c, false);
+            return std::ok(move s);
+        }
+
+        u32 rate() { return this.stream_rate; }
+        u32 channels() { return this.stream_channels; }
+        std::option<u64> length() { return this.total; }
+        std::option<loop_range> loop() { return this.looping; }
+
+        std::result<std::option<usize>, decode_error> next(mut std::darray<f32>& out) mut {
+            if (!this.next_packet()) { return std::ok(std::none); }
+            usize frames = this.decode_packet(mut out)?;
+            return std::ok(std::some(frames));
+        }
+
+        void rewind() mut {
+            this.seek_position(this.first_audio);
+            this.previous_size = 0;
+            this.produced = 0;
+        }
+
+        std::result<u64, decode_error> seek_near(u64 frame) mut {
+            if (this.seek_points.is_empty()) {
+                this.find_seek_points();
+            }
+            if (this.seek_points.is_empty()) {
+                this.rewind();
+                return std::ok(0);
+            }
+            // the last point that ends at or before `frame`
+            mut usize low = 0;
+            mut usize high = this.seek_points.length();
+            while (high - low > 1) {
+                usize middle = (low + high) / 2;
+                if (this.seek_points[middle].end <= frame) { low = middle; } else { high = middle; }
+            }
+            vorbis_seek_point point = this.seek_points[low];
+            match (read_page(this.file.as_span(), point.page)) {
+                std::some(p) => {
+                    mut usize data = p.data;
+                    for (usize i : 0..point.segment) { data += cast<usize>(this.file[p.lacing + i]); }
+                    this.page = std::some(p);
+                    this.segment = point.segment;
+                    this.data_at = data;
+                },
+                std::none => {
+                    this.rewind();
+                    return std::ok(0);
+                },
+            }
+            // its packet primes the overlap and gives nothing
+            this.previous_size = 0;
+            this.produced = point.end;
+            mut std::darray<f32> nothing = default;
+            if (this.next_packet()) {
+                _ = this.decode_packet(mut nothing)?;
+            }
+            this.produced = point.end;
+            return std::ok(point.end);
+        }
+
+    private:
+        std::darray<u8>                 file;
+        u32                             serial;             // the logical stream read
+        std::option<ogg_page>           page;               // the page packets come from
+        usize                           segment;            // its next segment
+        usize                           data_at;            // its next byte
+        u32                             stream_rate;
+        u32                             stream_channels;
+        std::array<usize, 2>            block_sizes;
+        std::darray<vorbis_codebook>    books;
+        std::darray<vorbis_floor>       floors;
+        std::darray<vorbis_residue>     residues;
+        std::darray<vorbis_mapping>     mappings;
+        std::darray<vorbis_mode>        modes;
+        std::darray<vorbis_transform>   transforms;         // short and long blocks
+        std::option<u64>                total;
+        std::option<loop_range>         looping;
+        usize                           first_audio;        // where the first audio packet starts (a page's byte)
+        std::darray<std::darray<f32>>   previous;           // each channel's last windowed block
+        usize                           previous_size;      // its size (0: none yet)
+        u64                             produced;           // frames given out so far
+        std::darray<u8>                 packet;             // the packet being decoded
+        std::darray<std::darray<f32>>   spectra;            // each channel's residue, then its spectrum
+        std::darray<f32>                curve;              // a floor curve
+        std::darray<f32>                block;              // a channel's inverse MDCT
+        std::darray<f32>                fft_re;
+        std::darray<f32>                fft_im;
+        std::darray<i32>                ys;                 // floor 1's decoded values
+        std::darray<i32>                final_ys;
+        std::darray<bool>               used;               // channels whose floor is there this packet
+        std::darray<std::darray<u32>>   classes;            // a residue's classifications per channel
+        std::darray<vorbis_seek_point>  seek_points;        // one a page, found at the first seek
+
+        // The seek points: the pages walked, each audio packet's size read from its first bits
+        // (its mode), counting the frames decoding gives as decode_packet does
+        void find_seek_points() mut {
+            std::span<u8> bytes = this.file.as_span();
+            u32 mode_bits = ilog(cast::truncate<u32>(this.modes.length() - 1));
+            mut usize at = this.first_audio;
+            mut usize last_size = 0;
+            mut u64 given = 0;
+            // the packet going on from the last page
+            mut bool inside = false;
+            while (true) {
+                match (read_page(bytes, at)) {
+                    std::some(p) => {
+                        if (p.serial == this.serial) {
+                            mut bool page_has_point = false;
+                            mut usize data = p.data;
+                            inside = p.continued;
+                            for (usize seg : 0..p.segments) {
+                                usize size = cast<usize>(bytes[p.lacing + seg]);
+                                bool starts = !inside;
+                                if (starts && size > 0) {
+                                    u32 first = cast<u32>(bytes[data]);
+                                    if ((first & 1) == 0) {
+                                        usize mode_index = cast<usize>((first >> 1) & ((cast<u32>(1) << mode_bits) - 1));
+                                        if (mode_index < this.modes.length()) {
+                                            usize n = this.block_sizes[if (this.modes[mode_index].long_block) { 1 } else { 0 }];
+                                            if (last_size > 0) {
+                                                given += cast<u64>(last_size / 4 + n / 4);
+                                                match (this.total) {
+                                                    std::some(t) => { given = given.min(t); },
+                                                    std::none => {},
+                                                }
+                                            }
+                                            last_size = n;
+                                            if (!page_has_point) {
+                                                this.seek_points.push(vorbis_seek_point{ .page = at, .segment = seg, .end = given });
+                                                page_has_point = true;
+                                            }
+                                        }
+                                    }
+                                }
+                                inside = size == 255;
+                                data += size;
+                            }
+                        }
+                        at = p.end;
+                    },
+                    std::none => { break; },
+                }
+            }
+        }
+
+        // Where reading packets would continue (as a page's first byte: rewinding starts there)
+        usize position() {
+            return match (this.page) {
+                std::some(p) => if (this.segment >= p.segments) { p.end } else { p.lacing - 27 },
+                std::none => 0,
+            };
+        }
+
+        void seek_position(usize at) mut {
+            this.page = std::none;
+            this.segment = 0;
+            this.data_at = at;
+        }
+
+        // The next packet of the stream into `packet`; false at its end
+        bool next_packet() mut {
+            this.packet.clear();
+            mut usize next_page = match (this.page) {
+                std::some(p) => p.end,
+                std::none => this.data_at,
+            };
+            while (true) {
+                match (this.page) {
+                    std::some(p) => {
+                        if (this.segment < p.segments) {
+                            usize size = cast<usize>(this.file[p.lacing + this.segment]);
+                            for (usize i : 0..size) { this.packet.push(this.file[this.data_at + i]); }
+                            this.data_at += size;
+                            this.segment += 1;
+                            if (size < 255) { return true; }
+                            continue;
+                        }
+                        next_page = p.end;
+                    },
+                    std::none => {},
+                }
+                // the next page of this stream (pages of other streams skipped)
+                mut bool found = false;
+                while (!found) {
+                    match (read_page(this.file.as_span(), next_page)) {
+                        std::some(p) => {
+                            if (p.serial == this.serial) {
+                                this.page = std::some(p);
+                                this.segment = 0;
+                                this.data_at = p.data;
+                                found = true;
+                            } else {
+                                next_page = p.end;
+                            }
+                        },
+                        std::none => {
+                            this.page = std::none;
+                            this.data_at = this.file.length();
+                            return false;
+                        },
+                    }
+                }
+            }
+            return false;
+        }
+
+        // The granule position of the stream's last page that has one
+        std::option<u64> last_granule() {
+            mut std::option<u64> found = std::none;
+            mut usize at = 0;
+            // pages are walked from the start: cheap next to decoding, and safe with any layout
+            while (true) {
+                match (read_page(this.file.as_span(), at)) {
+                    std::some(p) => {
+                        if (p.serial == this.serial && p.granule >= 0) { found = std::some(cast::truncate<u64>(p.granule)); }
+                        at = p.end;
+                    },
+                    std::none => { break; },
+                }
+            }
+            return found;
+        }
+
+        std::result<void, decode_error> read_setup() mut {
+            mut lsb_bits r = lsb_bits{ .bytes = this.packet.as_span() };
+            if (!vorbis_header(mut r, 5)) { return std::error(decode_error::damaged); }
+            u32 book_count = r.bits(8) + 1;
+            for (u32 i : 0..book_count) { this.books.push(read_codebook(mut r)?); }
+            u32 times = r.bits(6) + 1;
+            for (u32 i : 0..times) { if (r.bits(16) != 0) { return std::error(decode_error::damaged); } }
+            u32 floor_count = r.bits(6) + 1;
+            for (u32 i : 0..floor_count) { this.floors.push(read_floor(mut r, this.books.length())?); }
+            u32 residue_count = r.bits(6) + 1;
+            for (u32 i : 0..residue_count) { this.residues.push(read_residue(mut r, this.books.length())?); }
+            u32 mapping_count = r.bits(6) + 1;
+            u32 channel_bits = ilog(this.stream_channels - 1);
+            for (u32 i : 0..mapping_count) {
+                if (r.bits(16) != 0) { return std::error(decode_error::damaged); }
+                mut vorbis_mapping m = vorbis_mapping{};
+                u32 submaps = if (r.flag()) { r.bits(4) + 1 } else { 1 };
+                if (r.flag()) {
+                    u32 steps = r.bits(8) + 1;
+                    for (u32 j : 0..steps) {
+                        u32 magnitude = r.bits(channel_bits);
+                        u32 angle = r.bits(channel_bits);
+                        if (magnitude == angle || magnitude >= this.stream_channels || angle >= this.stream_channels) { return std::error(decode_error::damaged); }
+                        m.magnitude.push(magnitude);
+                        m.angle.push(angle);
+                    }
+                }
+                if (r.bits(2) != 0) { return std::error(decode_error::damaged); }
+                for (u32 ch : 0..this.stream_channels) {
+                    m.mux.push(if (submaps > 1) { r.bits(4) } else { 0 });
+                }
+                for (u32 j : 0..submaps) {
+                    _ = r.bits(8);
+                    u32 floor = r.bits(8);
+                    u32 residue = r.bits(8);
+                    if (cast<usize>(floor) >= this.floors.length() || cast<usize>(residue) >= this.residues.length()) { return std::error(decode_error::damaged); }
+                    m.submap_floor.push(floor);
+                    m.submap_residue.push(residue);
+                }
+                for (u32 mux : m.mux) { if (mux >= submaps) { return std::error(decode_error::damaged); } }
+                this.mappings.push(move m);
+            }
+            u32 mode_count = r.bits(6) + 1;
+            for (u32 i : 0..mode_count) {
+                bool long_block = r.flag();
+                if (r.bits(16) != 0 || r.bits(16) != 0) { return std::error(decode_error::damaged); }
+                u32 mapping = r.bits(8);
+                if (cast<usize>(mapping) >= this.mappings.length()) { return std::error(decode_error::damaged); }
+                this.modes.push(vorbis_mode{ .long_block = long_block, .mapping = mapping });
+            }
+            if (!r.flag() || r.ended) { return std::error(decode_error::damaged); }
+            return std::ok();
+        }
+
+        // Floor 1 of channel `ch` decoded into `ys`; false when the channel is silent in this packet
+        bool decode_floor(mut lsb_bits& r, usize floor) mut {
+            vorbis_floor& f = this.floors[floor];
+            if (!r.flag()) { return false; }
+            std::array<u32, 4> ranges = [256, 128, 86, 64];
+            u32 range_bits = ilog(ranges[cast<usize>(f.multiplier - 1)] - 1);
+            this.ys.clear();
+            this.ys.push(cast::truncate<i32>(r.bits(range_bits)));
+            this.ys.push(cast::truncate<i32>(r.bits(range_bits)));
+            for (u32 c : f.partition_class) {
+                usize which = cast<usize>(c);
+                u32 dims = f.class_dimensions[which];
+                u32 bits = f.class_subclasses[which];
+                u32 sub_mask = (1 << bits) - 1;
+                mut u32 value = 0;
+                if (bits > 0) {
+                    i32 e = this.books[cast::truncate<usize>(f.class_masterbook[which])].decode(mut r);
+                    if (e < 0) { return false; }
+                    value = cast::truncate<u32>(e);
+                }
+                for (u32 j : 0..dims) {
+                    i32 book = f.subclass_books[which * 8 + cast<usize>(value & sub_mask)];
+                    value >>= bits;
+                    if (book >= 0) {
+                        i32 e = this.books[cast::truncate<usize>(book)].decode(mut r);
+                        if (e < 0) { return false; }
+                        this.ys.push(e);
+                    } else {
+                        this.ys.push(0);
+                    }
+                }
+            }
+            return !r.ended;
+        }
+
+        // Floor 1's curve from `ys` into `curve` (half a block of amplitudes)
+        void floor_curve(usize floor, usize half) mut {
+            vorbis_floor& f = this.floors[floor];
+            std::array<i32, 4> ranges = [256, 128, 86, 64];
+            i32 range = ranges[cast<usize>(f.multiplier - 1)];
+            usize n = f.xs.length();
+            this.final_ys.resize(n, 0);
+            mut std::array<bool, 65> step2 = default;
+            this.final_ys[0] = this.ys[0];
+            this.final_ys[1] = this.ys[1];
+            step2[0] = true;
+            step2[1] = true;
+            for (usize i : 2..n) {
+                usize lo = f.low[i];
+                usize hi = f.high[i];
+                i32 predicted = render_point(f.xs[lo], this.final_ys[lo], f.xs[hi], this.final_ys[hi], f.xs[i]);
+                i32 v = this.ys[i];
+                i32 high_room = range - predicted;
+                i32 low_room = predicted;
+                i32 room = (if (high_room < low_room) { high_room } else { low_room }) * 2;
+                if (v != 0) {
+                    step2[lo] = true;
+                    step2[hi] = true;
+                    step2[i] = true;
+                    if (v >= room) {
+                        this.final_ys[i] = if (high_room > low_room) { v - low_room + predicted } else { predicted - v + high_room - 1 };
+                    } else if ((v & 1) != 0) {
+                        this.final_ys[i] = predicted - (v + 1) / 2;
+                    } else {
+                        this.final_ys[i] = predicted + v / 2;
+                    }
+                } else {
+                    step2[i] = false;
+                    this.final_ys[i] = predicted;
+                }
+            }
+            this.curve.resize(half, 0.0);
+            i32 m = cast::truncate<i32>(f.multiplier);
+            mut i32 lx = 0;
+            mut i32 ly = this.final_ys[f.sorted[0]] * m;
+            for (usize k : 1..n) {
+                usize i = f.sorted[k];
+                if (step2[i]) {
+                    i32 hy = this.final_ys[i] * m;
+                    i32 hx = f.xs[i];
+                    render_line(lx, ly, hx, hy, mut this.curve);
+                    lx = hx;
+                    ly = hy;
+                }
+            }
+            i32 end = cast::truncate<i32>(half);
+            if (lx < end) { render_line(lx, ly, end, ly, mut this.curve); }
+        }
+
+        // A residue's vectors into the spectra of the channels of one submap (`members`); all
+        // in one interleaved vector for type 2
+        void decode_residue(mut lsb_bits& r, usize residue, std::span<usize> members, usize half) mut {
+            vorbis_residue& s = this.residues[residue];
+            usize count = members.length();
+            bool interleaved = s.kind == 2;
+            usize vectors = if (interleaved) { 1 } else { count };
+            usize size = if (interleaved) { half * count } else { half };
+            // nothing to read when every channel of the submap is silent
+            mut bool any = false;
+            for (usize m : members) { if (this.used[m]) { any = true; } }
+            if (!any) { return; }
+            // type 2 decodes into a scratch vector, deinterleaved after
+            if (interleaved) { this.block.resize(size, 0.0); for (usize i : 0..size) { this.block[i] = 0.0; } }
+            usize begin = cast<usize>(s.begin).min(size);
+            usize end = cast<usize>(s.end).min(size);
+            if (end <= begin) {
+                if (interleaved) { this.deinterleave(members, half); }
+                return;
+            }
+            usize psize = cast<usize>(s.partition_size);
+            usize to_read = (end - begin) / psize;
+            vorbis_codebook& classbook = this.books[cast<usize>(s.classbook)];
+            usize per_word = cast<usize>(classbook.dimensions);
+            usize classifications = cast<usize>(s.classifications);
+            for (usize v : 0..vectors) {
+                this.classes[v].resize(to_read + per_word, 0);
+            }
+            mut bool stop = false;
+            for (usize pass : 0..8) {
+                mut usize partition = 0;
+                while (partition < to_read && !stop) {
+                    if (pass == 0) {
+                        for (usize v : 0..vectors) {
+                            if (!interleaved && !this.used[members[v]]) { continue; }
+                            i32 word = this.books[cast<usize>(s.classbook)].decode(mut r);
+                            if (word < 0) {
+                                stop = true;
+                                break;
+                            }
+                            mut usize temp = cast::truncate<usize>(word);
+                            mut usize i = per_word;
+                            while (i > 0) {
+                                i -= 1;
+                                this.classes[v][partition + i] = cast::truncate<u32>(temp % classifications);
+                                temp /= classifications;
+                            }
+                        }
+                        if (stop) { break; }
+                    }
+                    mut usize i = 0;
+                    while (i < per_word && partition < to_read && !stop) {
+                        for (usize v : 0..vectors) {
+                            if (!interleaved && !this.used[members[v]]) { continue; }
+                            usize which = cast<usize>(this.classes[v][partition]);
+                            i32 book = s.books[which * 8 + pass];
+                            if (book >= 0) {
+                                usize offset = begin + partition * psize;
+                                usize target = if (interleaved) { 0 } else { members[v] };
+                                if (!this.residue_partition(mut r, cast::truncate<usize>(book), s.kind, offset, psize, target, interleaved)) {
+                                    stop = true;
+                                    break;
+                                }
+                            }
+                        }
+                        partition += 1;
+                        i += 1;
+                    }
+                }
+                if (stop) { break; }
+            }
+            if (interleaved) { this.deinterleave(members, half); }
+        }
+
+        // One partition of a residue's vector: added to the channel's spectrum (or the scratch vector)
+        bool residue_partition(mut lsb_bits& r, usize book, u32 kind, usize offset, usize psize, usize channel, bool interleaved) mut {
+            vorbis_codebook& b = this.books[book];
+            usize dims = cast<usize>(b.dimensions);
+            if (b.values.length() == 0) { return false; }
+            if (kind == 0) {
+                usize step = psize / dims;
+                for (usize i : 0..step) {
+                    i32 e = this.books[book].decode(mut r);
+                    if (e < 0) { return false; }
+                    usize entry = cast::truncate<usize>(e);
+                    for (usize j : 0..dims) {
+                        f32 v = this.books[book].values[entry * dims + j];
+                        this.spectra[channel][offset + i + j * step] += v;
+                    }
+                }
+            } else {
+                mut usize i = 0;
+                while (i < psize) {
+                    i32 e = this.books[book].decode(mut r);
+                    if (e < 0) { return false; }
+                    usize entry = cast::truncate<usize>(e);
+                    for (usize j : 0..dims) {
+                        if (i >= psize) { break; }
+                        f32 v = this.books[book].values[entry * dims + j];
+                        if (interleaved) {
+                            this.block[offset + i] += v;
+                        } else {
+                            this.spectra[channel][offset + i] += v;
+                        }
+                        i += 1;
+                    }
+                }
+            }
+            return true;
+        }
+
+        // Type 2's scratch vector out to the submap's channels (frame by frame interleaved)
+        void deinterleave(std::span<usize> members, usize half) mut {
+            usize count = members.length();
+            for (usize i : 0..half) {
+                for (usize k : 0..count) { this.spectra[members[k]][i] += this.block[i * count + k]; }
+            }
+        }
+
+        // An audio packet: the frames from the previous block's centre to this one's appended
+        std::result<usize, decode_error> decode_packet(mut std::darray<f32>& out) mut {
+            mut lsb_bits r = lsb_bits{ .bytes = this.packet.as_span() };
+            if (this.packet.length() == 0) { return std::ok(0); }
+            if (r.flag()) { return std::ok(0); }    // not an audio packet: skipped
+            u32 mode_bits = ilog(cast::truncate<u32>(this.modes.length() - 1));
+            usize mode_index = cast<usize>(r.bits(mode_bits));
+            if (mode_index >= this.modes.length()) { return std::error(decode_error::damaged); }
+            vorbis_mode mode = this.modes[mode_index];
+            usize n = this.block_sizes[if (mode.long_block) { 1 } else { 0 }];
+            mut bool previous_long = false;
+            mut bool next_long = false;
+            if (mode.long_block) {
+                previous_long = r.flag();
+                next_long = r.flag();
+            }
+            usize half = n / 2;
+            usize c = cast<usize>(this.stream_channels);
+            vorbis_mapping& m = this.mappings[cast<usize>(mode.mapping)];
+            // floors
+            for (usize ch : 0..c) {
+                this.spectra[ch].resize(half, 0.0);
+                for (usize i : 0..half) { this.spectra[ch][i] = 0.0; }
+            }
+            mut std::darray<std::darray<f32>> curves = default;
+            for (usize ch : 0..c) {
+                usize floor = cast<usize>(m.submap_floor[cast<usize>(m.mux[ch])]);
+                bool has = this.decode_floor(mut r, floor);
+                this.used[ch] = has;
+                if (has) {
+                    this.floor_curve(floor, half);
+                    curves.push(this.curve.clone());
+                } else {
+                    curves.push(default);
+                }
+            }
+            // coupled channels are both decoded when either has a floor
+            mut std::darray<bool> decode_residue_for = default;
+            for (usize ch : 0..c) { decode_residue_for.push(this.used[ch]); }
+            for (usize j : 0..m.magnitude.length()) {
+                usize a = cast<usize>(m.magnitude[j]);
+                usize b = cast<usize>(m.angle[j]);
+                if (decode_residue_for[a] || decode_residue_for[b]) {
+                    decode_residue_for[a] = true;
+                    decode_residue_for[b] = true;
+                }
+            }
+            mut std::darray<bool> floor_used = default;
+            for (usize ch : 0..c) {
+                floor_used.push(this.used[ch]);
+                this.used[ch] = decode_residue_for[ch];
+            }
+            // residues, submap by submap
+            for (usize sub : 0..m.submap_residue.length()) {
+                mut std::darray<usize> members = default;
+                for (usize ch : 0..c) { if (cast<usize>(m.mux[ch]) == sub) { members.push(ch); } }
+                this.decode_residue(mut r, cast<usize>(m.submap_residue[sub]), members.as_span(), half);
+            }
+            // inverse coupling, last step first
+            mut usize step = m.magnitude.length();
+            while (step > 0) {
+                step -= 1;
+                usize a = cast<usize>(m.magnitude[step]);
+                usize b = cast<usize>(m.angle[step]);
+                for (usize i : 0..half) {
+                    f32 mag = this.spectra[a][i];
+                    f32 ang = this.spectra[b][i];
+                    (f32 new_mag, f32 new_ang) = if (mag > 0.0) {
+                        if (ang > 0.0) { (mag, mag - ang) } else { (mag + ang, mag) }
+                    } else {
+                        if (ang > 0.0) { (mag, mag + ang) } else { (mag - ang, mag) }
+                    };
+                    this.spectra[a][i] = new_mag;
+                    this.spectra[b][i] = new_ang;
+                }
+            }
+            // the floor curve times the residue, then back to samples and windowed
+            usize short_size = this.block_sizes[0];
+            usize left_start = if (mode.long_block && !previous_long) { n / 4 - short_size / 4 } else { 0 };
+            usize left_size = if (mode.long_block && !previous_long) { short_size / 2 } else { half };
+            usize right_start = if (mode.long_block && !next_long) { 3 * n / 4 - short_size / 4 } else { half };
+            usize right_size = if (mode.long_block && !next_long) { short_size / 2 } else { half };
+            usize transform = if (mode.long_block) { 1 } else { 0 };
+            usize left_slope = if (left_size == short_size / 2) { 0 } else { 1 };
+            usize right_slope = if (right_size == short_size / 2) { 0 } else { 1 };
+            for (usize ch : 0..c) {
+                if (floor_used[ch]) {
+                    for (usize i : 0..half) { this.spectra[ch][i] *= curves[ch][i]; }
+                } else {
+                    for (usize i : 0..half) { this.spectra[ch][i] = 0.0; }
+                }
+                inverse_mdct(this.transforms[transform], this.spectra[ch].as_span(), mut this.block, mut this.fft_re, mut this.fft_im);
+                for (usize i : 0..n) {
+                    f32 w = if (i < left_start) {
+                        0.0
+                    } else if (i < left_start + left_size) {
+                        this.transforms[left_slope].slope[i - left_start]
+                    } else if (i < right_start) {
+                        1.0
+                    } else if (i < right_start + right_size) {
+                        this.transforms[right_slope].slope[right_size - 1 - (i - right_start)]
+                    } else {
+                        0.0
+                    };
+                    this.block[i] *= w;
+                }
+                // overlap: from the previous block's centre to this one's
+                if (this.previous_size > 0) {
+                    usize p = this.previous_size;
+                    usize shift = p / 4 + n / 4;
+                    // this block starts at p / 4 - n / 4 after the previous one's centre (may be negative)
+                    for (usize t : 0..shift) {
+                        mut f32 v = 0.0;
+                        if (t + p / 2 < p) { v += this.previous[ch][t + p / 2]; }
+                        // index into this block: t - (p / 4 - n / 4)
+                        if (t + n / 4 >= p / 4) {
+                            usize k = t + n / 4 - p / 4;
+                            if (k < n) { v += this.block[k]; }
+                        }
+                        // kept in `curve` until every channel is done
+                        if (ch == 0) {
+                            this.curve.resize(shift * c, 0.0);
+                        }
+                        this.curve[t * c + wav_channel(c, ch)] = v;
+                    }
+                }
+                this.previous[ch].resize(n, 0.0);
+                for (usize i : 0..n) { this.previous[ch][i] = this.block[i]; }
+            }
+            mut usize frames = 0;
+            if (this.previous_size > 0) {
+                frames = this.previous_size / 4 + n / 4;
+                // the stream's end: not beyond its last granule position
+                match (this.total) {
+                    std::some(t) => {
+                        if (this.produced >= t) {
+                            frames = 0;
+                        } else if (this.produced + cast<u64>(frames) > t) {
+                            frames = cast::truncate<usize>(t - this.produced);
+                        }
+                    },
+                    std::none => {},
+                }
+                for (usize i : 0..frames * c) { out.push(this.curve[i]); }
+                this.produced += cast<u64>(frames);
+            }
+            this.previous_size = n;
+            return std::ok(frames);
+        }
+    }
+
+    // A Vorbis header packet's start: its type and "vorbis"
+    private bool vorbis_header(mut lsb_bits& r, u32 kind) {
+        if (r.bits(8) != kind) { return false; }
+        std::array<u32, 6> name = [118, 111, 114, 98, 105, 115];
+        for (u32 ch : name) { if (r.bits(8) != ch) { return false; } }
+        return true;
+    }
+}

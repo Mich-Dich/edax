@@ -42,6 +42,8 @@ namespace build {
         g.add_executable(std::build::edax_target{ .name = "compile_time_demo", .root = "compile_time_demo.ed" });
         g.add_executable(std::build::edax_target{ .name = "concurrency", .root = "concurrency.ed" });
         g.add_executable(std::build::edax_target{ .name = "annotations", .root = "annotations.ed" });
+        // A short tune through std::audio (the default device, --list, --null).
+        g.add_executable(std::build::edax_target{ .name = "audio", .root = "audio.ed" });
         // Several windows with std::windowing: OpenGL and Vulkan (windowing/README.md).
         g.add_executable(std::build::edax_target{ .name = "windowing", .root = "windowing/main.ed" });
         // The render graph and the Vulkan helpers drawing to a window (render_graph/main.ed).

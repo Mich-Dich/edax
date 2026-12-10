@@ -680,8 +680,9 @@ struct FunctionDecl : Decl {
     // A resumable function's `mut std::waker&`, what it is polled with (set by the checker).
     mutable const types::Type* waker_type = nullptr;
     BlockPtr           body;                      // null for declarations
-    // A method of a class template instance whose body is parsed when it is first used (the
-    // `{ ... }` in the source; empty once parsed or for any other function): see body_on_demand.
+    // A method of a class template instance or a function of the standard library whose body
+    // is parsed when it is first used: the `{ ... }` in the source (`body` is an empty block
+    // until then). Empty once parsed, and for any other function: see body_on_demand.
     Span               deferred_body;
     // `deduce` (spec 15): the return type found in the body, once checked.
     mutable const types::Type* deduced_result = nullptr;
@@ -695,10 +696,10 @@ struct FunctionDecl : Decl {
 // (destructors, virtual methods and overrides, operators, the methods it calls by name).
 inline bool body_on_demand(const FunctionDecl& f) {
     if (f.is_operator || f.is_defaulted || f.is_generator || f.is_resumable || f.is_destructor || f.is_virtual ||
-        f.is_override || f.is_abstract || f.is_extern) {
-        return false;
+        f.is_override || f.is_abstract || f.is_extern || (f.result && f.result->kind == TypeKind::deduce)) {
+        return false;   // a `deduce` result is found in the body, which a call needs first
     }
-    for (const char* n : {"from", "as_str", "format", "clone", "next", "length", "poll", "drain", "hash", "get"}) {
+    for (const char* n : {"from", "as_str", "format", "clone"}) {
         if (f.name == n) return false;
     }
     return true;

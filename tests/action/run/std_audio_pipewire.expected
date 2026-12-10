@@ -1,0 +1,7 @@
+exit: 0
+--- stdout
+format pods like libspa's: mono true, stereo true, 5.1 true
+pipewire: a stream opened, played and stopped where a server answers (or refused where none does) true
+pipewire: an input opened and stopped where a server answers true
+system::start picks PipeWire where it answers, else ALSA true
+--- stderr

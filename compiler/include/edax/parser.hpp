@@ -23,7 +23,11 @@ ast::File parse(const SourceFile& file, FileId id, const std::vector<Token>& tok
 // were parsed before without errors.
 ast::File parse_deferring_bodies(const SourceFile& file, FileId id, const std::vector<Token>& tokens, DiagnosticEngine& diags);
 
-// Parses a function body, `{ ... }`: one that parse_deferring_bodies skipped.
+// Parses a file of the standard library: its functions and methods that can wait for their first
+// use (ast::body_on_demand, and no annotations) keep the span of their body and an empty one.
+ast::File parse_library(const SourceFile& file, FileId id, const std::vector<Token>& tokens, DiagnosticEngine& diags);
+
+// Parses a function body, `{ ... }`: one that parse_deferring_bodies or parse_library skipped.
 ast::BlockPtr parse_body(const SourceFile& file, FileId id, const std::vector<Token>& tokens, DiagnosticEngine& diags);
 
 // Parses a single expression (unit tests). Reports an error if tokens remain.

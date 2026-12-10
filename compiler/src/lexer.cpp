@@ -90,6 +90,7 @@ Token Lexer::make(TokenKind kind, std::size_t begin) const {
 
 std::vector<Token> Lexer::tokenize() {
     std::vector<Token> tokens;
+    tokens.reserve((text_.size() - std::min(pos_, text_.size())) / 6 + 16);   // about one token per 6 bytes of code
     do {
         tokens.push_back(next());
     } while (!tokens.back().is(TokenKind::eof));

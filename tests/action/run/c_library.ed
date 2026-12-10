@@ -1,7 +1,20 @@
 // RUN: edaxc run %s
 // std::c_library: a C shared library loaded at run time, its functions looked up by name and
-// called in unsafe; missing libraries and symbols are errors.
+// called in unsafe, one at a time or as a table filled by reflection; missing libraries and
+// symbols are errors.
 import std;
+
+// libm's functions under their C names
+struct maths {
+    std::fn_ptr<f64(f64)>       sqrt;
+    std::fn_ptr<f64(f64, f64)>  fmax;
+}
+
+// A table with a function libm doesn't have
+struct wrong {
+    std::fn_ptr<f64(f64)>       cos;
+    std::fn_ptr<f64(f64)>       no_such_function;
+}
 
 i32 main() {
     mut std::c_library libm = std::c_library::load("libm.so.6").expect("libm");
@@ -12,5 +25,13 @@ i32 main() {
     }
     std::println(f"{libm.function<f64(f64)>(c"no_such_function").is_error()}");
     std::println(f"{std::c_library::load("libdoes-not-exist.so").is_error()}");
+    maths m = libm.table<maths>().expect("libm's table");
+    unsafe {
+        std::println(f"sqrt(81) = {m.sqrt(81.0)}, fmax(2, 3) = {m.fmax(2.0, 3.0)}");
+    }
+    match (libm.table<wrong>()) {
+        std::ok(_) => std::println("a table with a missing function?"),
+        std::error(name) => std::println(f"missing: {name}"),
+    }
     return 0;
 }

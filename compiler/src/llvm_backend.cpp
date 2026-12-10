@@ -746,6 +746,7 @@ private:
                     const FunctionDecl* f = s->kind == SymbolKind::function ? s->function() : nullptr;
                     if (!f || f->is_template) continue;
                     if (f->is_compile_time && !f->is_run_time) continue;   // never runs
+                    if (program_.pending_methods.count(s->decl) || (s->definition && program_.pending_methods.count(s->definition))) continue;   // the library's, unused
                     function_of(s);
                 }
             }

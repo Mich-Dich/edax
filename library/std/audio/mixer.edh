@@ -1,0 +1,278 @@
+// The Edax standard library: module std::audio::mixer, many sounds at once (part of std::audio).
+//
+//     std::audio::system audio = std::audio::system::start().expect("sound");
+//     mut std::audio::mixer mix = std::audio::mixer::open(audio, std::audio::stream_options{},
+//         std::audio::mixer_options{}).expect("an output");
+//     std::audio::bus effects = mix.add_bus(std::audio::bus::master());
+//     std::shared_ptr<std::audio::sound> shot = std::shared_ptr<std::audio::sound>::make(
+//         std::audio::decode(bytes).expect("a sound"));
+//     std::audio::voice v = mix.play(shot, std::audio::voice_options{ .bus = effects, .pan = -0.5 });
+//     mix.set_volume(v, 0.25, 0.5);       // down to a quarter in half a second
+//
+// A mixer plays voices: a voice plays a `sound` (shared with every other voice playing it, never
+// copied) at a volume, pan and pitch, once or looping, into a bus. Buses form a tree under the
+// master bus, each with a volume, mute and solo, a meter, a chain of effects (audio/effects.edh)
+// and ducking (quieter while another bus is loud: music under dialogue).
+//
+// The mixer is the game thread's side: its calls become commands that the audio thread's side,
+// a `mixer_renderer`, applies at its next block. Nothing waits and the audio thread allocates and
+// frees nothing: sounds of ended voices come back to the mixer and are let go there (`update`,
+// which every call of the mixer does first). Every change is smoothed (5 ms at least), so
+// nothing clicks.
+//
+// Music and other long sounds stream: `stream(decoder, options)` plays a `decoder` (formats.edh)
+// that a worker thread of the mixer reads, converts and resamples a second ahead, so the audio
+// thread never decodes and memory stays the same however long the file is.
+//
+// Past `real_voices`, the voices that matter least (lowest priority, then quietest) are virtual:
+// they keep their time but aren't mixed, and come back when they matter again.
+
+namespace std::audio {
+    // A playing voice, as `mixer::play` gives it. It may be kept anywhere: once the voice has
+    // ended, calls with it do nothing (even when its slot plays another voice).
+    struct voice {
+        u32 index = 4294967295;
+        u32 generation = 0;
+
+        // The voice of nothing (what `play` gives when every voice is taken).
+        static voice null();
+        bool is_null();
+        bool operator==(voice& other) = default;
+    }
+
+    // A bus of a mixer: where voices and other buses are mixed together.
+    struct bus {
+        u32 index = 0;
+
+        // The master bus: what the mixer plays. Every other bus ends there.
+        static bus master();
+        bool operator==(bus& other) = default;
+    }
+
+    // How a mixer is made.
+    struct mixer_options {
+        u32 rate = 48000;           // frames per second (open: the stream's)
+        u32 channels = 2;           // open: the stream's
+        u32 voices = 256;           // voices at once, real and virtual; `play` past them gives voice::null()
+        u32 real_voices = 64;       // voices mixed at once; the others are virtual
+        u32 buses = 32;             // buses at most, the master bus included
+        u32 per_sound = 0;          // voices of one sound at once (0: no limit); playing one more stops the oldest
+        u32 block = 1024;           // frames mixed at a time (longer calls of `render` are cut into these)
+        u32 commands = 4096;        // commands between two blocks; past them a call is dropped (and counted)
+        u32 effects = 8;            // effects in a bus's chain at most
+        u32 events = 1024;          // control changes waiting for their time (`set_control` with `at`)
+        f32 speed_of_sound = 343.0; // m/s, for Doppler and delays
+        u32 path_voices = 32;       // 3-D voices with delayed sound (`acoustics` paths or extra_delay) at once
+        f32 path_delay = 0.25;      // seconds a path may be late at most
+        u32 streams = 8;            // streaming voices at once
+        f32 stream_ahead = 1.0;     // seconds a stream is decoded ahead
+    }
+
+    // A beat grid for music: when beats and bars fall, in frames of the mixer's time, so that
+    // music starts and changes on them (`voice_options.at`).
+    struct tempo {
+        f64 bpm = 120.0;
+        u32 beats_per_bar = 4;
+        u64 start = 0;              // the frame of beat 0
+        u32 rate = 48000;
+
+        f64 frames_per_beat();
+
+        // The frame of beat `n` (rounded to the nearest frame, so beats never drift).
+        u64 beat(u64 n);
+
+        // The first beat, or the first bar's first beat, at or after `frame`.
+        u64 next_beat(u64 frame);
+        u64 next_bar(u64 frame);
+    }
+
+    // An effect in a bus's chain, as `mixer::add_effect` gives it.
+    struct effect_id {
+        u32 bus_index = 0;
+        u32 slot = 4294967295;
+
+        // The id of no effect (what `add_effect` gives when the chain is full).
+        static effect_id null();
+        bool is_null();
+        bool operator==(effect_id& other) = default;
+    }
+
+    // How a bus gets quieter while another one (its key) is loud: music under dialogue.
+    struct ducking {
+        bus     key = bus::master();
+        f32     depth = -12.0;          // dB while the key is above the threshold
+        f32     threshold = -40.0;      // dB (the key's RMS level, after its volume)
+        f32     attack = 0.05;          // seconds to go down
+        f32     release = 0.5;          // seconds to come back
+    }
+
+    // How a voice plays.
+    struct voice_options {
+        bus                 bus = bus::master();
+        f32                 volume = 1.0;       // a factor: 1 as the sound is, 0.5 about -6 dB
+        f32                 pan = 0.0;          // -1 left, 0 center, 1 right (mono: constant power, -3 dB at the center; stereo: balance)
+        f32                 pitch = 1.0;        // speed: 2 an octave up, 0.5 an octave down (0.01 to 16)
+        bool                loop = false;       // between the sound's loop points, or the whole sound without them
+        u64                 from = 0;           // the sound's first frame to play
+        f32                 delay = 0.0;        // seconds before it starts
+        std::option<u64>    at = std::none;     // starts at this frame of the mixer's time (`time()`), to the sample; instead of `delay`
+        f32                 fade_in = 0.0;      // seconds from silence to `volume`
+        i32                 priority = 0;       // higher stays real longer
+        std::option<emitter> emitter = std::none; // in the world (audio/spatial.edh): `pan` is then the emitter's direction
+    }
+
+    // The level of a bus: its samples after its volume.
+    struct meter {
+        f32 peak = 0.0;             // the largest sample since the previous update
+        f32 rms = 0.0;              // the root mean square of the last block
+    }
+
+    // What the audio thread's side last did.
+    struct mixer_stats {
+        u32 mixed = 0;              // voices mixed in the last block
+        u32 virtualized = 0;        // voices playing but not mixed (virtual)
+        u64 dropped = 0;            // commands lost because too many came between two blocks (or too many control changes waited)
+        u64 starved = 0;            // frames streams had to play as silence because their decoding fell behind
+    }
+
+    // The audio thread's side of a mixer: called with each block of a stream (the mixer's own,
+    // with `open`; or one the program owns). It never waits and never allocates.
+    class mixer_renderer : unsafe std::sendable {
+    public:
+        // Writes the mix into `samples` (interleaved, b.frames frames of b.channels samples).
+        // Panics when the block's rate or channels aren't the mixer's.
+        void render(std::span<mut f32> samples, block_info b) mut;
+    }
+
+    // The game thread's side of a mixer (see the top of this file). A voice with an emitter is in
+    // the 3-D world (audio/spatial.edh): its sound is made mono, then placed.
+    class mixer : unsafe std::sendable {
+    public:
+        // A mixer and the renderer to call from an audio thread (or an offline stream). Panics
+        // for options out of range (1 to 32 channels, 8 to 384 kHz, 1 to 4096 voices, 1 to 256
+        // buses, blocks of 16 to 16384 frames).
+        static (mixer, mixer_renderer) make(mixer_options options);
+
+        // A mixer playing on a stream of its own, opened on `audio` with `stream` (whose rate,
+        // channels and block override the options').
+        static std::result<mixer, error> open(system& audio, stream_options stream, mixer_options options);
+
+        mixer_options options();
+
+        // The stream the mixer plays on, with `open`.
+        std::option<stream&> output();
+
+        // Frames mixed so far, as of the last block: the time `voice_options.at` counts in.
+        u64 time();
+
+        // Starts playing `sound` (one more owner of it); voice::null() when every voice is taken
+        // (or for an empty sound, or a bus that doesn't exist).
+        voice play(std::shared_ptr<sound>& sound, voice_options options) mut;
+
+        // Streams `music` (a few MB of file, never all its samples): voice::null() when every
+        // stream or voice is taken. `options.loop` loops between its loop points (or the whole
+        // file), without a gap. `pitch` is fixed at 1 (the worker resamples to the mixer's rate);
+        // with an emitter the stream is made mono for it.
+        voice stream(decoder music, voice_options options) mut;
+
+        // Plays a generator (audio/synth.edh: a synth voice, an engine, wind, or one of the
+        // program's own), prepared here for the mixer's rate and block. It plays until it says it
+        // has ended (or is stopped), and is destroyed on this thread.
+        voice play_generator(std::unique_ptr<generator> made, voice_options options) mut;
+
+        // Moves control `index` of a playing generator (`control_index<engine>("rpm")`) over `seconds` (5 ms at least).
+        void set_generator(voice v, usize index, f32 value, f32 seconds) mut;
+
+        // Whether a stream has its second decoded ahead (or its end): start a voice at a time
+        // only once it is, or its first frames may be silence.
+        bool stream_ready(voice v);
+
+        // Starts streaming `next` and fades `previous` out as it fades in, over `seconds`, both
+        // from `options.at` (or now): a change of music on a bar with `tempo::next_bar`.
+        voice crossfade(voice previous, decoder next, voice_options options, f32 seconds) mut;
+
+        // Stops a voice, fading out over `fade` seconds.
+        void stop(voice v, f32 fade) mut;
+
+        // The same from frame `at` of `time()` on (within the block holding `at`, the gain moves
+        // from where it was to where the fade is at the block's end).
+        void stop_at(voice v, f32 fade, u64 at) mut;
+
+        // Stops every voice, fading out over `fade` seconds.
+        void stop_all(f32 fade) mut;
+
+        // Changes a voice's volume over `fade` seconds.
+        void set_volume(voice v, f32 volume, f32 fade) mut;
+
+        // The same from frame `at` of `time()` on (as `stop_at`): layers of music that fade in and out together.
+        void set_volume_at(voice v, f32 volume, f32 fade, u64 at) mut;
+
+        void set_pan(voice v, f32 pan) mut;
+        void set_pitch(voice v, f32 pitch) mut;
+
+        // Holds a voice where it is (it stays real or virtual as it was), or lets it go on.
+        void set_paused(voice v, bool paused) mut;
+
+        // Where the ears are, for every voice with an emitter (from the next block on).
+        void set_listener(listener l) mut;
+
+        // Moves a voice's emitter (makes it a 3-D voice if it wasn't).
+        void set_emitter(voice v, emitter e) mut;
+
+        // What the world does to a 3-D voice: occlusion per band, an apparent position, sends, paths.
+        void set_acoustics(voice v, acoustics a) mut;
+
+        // Whether a voice is still playing (or waiting to start), as of the last update.
+        bool playing(voice v);
+
+        // The voices playing, as of the last update.
+        usize playing_count();
+
+        // A new bus mixed into `parent`; bus::master() when no more fit.
+        bus add_bus(bus parent) mut;
+
+        // Changes a bus's volume over `fade` seconds.
+        void set_bus_volume(bus b, f32 volume, f32 fade) mut;
+
+        // A muted bus is silent, with everything mixed into it.
+        void set_mute(bus b, bool muted) mut;
+
+        // While any bus is soloed, only voices playing into a soloed bus, or a bus under one, are heard.
+        void set_solo(bus b, bool soloed) mut;
+
+        // The bus's level, as of the last update.
+        meter level(bus b);
+
+        // Makes bus `target` quieter by `d.depth` while bus `d.key` is loud; `clear_ducking` ends it.
+        void set_ducking(bus target, ducking d) mut;
+        void clear_ducking(bus target) mut;
+
+        // Puts `e` at the end of bus `b`'s chain (prepared here, for the mixer's rate, channels and
+        // block). The chain runs in order, before the bus's volume. effect_id::null() when it is full.
+        effect_id add_effect(bus b, std::unique_ptr<effect> e) mut;
+
+        // Takes an effect out of its chain (fading it out over 5 ms); it is destroyed on this
+        // thread, by a later update.
+        void remove_effect(effect_id id) mut;
+
+        // Puts `e` in an effect's place, crossfading from the old one over `blend` seconds
+        // (a new impulse response for a convolution, another room's reverb).
+        void replace_effect(effect_id id, std::unique_ptr<effect> e, f32 blend) mut;
+
+        // A bypassed effect is faded out over 5 ms and no longer run; back on, it starts afresh (reset).
+        void set_bypass(effect_id id, bool bypassed) mut;
+
+        // Moves control `index` of an effect (see audio/effects.edh: `control_index<E>(name)`) to
+        // `value` over `seconds` (5 ms at least): at once, or from frame `at` of `time()` to the sample.
+        void set_control(effect_id id, usize index, f32 value, f32 seconds, std::option<u64> at) mut;
+
+        mixer_stats stats();
+
+        // Takes back what the audio thread is done with (ended voices, their sounds, effects) and reads
+        // the meters. Every other call does it first; call it when nothing else is called for a while.
+        void update() mut;
+
+        // Stops the streams' worker thread (and the stream, with `open`).
+        ~mixer();
+    }
+}

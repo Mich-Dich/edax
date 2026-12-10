@@ -1,0 +1,56 @@
+// The Edax standard library: module std::audio::alsa (see alsa.edh).
+
+namespace std::audio::alsa {
+    class library {
+    public:
+        static std::option<library> open() {
+            mut std::c_library lib = match (std::c_library::load("libasound.so.2")) {
+                std::ok(l)    => move l,
+                std::error(_) => { return std::none; },
+            };
+            functions table = match (lib.table<functions>()) {
+                std::ok(t)    => t,
+                std::error(_) => { return std::none; },
+            };
+            // (ALSA's handler is variadic; one that ignores its arguments may stand for it)
+            std::fn_ptr<void(std::raw_ptr<u8>, i32, std::raw_ptr<u8>, i32, std::raw_ptr<u8>)> quiet =
+                [](std::raw_ptr<u8> file, i32 line, std::raw_ptr<u8> function, i32 code, std::raw_ptr<u8> format) {};
+            unsafe { _ = table.snd_lib_error_set_handler(quiet); }
+            return std::some(library{ .loaded = move lib, .table = table });
+        }
+
+        functions& calls() {
+            return this.table;
+        }
+
+        std::string error_text(i32 code) {
+            unsafe {
+                std::raw_ptr<u8> text = this.table.snd_strerror(code);
+                if (!text) {
+                    return std::format(f"error {code}");
+                }
+                mut usize n = 0;
+                while (*text.offset(n) != 0) { n += 1; }
+                return std::string::from(std::raw::str_from(text, n));
+            }
+        }
+
+    private:
+        std::c_library  loaded;
+        functions       table;
+    }
+
+    class pcm {
+    public:
+        static pcm make(std::raw_ptr<mut u8> handle) {
+            return pcm{ .raw = handle };
+        }
+
+        std::raw_ptr<mut u8> handle() {
+            return this.raw;
+        }
+
+    private:
+        std::raw_ptr<mut u8> raw;
+    }
+}

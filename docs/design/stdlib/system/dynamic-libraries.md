@@ -126,6 +126,15 @@ unsafe {
 - `std::c_library::load(name)` uses the OS's search rules (a file name) or a path.
 - `lib.function<R(A...)>(c"symbol")` looks up a C function by name and returns a `std::c_library::function<R(A...)>`. It is a **view** of the library, so it can't outlive it, and calling it is `unsafe`: the compiler can't check that the C function has that signature. Parameter and result types follow the C interop rules (see [C and C++ Interop](../../language/interop/c-interop.md)).
 - A missing symbol is `std::error(std::c_library_error::symbol_not_found)`.
+- `lib.table<T>()` fills a whole binding at once: every field of the struct `T` is a `std::fn_ptr<...>` named after the C function it holds, looked up by reflection, so adding a function is adding a field. `std::error(name)` names the first missing one. The table's pointers are plain function pointers, not views: whoever keeps the table keeps the library alive with it (`std::audio` keeps both in one class, as `std::windowing::x11` does with its own loader).
+```edax
+struct maths {
+    std::fn_ptr<f64(f64)>       sqrt;
+    std::fn_ptr<f64(f64, f64)>  fmax;
+}
+maths m = libm.table<maths>()?;     // error("fmax") if libm lacked it
+unsafe { std::println(f"{m.sqrt(81.0)}"); }
+```
 - Destroying the `std::c_library` unloads it.
 
 ### Hot reload

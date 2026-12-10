@@ -1,0 +1,39 @@
+// The Edax standard library: module std::audio::vorbis, Ogg Vorbis files (part of std::audio).
+//
+// Programs use std::audio::decode and std::audio::decoder; this is the Ogg Vorbis reader they
+// use. Plain Edax: Ogg pages and packets (the first logical stream; others are skipped), the
+// three headers, codebooks with both lookup types, floor type 1, residues 0, 1 and 2, channel
+// coupling, the inverse MDCT (through an FFT) and the windows' overlap. Channels come out in
+// WAV's order (Vorbis puts the centre second). The length comes from the last page's granule
+// position, loop points from the comment header (LOOPSTART with LOOPLENGTH or LOOPEND).
+// Floor type 0 (used only by encoders from before 2001) is `unsupported`; CRCs aren't checked.
+
+namespace std::audio {
+    // An Ogg Vorbis stream being read packet by packet from its bytes.
+    class vorbis_stream {
+    public:
+        // The three headers read, positioned at the first audio packet.
+        static std::result<vorbis_stream, decode_error> open(std::darray<u8> file);
+
+        u32 rate();
+        u32 channels();
+
+        // Frames per channel, from the last page's granule position (none without one).
+        std::option<u64> length();
+
+        std::option<loop_range> loop();
+
+        // Appends the next audio packet's samples (interleaved f32) and returns its frame count,
+        // which may be 0 (the first packet only primes the overlap); none at the end of the stream.
+        std::result<std::option<usize>, decode_error> next(mut std::darray<f32>& out) mut;
+
+        // Back to the first audio packet (frame 0).
+        void rewind() mut;
+
+        // Goes to the audio packet nearest before `frame` and returns the frame `next` gives from
+        // there: at most a page of packets before `frame`, the same samples decoding from the start
+        // gives. The first seek walks the pages once (reading two bits of each packet) to find
+        // where each page's first packet starts.
+        std::result<u64, decode_error> seek_near(u64 frame) mut;
+    }
+}

@@ -1,0 +1,79 @@
+// The Edax standard library: module std::ui::audio, sound widgets for immediate-mode UIs (draft 36, A4).
+//
+//     namespace uia = std::ui::audio;
+//
+//     w.level_meter("Music", mix.level(music), uia::meter_options{});
+//     std::option<f64> clicked = w.waveform("Explosion", boom, uia::waveform_options{ .playhead = std::some(t) });
+//
+// A level meter shows a bus's loudness (its RMS) as a bar on a decibel scale, its peak as a thinner
+// bar over it, the highest peak of the last moment as a line that holds and then falls, and a lamp
+// that lights when a sample went over 0 dB and stays lit until clicked. A waveform shows a sound's
+// channels one above the other, the lowest and highest sample of each pixel column; it is reduced
+// once and kept while the sound and the width stay the same, so a ten-minute song costs what a
+// click costs after the first frame.
+//
+// Loaded for programs that name std::ui::audio; it brings std::ui::immediate and std::audio.
+
+namespace std::ui::audio {
+    // How a level meter reads.
+    struct meter_options {
+        // The ends of the scale in dB below (and above) full scale.
+        f32 floor_db = -60.0;
+        f32 ceiling_db = 6.0;
+        // Above this the bar is in the warning colour; above 0 dB in the danger colour.
+        f32 warn_db = -6.0;
+        // How long the peak line holds before it falls, and how fast it and the bars fall (they
+        // rise at once).
+        f32 hold_seconds = 1.5;
+        f32 fall_db_per_second = 24.0;
+        // The height of the meter in pixels (times the theme's density).
+        f32 height = 14.0;
+    }
+
+    // How a waveform is shown.
+    struct waveform_options {
+        // The height in pixels (times the theme's density), shared by the channels.
+        f32 height = 96.0;
+        // The part of the sound shown, in seconds; none: the whole sound.
+        std::option<f64> from = std::none;
+        std::option<f64> to = std::none;
+        // A line at this time (in seconds): where it plays.
+        std::option<f64> playhead = std::none;
+    }
+
+    // What a level meter shows this frame, after holding and falling: the bars and the peak line in
+    // dB and whether the clip lamp is lit.
+    struct meter_reading {
+        f32 rms_db = -200.0;
+        f32 peak_db = -200.0;
+        f32 hold_db = -200.0;
+        bool clipped = false;
+    }
+
+    // `amplitude` in dB of full scale; -200 for silence.
+    f32 decibels(f32 amplitude);
+    // Where `db` lies on a scale from `floor_db` (0) to `ceiling_db` (1), clamped.
+    f32 scale_position(f32 db, f32 floor_db, f32 ceiling_db);
+
+    // The next reading of a meter: `last` moved `dt` seconds on to the new `level` (bars rise at
+    // once and fall at `fall_db_per_second`; the peak line holds for `hold_seconds`, then falls).
+    // `held_for` is how long the peak line has held; it is updated.
+    meter_reading next_reading(meter_reading last, std::audio::meter level, f32 dt, meter_options options, mut f32& held_for);
+
+    // The lowest and highest sample of `channel` in each of `columns` equal parts of the frames
+    // [first, last) of `samples` (interleaved, `channels` per frame): appended to `out` as
+    // (low, high) pairs, one pair per column. Columns with no frame repeat their neighbour.
+    void column_range(std::span<f32> samples, u32 channels, u32 channel, usize first, usize last, u32 columns, mut std::darray<f64>& out);
+
+    // Sound widgets as widgets of std::ui::immediate's scopes: `w.level_meter(...)`.
+    interface widgets {
+        // A level meter across the scope labelled `label`, showing `level` (a bus's meter). Returns
+        // what it shows; clicking it puts the clip lamp out.
+        meter_reading level_meter(std::str label, std::audio::meter level, meter_options options, implicit compile_time std::call_site where) mut;
+        // A waveform of `sound` across the scope. Returns the time (in seconds) that was clicked or
+        // dragged to, for seeking.
+        std::option<f64> waveform(std::str label, std::audio::buffer& sound, waveform_options options, implicit compile_time std::call_site where) mut;
+        // The same for interleaved `samples` with `channels` channels at `rate` frames a second.
+        std::option<f64> waveform_of(std::str label, std::span<f32> samples, u32 channels, u32 rate, waveform_options options, implicit compile_time std::call_site where) mut;
+    }
+}

@@ -75,7 +75,9 @@ t.private_member_x = 5;             // ERROR: private member not visible
 - **`release` builds compile the program as one unit**, so everything can be inlined into everything.
 - A module of a shared Edax library is compiled into the library, once; programs only declare what they use of it (generic instances are made in the program, see [Dynamic Libraries and Plugins](../../stdlib/system/dynamic-libraries.md)).
 
-> **Planned:** compiled module interfaces on disk, so that an unchanged module isn't parsed and checked again. Measured today, the whole front end of a large program (the windowing example with the OpenGL module) takes about 0.75 s, of which checking the bodies of `std` is too small to measure; the cost is in instantiating templates (re-parsing each template for its instance: 22%) and parsing, which interfaces wouldn't remove. They wait until the front end is a large share of a build.
+The bodies of `std` functions are parsed, resolved and checked only when a program calls them, and a template instance's methods only when they're used (see [Templates](../compile-time/templates.md), Compilation model), so a small program checks in about 0.1 s and a large `std::ui` program in about 0.35 s.
+
+> **Planned:** compiled module interfaces on disk, so that an unchanged module isn't even tokenized and declared again. What's left of the front end for a program using `std` is mostly reading `std`'s declarations (tokenizing, parsing and resolving its headers); interfaces wait until that is a large share of a build.
 
 ### Import graph
 - A module's layout comes from its source, which must be checked first. So **module imports must form an acyclic graph**, counting imports from both `.edh` and `.ed` files.

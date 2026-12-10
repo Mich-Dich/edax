@@ -1,0 +1,443 @@
+// The Edax standard library: module std::audio::flac (see flac.edh).
+
+namespace std::audio {
+    // The digits at the start of `text` as a number (none without any)
+    private std::option<u64> leading_number(std::span<u8> text) {
+        mut u64 v = 0;
+        mut usize n = 0;
+        while (n < text.length() && text[n] >= 48 && text[n] <= 57 && n < 19) {
+            v = v * 10 + cast<u64>(text[n] - 48);
+            n += 1;
+        }
+        if (n == 0) { return std::none; }
+        return std::some(v);
+    }
+
+    // Whether `entry` starts with `key` and '=' (the key in any case)
+    private bool comment_key(std::span<u8> entry, std::static_str key) {
+        usize n = key.length();
+        if (entry.length() <= n || entry[n] != 61) { return false; }
+        for (usize i : 0..n) {
+            mut u8 c = entry[i];
+            if (c >= 97 && c <= 122) { c -= 32; }
+            u8 want = unsafe { *key.as_ptr().offset(i) };
+            if (c != want) { return false; }
+        }
+        return true;
+    }
+
+    // A little-endian u32 at `at`, or none past the end
+    private std::option<u32> le32(std::span<u8> bytes, usize at) {
+        if (at + 4 > bytes.length()) { return std::none; }
+        return std::some(cast<u32>(bytes[at]) | (cast<u32>(bytes[at + 1]) << 8) | (cast<u32>(bytes[at + 2]) << 16) | (cast<u32>(bytes[at + 3]) << 24));
+    }
+
+    std::option<loop_range> loop_from_comments(std::span<u8> block) {
+        mut usize at = 0;
+        u32 vendor = le32(block, at)?;
+        at += 4 + cast<usize>(vendor);
+        u32 count = le32(block, at)?;
+        at += 4;
+        mut std::option<u64> start = std::none;
+        mut std::option<u64> length = std::none;
+        mut std::option<u64> end = std::none;
+        for (u32 i : 0..count) {
+            u32 size = le32(block, at)?;
+            at += 4;
+            if (at + cast<usize>(size) > block.length()) { break; }
+            std::span<u8> entry = block.slice(at, at + cast<usize>(size));
+            at += cast<usize>(size);
+            if (comment_key(entry, "LOOPSTART")) { start = leading_number(entry.slice(10, entry.length())); }
+            if (comment_key(entry, "LOOPLENGTH")) { length = leading_number(entry.slice(11, entry.length())); }
+            if (comment_key(entry, "LOOPEND")) { end = leading_number(entry.slice(8, entry.length())); }
+        }
+        u64 first = start?;
+        match (length) {
+            std::some(l) => { if (l > 0) { return std::some(loop_range{ .start = first, .end = first + l }); } },
+            std::none => {},
+        }
+        match (end) {
+            // LOOPEND names the loop's last frame (as the players that read it take it)
+            std::some(e) => { if (e >= first) { return std::some(loop_range{ .start = first, .end = e + 1 }); } },
+            std::none => {},
+        }
+        return std::some(loop_range{ .start = first, .end = 0 });
+    }
+
+    usize id3_size(std::span<u8> file) {
+        // tags may follow each other (a second tool adding its own): all of them
+        mut usize at = 0;
+        while (at + 10 <= file.length() && file[at] == 73 && file[at + 1] == 68 && file[at + 2] == 51) {
+            // the size: four bytes of 7 bits each ("syncsafe"), then 10 more with a footer
+            mut usize size = 0;
+            for (usize i : 6..10) {
+                if (file[at + i] >= 0x80) { return at; }
+                size = (size << 7) | cast<usize>(file[at + i]);
+            }
+            usize footer = if ((file[at + 5] & 0x10) != 0) { 10 } else { 0 };
+            at = (at + 10 + size + footer).min(file.length());
+        }
+        return at;
+    }
+
+    // Reads bits from the most significant down (FLAC's order); past the end it reads zeros and remembers it
+    private view struct msb_bits {
+        std::span<u8>   bytes;
+        usize           at = 0;             // in bits
+        bool            short = false;
+
+        u32 bit() mut {
+            usize byte = this.at >> 3;
+            if (byte >= this.bytes.length()) {
+                this.short = true;
+                this.at += 1;
+                return 0;
+            }
+            u32 b = (cast<u32>(this.bytes[byte]) >> (7 - cast::truncate<u32>(this.at & 7))) & 1;
+            this.at += 1;
+            return b;
+        }
+
+        // `n` bits (up to 64) as an unsigned number
+        u64 bits(u32 n) mut {
+            mut u64 v = 0;
+            mut u32 left = n;
+            // whole bytes when aligned
+            while (left >= 8 && (this.at & 7) == 0) {
+                usize byte = this.at >> 3;
+                if (byte >= this.bytes.length()) {
+                    this.short = true;
+                    v = v << 8;
+                } else {
+                    v = (v << 8) | cast<u64>(this.bytes[byte]);
+                }
+                this.at += 8;
+                left -= 8;
+            }
+            for (u32 i : 0..left) { v = (v << 1) | cast<u64>(this.bit()); }
+            return v;
+        }
+
+        // `n` bits as a two's complement number
+        i64 signed_bits(u32 n) mut {
+            if (n == 0) { return 0; }
+            u64 v = this.bits(n);
+            if (n < 64 && (v >> (n - 1)) != 0) { return cast::truncate<i64>(v) - (cast::truncate<i64>(1) << n); }
+            return std::bit_cast<i64>(v);
+        }
+
+        // Zeros up to the next one, counted (the one read)
+        u64 unary() mut {
+            mut u64 n = 0;
+            while (true) {
+                // a whole zero byte at once
+                if ((this.at & 7) == 0) {
+                    usize byte = this.at >> 3;
+                    if (byte >= this.bytes.length()) {
+                        this.short = true;
+                        return n;
+                    }
+                    if (this.bytes[byte] == 0) {
+                        n += 8;
+                        this.at += 8;
+                        continue;
+                    }
+                }
+                if (this.bit() == 1) { return n; }
+                if (this.short) { return n; }
+                n += 1;
+            }
+        }
+
+        void align() mut { this.at = (this.at + 7) & ~cast<usize>(7); }
+    }
+
+    // A FLAC seek point: the first frame of a FLAC frame and that frame's byte offset (from the first frame)
+    private struct flac_seek_point {
+        u64 frame = 0;
+        u64 offset = 0;
+    }
+
+    class flac_stream {
+    public:
+        static std::result<flac_stream, decode_error> open(std::darray<u8> file) {
+            usize tag = id3_size(file.as_span());
+            if (file.length() < tag + 8 || file[tag] != 102 || file[tag + 1] != 76 || file[tag + 2] != 97 || file[tag + 3] != 67) {
+                return std::error(decode_error::wrong_format);
+            }
+            mut usize at = tag + 4;
+            mut bool have_info = false;
+            mut u32 rate = 0;
+            mut u32 channels = 0;
+            mut u32 bits = 0;
+            mut u64 total = 0;
+            mut std::option<loop_range> loop = std::none;
+            mut std::darray<flac_seek_point> points = default;
+            mut bool last = false;
+            while (!last) {
+                if (at + 4 > file.length()) { return std::error(decode_error::damaged); }
+                u8 head = file[at];
+                last = (head & 0x80) != 0;
+                u8 kind = head & 0x7f;
+                usize size = (cast<usize>(file[at + 1]) << 16) | (cast<usize>(file[at + 2]) << 8) | cast<usize>(file[at + 3]);
+                at += 4;
+                if (at + size > file.length()) { return std::error(decode_error::damaged); }
+                std::span<u8> block = file.as_span().slice(at, at + size);
+                if (kind == 0) {
+                    if (size < 34) { return std::error(decode_error::damaged); }
+                    mut msb_bits r = msb_bits{ .bytes = block };
+                    r.at = 80;          // block sizes and frame sizes
+                    rate = cast::truncate<u32>(r.bits(20));
+                    channels = cast::truncate<u32>(r.bits(3)) + 1;
+                    bits = cast::truncate<u32>(r.bits(5)) + 1;
+                    total = r.bits(36);
+                    have_info = true;
+                } else if (kind == 3) {
+                    for (usize p : 0..size / 18) {
+                        mut msb_bits r = msb_bits{ .bytes = block };
+                        r.at = p * 18 * 8;
+                        u64 frame = r.bits(64);
+                        u64 offset = r.bits(64);
+                        // placeholder points are all ones
+                        if (frame != 0xffffffffffffffff) { points.push(flac_seek_point{ .frame = frame, .offset = offset }); }
+                    }
+                } else if (kind == 4) {
+                    loop = loop_from_comments(block);
+                }
+                at += size;
+            }
+            if (!have_info || rate == 0) { return std::error(decode_error::damaged); }
+            if (bits < 4) { return std::error(decode_error::unsupported); }
+            if (total > 691200000) { return std::error(decode_error::too_large); }
+            mut std::option<loop_range> kept = std::none;
+            match (loop) {
+                std::some(l) => {
+                    u64 end = if (l.end == 0) { total } else { l.end };
+                    if (end > l.start) { kept = std::some(loop_range{ .start = l.start, .end = end }); }
+                },
+                std::none => {},
+            }
+            return std::ok(flac_stream{
+                .file = move file,
+                .first_frame = at,
+                .at = at,
+                .stream_rate = rate,
+                .stream_channels = channels,
+                .stream_bits = bits,
+                .total = total,
+                .looping = kept,
+                .points = move points,
+                .warm = default,
+                .work = default,
+            });
+        }
+
+        u32 rate() { return this.stream_rate; }
+        u32 channels() { return this.stream_channels; }
+
+        std::option<u64> length() {
+            if (this.total == 0) { return std::none; }
+            return std::some(this.total);
+        }
+
+        std::option<loop_range> loop() { return this.looping; }
+
+        std::result<usize, decode_error> next(mut std::darray<f32>& out) mut {
+            // a frame starts with the sync code 0xfff8 or 0xfff9; anything else before it is skipped
+            while (this.at + 2 <= this.file.length() && !(this.file[this.at] == 0xff && (this.file[this.at + 1] & 0xfe) == 0xf8)) {
+                this.at += 1;
+            }
+            if (this.at + 2 > this.file.length()) { return std::ok(0); }
+            mut msb_bits r = msb_bits{ .bytes = this.file.as_span() };
+            r.at = this.at * 8 + 16;
+            u32 size_code = cast::truncate<u32>(r.bits(4));
+            u32 rate_code = cast::truncate<u32>(r.bits(4));
+            u32 assignment = cast::truncate<u32>(r.bits(4));
+            u32 bits_code = cast::truncate<u32>(r.bits(3));
+            _ = r.bits(1);
+            // the frame or sample number, UTF-8 style: its length from the first byte's leading ones
+            u64 first = r.bits(8);
+            mut u32 extra = 0;
+            while (extra < 7 && ((first << extra) & 0x80) != 0) { extra += 1; }
+            if (extra > 1) { _ = r.bits((extra - 1) * 8); }
+            mut usize block = match (size_code) {
+                0 => 0,
+                1 => 192,
+                2 => 576,
+                3 => 1152,
+                4 => 2304,
+                5 => 4608,
+                6 => cast::truncate<usize>(r.bits(8)) + 1,
+                7 => cast::truncate<usize>(r.bits(16)) + 1,
+                _ => cast<usize>(256) << cast<usize>(size_code - 8),
+            };
+            if (rate_code == 12) { _ = r.bits(8); } else if (rate_code == 13 || rate_code == 14) { _ = r.bits(16); }
+            if (rate_code == 15) { return std::error(decode_error::damaged); }
+            _ = r.bits(8);      // CRC-8
+            if (block == 0 || r.short) { return std::error(decode_error::damaged); }
+            mut u32 bits = match (bits_code) {
+                0 => this.stream_bits,
+                1 => 8,
+                2 => 12,
+                4 => 16,
+                5 => 20,
+                6 => 24,
+                7 => 32,
+                _ => 0,
+            };
+            if (bits == 0) { return std::error(decode_error::damaged); }
+            u32 count = if (assignment < 8) { assignment + 1 } else { 2 };
+            if (assignment > 10) { return std::error(decode_error::damaged); }
+            if (count != this.stream_channels) { return std::error(decode_error::unsupported); }
+            usize c = cast<usize>(count);
+            this.work.resize(block * c, 0);
+            for (usize ch : 0..c) {
+                // the side channel of a stereo pair has one bit more
+                bool side = (assignment == 8 && ch == 1) || (assignment == 9 && ch == 0) || (assignment == 10 && ch == 1);
+                u32 channel_bits = bits + (if (side) { 1 } else { 0 });
+                this.subframe(mut r, ch * block, block, channel_bits)?;
+            }
+            r.align();
+            _ = r.bits(16);     // CRC-16
+            if (r.short) { return std::error(decode_error::damaged); }
+            this.at = r.at / 8;
+            // undoing the stereo decorrelation, then interleaved as f32
+            if (assignment >= 8) {
+                for (usize i : 0..block) {
+                    i64 a = this.work[i];
+                    i64 b = this.work[block + i];
+                    (i64 left, i64 right) = match (assignment) {
+                        8 => (a, a - b),
+                        9 => (a + b, b),
+                        _ => {
+                            i64 mid = (a << 1) | (b & 1);
+                            ((mid + b) >> 1, (mid - b) >> 1)
+                        },
+                    };
+                    this.work[i] = left;
+                    this.work[block + i] = right;
+                }
+            }
+            f64 scale = 1.0 / cast::round<f64>(cast<u64>(1) << cast<u64>(bits - 1));
+            out.reserve(block * c);
+            for (usize i : 0..block) {
+                for (usize ch : 0..c) { out.push(cast::round<f32>(cast::round<f64>(this.work[ch * block + i]) * scale)); }
+            }
+            return std::ok(block);
+        }
+
+        u64 rewind_to(u64 frame) mut {
+            mut flac_seek_point best = flac_seek_point{};
+            for (flac_seek_point p : this.points) {
+                if (p.frame <= frame && p.frame >= best.frame) { best = p; }
+            }
+            usize offset = cast::truncate<usize>(best.offset);
+            if (this.first_frame + offset >= this.file.length()) {
+                this.at = this.first_frame;
+                return 0;
+            }
+            this.at = this.first_frame + offset;
+            return best.frame;
+        }
+
+    private:
+        std::darray<u8>                 file;
+        usize                           first_frame;    // the byte where the first frame starts
+        usize                           at;             // the byte where the next frame starts
+        u32                             stream_rate;
+        u32                             stream_channels;
+        u32                             stream_bits;
+        u64                             total;          // frames per channel (0: unknown)
+        std::option<loop_range>         looping;
+        std::darray<flac_seek_point>    points;
+        std::darray<i64>                warm;           // an LPC subframe's coefficients
+        std::darray<i64>                work;           // a frame's samples, channel after channel
+
+        // One channel's subframe into work[from..from + block)
+        std::result<void, decode_error> subframe(mut msb_bits& r, usize from, usize block, u32 bits_in) mut {
+            if (r.bit() != 0) { return std::error(decode_error::damaged); }
+            u32 kind = cast::truncate<u32>(r.bits(6));
+            mut u32 wasted = 0;
+            if (r.bit() == 1) { wasted = cast::truncate<u32>(r.unary()) + 1; }
+            if (wasted >= bits_in) { return std::error(decode_error::damaged); }
+            u32 bits = bits_in - wasted;
+            if (kind == 0) {
+                i64 v = r.signed_bits(bits);
+                for (usize i : 0..block) { this.work[from + i] = v; }
+            } else if (kind == 1) {
+                for (usize i : 0..block) { this.work[from + i] = r.signed_bits(bits); }
+            } else if (kind >= 8 && kind <= 12) {
+                usize order = cast<usize>(kind - 8);
+                if (order > block) { return std::error(decode_error::damaged); }
+                for (usize i : 0..order) { this.work[from + i] = r.signed_bits(bits); }
+                this.residual(mut r, from, block, order)?;
+                for (usize i : order..block) {
+                    usize n = from + i;
+                    i64 prediction = match (order) {
+                        0 => 0,
+                        1 => this.work[n - 1],
+                        2 => 2 * this.work[n - 1] - this.work[n - 2],
+                        3 => 3 * this.work[n - 1] - 3 * this.work[n - 2] + this.work[n - 3],
+                        _ => 4 * this.work[n - 1] - 6 * this.work[n - 2] + 4 * this.work[n - 3] - this.work[n - 4],
+                    };
+                    this.work[n] = this.work[n] + prediction;
+                }
+            } else if (kind >= 32) {
+                usize order = cast<usize>(kind - 31);
+                if (order > block) { return std::error(decode_error::damaged); }
+                for (usize i : 0..order) { this.work[from + i] = r.signed_bits(bits); }
+                u32 precision = cast::truncate<u32>(r.bits(4)) + 1;
+                if (precision == 16) { return std::error(decode_error::damaged); }
+                i64 shift = r.signed_bits(5);
+                if (shift < 0) { return std::error(decode_error::unsupported); }
+                this.warm.clear();
+                for (usize i : 0..order) { this.warm.push(r.signed_bits(precision)); }
+                this.residual(mut r, from, block, order)?;
+                for (usize i : order..block) {
+                    usize n = from + i;
+                    mut i64 sum = 0;
+                    for (usize j : 0..order) { sum += this.warm[j] * this.work[n - 1 - j]; }
+                    this.work[n] = this.work[n] + (sum >> shift);
+                }
+            } else {
+                return std::error(decode_error::damaged);
+            }
+            if (wasted > 0) {
+                for (usize i : 0..block) { this.work[from + i] = this.work[from + i] << cast<i64>(wasted); }
+            }
+            if (r.short) { return std::error(decode_error::damaged); }
+            return std::ok();
+        }
+
+        // The residual after `order` warm-up samples into work[from + order..from + block)
+        std::result<void, decode_error> residual(mut msb_bits& r, usize from, usize block, usize order) mut {
+            u64 method = r.bits(2);
+            if (method > 1) { return std::error(decode_error::damaged); }
+            u32 parameter_bits = if (method == 0) { 4 } else { 5 };
+            u64 escape = if (method == 0) { 15 } else { 31 };
+            u32 partition_order = cast::truncate<u32>(r.bits(4));
+            usize partitions = cast<usize>(1) << cast<usize>(partition_order);
+            if ((block % partitions) != 0 || block / partitions < order) { return std::error(decode_error::damaged); }
+            mut usize n = from + order;
+            for (usize p : 0..partitions) {
+                usize count = block / partitions - (if (p == 0) { order } else { 0 });
+                u64 parameter = r.bits(parameter_bits);
+                if (parameter == escape) {
+                    u32 raw = cast::truncate<u32>(r.bits(5));
+                    for (usize i : 0..count) { this.work[n + i] = r.signed_bits(raw); }
+                } else {
+                    u32 k = cast::truncate<u32>(parameter);
+                    for (usize i : 0..count) {
+                        u64 high = r.unary();
+                        u64 v = (high << cast<u64>(k)) | r.bits(k);
+                        // zigzag: 0, -1, 1, -2, ...
+                        this.work[n + i] = if ((v & 1) != 0) { -cast::truncate<i64>(v >> 1) - 1 } else { cast::truncate<i64>(v >> 1) };
+                        if (r.short) { return std::error(decode_error::damaged); }
+                    }
+                }
+                n += count;
+            }
+            return std::ok();
+        }
+    }
+}

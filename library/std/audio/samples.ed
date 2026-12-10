@@ -1,0 +1,504 @@
+// The Edax standard library: module std::audio::samples (see samples.edh).
+
+namespace std::audio {
+    // pi (std::math is loaded only for programs that name it)
+    private compile_time f64 samples_pi = 3.141592653589793;
+
+    channel_layout layout_of(u32 channels) {
+        return match (channels) {
+            1 => channel_layout::mono,
+            2 => channel_layout::stereo,
+            4 => channel_layout::quad,
+            6 => channel_layout::surround_5_1,
+            8 => channel_layout::surround_7_1,
+            _ => channel_layout::other,
+        };
+    }
+
+    struct buffer {
+        static buffer silent(u32 rate, u32 channels, usize frames) {
+            mut std::darray<f32> samples = default;
+            samples.resize(frames * cast<usize>(channels), 0.0);
+            return buffer{ .rate = rate, .channels = channels, .samples = move samples };
+        }
+
+        usize frames() {
+            if (this.channels == 0) { return 0; }
+            return this.samples.length() / cast<usize>(this.channels);
+        }
+
+        std::time::duration duration() {
+            if (this.rate == 0) { return std::time::duration::nanoseconds(0); }
+            return std::time::duration::nanoseconds(cast<u64>(this.frames()) * 1000000000 / cast<u64>(this.rate));
+        }
+
+        f32 at(usize frame, u32 which) {
+            return this.samples[frame * cast<usize>(this.channels) + cast<usize>(which)];
+        }
+
+        std::darray<f32> channel(u32 which) {
+            mut std::darray<f32> out = default;
+            usize n = this.frames();
+            out.reserve(n);
+            for (usize f : 0..n) { out.push(this.at(f, which)); }
+            return out;
+        }
+
+        buffer slice(usize from, usize to) {
+            usize end = to.min(this.frames());
+            usize start = from.min(end);
+            usize c = cast<usize>(this.channels);
+            mut std::darray<f32> out = default;
+            out.reserve((end - start) * c);
+            for (usize i : start * c..end * c) { out.push(this.samples[i]); }
+            return buffer{ .rate = this.rate, .channels = this.channels, .samples = move out };
+        }
+    }
+
+    // ---- sample formats ----------------------------------------------------------------------------
+
+    std::darray<f32> from_uint8(std::span<u8> samples) {
+        mut std::darray<f32> out = default;
+        out.reserve(samples.length());
+        for (u8 s : samples) { out.push((cast::round<f32>(s) - 128.0) / 128.0); }
+        return out;
+    }
+
+    std::darray<f32> from_int16(std::span<i16> samples) {
+        mut std::darray<f32> out = default;
+        out.reserve(samples.length());
+        for (i16 s : samples) { out.push(cast::round<f32>(s) / 32768.0); }
+        return out;
+    }
+
+    std::darray<f32> from_int24(std::span<u8> bytes) {
+        mut std::darray<f32> out = default;
+        usize n = bytes.length() / 3;
+        out.reserve(n);
+        for (usize i : 0..n) {
+            u32 raw = cast<u32>(bytes[i * 3]) | (cast<u32>(bytes[i * 3 + 1]) << 8) | (cast<u32>(bytes[i * 3 + 2]) << 16);
+            // sign-extended from 24 bits
+            mut i64 v = cast<i64>(raw);
+            if (v >= 0x800000) { v -= 0x1000000; }
+            out.push(cast::round<f32>(cast::round<f64>(v) / 8388608.0));
+        }
+        return out;
+    }
+
+    std::darray<f32> from_int32(std::span<i32> samples) {
+        mut std::darray<f32> out = default;
+        out.reserve(samples.length());
+        for (i32 s : samples) { out.push(cast::round<f32>(cast::round<f64>(s) / 2147483648.0)); }
+        return out;
+    }
+
+    std::darray<f32> from_float64(std::span<f64> samples) {
+        mut std::darray<f32> out = default;
+        out.reserve(samples.length());
+        for (f64 s : samples) { out.push(cast::round<f32>(s)); }
+        return out;
+    }
+
+    // A small seeded generator for dither (xorshift64*): numbers in [0, 1)
+    private struct dither_noise {
+        u64 state = 0x9e3779b97f4a7c15;
+
+        static dither_noise seeded(u64 seed) {
+            return dither_noise{ .state = if (seed == 0) { 0x9e3779b97f4a7c15 } else { seed } };
+        }
+
+        f64 next() mut {
+            this.state ^= this.state >> 12;
+            this.state ^= this.state << 25;
+            this.state ^= this.state >> 27;
+            u64 r = this.state *% 0x2545f4914f6cdd1d;
+            return cast::round<f64>(r >> 11) / 9007199254740992.0;
+        }
+
+        // Triangular noise from -1 to 1 (two uniform numbers subtracted)
+        f64 triangular() mut {
+            f64 a = this.next();
+            f64 b = this.next();
+            return a - b;
+        }
+    }
+
+    // `v` (-1..1) as an integer of `scale` steps a side, rounded, dithered when asked, clipped to
+    // low..high (scale is the format's negative full scale, as in the from_ conversions: an
+    // integer converted to f32 and back is the same integer)
+    private i64 quantized(f32 v, f64 scale, f64 low, f64 high, bool dither, mut dither_noise& noise) {
+        mut f64 x = cast::round<f64>(v.clamp(-1.0, 1.0)) * scale;
+        if (dither) { x += noise.triangular(); }
+        return cast::truncate<i64>((x + 0.5).floor().clamp(low, high));
+    }
+
+    std::darray<u8> to_uint8(std::span<f32> samples, bool dither, u64 seed) {
+        mut dither_noise noise = dither_noise::seeded(seed);
+        mut std::darray<u8> out = default;
+        out.reserve(samples.length());
+        for (f32 s : samples) { out.push(cast::truncate<u8>(quantized(s, 128.0, -128.0, 127.0, dither, mut noise) + 128)); }
+        return out;
+    }
+
+    std::darray<i16> to_int16(std::span<f32> samples, bool dither, u64 seed) {
+        mut dither_noise noise = dither_noise::seeded(seed);
+        mut std::darray<i16> out = default;
+        out.reserve(samples.length());
+        for (f32 s : samples) { out.push(cast::truncate<i16>(quantized(s, 32768.0, -32768.0, 32767.0, dither, mut noise))); }
+        return out;
+    }
+
+    std::darray<u8> to_int24(std::span<f32> samples) {
+        mut dither_noise noise = default;
+        mut std::darray<u8> out = default;
+        out.reserve(samples.length() * 3);
+        for (f32 s : samples) {
+            // two's complement in 24 bits
+            u32 v = cast::truncate<u32>(quantized(s, 8388608.0, -8388608.0, 8388607.0, false, mut noise) + 0x1000000) & 0xffffff;
+            out.push(cast::truncate<u8>(v));
+            out.push(cast::truncate<u8>(v >> 8));
+            out.push(cast::truncate<u8>(v >> 16));
+        }
+        return out;
+    }
+
+    std::darray<i32> to_int32(std::span<f32> samples) {
+        mut dither_noise noise = default;
+        mut std::darray<i32> out = default;
+        out.reserve(samples.length());
+        for (f32 s : samples) { out.push(cast::truncate<i32>(quantized(s, 2147483648.0, -2147483648.0, 2147483647.0, false, mut noise))); }
+        return out;
+    }
+
+    std::darray<std::darray<f32>> deinterleave(std::span<f32> samples, u32 channels) {
+        usize c = cast<usize>(channels);
+        usize frames = if (c == 0) { 0 } else { samples.length() / c };
+        mut std::darray<std::darray<f32>> out = default;
+        for (usize ch : 0..c) {
+            mut std::darray<f32> one = default;
+            one.reserve(frames);
+            for (usize f : 0..frames) { one.push(samples[f * c + ch]); }
+            out.push(move one);
+        }
+        return out;
+    }
+
+    std::darray<f32> interleave(std::span<std::darray<f32>> channels) {
+        mut std::darray<f32> out = default;
+        if (channels.length() == 0) { return out; }
+        mut usize frames = channels[0].length();
+        for (std::darray<f32>& c : channels) { frames = frames.min(c.length()); }
+        out.reserve(frames * channels.length());
+        for (usize f : 0..frames) {
+            for (std::darray<f32>& c : channels) { out.push(c[f]); }
+        }
+        return out;
+    }
+
+    // ---- channels ----------------------------------------------------------------------------------
+
+    private compile_time f32 minus_3_db = 0.70710678;
+
+    // A 5.1 or 7.1 frame mixed down to left and right (centre and surrounds at -3 dB, LFE left out)
+    private (f32, f32) to_stereo(buffer& from, usize f) {
+        mut f32 l = from.at(f, 0) + minus_3_db * from.at(f, 2) + minus_3_db * from.at(f, 4);
+        mut f32 r = from.at(f, 1) + minus_3_db * from.at(f, 2) + minus_3_db * from.at(f, 5);
+        if (from.channels == 8) {
+            l += minus_3_db * from.at(f, 6);
+            r += minus_3_db * from.at(f, 7);
+        }
+        return (l, r);
+    }
+
+    buffer remix(buffer& from, u32 channels) {
+        if (channels == from.channels) { return buffer{ .rate = from.rate, .channels = from.channels, .samples = from.samples.clone() }; }
+        usize frames = from.frames();
+        mut buffer out = buffer::silent(from.rate, channels, frames);
+        usize c = cast<usize>(channels);
+        bool surround = from.channels == 6 || from.channels == 8;
+        for (usize f : 0..frames) {
+            if (from.channels == 1) {
+                f32 v = from.at(f, 0);
+                if (channels == 1) {
+                    out.samples[f] = v;
+                } else {
+                    out.samples[f * c] = v;
+                    out.samples[f * c + 1] = v;
+                }
+            } else if (surround && channels <= 2) {
+                (f32 l, f32 r) = to_stereo(from, f);
+                if (channels == 2) {
+                    out.samples[f * c] = l;
+                    out.samples[f * c + 1] = r;
+                } else {
+                    out.samples[f] = 0.5 * (l + r);
+                }
+            } else if (channels == 1) {
+                mut f32 sum = 0.0;
+                for (u32 ch : 0..from.channels) { sum += from.at(f, ch); }
+                out.samples[f] = sum / cast::round<f32>(from.channels);
+            } else {
+                for (u32 ch : 0..channels.min(from.channels)) { out.samples[f * c + cast<usize>(ch)] = from.at(f, ch); }
+            }
+        }
+        return out;
+    }
+
+    // ---- rate --------------------------------------------------------------------------------------
+
+    private compile_time usize resampler_phases = 512;
+
+    // The modified Bessel function of the first kind, order 0 (Kaiser's window)
+    private f64 bessel_i0(f64 x) {
+        mut f64 sum = 1.0;
+        mut f64 term = 1.0;
+        f64 half = x * 0.5;
+        for (u32 k : 1..64) {
+            f64 t = half / cast::round<f64>(k);
+            term *= t * t;
+            sum += term;
+            if (term < sum * 1e-17) { break; }
+        }
+        return sum;
+    }
+
+    class resampler {
+    public:
+        static resampler make(u32 channels, u32 from_rate, u32 to_rate, resample_quality quality) {
+            run_time check (channels > 0 && from_rate > 0 && to_rate > 0) else "std::audio::resampler: channels and rates must be above 0";
+            usize half = match (quality) {
+                resample_quality::fast => 1,
+                resample_quality::good => 16,
+                resample_quality::best => 32,
+            };
+            f64 beta = match (quality) {
+                resample_quality::fast => 0.0,
+                resample_quality::good => 8.0,
+                resample_quality::best => 10.0,
+            };
+            f64 pass = match (quality) {
+                resample_quality::fast => 1.0,
+                resample_quality::good => 0.85,
+                resample_quality::best => 0.9,
+            };
+            f64 cutoff = (cast::round<f64>(to_rate) / cast::round<f64>(from_rate)).min(1.0) * pass;
+            usize taps = half * 2;
+            mut std::darray<f32> table = default;
+            table.resize((resampler_phases + 1) * taps, 0.0);
+            f64 i0_beta = bessel_i0(beta);
+            for (usize p : 0..resampler_phases + 1) {
+                f64 frac = cast::round<f64>(p) / cast::round<f64>(resampler_phases);
+                mut f64 sum = 0.0;
+                mut std::darray<f64> row = default;
+                for (usize k : 0..taps) {
+                    f64 x = cast::round<f64>(k) - cast::round<f64>(half) + 1.0 - frac;
+                    mut f64 h = 0.0;
+                    if (quality == resample_quality::fast) {
+                        h = (1.0 - x.abs()).max(0.0);
+                    } else {
+                        f64 w = x / cast::round<f64>(half);
+                        if (w.abs() < 1.0) {
+                            f64 t = samples_pi * cutoff * x;
+                            f64 sinc = if (t.abs() < 1e-12) { 1.0 } else { t.sin() / t };
+                            h = cutoff * sinc * bessel_i0(beta * (1.0 - w * w).sqrt()) / i0_beta;
+                        }
+                    }
+                    row.push(h);
+                    sum += h;
+                }
+                for (usize k : 0..taps) {
+                    table[p * taps + k] = cast::round<f32>(if (sum != 0.0) { row[k] / sum } else { 0.0 });
+                }
+            }
+            mut resampler r = resampler{
+                .channels = channels,
+                .half = half,
+                .table = move table,
+                .base_step = cast::round<f64>(from_rate) / cast::round<f64>(to_rate),
+                .speed = 1.0,
+                .pending = default,
+                .index = 0,
+                .fraction = 0.0,
+                .weights = default,
+            };
+            r.weights.resize(taps, 0.0);
+            r.reset();
+            return r;
+        }
+
+        void set_ratio(f64 value) mut {
+            run_time check (value > 0.0) else "std::audio::resampler::set_ratio: the ratio must be above 0";
+            this.speed = value;
+        }
+
+        f64 ratio() { return this.speed; }
+
+        void process(std::span<f32> input, mut std::darray<f32>& output) mut {
+            for (f32 s : input) { this.pending.push(s); }
+            this.produce(mut output);
+        }
+
+        void finish(mut std::darray<f32>& output) mut {
+            for (usize i : 0..this.half * cast<usize>(this.channels)) { this.pending.push(0.0); }
+            this.produce(mut output);
+        }
+
+        void reset() mut {
+            this.pending.clear();
+            // `half` frames of silence before the first: the history the first output frames need
+            for (usize i : 0..this.half * cast<usize>(this.channels)) { this.pending.push(0.0); }
+            this.index = this.half;
+            this.fraction = 0.0;
+        }
+
+    private:
+        u32                 channels;
+        usize               half;           // taps on each side of the output's position
+        std::darray<f32>    table;          // (phases + 1) rows of 2 * half weights
+        f64                 base_step;      // input frames per output frame at ratio 1
+        f64                 speed;          // the ratio
+        std::darray<f32>    pending;        // input frames not yet used up (interleaved)
+        usize               index;          // the next output's position in `pending`: this frame...
+        f64                 fraction;       // ...and this much (0..1) of the way to the next (kept apart from
+                                            // the index so the rounding doesn't depend on how far in it is)
+        std::darray<f32>    weights;        // the current output frame's weights (2 * half)
+
+        // Every output frame whose taps are all in `pending`, then the frames no later output needs dropped
+        void produce(mut std::darray<f32>& output) mut {
+            usize c = cast<usize>(this.channels);
+            usize taps = this.half * 2;
+            usize frames = this.pending.length() / c;
+            f64 step = this.base_step * this.speed;
+            while (this.index + this.half < frames) {
+                f64 phase = this.fraction * cast::round<f64>(resampler_phases);
+                usize p0 = cast::truncate<usize>(phase.floor()).min(resampler_phases - 1);
+                f32 t = cast::round<f32>(phase - cast::round<f64>(p0));
+                for (usize k : 0..taps) {
+                    f32 a = this.table[p0 * taps + k];
+                    f32 b = this.table[(p0 + 1) * taps + k];
+                    this.weights[k] = a + (b - a) * t;
+                }
+                usize first = this.index + 1 - this.half;
+                for (usize ch : 0..c) {
+                    mut f32 sum = 0.0;
+                    for (usize k : 0..taps) { sum += this.weights[k] * this.pending[(first + k) * c + ch]; }
+                    output.push(sum);
+                }
+                this.fraction += step;
+                f64 whole = this.fraction.floor();
+                this.index += cast::truncate<usize>(whole);
+                this.fraction -= whole;
+            }
+            // keep from the first frame the next output reads
+            if (this.index + 1 > this.half) {
+                usize drop = (this.index + 1 - this.half).min(frames);
+                if (drop > 0) {
+                    usize keep = (frames - drop) * c;
+                    for (usize i : 0..keep) { this.pending[i] = this.pending[drop * c + i]; }
+                    this.pending.truncate(keep);
+                    this.index -= drop;
+                }
+            }
+        }
+    }
+
+    buffer resample(buffer& from, u32 rate, resample_quality quality) {
+        if (rate == from.rate) { return buffer{ .rate = from.rate, .channels = from.channels, .samples = from.samples.clone() }; }
+        usize wanted = cast::truncate<usize>((cast::round<f64>(from.frames()) * cast::round<f64>(rate) / cast::round<f64>(from.rate) + 0.5).floor());
+        mut resampler r = resampler::make(from.channels, from.rate, rate, quality);
+        mut std::darray<f32> out = default;
+        out.reserve(wanted * cast<usize>(from.channels) + 64);
+        r.process(from.samples.as_span(), mut out);
+        r.finish(mut out);
+        out.resize(wanted * cast<usize>(from.channels), 0.0);
+        return buffer{ .rate = rate, .channels = from.channels, .samples = move out };
+    }
+
+    // ---- measuring ---------------------------------------------------------------------------------
+
+    f32 peak(std::span<f32> samples) {
+        mut f32 p = 0.0;
+        for (f32 s : samples) { p = p.max(s.abs()); }
+        return p;
+    }
+
+    f64 rms(std::span<f32> samples) {
+        if (samples.length() == 0) { return 0.0; }
+        mut f64 sum = 0.0;
+        for (f32 s : samples) { sum += cast::round<f64>(s) * cast::round<f64>(s); }
+        return (sum / cast::round<f64>(samples.length())).sqrt();
+    }
+
+    f64 decibels(f64 level) {
+        return 20.0 * level.log10();
+    }
+
+    usize zero_crossings(std::span<f32> samples, u32 channels, u32 channel) {
+        usize c = cast<usize>(channels);
+        usize frames = samples.length() / c;
+        mut usize n = 0;
+        for (usize f : 1..frames) {
+            bool before = samples[(f - 1) * c + cast<usize>(channel)] < 0.0;
+            bool now = samples[f * c + cast<usize>(channel)] < 0.0;
+            if (before != now) { n += 1; }
+        }
+        return n;
+    }
+
+    std::darray<f64> spectrum(std::span<f32> samples, u32 channels, u32 channel, usize size) {
+        run_time check (size >= 2 && (size & (size - 1)) == 0) else "std::audio::spectrum: the size must be a power of two";
+        usize c = cast<usize>(channels);
+        usize frames = samples.length() / c;
+        mut std::darray<f64> re = default;
+        mut std::darray<f64> im = default;
+        re.resize(size, 0.0);
+        im.resize(size, 0.0);
+        for (usize i : 0..size.min(frames)) {
+            f64 window = 0.5 - 0.5 * ((2.0 * samples_pi) * cast::round<f64>(i) / cast::round<f64>(size)).cos();
+            re[i] = cast::round<f64>(samples[i * c + cast<usize>(channel)]) * window;
+        }
+        // bit-reversed order, then the butterflies (radix 2, in place)
+        mut usize j = 0;
+        for (usize i : 1..size) {
+            mut usize mask = size >> 1;
+            while ((j & mask) != 0) {
+                j ^= mask;
+                mask >>= 1;
+            }
+            j |= mask;
+            if (i < j) {
+                f64 tr = re[i];
+                re[i] = re[j];
+                re[j] = tr;
+                f64 ti = im[i];
+                im[i] = im[j];
+                im[j] = ti;
+            }
+        }
+        mut usize length = 2;
+        while (length <= size) {
+            f64 angle = -(2.0 * samples_pi) / cast::round<f64>(length);
+            for (usize group : 0..size / length) {
+                usize start = group * length;
+                for (usize k : 0..length / 2) {
+                    f64 wr = (angle * cast::round<f64>(k)).cos();
+                    f64 wi = (angle * cast::round<f64>(k)).sin();
+                    usize a = start + k;
+                    usize b = a + length / 2;
+                    f64 xr = re[b] * wr - im[b] * wi;
+                    f64 xi = re[b] * wi + im[b] * wr;
+                    re[b] = re[a] - xr;
+                    im[b] = im[a] - xi;
+                    re[a] = re[a] + xr;
+                    im[a] = im[a] + xi;
+                }
+            }
+            length *= 2;
+        }
+        mut std::darray<f64> magnitudes = default;
+        for (usize k : 0..size / 2 + 1) {
+            magnitudes.push((re[k] * re[k] + im[k] * im[k]).sqrt() * 2.0 / cast::round<f64>(size));
+        }
+        return magnitudes;
+    }
+}

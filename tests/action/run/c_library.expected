@@ -3,4 +3,6 @@ exit: 0
 cos(0) = 1.0, pow(2, 10) = 1024.0
 true
 true
+sqrt(81) = 9.0, fmax(2, 3) = 3.0
+missing: no_such_function
 --- stderr

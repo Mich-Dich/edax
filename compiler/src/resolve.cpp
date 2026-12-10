@@ -153,8 +153,10 @@ std::string join_ns(const std::string& ns, const std::string& name) { return ns.
 std::string item_key(const Decl& d) { return join_ns(d.ns, d.name); }
 
 // "a::b" → {"a::b", "a", ""}: the namespaces searched for an unqualified name (spec 30).
-std::vector<std::string> enclosing_levels(const std::string& ns) {
-    std::vector<std::string> out;
+const std::vector<std::string>& enclosing_levels(const std::string& ns) {
+    thread_local std::map<std::string, std::vector<std::string>, std::less<>> made;   // few namespaces, asked very often
+    if (auto it = made.find(ns); it != made.end()) return it->second;
+    std::vector<std::string>& out = made[ns];
     std::string              cur = ns;
     while (!cur.empty()) {
         out.push_back(cur);
@@ -163,6 +165,16 @@ std::vector<std::string> enclosing_levels(const std::string& ns) {
     }
     out.push_back("");
     return out;
+}
+
+// Only the global namespace (a path written `::a::b`), and no namespace at all.
+const std::vector<std::string>& global_level() {
+    static const std::vector<std::string> levels{""};
+    return levels;
+}
+const std::vector<std::string>& no_levels() {
+    static const std::vector<std::string> levels;
+    return levels;
 }
 
 // A key as written in messages: a global name gets its `::` ("::version") so it reads as one.
@@ -302,6 +314,15 @@ public:
         }
         for (const DeclPtr& mem : d.as<TypeDecl>().members) resolve_decl(*mem, sym);
         return sym;
+    }
+
+    void build_library_body(Module& m, bool from_header, Symbol* s, Symbol* self, FunctionDecl& fn) {
+        FileScope fs(*this, &m, from_header);
+        ns_             = !fn.ns.empty() ? fn.ns : self ? self->ns : s->ns;
+        symbol_of_[&fn] = s;
+        TemplateScope ts(*this, fn);
+        resolve_function(fn, self, true);
+        apply_wraps(fn, self);
     }
 
     void build_instance_body(Module& m, bool from_header, Symbol* inst, FunctionDecl& fn) {
@@ -1029,7 +1050,7 @@ private:
     // A name found at more than one level is ambiguous (spec 30, rule 3).
     Unqualified lookup_unqualified(const std::string& name, Span span, bool global, bool report) {
         Unqualified out;
-        std::vector<std::string> levels = global ? std::vector<std::string>{""} : enclosing_levels(ns_);
+        const std::vector<std::string>& levels = global ? global_level() : enclosing_levels(ns_);
         std::vector<std::pair<std::string, std::vector<Symbol*>>> hits;
         for (const std::string& level : levels) {
             std::string key = join_ns(level, name);
@@ -2518,7 +2539,7 @@ private:
             for (const PathSegment& seg : a->target.segments) target = join_ns(target, seg.name);
             heads.push_back(target);
         }
-        std::vector<std::string> levels = p.global ? std::vector<std::string>{""} : enclosing_levels(ns_);
+        const std::vector<std::string>& levels = p.global ? global_level() : enclosing_levels(ns_);
         for (const std::string& level : levels) heads.push_back(join_ns(level, p.segments[0].name));
         for (const std::string& head : heads) {
             Found f = find_items(join_ns(head, tail));
@@ -2617,7 +2638,7 @@ private:
             return nullptr;
         }
         if (!u.hidden) {
-            for (const std::string& level : global ? std::vector<std::string>{""} : enclosing_levels(ns_)) {
+            for (const std::string& level : global ? global_level() : enclosing_levels(ns_)) {
                 if (report_unimported(join_ns(level, name), span)) return nullptr;
             }
         }
@@ -2656,7 +2677,7 @@ private:
             if (!ns_.empty() || global) {
                 note(e, std::format("searched {}", [&] {
                          std::string list;
-                         std::vector<std::string> levels = global ? std::vector<std::string>{""} : enclosing_levels(ns_);
+                         const std::vector<std::string>& levels = global ? global_level() : enclosing_levels(ns_);
                          for (std::size_t i = 0; i < levels.size(); ++i) {
                              list += (i ? ", " : "") + (levels[i].empty() ? std::string("the global namespace") : "'" + levels[i] + "'");
                          }
@@ -2784,13 +2805,14 @@ private:
                 for (const Scope& sc : scopes_) local = local || sc.names.contains(segs[0].name);
                 if (local) break;
                 // `ui::vec2` with `namespace ui = std::ui;`: look in the alias's target.
+                const ast::NamespaceAlias* a = !where && segs.size() >= 2 ? find_alias(segs[0].name) : nullptr;
                 bool shadowed = false;   // an alias colliding with a real name (reported elsewhere) isn't used
-                for (const std::string& level : enclosing_levels(ns_)) {
+                for (const std::string& level : a ? enclosing_levels(ns_) : no_levels()) {
                     shadowed = shadowed || namespace_visible(join_ns(level, segs[0].name)) ||
                                !find_items(join_ns(level, segs[0].name)).symbols.empty();
                 }
-                if (!where && segs.size() >= 2 && !shadowed) {
-                    if (const ast::NamespaceAlias* a = find_alias(segs[0].name)) {
+                if (a && !shadowed) {
+                    {
                         std::vector<PathSegment> full;
                         for (const PathSegment& t : a->target.segments) {
                             PathSegment c;
@@ -2805,7 +2827,7 @@ private:
                 }
             }
             const std::string        from   = where ? *where : ns_;
-            std::vector<std::string> levels = path.global ? std::vector<std::string>{""} : enclosing_levels(from);
+            const std::vector<std::string>& levels = path.global ? global_level() : enclosing_levels(from);
             // The longest prefix without template arguments that names something.
             std::size_t limit = 0;
             while (limit < segs.size() && !segs[limit].has_template_args) ++limit;
@@ -2911,7 +2933,7 @@ private:
             Symbol*     sym = nullptr;   // null: only the namespace segs[0] exists here
         };
         std::vector<Match>       matches;
-        std::vector<std::string> levels = path.global ? std::vector<std::string>{""} : enclosing_levels(ns_);
+        const std::vector<std::string>& levels = path.global ? global_level() : enclosing_levels(ns_);
         for (const std::string& level : levels) {
             std::vector<std::string> prefixes;
             std::string              q = level;
@@ -3713,6 +3735,12 @@ Symbol* resolve_instance(Program& program, DiagnosticEngine& diags, const Symbol
     Resolver r(program, diags);
     r.set_namespace(templ->ns);   // names in a template resolve where it is written (spec 14, 30)
     return r.build_instance(*templ->module, from_header, decl, params, templ);
+}
+
+void resolve_library_body(Program& program, DiagnosticEngine& diags, const Symbol* s, Symbol* self, FunctionDecl& fn) {
+    bool     in_header = s->module && s->module->header && s->module->header->id == fn.span.file;
+    Resolver r(program, diags);
+    r.build_library_body(*s->module, in_header, const_cast<Symbol*>(s), self, fn);
 }
 
 void resolve_instance_body(Program& program, DiagnosticEngine& diags, const Symbol* templ, Symbol* inst, FunctionDecl& fn) {

@@ -1,0 +1,139 @@
+// The Edax standard library: module std::audio::samples, sound in memory (part of std::audio).
+//
+// Everything here works on `f32` samples from -1 to 1, interleaved (frame by frame, channel by
+// channel): a `buffer` holds them with their rate and channel count; conversions turn the
+// integer and other float formats of files and devices into them and back; `remix` changes the
+// channel count; a `resampler` changes the rate (or the pitch); `peak`, `rms`, `zero_crossings`
+// and `spectrum` measure them (tests, meters, tools).
+//
+// None of it is for the audio thread unless it says so: buffers and conversions allocate. A
+// resampler's `process` allocates only when its input is larger than any before.
+
+namespace std::audio {
+    // Speaker layouts by channel count, in WAV's order (also SMPTE's and most files'):
+    //     1 mono; 2 left, right; 4 front left, front right, back left, back right (quad);
+    //     6 front left, front right, centre, LFE, back left, back right (5.1);
+    //     8 front left, front right, centre, LFE, back left, back right, side left, side right (7.1).
+    enum channel_layout : u8 {
+        mono,
+        stereo,
+        quad,
+        surround_5_1,
+        surround_7_1,
+        other,              // any other count: channels kept by position
+    }
+
+    // The layout of `channels` channels.
+    channel_layout layout_of(u32 channels);
+
+    // Samples in memory: `frames() * channels` interleaved `f32`s at `rate` frames per second.
+    struct buffer {
+        u32                 rate = 48000;
+        u32                 channels = 2;
+        std::darray<f32>    samples = default;
+
+        // A buffer of `frames` frames of silence.
+        static buffer silent(u32 rate, u32 channels, usize frames);
+
+        usize frames();
+
+        // How long it plays.
+        std::time::duration duration();
+
+        // The sample of channel `which` in `frame`.
+        f32 at(usize frame, u32 which);
+
+        // Channel `which`'s samples, in order (a copy).
+        std::darray<f32> channel(u32 which);
+
+        // Frames [from, to) as a buffer of their own.
+        buffer slice(usize from, usize to);
+    }
+
+    // ---- sample formats ----------------------------------------------------------------------------
+    // From the formats of files and devices to f32 (-1 to 1)...
+
+    std::darray<f32> from_uint8(std::span<u8> samples);             // 8-bit WAV: 128 is silence
+    std::darray<f32> from_int16(std::span<i16> samples);
+    std::darray<f32> from_int24(std::span<u8> bytes);               // packed little-endian, 3 bytes a sample
+    std::darray<f32> from_int32(std::span<i32> samples);
+    std::darray<f32> from_float64(std::span<f64> samples);
+
+    // ...and back, clipped to -1..1. Going down to 16 bits or fewer, `dither` adds triangular
+    // noise of one step (TPDF) so quiet sounds fade into noise instead of distorting; it is
+    // seeded by `seed`, so the same input gives the same output.
+    std::darray<u8>  to_uint8(std::span<f32> samples, bool dither, u64 seed);
+    std::darray<i16> to_int16(std::span<f32> samples, bool dither, u64 seed);
+    std::darray<u8>  to_int24(std::span<f32> samples);              // packed little-endian
+    std::darray<i32> to_int32(std::span<f32> samples);
+
+    // Interleaved samples as one array per channel, and back.
+    std::darray<std::darray<f32>> deinterleave(std::span<f32> samples, u32 channels);
+    std::darray<f32> interleave(std::span<std::darray<f32>> channels);
+
+    // ---- channels ----------------------------------------------------------------------------------
+
+    // `from` with `channels` channels. The usual matrices between the layouts above:
+    //     mono to more: the same signal in the front left and right, at full level;
+    //     stereo to mono: the average;
+    //     5.1 and 7.1 to stereo: centre and surrounds mixed in at 0.707 (-3 dB), LFE left out;
+    //     5.1 and 7.1 to mono: the stereo mix's average;
+    //     anything else: channels kept by position, missing ones silent.
+    // The levels are not normalized: a loud 5.1 mix can clip in stereo (the mixer's limiter's job).
+    buffer remix(buffer& from, u32 channels);
+
+    // ---- rate --------------------------------------------------------------------------------------
+
+    // How a resampler trades quality for speed.
+    enum resample_quality : u8 {
+        fast,               // linear interpolation: pitch-shifted voices far away, previews
+        good,               // windowed sinc, 16 taps a side: game sounds, about -80 dB of aliasing
+        best,               // windowed sinc, 32 taps a side: music and device rate conversion, below -100 dB
+    }
+
+    // Changes the rate of a stream of interleaved samples, a block at a time, keeping what it
+    // needs between blocks. Windowed sinc (Kaiser) from a table of 512 phases, interpolated; the
+    // cutoff follows the lower of the two rates, so going down filters what the new rate can't
+    // hold. The ratio may change while it runs (pitch, Doppler): it changes the step only, so a
+    // ratio far above the one it was made for aliases (make it for the highest one).
+    class resampler {
+    public:
+        static resampler make(u32 channels, u32 from_rate, u32 to_rate, resample_quality quality);
+
+        // Plays the input `value` times as fast (1: as made; 2: an octave up, half as long).
+        void set_ratio(f64 value) mut;
+        f64 ratio();
+
+        // Resamples `input` (interleaved, whole frames) and appends what is ready to `output`.
+        // There is no delay: output frame n is input frame n * step, interpolated.
+        void process(std::span<f32> input, mut std::darray<f32>& output) mut;
+
+        // The input's end: appends the last frames that were waiting for more input.
+        void finish(mut std::darray<f32>& output) mut;
+
+        // Forgets the input so far (a new sound starts).
+        void reset() mut;
+    }
+
+    // `from` at `rate`, in one go: `round(frames * rate / from.rate)` frames.
+    buffer resample(buffer& from, u32 rate, resample_quality quality);
+
+    // ---- measuring ---------------------------------------------------------------------------------
+
+    // The largest absolute sample.
+    f32 peak(std::span<f32> samples);
+
+    // The root of the mean square: 0.707 for a full-scale sine.
+    f64 rms(std::span<f32> samples);
+
+    // A level in decibels relative to full scale (1.0 is 0 dB); -inf for silence.
+    f64 decibels(f64 level);
+
+    // How often one channel's samples change sign (a sine of f Hz: about 2 f a second).
+    usize zero_crossings(std::span<f32> samples, u32 channels, u32 channel);
+
+    // The magnitudes of one channel's first `size` frames (a power of two; zero-padded) in
+    // `size / 2 + 1` bins of `rate / size` Hz each, with a Hann window; a full-scale sine centred
+    // on a bin measures about 0.5 there (the window's gain).
+    std::darray<f64> spectrum(std::span<f32> samples, u32 channels, u32 channel, usize size);
+}

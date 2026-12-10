@@ -1,0 +1,175 @@
+// The Edax standard library: module std::audio::synth, sound made from parameters (part of std::audio).
+//
+//     mut std::audio::engine car = std::audio::engine::make(4);
+//     std::audio::voice motor = mix.play_generator(std::unique_ptr<std::audio::engine>::make(move car),
+//         std::audio::voice_options{ .emitter = std::some(std::audio::emitter{ .position = car_position }) });
+//     mix.set_generator(motor, std::audio::control_index<std::audio::engine>("rpm"), 4500.0, 0.3);
+//
+//     std::audio::sound click = std::audio::render(std::audio::synth_voice::make(std::audio::waveform::square, 1200.0), 48000, 0.08);
+//
+// The pieces: oscillators (sine, triangle, and square and saw band-limited with PolyBLEP so that
+// high notes don't alias; a triangle's harmonics fall fast enough without), noise (white and pink), and ADSR envelopes. Built from them, three generators:
+// `synth_voice` (UI sounds, blips, simple music), `engine` (a motor from its rpm and load) and
+// `wind` (gusts). A generator plays in a mixer like a sound (`mixer::play_generator`), its
+// controls moved while it plays (`mixer::set_generator`), or renders a `sound` once (`render`).
+//
+// Generators have controls like effects (audio/effects.edh): `parameter` fields marked
+// `@std::audio::control`, listed with `controls(g)` and numbered in field order.
+
+namespace std::audio {
+    // What an oscillator plays.
+    enum waveform : u8 {
+        sine,
+        square,
+        saw,
+        triangle,
+        white_noise,
+        pink_noise,
+    }
+
+    // White and pink noise, from a seed (the same seed, the same noise).
+    struct noise {
+        u32                 state = 22222;
+        std::array<f32, 7>  rows = default;     // pink noise's filters (Paul Kellett's)
+
+        static noise make(u32 seed);
+
+        // Uniform in -1..1.
+        f32 white() mut;
+
+        // -3 dB an octave, about -1..1.
+        f32 pink() mut;
+    }
+
+    // A periodic waveform at any frequency (or noise).
+    struct oscillator {
+        waveform    shape = waveform::sine;
+        f64         phase = 0.0;            // 0 to 1
+        f32         pulse_width = 0.5;      // the square's high part, 0 to 1
+        noise       source = default;       // for the noise shapes
+
+        static oscillator make(waveform shape);
+
+        // The next sample (-1..1) at `hertz` for `rate` samples a second.
+        f32 next(f32 hertz, u32 rate) mut;
+    }
+
+    // Where an envelope is.
+    enum envelope_stage : u8 {
+        idle,
+        attack,
+        decay,
+        sustain,
+        release,
+    }
+
+    // Attack, decay, sustain, release: a note's loudness over time.
+    struct envelope {
+        f32             attack = 0.005;     // seconds to full
+        f32             decay = 0.1;        // seconds down to `sustain`
+        f32             sustain = 0.7;      // the level held while the gate is on
+        f32             release = 0.2;      // seconds to silence after the gate goes off
+        envelope_stage  stage = envelope_stage::idle;
+        f32             level = 0.0;
+
+        static envelope make(f32 attack, f32 decay, f32 sustain, f32 release);
+
+        // A note starts (on) or ends (off).
+        void gate(bool on) mut;
+
+        // The next value, 0 to 1.
+        f32 next(u32 rate) mut;
+
+        // Whether it is silent and not playing.
+        bool done();
+    }
+
+    // Something that makes sound in blocks, for a mixer or `render`.
+    interface generator : std::sendable {
+        // Gets ready for blocks of up to `frames` frames at `rate` (allocates; not on the audio thread).
+        void prepare(u32 rate, u32 frames) mut;
+
+        // The channels it makes (1 or 2).
+        u32 channels();
+
+        // Writes `b.frames` frames into `samples` (interleaved, `channels()` each); false once it
+        // has ended (what it wrote last still plays).
+        bool generate(std::span<mut f32> samples, block_info b) mut;
+
+        // Moves control `index` to `value` over `frames` samples; false when there is no such control.
+        bool set(usize index, f32 value, u32 frames) mut;
+    }
+
+    // `seconds` of `g` (its channels) at `rate`, made at once: a UI sound made at load.
+    template<type G : generator>
+    sound render(mut G g, u32 rate, f32 seconds);
+
+    // A note: one or two oscillators (the second detuned, for width), a low-pass filter and an
+    // envelope. Its `gate` control at 0 releases it; it ends once the release has faded (or after
+    // `length` seconds if that is set: a one-shot).
+    class synth_voice : generator {
+    public:
+        waveform    shape = waveform::saw;
+        envelope    loudness = default;
+        f32         length = 0.0;           // seconds until the gate goes off by itself (0: until `gate` is set to 0)
+        @std::audio::control{ .min = 10.0, .max = 20000.0, .unit = "Hz", .logarithmic = true }
+        parameter   frequency = parameter::of(440.0);
+        @std::audio::control{ .min = 0.0, .max = 100.0, .unit = "cents" }
+        parameter   detune = parameter::of(0.0);
+        @std::audio::control{ .min = 20.0, .max = 20000.0, .unit = "Hz", .logarithmic = true }
+        parameter   cutoff = parameter::of(8000.0);
+        @std::audio::control{ .min = 0.5, .max = 12.0 }
+        parameter   resonance = parameter::of(0.707);
+        @std::audio::control{ .min = 0.0, .max = 1.0 }
+        parameter   volume = parameter::of(0.5);
+        @std::audio::control{ .min = 0.0, .max = 1.0 }
+        parameter   gate = parameter::of(1.0);
+
+        static synth_voice make(waveform shape, f32 frequency);
+
+        void prepare(u32 rate, u32 frames) mut override;
+        u32 channels() override;
+        bool generate(std::span<mut f32> samples, block_info b) mut override;
+        bool set(usize index, f32 value, u32 frames) mut override;
+    }
+
+    // A combustion engine: a firing per cylinder every two turns, its harmonics and roughness,
+    // brighter and louder under load. Mono.
+    class engine : generator {
+    public:
+        u32         cylinders = 4;
+        @std::audio::control{ .min = 300.0, .max = 12000.0, .unit = "rpm", .logarithmic = true }
+        parameter   rpm = parameter::of(900.0);
+        @std::audio::control{ .min = 0.0, .max = 1.0 }
+        parameter   load = parameter::of(0.2);
+        @std::audio::control{ .min = 0.0, .max = 1.0 }
+        parameter   roughness = parameter::of(0.3);
+        @std::audio::control{ .min = 0.0, .max = 1.0 }
+        parameter   volume = parameter::of(0.5);
+
+        static engine make(u32 cylinders);
+
+        void prepare(u32 rate, u32 frames) mut override;
+        u32 channels() override;
+        bool generate(std::span<mut f32> samples, block_info b) mut override;
+        bool set(usize index, f32 value, u32 frames) mut override;
+    }
+
+    // Wind: pink noise through a band pass whose pitch and loudness follow slow random gusts. Stereo.
+    class wind : generator {
+    public:
+        @std::audio::control{ .min = 0.0, .max = 1.0 }
+        parameter   strength = parameter::of(0.5);
+        @std::audio::control{ .min = 0.0, .max = 1.0 }
+        parameter   gustiness = parameter::of(0.5);
+        @std::audio::control{ .min = 0.0, .max = 1.0 }
+        parameter   volume = parameter::of(0.5);
+
+        static wind make(f32 strength, u32 seed);
+
+        void prepare(u32 rate, u32 frames) mut override;
+        u32 channels() override;
+        bool generate(std::span<mut f32> samples, block_info b) mut override;
+        bool set(usize index, f32 value, u32 frames) mut override;
+    }
+}

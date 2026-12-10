@@ -1,0 +1,140 @@
+// RUN: edaxc run %s
+// std::audio's samples and files: integer formats to f32 and back, channel remixes, the
+// resampler (a sine at 44.1 kHz made 48 kHz and back, measured against the exact sine), the
+// spectrum, WAV in every encoding with its loop, QOA (size, signal-to-noise, a second encode of
+// the decoded sound giving the same file), and what damaged files give.
+import std;
+
+// A sine of `hertz` at `rate`, `frames` long, amplitude `level`
+std::audio::buffer sine(u32 rate, f64 hertz, usize frames, f64 level) {
+    mut std::audio::buffer b = std::audio::buffer::silent(rate, 1, frames);
+    for (usize i : 0..frames) {
+        b.samples[i] = cast::round<f32>(level * (std::math::tau_f64 * hertz * cast::round<f64>(i) / cast::round<f64>(rate)).sin());
+    }
+    return b;
+}
+
+// `x` rounded to `places` decimals, for output that doesn't change with the last bits
+f64 rounded(f64 x, i32 places) {
+    mut f64 scale = 1.0;
+    for (i32 i : 0..places) { scale *= 10.0; }
+    return (x * scale).round() / scale;
+}
+
+// Why a file wasn't read (wrong_format when it was)
+std::audio::decode_error why(std::result<std::audio::sound, std::audio::decode_error> r) {
+    return match (r) {
+        std::ok(_) => std::audio::decode_error::wrong_format,
+        std::error(e) => e,
+    };
+}
+
+// The error of `got` against `want` over frames [from, to), in dB below the signal
+f64 error_db(std::span<f32> got, std::span<f32> want, usize from, usize to) {
+    mut f64 err = 0.0;
+    mut f64 sig = 0.0;
+    for (usize i : from..to) {
+        f64 d = cast::round<f64>(got[i] - want[i]);
+        err += d * d;
+        sig += cast::round<f64>(want[i]) * cast::round<f64>(want[i]);
+    }
+    return std::audio::decibels((err / sig).sqrt());
+}
+
+i32 main() {
+    // integer formats: an integer to f32 and back is the same integer
+    std::array<i16, 5> ints = [-32768, -1, 0, 1, 32767];
+    std::darray<f32> as_float = std::audio::from_int16(ints.as_span());
+    std::darray<i16> again = std::audio::to_int16(as_float.as_span(), false, 0);
+    mut bool same = true;
+    for (usize i : 0..5) { if (again[i] != ints[i]) { same = false; } }
+    std::println(f"int16: {as_float[0]} {as_float[4]}, round trip {same}");
+    std::audio::buffer tone = sine(44100, 1000.0, 44100, 0.5);
+    std::darray<f32> deep = std::audio::from_int24(std::audio::to_int24(tone.samples.as_span()).as_span());
+    std::println(f"int24 round trip: {error_db(deep.as_span(), tone.samples.as_span(), 0, 44100) < -130.0}");
+    std::darray<f32> quiet = std::audio::from_int16(std::audio::to_int16(tone.samples.as_span(), true, 7).as_span());
+    std::println(f"int16 dithered: about {rounded(error_db(quiet.as_span(), tone.samples.as_span(), 0, 44100), 0)} dB");
+    std::darray<f32> bytes = std::audio::from_uint8(std::audio::to_uint8(tone.samples.as_span(), false, 0).as_span());
+    std::println(f"uint8: about {rounded(error_db(bytes.as_span(), tone.samples.as_span(), 0, 44100), 0)} dB");
+
+    // channels
+    std::audio::buffer stereo = std::audio::remix(tone, 2);
+    std::audio::buffer six = std::audio::remix(stereo, 6);
+    std::audio::buffer down = std::audio::remix(six, 2);
+    std::audio::buffer mono = std::audio::remix(down, 1);
+    std::println(f"remix: 1 -> {stereo.channels} -> {six.channels} -> {down.channels} -> {mono.channels}, same signal {error_db(mono.samples.as_span(), tone.samples.as_span(), 0, 44100) < -140.0}");
+    std::println(f"layouts: {std::audio::layout_of(6) == std::audio::channel_layout::surround_5_1} {std::audio::layout_of(3) == std::audio::channel_layout::other}");
+
+    // the resampler, each quality: 44.1 -> 48 kHz against the exact sine, and back
+    std::audio::buffer exact = sine(48000, 1000.0, 48000, 0.5);
+    std::array<std::audio::resample_quality, 3> qualities = [std::audio::resample_quality::fast, std::audio::resample_quality::good, std::audio::resample_quality::best];
+    std::array<f64, 3> limits = [-50.0, -80.0, -105.0];
+    for (usize q : 0..3) {
+        std::audio::buffer up = std::audio::resample(tone, 48000, qualities[q]);
+        std::audio::buffer back = std::audio::resample(up, 44100, qualities[q]);
+        f64 there = error_db(up.samples.as_span(), exact.samples.as_span(), 2000, 46000);
+        f64 round_trip = error_db(back.samples.as_span(), tone.samples.as_span(), 2000, 42000);
+        std::println(f"resample {q}: {up.frames()} frames, then {back.frames()}; error below {limits[q]} dB {there < limits[q]}, round trip {round_trip < limits[q] + 5.0}");
+    }
+    // in blocks of 100 frames it gives the same as in one go
+    mut std::audio::resampler stream = std::audio::resampler::make(1, 44100, 48000, std::audio::resample_quality::good);
+    mut std::darray<f32> pieces = default;
+    for (usize start : 0..441) { stream.process(tone.samples.as_span().slice(start * 100, start * 100 + 100), mut pieces); }
+    stream.finish(mut pieces);
+    std::audio::buffer whole = std::audio::resample(tone, 48000, std::audio::resample_quality::good);
+    mut bool blocks_same = true;
+    for (usize i : 0..48000) { if (pieces[i] != whole.samples[i]) { blocks_same = false; } }
+    std::println(f"resampled in blocks: the same {blocks_same}");
+    // twice as fast: an octave up, half as many frames
+    mut std::audio::resampler faster = std::audio::resampler::make(1, 44100, 44100, std::audio::resample_quality::good);
+    faster.set_ratio(2.0);
+    mut std::darray<f32> octave = default;
+    faster.process(tone.samples.as_span(), mut octave);
+    faster.finish(mut octave);
+    std::println(f"ratio 2: {octave.length()} frames, {std::audio::zero_crossings(octave.as_span(), 1, 0)} zero crossings");
+
+    // measuring
+    std::darray<f64> bins = std::audio::spectrum(tone.samples.as_span(), 1, 0, 4096);
+    mut usize loudest = 0;
+    for (usize k : 0..bins.length()) { if (bins[k] > bins[loudest]) { loudest = k; } }
+    std::println(f"spectrum: loudest bin {loudest} of {bins.length()} ({rounded(cast::round<f64>(loudest) * 44100.0 / 4096.0, 0)} Hz)");
+    std::println(f"peak {rounded(cast<f64>(std::audio::peak(tone.samples.as_span())), 3)}, rms {rounded(std::audio::rms(tone.samples.as_span()), 4)}, {std::audio::zero_crossings(tone.samples.as_span(), 1, 0)} zero crossings, {tone.duration().as_milliseconds()} ms");
+
+    // WAV, every encoding, with a loop
+    mut std::audio::buffer music = std::audio::buffer::silent(44100, 2, 22050);
+    for (usize i : 0..22050) {
+        f64 t = cast::round<f64>(i) / 44100.0;
+        music.samples[i * 2] = cast::round<f32>(0.4 * (std::math::tau_f64 * 440.0 * t).sin());
+        music.samples[i * 2 + 1] = cast::round<f32>(0.3 * (std::math::tau_f64 * 660.0 * t).sin());
+    }
+    std::audio::sound song = std::audio::sound{ .audio = music.clone(), .loop = std::some(std::audio::loop_range{ .start = 1000, .end = 20000 }) };
+    std::array<std::audio::wav_encoding, 5> encodings = [std::audio::wav_encoding::uint8, std::audio::wav_encoding::int16,
+        std::audio::wav_encoding::int24, std::audio::wav_encoding::int32, std::audio::wav_encoding::float32];
+    for (std::audio::wav_encoding e : encodings) {
+        std::darray<u8> file = std::audio::encode_wav(song, e);
+        std::audio::sound read = std::audio::decode(file.as_span()).expect("our own WAV");
+        std::audio::loop_range l = read.loop.expect("the loop");
+        std::println(f"wav: {file.length()} bytes, {read.audio.frames()} frames x {read.audio.channels} at {read.audio.rate} Hz, loop {l.start}..{l.end}, error {rounded(error_db(read.audio.samples.as_span(), music.samples.as_span(), 0, 44100), 0)} dB");
+    }
+    mut std::audio::buffer surround = std::audio::remix(music, 6);
+    std::audio::sound six_channels = std::audio::sound{ .audio = move surround };
+    std::audio::sound read_six = std::audio::decode_wav(std::audio::encode_wav(six_channels, std::audio::wav_encoding::int16).as_span()).expect("extensible");
+    std::println(f"wav, 6 channels (extensible): {read_six.audio.channels} channels, {read_six.audio.frames()} frames");
+
+    // QOA
+    std::darray<u8> qoa = std::audio::encode_qoa(song);
+    std::audio::sound decoded = std::audio::decode(qoa.as_span()).expect("our own QOA");
+    std::println(f"qoa: {qoa.length()} bytes ({rounded(cast::round<f64>(qoa.length()) * 8.0 / 44100.0, 2)} bits a sample), {decoded.audio.frames()} frames x {decoded.audio.channels}, signal to noise above 40 dB {-error_db(decoded.audio.samples.as_span(), music.samples.as_span(), 0, 44100) > 40.0}");
+    std::darray<u8> twice = std::audio::encode_qoa(decoded);
+    std::println(f"qoa: encoding the decoded sound again changes it little {-error_db(std::audio::decode_qoa(twice.as_span()).expect("again").audio.samples.as_span(), decoded.audio.samples.as_span(), 0, 44100) > 40.0}");
+
+    // what isn't a sound file, and what is cut short
+    std::array<u8, 6> text = [104, 101, 108, 108, 111, 33];
+    std::println(f"text: wrong format {why(std::audio::decode(text.as_span())) == std::audio::decode_error::wrong_format}");
+    std::darray<u8> wav = std::audio::encode_wav(song, std::audio::wav_encoding::int16);
+    std::println(f"wav header only: {std::audio::decode_error_text(why(std::audio::decode(wav.as_span().slice(0, 20))))}");
+    std::audio::sound cut = std::audio::decode(wav.as_span().slice(0, 10044)).expect("a cut WAV keeps what is there");
+    std::println(f"wav cut short: {cut.audio.frames()} frames kept");
+    std::println(f"qoa cut short: {std::audio::decode_error_text(why(std::audio::decode(qoa.as_span().slice(0, 5000))))}");
+    return 0;
+}

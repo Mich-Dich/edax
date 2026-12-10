@@ -1,0 +1,6 @@
+exit: 134
+--- stdout
+2 numbers without the heap
+12 numbers with it
+--- stderr
+<std>/std.ed:145:13: panic in std::check_heap_ban: an allocation on a thread that forbids it (a std::no_allocations is alive: an audio thread's function?)

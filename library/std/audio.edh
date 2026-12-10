@@ -1,0 +1,222 @@
+// The Edax standard library: module std::audio, sound out of the speakers.
+//
+//     std::audio::system audio = std::audio::system::start().expect("sound");
+//     std::audio::stream tone = audio.open_output(std::audio::stream_options{},
+//         [mut phase = 0.0f32](std::span<mut f32> samples, std::audio::block_info b) {
+//             for (usize i : 0..cast<usize>(b.frames)) {
+//                 f32 v = 0.2 * std::math::sin(std::math::rad(phase));
+//                 samples[i * 2] = v;
+//                 samples[i * 2 + 1] = v;
+//                 phase += 6.2831853 * 440.0 / cast::round<f32>(b.rate);
+//             }
+//         }).expect("an output");
+//
+// A stream calls its function (any callable that can go to another thread, usually a lambda
+// with `mut` captures: its state) on an audio thread of its own, a block of samples at a time:
+// `f32` from -1 to 1, interleaved (left, right, left, right, ...), zeroed before each call. The
+// function must not wait: no locks, no files, no allocation (in debug builds the heap is banned
+// while it runs: std::no_allocations); what it needs comes from other threads through a `ring`
+// (wait-free) prepared before.
+//
+// The rest of std::audio prepares what the function plays: buffers, conversions and resampling
+// (audio/samples.edh), sounds read from and written to files (audio/formats.edh).
+//
+// Backends: PipeWire on Linux desktops (libpipewire-0.3.so.0: std::audio::pipewire), ALSA
+// where there is no PipeWire (libasound.so.2: std::audio::alsa), both loaded when the system
+// starts, not linked; a null system that keeps time and plays nothing (a machine without sound, a
+// server), and offline streams that a program drives itself (`std::audio::offline`, `render`):
+// what tests use, no device needed. Loaded when a program names `std::audio`.
+
+namespace std::audio {
+    // Why a system or a stream couldn't be made.
+    enum error : u8 {
+        library_missing,        // the backend's system library isn't there (libasound.so.2)
+        no_device,              // no such device, or none at all
+        device_busy,            // the device is open elsewhere and can't be shared
+        format_unsupported,     // the device can't play the rate and channels asked for, even converted
+        thread_failed,          // the audio thread couldn't be started
+        platform_error,         // the backend failed otherwise
+    }
+
+    // The text of an error, for messages.
+    std::static_str error_text(error e);
+
+    // Where a system's streams go.
+    enum backend : u8 {
+        pipewire,               // Linux: PipeWire (libpipewire-0.3.so.0), the sound server of today's desktops
+        alsa,                   // Linux: ALSA (on PipeWire and PulseAudio desktops, through their ALSA plugin)
+        null,                   // nowhere: streams keep time and play nothing
+    }
+
+    // The samples a device takes. Streams always hand `f32` to their function and convert.
+    enum sample_format : u8 {
+        float32,
+        int16,
+        int32,
+    }
+
+    // A device a system can open, as `devices()` lists it.
+    struct device_info {
+        std::string id = default;           // what stream_options.device takes ("default", "hw:CARD=PCH,DEV=0", ...)
+        std::string name = default;         // what people recognize ("HDA Intel PCH, ALC892 Analog")
+        bool        output = false;
+        bool        input = false;
+    }
+
+    // How to open a stream. The device may not do exactly this: `stream::format()` says what it does.
+    view struct stream_options {
+        std::str    device = "";            // a device_info.id; empty: the system's default device
+        u32         rate = 48000;           // frames per second
+        u32         channels = 2;
+        u32         block = 256;            // frames per call of the stream's function
+        u32         blocks_buffered = 3;    // blocks between the function and the speakers (the latency)
+        bool        realtime = true;        // ask for real-time scheduling of the audio thread (granted or not: realtime())
+        i32         realtime_priority = 70; // SCHED_FIFO priority, 1..99
+        bool        reopen = true;          // when the device fails (a headset pulled), open it again every half second
+        bool        check_allocations = true; // ban the heap while the function runs (std::no_allocations: debug builds)
+        std::str    name = "edax audio";    // the audio thread's name
+    }
+
+    // What a stream's device plays.
+    struct stream_format {
+        backend         backend_kind = backend::null;
+        u32             rate = 0;
+        u32             channels = 0;
+        u32             block = 0;              // frames per call of the stream's function
+        u32             buffered = 0;           // frames the device holds (the latency)
+        sample_format   device_format = sample_format::float32;
+    }
+
+    // What a call of a stream's function is about.
+    struct block_info {
+        u64     frame = 0;          // the stream's frames before this block: its time, in frames
+        u32     frames = 0;         // frames to fill (the span holds frames * channels samples)
+        u32     rate = 0;
+        u32     channels = 0;
+    }
+
+    // What a stream is doing.
+    enum stream_state : u8 {
+        running,
+        stopped,                    // stop() was called (or an offline stream)
+        lost,                       // the device went away or failed: nothing is heard; the function is still
+                                    // called at the stream's rate, and with `reopen` the stream is running
+                                    // again once the device is back
+    }
+
+    // An open output: its function is called on its audio thread until the stream is stopped or
+    // destroyed.
+    class stream : unsafe std::sendable {
+    public:
+        stream_format format();
+        stream_state state();
+
+        // The frames handed to the device (or rendered) so far.
+        u64 frames_played();
+
+        // How often the device ran out of samples (the function was too slow, or the system was busy).
+        u32 underruns();
+
+        // Whether the audio thread got real-time scheduling.
+        bool realtime();
+
+        // Stops the audio thread (waits for it) and closes the device. A stopped stream stays stopped.
+        void stop() mut;
+
+        ~stream();
+    }
+
+    // Where streams are opened: a backend and its devices.
+    class system : unsafe std::sendable {
+    public:
+        // The platform's backend: on Linux PipeWire when its server answers, else ALSA;
+        // `library_missing` without either. The environment variable EDAX_AUDIO (`pipewire`, `alsa`
+        // or `null`) picks one instead.
+        static std::result<system, error> start();
+
+        // That backend, or `library_missing` when it isn't there (PipeWire: or its server doesn't answer).
+        static std::result<system, error> start_with(backend kind);
+
+        // A system whose streams play nowhere but keep time (their functions are called at the
+        // stream's rate): a program runs the same on a machine without sound.
+        static system null();
+
+        backend kind();
+
+        // The devices streams can be opened on (outputs and inputs). The null system has one, "null".
+        std::darray<device_info> devices();
+
+        // Opens an output on `options.device` (empty: the default) and starts calling `fill` on
+        // the stream's audio thread. The device's rate and channels are the ones asked for: ALSA
+        // converts when the hardware can't. `format_unsupported` for options out of range (1 to 32
+        // channels, 8 to 384 kHz, blocks of 16 to 16384 frames, 2 to 64 of them buffered).
+        template<type F : std::sendable>
+        std::result<stream, error> open_output(stream_options options, mut F fill);
+
+        // Opens an input on `options.device` (empty: the default microphone; on PipeWire an
+        // output's id captures what it plays) and calls `take` on the stream's audio thread with
+        // each block captured: `take(std::span<f32> samples, block_info b)`, interleaved, as the
+        // device gave them, under the same rules as an output's function. The null system's
+        // inputs capture silence at the stream's rate. `underruns()` counts overruns: blocks the
+        // device had to drop because `take` was late.
+        template<type F : std::sendable>
+        std::result<stream, error> open_input(stream_options options, mut F take);
+    }
+
+    // A stream no device plays: `render` calls its function on the calling thread and returns
+    // what it wrote. For tests, and for rendering sound into a file.
+    template<type F>
+    class offline_stream {
+    public:
+        stream_format format();
+
+        // The frames rendered so far.
+        u64 frames_played();
+
+        // The next `frames` frames (interleaved, frames * channels samples), in calls of `block`
+        // frames (the last one shorter).
+        std::darray<f32> render(u32 frames) mut;
+    }
+
+    // An offline stream calling `fill`; panics for options out of range (see open_output).
+    template<type F>
+    offline_stream<F> offline(stream_options options, mut F fill);
+
+    // A wait-free queue between exactly two threads: one writes, one reads (a game thread and an
+    // audio thread). Neither ever waits or allocates: a full ring refuses, an empty one returns
+    // none. Made with ring<T>::make(capacity); the two ends are moved to their threads.
+    @std::owns_values
+    template<type T>
+    class ring_writer : unsafe std::sendable(std::implements<T, std::sendable>()) {
+    public:
+        // Puts `value` in; `error(value)` when the ring is full (the value comes back).
+        std::result<void, T> push(T value) mut;
+
+        // How many more values fit now (the reader may make more room at any time).
+        usize room();
+
+        ~ring_writer();
+    }
+
+    // The reading end of a ring (see ring_writer).
+    @std::owns_values
+    template<type T>
+    class ring_reader : unsafe std::sendable(std::implements<T, std::sendable>()) {
+    public:
+        // The oldest value, or none when the ring is empty.
+        std::option<T> pop() mut;
+
+        // How many values are waiting now (the writer may add more at any time).
+        usize length();
+
+        ~ring_reader();
+    }
+
+    // Makes rings.
+    template<type T>
+    struct ring {
+        // A ring for at least `capacity` values (rounded up to a power of two), allocated once,
+        // and its two ends.
+        static (ring_writer<T>, ring_reader<T>) make(usize capacity);
+    }
+}

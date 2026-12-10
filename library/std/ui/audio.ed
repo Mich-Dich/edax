@@ -1,0 +1,286 @@
+// The Edax standard library: module std::ui::audio, sound widgets for immediate-mode UIs.
+
+namespace std::ui::audio {
+    // Below this an amplitude is silence.
+    private compile_time f32 quietest = 0.0000000001;
+    private compile_time f32 silence_db = -200.0;
+    // The slots of a meter's storage: what it showed, how long its peak line held, the lamp.
+    private compile_time usize meter_slots = 5;
+    // The slots before a waveform's columns: the sound and the view they were reduced for.
+    private compile_time usize waveform_key = 7;
+
+    f32 decibels(f32 amplitude) {
+        f32 a = amplitude.abs();
+        if (!(a > quietest)) {
+            return silence_db;
+        }
+        return 20.0 * a.log10();
+    }
+
+    f32 scale_position(f32 db, f32 floor_db, f32 ceiling_db) {
+        if (!(ceiling_db > floor_db)) {
+            return 0.0;
+        }
+        return ((db - floor_db) / (ceiling_db - floor_db)).clamp(0.0, 1.0);
+    }
+
+    // `now` when it is at or above `last` fallen by `fall`; otherwise the fallen value.
+    private f32 rise_or_fall(f32 last, f32 now, f32 fall) {
+        f32 fallen = (last - fall).max(silence_db);
+        return if (now >= fallen) { now } else { fallen };
+    }
+
+    meter_reading next_reading(meter_reading last, std::audio::meter level, f32 dt, meter_options options, mut f32& held_for) {
+        f32 fall = options.fall_db_per_second * dt.max(0.0);
+        f32 peak = decibels(level.peak);
+        mut meter_reading out = default;
+        out.rms_db = rise_or_fall(last.rms_db, decibels(level.rms), fall);
+        out.peak_db = rise_or_fall(last.peak_db, peak, fall);
+        if (peak >= last.hold_db) {
+            out.hold_db = peak;
+            held_for = 0.0;
+        } else {
+            held_for = held_for + dt.max(0.0);
+            out.hold_db = if (held_for > options.hold_seconds) { rise_or_fall(last.hold_db, peak, fall) } else { last.hold_db };
+        }
+        out.clipped = last.clipped || level.peak.abs() > 1.0;
+        return out;
+    }
+
+    void column_range(std::span<f32> samples, u32 channels, u32 channel, usize first, usize last, u32 columns, mut std::darray<f64>& out) {
+        usize width = cast<usize>(channels);
+        usize frames = if (width == 0) { 0 } else { samples.length() / width };
+        usize start = first.min(frames);
+        usize end = last.min(frames).max(start);
+        usize span = end - start;
+        usize count = cast<usize>(columns);
+        usize lane = cast<usize>(channel);
+        mut f64 low = 0.0;
+        mut f64 high = 0.0;
+        for (usize c : 0..count) {
+            usize a = start + span * c / count;
+            mut usize b = start + span * (c + 1) / count;
+            if (b <= a && a < end) {
+                b = a + 1;
+            }
+            if (b > a && lane < width) {
+                mut f32 lo = samples[a * width + lane];
+                mut f32 hi = lo;
+                for (usize f : a + 1..b) {
+                    f32 v = samples[f * width + lane];
+                    lo = lo.min(v);
+                    hi = hi.max(v);
+                }
+                low = cast<f64>(lo);
+                high = cast<f64>(hi);
+            }
+            out.push(low);
+            out.push(high);
+        }
+    }
+
+    // A number that changes when the sound's samples change: the sum of 64 spread samples.
+    private f64 sample_sum(std::span<f32> samples) {
+        usize n = samples.length();
+        if (n == 0) {
+            return 0.0;
+        }
+        mut f64 sum = 0.0;
+        for (usize i : 0..64) {
+            sum += cast<f64>(samples[n * i / 64]);
+        }
+        return sum;
+    }
+
+    private f64 of_size(usize n) {
+        return cast::round<f64>(n);
+    }
+
+    // The colour of a meter's bar at `db`.
+    private std::ui::color zone_color(std::ui::theme& t, f32 db, f32 warn_db) {
+        if (db > 0.0) {
+            return t.colors.danger;
+        }
+        if (db > warn_db) {
+            return t.colors.warning;
+        }
+        return t.colors.success;
+    }
+
+    // A meter's bar from the scale's floor to `db` in `track`, in the colours of its zones.
+    private void draw_bar(mut std::ui::painter& p, std::ui::theme& t, std::ui::rect track, f32 db, meter_options options, f32 alpha) {
+        f32 end = scale_position(db, options.floor_db, options.ceiling_db);
+        if (!(end > 0.0)) {
+            return;
+        }
+        f32 warn = scale_position(options.warn_db, options.floor_db, options.ceiling_db);
+        f32 zero = scale_position(0.0, options.floor_db, options.ceiling_db);
+        std::array<f32, 3> stops = [warn, zero, 1.0];
+        std::array<f32, 3> middles = [options.floor_db, options.warn_db + 0.001, 0.001];
+        mut f32 from = 0.0;
+        for (usize i : 0..3) {
+            f32 to = stops[i].min(end);
+            if (to > from) {
+                std::ui::color c = zone_color(t, middles[i], options.warn_db).with_alpha(alpha);
+                p.list.fill(std::ui::rect{ .x = track.x + from * track.width, .y = track.y, .width = (to - from) * track.width, .height = track.height }, c, 0.0);
+            }
+            from = from.max(stops[i]);
+        }
+    }
+
+    implement widgets for std::ui::immediate::scope {
+        meter_reading level_meter(std::str label, std::audio::meter level, meter_options options, implicit compile_time std::call_site where) mut override {
+            u64 widget = this.make_id(label, where);
+            mut meter_reading last = default;
+            mut f32 held_for = 0.0;
+            {
+                mut std::ui::immediate::widget_storage& kept = this.storage(widget);
+                if (kept.numbers.length() == meter_slots) {
+                    last.rms_db = cast::round<f32>(kept.numbers[0]);
+                    last.peak_db = cast::round<f32>(kept.numbers[1]);
+                    last.hold_db = cast::round<f32>(kept.numbers[2]);
+                    held_for = cast::round<f32>(kept.numbers[3]);
+                    last.clipped = kept.numbers[4] > 0.5;
+                }
+            }
+            mut meter_reading now = next_reading(last, level, this.ctx.dt, options, mut held_for);
+            if (this.open()) {
+                std::ui::theme t = this.theme();
+                f32 room = this.available_width();
+                f32 height = (options.height * t.density).round();
+                std::ui::rect r = this.allocate(std::ui::vec2{ .x = room, .y = height });
+                std::ui::immediate::response answer = this.interact(widget, r);
+                if (answer.clicked) {
+                    now.clipped = false;
+                }
+                std::ui::text_style label_style = t.style(std::ui::text_role::caption, t.colors.text_muted);
+                f32 label_width = if (label.is_empty()) { 0.0 } else { (110.0 * t.density).min(room * 0.3).round() };
+                f32 lamp = height;
+                std::ui::rect track = std::ui::rect{
+                    .x = r.x + label_width, .y = r.y + 2.0, .width = (room - label_width - lamp - 6.0).max(4.0), .height = height - 4.0,
+                };
+                mut std::ui::painter p = this.painter();
+                if (!label.is_empty()) {
+                    std::ui::vec2 size = p.measure(label, label_style);
+                    _ = p.text(std::ui::vec2{ .x = r.x, .y = (r.y + (height - size.y) * 0.5).round() }, label, label_style);
+                }
+                p.list.fill(track, t.colors.surface_sunken, 2.0);
+                p.list.push_clip(track);
+                draw_bar(mut p, t, track, now.peak_db, options, 0.35);
+                draw_bar(mut p, t, std::ui::rect{ .x = track.x, .y = track.y + track.height * 0.2, .width = track.width, .height = track.height * 0.6 }, now.rms_db, options, 1.0);
+                f32 zero = track.x + scale_position(0.0, options.floor_db, options.ceiling_db) * track.width;
+                p.list.line(std::ui::vec2{ .x = zero, .y = track.y }, std::ui::vec2{ .x = zero, .y = track.bottom() }, 1.0, t.colors.line);
+                if (now.hold_db > options.floor_db) {
+                    f32 hold = (track.x + scale_position(now.hold_db, options.floor_db, options.ceiling_db) * track.width).round();
+                    p.list.line(std::ui::vec2{ .x = hold, .y = track.y }, std::ui::vec2{ .x = hold, .y = track.bottom() }, 2.0, zone_color(t, now.hold_db, options.warn_db));
+                }
+                p.list.pop_clip();
+                p.list.stroke(track, t.colors.border, 2.0, 1.0);
+                std::ui::vec2 lamp_at = std::ui::vec2{ .x = r.x + room - lamp * 0.5, .y = r.y + height * 0.5 };
+                if (now.clipped) {
+                    p.list.circle(lamp_at, lamp * 0.45, t.colors.danger.with_alpha(0.25));
+                    p.list.circle(lamp_at, lamp * 0.3, t.colors.danger);
+                } else {
+                    p.list.circle_stroke(lamp_at, lamp * 0.3, t.colors.border, 1.0);
+                }
+            }
+            {
+                mut std::ui::immediate::widget_storage& kept = this.storage(widget);
+                kept.numbers.clear();
+                kept.numbers.push(cast<f64>(now.rms_db));
+                kept.numbers.push(cast<f64>(now.peak_db));
+                kept.numbers.push(cast<f64>(now.hold_db));
+                kept.numbers.push(cast<f64>(held_for));
+                kept.numbers.push(if (now.clipped) { 1.0 } else { 0.0 });
+            }
+            return now;
+        }
+
+        std::option<f64> waveform(std::str label, std::audio::buffer& sound, waveform_options options, implicit compile_time std::call_site where) mut override {
+            return this.waveform_of(label, sound.samples.as_span(), sound.channels, sound.rate, options, where);
+        }
+
+        std::option<f64> waveform_of(std::str label, std::span<f32> samples, u32 channels, u32 rate, waveform_options options, implicit compile_time std::call_site where) mut override {
+            if (!this.open() || channels == 0 || rate == 0) {
+                return std::none;
+            }
+            u64 widget = this.make_id(label, where);
+            std::ui::theme t = this.theme();
+            f32 room = this.available_width();
+            f32 height = (options.height * t.density).round();
+            std::ui::rect r = this.allocate(std::ui::vec2{ .x = room, .y = height });
+            std::ui::immediate::response answer = this.interact(widget, r);
+            usize frames = samples.length() / cast<usize>(channels);
+            f64 seconds = of_size(frames) / cast<f64>(rate);
+            f64 from = options.from.value_or(0.0).clamp(0.0, seconds);
+            f64 to = options.to.value_or(seconds).clamp(from, seconds);
+            usize first = cast::saturate<usize>((from * cast<f64>(rate)).round());
+            usize last = cast::saturate<usize>((to * cast<f64>(rate)).round());
+            u32 columns = cast::saturate<u32>(r.width.max(1.0));
+            // The columns are reduced again only when the sound or the view changed.
+            mut std::darray<f64> kept = std::take(mut this.storage(widget).numbers);
+            std::array<f64, 7> key = [
+                of_size(samples.length()), cast<f64>(channels), cast<f64>(rate), of_size(first), of_size(last), cast<f64>(columns), sample_sum(samples),
+            ];
+            mut bool same = kept.length() == waveform_key + cast<usize>(columns) * cast<usize>(channels) * 2;
+            if (same) {
+                for (usize i : 0..waveform_key) {
+                    if (kept[i] != key[i]) {
+                        same = false;
+                    }
+                }
+            }
+            if (!same) {
+                kept.clear();
+                for (usize i : 0..waveform_key) {
+                    kept.push(key[i]);
+                }
+                for (u32 c : 0..channels) {
+                    column_range(samples, channels, c, first, last, columns, mut kept);
+                }
+            }
+            {
+                mut std::ui::painter p = this.painter();
+                p.list.fill(r, t.colors.surface_sunken, t.radius.small);
+                p.list.push_clip(r);
+                f32 lane = r.height / cast::round<f32>(channels);
+                f32 half = lane * 0.5 - 2.0;
+                for (u32 c : 0..channels) {
+                    f32 middle = r.y + lane * cast::round<f32>(c) + lane * 0.5;
+                    p.list.line(std::ui::vec2{ .x = r.x, .y = middle }, std::ui::vec2{ .x = r.right(), .y = middle }, 1.0, t.colors.line);
+                    usize base = waveform_key + cast<usize>(c) * cast<usize>(columns) * 2;
+                    for (u32 i : 0..columns) {
+                        usize at = base + cast<usize>(i) * 2;
+                        f32 low = cast::round<f32>(kept[at].clamp(-1.0, 1.0));
+                        f32 high = cast::round<f32>(kept[at + 1].clamp(-1.0, 1.0));
+                        f32 top = middle - high * half;
+                        f32 bottom = middle - low * half;
+                        p.list.fill(std::ui::rect{ .x = r.x + cast::round<f32>(i), .y = top, .width = 1.0, .height = (bottom - top).max(1.0) }, t.colors.primary, 0.0);
+                    }
+                }
+                match (options.playhead) {
+                    std::some(at) => {
+                        if (at >= from && at <= to && to > from) {
+                            f32 x = (r.x + cast::round<f32>((at - from) / (to - from)) * r.width).round();
+                            p.list.line(std::ui::vec2{ .x = x, .y = r.y }, std::ui::vec2{ .x = x, .y = r.bottom() }, 2.0, t.colors.warning);
+                        }
+                    },
+                    std::none => {},
+                }
+                p.list.pop_clip();
+                if (!label.is_empty()) {
+                    _ = p.text(std::ui::vec2{ .x = r.x + 6.0, .y = r.y + 4.0 }, label, t.style(std::ui::text_role::caption, t.colors.text_muted));
+                }
+                if (answer.state.hovered) {
+                    p.list.stroke(r, t.colors.border, t.radius.small, 1.0);
+                }
+            }
+            this.storage(widget).numbers = move kept;
+            if (answer.state.pressed && r.width > 0.0) {
+                f64 along = cast<f64>(((answer.cursor.x - r.x) / r.width).clamp(0.0, 1.0));
+                return std::some(from + along * (to - from));
+            }
+            return std::none;
+        }
+    }
+}

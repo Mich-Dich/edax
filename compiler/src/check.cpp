@@ -244,11 +244,19 @@ public:
             module_ = m.get();
             for (Symbol* item : m->item_order) check_template_implementations(item);
         }
+        for (auto& [name, m] : program_.modules) {   // first: the library's functions that wait, which any code may use
+            if (m->project != "std") continue;
+            module_ = m.get();
+            if (m->header) defer_std(m->header->ast);
+            if (m->source) defer_std(m->source->ast);
+        }
+        lazy_std_ = true;
         for (auto& [name, m] : program_.modules) {
             module_ = m.get();
             if (m->header) check_file(m->header->ast);
             if (m->source) check_file(m->source->ast);
         }
+        lazy_std_ = false;
         if (program_.entry) check_main(*program_.entry);
         make_versions();
         read_codegen_annotations();
@@ -980,7 +988,8 @@ public:
         module_ = s->module;
         if (const auto* subst = sema::substitution_of(s)) subst_ = *subst;
         Symbol* self = s->parent && s->parent->is_type() ? s->parent : nullptr;
-        if (self) materialize(self, const_cast<Decl&>(*d));
+        if (self && self->template_of) materialize(self, const_cast<Decl&>(*d));
+        else materialize_library(s, self, const_cast<Decl&>(*d));
         check_function(const_cast<FunctionDecl&>(d->as<FunctionDecl>()), self);
     }
 
@@ -1058,15 +1067,58 @@ public:
         return (f.body || f.has_deferred_body()) && ast::body_on_demand(f);
     }
 
-    // Checks the method `m` of the instance `inst` now (its first use); its errors, kept back.
-    std::vector<Diagnostic> check_pending_method(Symbol* inst, Decl& m) {
-        materialize(inst, m);
+    // A function or method of the standard library (not of a template) whose body waits for its
+    // first use: the methods code generation calls by name, the special ones and those of the
+    // library's runtime (std::raw_heap_*, std::hot_reload::start) are checked at once.
+    static bool on_demand_in_std(const FunctionDecl& f, const Symbol* self) {
+        if (!f.body || f.is_template || !ast::body_on_demand(f)) return false;   // (a deferred body is an empty block until parsed)
+        if (self && (self->template_of || (self->decl && self->decl->is_template))) return false;
+        if (!self && (f.name.starts_with("raw_heap_") || f.name == "start" || f.name == "main")) return false;
+        return true;
+    }
+
+    // The symbol of the function or method `d` (a member of `self`, or of the module being checked).
+    const Symbol* function_symbol(const Decl& d, const Symbol* self) {
+        if (self) {
+            for (const Symbol* m : self->member_order) {
+                if (m->decl == &d || m->definition == &d) return m;
+            }
+            return nullptr;
+        }
+        const Symbol* s = module_ ? symbol_for(d) : nullptr;
+        return s && (s->decl == &d || s->definition == &d) ? s : nullptr;
+    }
+
+    void defer_std(ast::File& file) {
+        for (DeclPtr& d : file.decls) {
+            if (d->kind == DeclKind::function && !d->generated_by && on_demand_in_std(d->as<FunctionDecl>(), nullptr)) {
+                program_.pending_methods[d.get()] = nullptr;
+            }
+            if (d->kind != DeclKind::struct_ && d->kind != DeclKind::class_) continue;
+            Symbol* it = symbol_for(*d);
+            if (!it) continue;
+            for (DeclPtr& m : d->as<TypeDecl>().members) {
+                if (m->kind == DeclKind::function && !m->generated_by && on_demand_in_std(m->as<FunctionDecl>(), it)) {
+                    program_.pending_methods[m.get()] = it;
+                }
+            }
+        }
+    }
+
+    // Checks `m` (the declaration with the body of `s`, a member of `self` or null) now, at its
+    // first use. An instance's method keeps its errors back (reported at the use); the library's
+    // are reported as they are.
+    std::vector<Diagnostic> check_pending(const Symbol* s, Symbol* self, Decl& m) {
+        bool instance = self && self->template_of;
+        if (instance) materialize(self, m);
+        else materialize_library(s, self, m);
         bind_wrap_handles();
-        module_ = inst->module;
-        subst_  = inst->template_subst;
+        module_ = instance ? self->module : s->module;
+        subst_.clear();
+        if (const auto* subst = instance ? &self->template_subst : sema::substitution_of(s)) subst_ = *subst;
         std::size_t mark = diags_.size();
-        check_decl(m, inst);
-        if (diags_.size() == mark) return {};
+        check_decl(m, self);
+        if (diags_.size() == mark || !instance) return {};
         std::vector<Diagnostic> found = diags_.take_since(mark);
         bool errors = std::any_of(found.begin(), found.end(), [](const Diagnostic& d) { return d.severity == Severity::error; });
         if (errors) return found;
@@ -1079,11 +1131,13 @@ public:
     void use_method(const Symbol* s, Span at) {
         if (!s || !s->decl) return;
         program_.used_instance_methods.insert(s->decl);
-        if (auto p = program_.pending_methods.find(s->decl); p != program_.pending_methods.end()) {
-            Symbol* inst = p->second;
+        for (const Decl* body : {s->decl, s->definition}) {
+            auto p = body ? program_.pending_methods.find(body) : program_.pending_methods.end();
+            if (p == program_.pending_methods.end()) continue;
+            Symbol* self = p->second;
             program_.pending_methods.erase(p);
             Checker c(program_, diags_, instantiator_);
-            std::vector<Diagnostic> found = c.check_pending_method(inst, const_cast<Decl&>(*s->decl));
+            std::vector<Diagnostic> found = c.check_pending(s, self, const_cast<Decl&>(*body));
             if (!found.empty()) program_.deferred_errors[s->decl] = std::move(found);
         }
         auto it = program_.deferred_errors.find(s->decl);
@@ -2084,6 +2138,10 @@ private:
             return;
         }
         case DeclKind::function: {
+            if (lazy_std_ && program_.pending_methods.count(&d)) return;   // the library's: checked when the program first uses it
+            if (auto& f = d.as<FunctionDecl>(); f.has_deferred_body() && !f.is_template && !(self && self->decl && self->decl->is_template)) {
+                if (const Symbol* s = function_symbol(d, self)) materialize_library(s, self, d);   // a library function checked now
+            }
             if (!d.generated_by) {
                 check_function(d.as<FunctionDecl>(), self);
                 return;
@@ -2239,7 +2297,8 @@ private:
     }
 
     void check_function(FunctionDecl& fn, Symbol* self) {
-        if (!fn.body) return;
+        program_.pending_methods.erase(&fn);   // checked early (compile-time code, a constant): not pending any more
+        if (!fn.body || fn.has_deferred_body()) return;   // a body not parsed yet: unused (a template's is copied from source)
         if (!begin_check(&fn)) return;   // checked already (on demand, for compile-time code)
         // A default of an interface template (E9): checked with the template's parameters as the
         // implemented instance's arguments.
@@ -5288,7 +5347,10 @@ private:
     // deduced arguments. Arguments that are still unknown (inside a template that is not instantiated)
     // keep the template itself. Null, after reporting, when a parameter could not be deduced.
     Symbol* call_target(const Candidate& chosen, Span span, std::string_view display) {
-        if (!chosen.decl->is_template) return chosen.symbol;
+        if (!chosen.decl->is_template) {
+            use_method(chosen.symbol, span);   // a library function or an instance's method: checked at its first use
+            return chosen.symbol;
+        }
         std::vector<const Symbol*> syms = template_symbols(*chosen.decl);
         std::vector<const Type*>   args;
         std::map<const Symbol*, const Type*> subst = chosen.subst;
@@ -8422,6 +8484,7 @@ private:
     std::map<const Symbol*, const Type*>                local_types_;
     std::set<const Expr*>                               branch_conflicts_;
     std::map<const Symbol*, const Type*>                subst_;   // template parameters of the instance being checked
+    bool lazy_std_ = false;   // the first pass over the modules: the library's functions wait for their first use
     Instantiator*                                       instantiator_ = nullptr;   // makes function instances
     std::unique_ptr<ct::Evaluator>                      evaluator_;   // compile-time evaluation (spec 15, 26)
     std::set<const Symbol*>                             unknown_values_;
@@ -8444,6 +8507,7 @@ private:   // compile-time values that depend on a template parameter
     void ensure_field(const Symbol* f);
     // The method `m` of the instance `inst`, with its body parsed and resolved if that waited (Instantiator::materialize).
     void materialize(Symbol* inst, Decl& m);
+    void materialize_library(const Symbol* s, Symbol* self, Decl& m);
 
     // The instance of the function template `templ` for `args` (spec 14), defined after Instantiator.
     Symbol* instantiate_function(const Symbol* templ, const std::vector<const Type*>& args, std::optional<Span> site = std::nullopt);
@@ -8968,6 +9032,20 @@ private:
     }
 
 public:
+    // A function of the standard library (`s`, a member of `self` or null) whose body was skipped
+    // (parse_library): its body parsed and resolved.
+    void materialize_library(const Symbol* s, Symbol* self, FunctionDecl& fn) {
+        if (!fn.has_deferred_body()) return;
+        Span at          = fn.deferred_body;
+        fn.deferred_body = Span{};
+        const SourceFile& file = sources_.file(at.file);
+        std::vector<Token> tokens = tokens_of(file, at.file, at.begin, at.end);
+        if (BlockPtr body = parse_body(file, at.file, tokens, diags_)) {
+            fn.body = std::move(body);
+            resolve_library_body(program_, diags_, s, self, fn);
+        }
+    }
+
     // A method of the instance `inst` whose body was skipped (copy_of): its body parsed and resolved.
     void materialize(Symbol* inst, FunctionDecl& fn) {
         if (!fn.has_deferred_body() || !inst || !inst->template_of) return;
@@ -9026,6 +9104,10 @@ std::shared_ptr<const ct::Value> Checker::ensure_constant(const Symbol* g) {
     if (instantiator_->states.count(g->decl)) return g->ct_value;   // in progress (a cycle) or done without a value
     Checker(program_, diags_, instantiator_).check_global_symbol(g);
     return g->ct_value;
+}
+
+void Checker::materialize_library(const Symbol* s, Symbol* self, Decl& m) {
+    if (instantiator_ && m.kind == DeclKind::function) instantiator_->materialize_library(s, self, m.as<FunctionDecl>());
 }
 
 void Checker::materialize(Symbol* inst, Decl& m) {

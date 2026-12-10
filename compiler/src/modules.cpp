@@ -140,7 +140,9 @@ private:
         std::size_t errors_before = diags_.error_count();
         std::vector<Token> tokens = tokenize(sources_.file(*id), *id, diags_);
         if (diags_.error_count() == errors_before) {
-            file.ast = parse(sources_.file(*id), *id, tokens, diags_);
+            // The library's bodies wait for their first use (parse_library): most of it is unused.
+            bool library = sources_.file(*id).path().starts_with("<std>/");
+            file.ast = library ? parse_library(sources_.file(*id), *id, tokens, diags_) : parse(sources_.file(*id), *id, tokens, diags_);
         }
         program_.file_tokens[*id] = std::move(tokens);
         (is_header ? module.header : module.source) = std::move(file);
@@ -213,7 +215,7 @@ private:
         if (name == "std::ui" || name == "std::ui::opengl" || name == "std::ui::platform") return {"std::ui"};
         // The plots, the debug tools and docking are built on std::ui::immediate; the debug tools use plots and
         // std::log (log_view is a log sink).
-        if (name == "std::ui::immediate" || name == "std::ui::routing") return {"std::ui::immediate", "std::ui::plot", "std::ui::debug", "std::ui::dock", "std::ui::styled", "std::ui::profiler"};
+        if (name == "std::ui::immediate" || name == "std::ui::routing") return {"std::ui::immediate", "std::ui::plot", "std::ui::debug", "std::ui::dock", "std::ui::styled", "std::ui::profiler", "std::ui::audio"};
         if (name == "std::ui::plot") return {"std::ui::plot", "std::ui::debug"};
         if (name == "std::ui::debug") return {"std::ui::debug"};
         if (name == "std::ui::dock") return {"std::ui::dock"};
@@ -226,8 +228,10 @@ private:
         if (name == "std::ui::vulkan") return {"std::ui::vulkan", "ui::vulkan::"};
         // The node editor, for programs that name it.
         if (name == "std::ui::nodes") return {"std::ui::nodes"};
+        // The sound widgets (meters, waveforms), for programs that name them; they bring std::audio.
+        if (name == "std::ui::audio") return {"std::ui::audio"};
         // std::geometry (mesh bounds and statistics) is built on std::math: naming it brings both.
-        if (name == "std::math") return {name, "std::ui", "std::geometry"};
+        if (name == "std::math") return {name, "std::ui", "std::geometry", "std::audio", "std::ui::audio"};
         if (name == "std::image" || name == "std::text::font") return {name, "std::ui"};
         if (name == "std::geometry") return {name};
         // Easing curves, noise and packed formats, for programs that name std::math (std::ui alone doesn't need them).
@@ -253,6 +257,8 @@ private:
         // The runtime of hot-reloaded programs: for the programs edaxc builds for hot reload (and
         // programs that name it).
         if (name == "std::hot_reload") return {"std::hot_reload"};
+        // Sound: std::audio and its backends (std::audio::alsa) load together when a file names std::audio.
+        if (name == "std::audio" || name.starts_with("std::audio::")) return {"std::audio", "std::ui::audio"};
         return {};
     }
     static bool on_demand(std::string_view name) { return !on_demand_triggers(name).empty(); }
@@ -294,7 +300,7 @@ private:
         if (name == "std::ui::platform") return program_names({"std::ui"}) && (ui_gl || ui_vk || program_names({"std::windowing"}));
         // std::ui::routing (the immediate context as an input layer) when both are used.
         if (name == "std::ui::routing") {
-            return program_names({"std::ui::immediate", "std::ui::plot", "std::ui::debug", "std::ui::dock", "std::ui::nodes", "std::ui::styled", "std::ui::profiler"}) && (ui_gl || ui_vk || program_names({"std::windowing"}));
+            return program_names({"std::ui::immediate", "std::ui::plot", "std::ui::debug", "std::ui::dock", "std::ui::nodes", "std::ui::styled", "std::ui::profiler", "std::ui::audio"}) && (ui_gl || ui_vk || program_names({"std::windowing"}));
         }
         if (name == "std::graphics::graph::vulkan") return program_names({"std::graphics::graph"}) && program_names({"std::graphics::vulkan"});
         // std::windowing's file dialogs run programs, so std::process comes with the windows.

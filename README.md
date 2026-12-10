@@ -172,3 +172,15 @@ Formats and the `XFAIL` workflow: [`docs/testing.md`](docs/testing.md). CTest ru
 ## License
 
 [MIT](LICENSE)
+
+## Credits
+
+Work of others in Edax, all free to use, with its license next to it:
+
+| What | Where | By | License |
+|---|---|---|---|
+| The MP3 decoder (a port of minimp3) | `library/std/audio/mp3.ed` | lieff ([minimp3](https://github.com/lieff/minimp3)) | CC0 (public domain): `library/std/audio/licenses/LICENSE-minimp3.txt` |
+| Pink noise (the coefficients of the "refined" pink noise filter) | `library/std/audio/synth.ed` | Paul Kellett (music-dsp mailing list, musicdsp.org) | Public domain: `library/std/audio/licenses/NOTE-pink-noise.txt` |
+| The QOA encoder (follows the reference encoder qoa.h) | `library/std/audio/formats.ed` | Dominic Szablewski ([qoa](https://github.com/phoboslab/qoa)) | MIT: `library/std/audio/licenses/LICENSE-qoa.txt` |
+| DM Sans (the built-in sans fonts) | `library/std/text/fonts` | The DM Sans Project Authors | SIL Open Font License: `library/std/text/fonts/OFL.txt` |
+| DejaVu Sans Mono (the built-in monospace font) | `library/std/text/fonts` | Bitstream (Vera); the DejaVu changes are public domain | Bitstream Vera license: `library/std/text/fonts/LICENSE-DejaVu.txt` |

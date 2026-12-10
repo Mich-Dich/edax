@@ -1,0 +1,5 @@
+std::audio's pink noise (std::audio::noise::pink in library/std/audio/synth.ed) uses the
+coefficients of Paul Kellett's "refined" pink noise filter, which he published on the music-dsp
+mailing list (archived at musicdsp.org, "Pink noise filter", 2002). The work collected from that
+list's pink noise discussion has been placed in the public domain by its creators; no license
+conditions apply. Credited here because the numbers are his.

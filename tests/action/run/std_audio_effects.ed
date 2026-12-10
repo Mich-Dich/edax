@@ -1,0 +1,326 @@
+// RUN: edaxc run %s
+// std::audio's effects, offline, each processed with the heap banned, against measured curves:
+// biquads against their own response, the three bands (flat when equal, a wall's curve), gain
+// and panner, an echo's taps, the chorus's delay, the reverb's decay time per band (Schroeder),
+// the compressor's static curve, the limiter's ceiling, the distortion's harmonics, convolution
+// against direct convolution; controls listed and moved by reflection.
+import std;
+
+std::audio::block_info info(usize frames, u32 channels) {
+    return std::audio::block_info{ .frames = cast::truncate<u32>(frames), .rate = 48000, .channels = channels };
+}
+
+// Runs `e` over `samples` in blocks of 256 frames, the heap banned
+template<type E>
+void run(mut E& e, mut std::darray<f32>& samples, u32 channels) {
+    usize ch = cast<usize>(channels);
+    usize frames = samples.length() / ch;
+    mut usize at = 0;
+    std::no_allocations ban = std::no_allocations::begin();
+    while (at < frames) {
+        usize n = (frames - at).min(256);
+        e.process(samples.as_mut_span().slice(at * ch, (at + n) * ch), info(n, channels));
+        at += n;
+    }
+}
+
+// The same at the pace of a stream: a pause after each block, so a worker has time to do its part
+template<type E>
+void run_paced(mut E& e, mut std::darray<f32>& samples, u32 channels) {
+    usize ch = cast<usize>(channels);
+    usize frames = samples.length() / ch;
+    mut usize at = 0;
+    while (at < frames) {
+        usize n = (frames - at).min(256);
+        e.process(samples.as_mut_span().slice(at * ch, (at + n) * ch), info(n, channels));
+        at += n;
+        std::thread::sleep(std::time::duration::milliseconds(3));
+    }
+}
+
+std::darray<f32> sine(f32 hertz, f32 amplitude, usize frames) {
+    mut std::darray<f32> out = default;
+    for (usize i : 0..frames) { out.push(amplitude * (6.2831853 * hertz * cast::round<f32>(i) / 48000.0).sin()); }
+    return out;
+}
+
+// The gain (dB) a mono effect gives a sine of `hertz`, measured after it settled
+template<type E>
+f64 measured_db(mut E& e, f32 hertz) {
+    e.reset();
+    mut std::darray<f32> x = sine(hertz, 0.5, 24000);
+    run(mut e, mut x, 1);
+    return std::audio::decibels(std::audio::rms(x.as_span().slice(12000, 24000)) / (0.5 / 1.41421356));
+}
+
+// The decay time to -60 dB, from the Schroeder integral between -5 and -25 dB
+f64 decay_time(std::span<f32> x) {
+    mut std::darray<f64> e = default;
+    e.resize(x.length(), 0.0);
+    mut f64 total = 0.0;
+    for (usize k : 0..x.length()) {
+        usize i = x.length() - 1 - k;
+        total += cast<f64>(x[i] * x[i]);
+        e[i] = total;
+    }
+    mut usize a = 0;
+    mut usize b = 0;
+    for (usize i : 0..x.length()) {
+        f64 db = 10.0 * (e[i] / total).log10();
+        if (a == 0 && db <= -5.0) { a = i; }
+        if (b == 0 && db <= -25.0) { b = i; }
+    }
+    return cast::round<f64>(b - a) / 48000.0 * 3.0;
+}
+
+i32 main() {
+    // biquads: every shape against its own response
+    {
+        std::array<std::audio::filter_shape, 8> shapes = [std::audio::filter_shape::low_pass, std::audio::filter_shape::high_pass,
+            std::audio::filter_shape::band_pass, std::audio::filter_shape::notch, std::audio::filter_shape::peak,
+            std::audio::filter_shape::low_shelf, std::audio::filter_shape::high_shelf, std::audio::filter_shape::all_pass];
+        std::array<std::static_str, 8> names = ["low pass", "high pass", "band pass", "notch", "peak", "low shelf", "high shelf", "all pass"];
+        std::array<f32, 6> probes = [60.0, 300.0, 900.0, 1100.0, 3000.0, 12000.0];
+        for (usize s : 0..8) {
+            mut std::audio::biquad f = std::audio::biquad::make(shapes[s], 1000.0, 1.5, 9.0);
+            f.prepare(48000, 1, 256);
+            mut f64 worst = 0.0;
+            for (f32 hz : probes) {
+                f64 want = std::audio::decibels(cast<f64>(f.response(hz, 48000)));
+                if (want < -50.0) { continue; }
+                worst = worst.max((measured_db(mut f, hz) - want).abs());
+            }
+            std::println(f"biquad {names[s]}: within 0.05 dB of its curve {worst < 0.05}, at 3 kHz {std::audio::decibels(cast<f64>(f.response(3000.0, 48000))):.1} dB");
+        }
+        mut std::audio::biquad sweep = std::audio::biquad::make(std::audio::filter_shape::low_pass, 200.0, 0.707, 0.0);
+        sweep.prepare(48000, 1, 256);
+        mut std::darray<f32> x = sine(2000.0, 0.5, 2400);
+        run(mut sweep, mut x, 1);
+        bool quiet = std::audio::rms(x.as_span().slice(1200, 2400)) < 0.01;
+        _ = sweep.set(std::audio::control_index<std::audio::biquad>("frequency"), 5000.0, 4800);
+        mut std::darray<f32> y = sine(2000.0, 0.5, 9600);
+        run(mut sweep, mut y, 1);
+        std::println(f"  swept 200 Hz to 5 kHz over 0.1 s: 2 kHz quiet before {quiet}, through after {std::audio::rms(y.as_span().slice(6000, 9600)) > 0.3}");
+    }
+
+    // three bands: flat when the gains are equal; a wall
+    {
+        mut std::audio::three_band flat = std::audio::three_band::make(0.0, 0.0, 0.0);
+        flat.prepare(48000, 1, 256);
+        mut f64 worst = 0.0;
+        std::array<f32, 7> probes = [50.0, 250.0, 300.0, 1000.0, 3000.0, 3500.0, 10000.0];
+        for (f32 hz : probes) { worst = worst.max(measured_db(mut flat, hz).abs()); }
+        std::println(f"three bands at 0 dB: flat within 0.05 dB {worst < 0.05}");
+        mut std::audio::three_band wall = std::audio::three_band::make(-3.0, -12.0, -30.0);
+        wall.prepare(48000, 1, 256);
+        std::println(f"  a wall (-3, -12, -30 dB): 60 Hz {measured_db(mut wall, 60.0):.0}, 1 kHz {measured_db(mut wall, 1000.0):.0}, 15 kHz {measured_db(mut wall, 15000.0):.0} dB");
+    }
+
+    // gain and panner
+    {
+        mut std::audio::gain g = std::audio::gain::make(-6.0206);
+        g.prepare(48000, 2, 256);
+        mut std::darray<f32> x = default;
+        x.resize(512, 1.0);
+        run(mut g, mut x, 2);
+        std::println(f"gain -6 dB: {cast<f64>(x[100]):.4}");
+        mut std::audio::panner p = std::audio::panner::make(0.5, 0.0);
+        p.prepare(48000, 2, 256);
+        mut std::darray<f32> y = default;
+        for (usize i : 0..256) {
+            y.push(1.0);
+            y.push(0.0);
+        }
+        run(mut p, mut y, 2);
+        std::println(f"panner, width 0, pan 0.5: left {y[10]} right {y[11]}");
+    }
+
+    // delay: the echoes of an impulse
+    {
+        mut std::audio::delay d = std::audio::delay::make(0.01, 0.5, 1.0);
+        _ = d.set(std::audio::control_index<std::audio::delay>("damping"), 22000.0, 0);
+        d.prepare(48000, 1, 256);
+        mut std::darray<f32> x = default;
+        x.resize(2000, 0.0);
+        x[0] = 1.0;
+        run(mut d, mut x, 1);
+        mut f32 first = 0.0;
+        mut f32 second = 0.0;
+        for (usize i : 470..530) { first += x[i]; }
+        for (usize i : 950..1050) { second += x[i]; }
+        std::println(f"delay 10 ms, feedback 0.5: before {x[100] == 0.0}, first echo {cast<f64>(first):.2}, second {cast<f64>(second):.2}");
+    }
+
+    // chorus: an impulse comes back between 9 and 15 ms (12 ms, 3 ms deep)
+    {
+        mut std::audio::chorus c = std::audio::chorus::make(0.8, 3.0, 1.0);
+        c.prepare(48000, 2, 256);
+        mut std::darray<f32> x = default;
+        x.resize(4000, 0.0);
+        x[0] = 1.0;
+        x[1] = 1.0;
+        run(mut c, mut x, 2);
+        mut usize first = 0;
+        for (usize i : 0..2000) {
+            if (first == 0 && x[i * 2].abs() > 0.01) { first = i; }
+        }
+        std::println(f"chorus: the impulse back at {first >= 432 && first <= 720} (9 to 15 ms)");
+    }
+
+    // reverb: decay times measured per band (Schroeder), against the ones asked for
+    {
+        mut std::audio::reverb r = std::audio::reverb::make(1.0, 1.0);
+        _ = r.set(std::audio::control_index<std::audio::reverb>("decay_low"), 2.5, 0);
+        _ = r.set(std::audio::control_index<std::audio::reverb>("decay_mid"), 1.0, 0);
+        _ = r.set(std::audio::control_index<std::audio::reverb>("decay_high"), 0.4, 0);
+        _ = r.set(std::audio::control_index<std::audio::reverb>("early"), 0.0, 0);
+        r.prepare(48000, 2, 256);
+        mut std::darray<f32> x = default;
+        x.resize(48000 * 5 * 2, 0.0);
+        x[0] = 1.0;
+        x[1] = 1.0;
+        run(mut r, mut x, 2);
+        mut std::darray<f32> left = default;
+        for (usize i : 0..48000 * 5) { left.push(x[i * 2]); }
+        std::array<f32, 3> centers = [100.0, 1000.0, 10000.0];
+        std::array<f64, 3> asked = [2.5, 1.0, 0.4];
+        for (usize band : 0..3) {
+            mut std::darray<f32> y = left.clone();
+            mut std::audio::biquad bp = std::audio::biquad::make(std::audio::filter_shape::band_pass, centers[band], 2.0, 0.0);
+            bp.prepare(48000, 1, 256);
+            run(mut bp, mut y, 1);
+            f64 t = decay_time(y.as_span());
+            std::println(f"reverb at {centers[band]} Hz: decay time {asked[band]} s asked, within 10 % {(t / asked[band] - 1.0).abs() < 0.1}");
+        }
+    }
+
+    // compressor: a steady level settles on the static curve
+    {
+        mut std::audio::compressor c = std::audio::compressor::make(-20.0, 4.0);
+        _ = c.set(std::audio::control_index<std::audio::compressor>("knee"), 6.0, 0);
+        c.prepare(48000, 1, 256);
+        std::array<f32, 4> levels = [-40.0, -22.0, -20.0, -6.0];
+        for (f32 level : levels) {
+            c.reset();
+            f32 a = (level * 0.115129255).exp();
+            mut std::darray<f32> x = default;
+            x.resize(24000, a);
+            run(mut c, mut x, 1);
+            f64 out = std::audio::decibels(cast<f64>(x[23999]));
+            std::println(f"compressor -20 dB, 4:1, 6 dB knee: {level} dB in, {out:.2} out (the curve: {cast<f64>(c.curve(level)):.2})");
+        }
+    }
+
+    // limiter: noise with peaks up to 4 stays under -1 dB; a quiet sound passes, later by its latency
+    {
+        mut std::audio::limiter l = std::audio::limiter::make(-1.0);
+        l.prepare(48000, 2, 256);
+        mut std::darray<f32> x = default;
+        mut u64 seed = 99;
+        for (usize i : 0..96000) {
+            seed = seed *% 6364136223846793005 +% 1442695040888963407;
+            f32 v = cast::round<f32>(seed >> 40) / 8388608.0 - 1.0;
+            x.push(v * if ((i / 9000) % 2 == 0) { 4.0 } else { 0.1 });
+        }
+        run(mut l, mut x, 2);
+        std::println(f"limiter at -1 dB: largest sample {std::audio::decibels(cast<f64>(std::audio::peak(x.as_span()))):.2} dB, never above {std::audio::peak(x.as_span()) <= 0.891251}");
+        mut std::audio::limiter quiet = std::audio::limiter::make(-1.0);
+        quiet.prepare(48000, 1, 256);
+        mut std::darray<f32> s = sine(440.0, 0.25, 4800);
+        std::darray<f32> before = s.clone();
+        run(mut quiet, mut s, 1);
+        usize lat = cast<usize>(quiet.latency());
+        mut f32 diff = 0.0;
+        for (usize i : lat..4800) { diff = diff.max((s[i] - before[i - lat]).abs()); }
+        std::println(f"  a quiet sine: unchanged {diff < 0.000001}, {lat} frames later");
+    }
+
+    // distortion: a sine bent into odd harmonics (soft and hard, symmetric), folded
+    {
+        std::array<std::audio::distortion_shape, 3> shapes = [std::audio::distortion_shape::soft, std::audio::distortion_shape::hard, std::audio::distortion_shape::fold];
+        std::array<std::static_str, 3> names = ["soft", "hard", "fold"];
+        for (usize s : 0..3) {
+            mut std::audio::distortion d = std::audio::distortion::make(shapes[s], 18.0);
+            _ = d.set(std::audio::control_index<std::audio::distortion>("tone"), 22000.0, 0);
+            d.prepare(48000, 1, 256);
+            mut std::darray<f32> x = sine(750.0, 0.5, 8192);
+            run(mut d, mut x, 1);
+            std::darray<f64> sp = std::audio::spectrum(x.as_span().slice(4096, 8192), 1, 0, 4096);
+            // 750 Hz is bin 64 of 4096 at 48 kHz
+            f64 h1 = sp[64];
+            std::println(f"distortion {names[s]}: 2nd harmonic {std::audio::decibels(sp[128] / h1) < -60.0}, 3rd {std::audio::decibels(sp[192] / h1) > -40.0}");
+        }
+    }
+
+    // convolution: a response of two taps, and a long random one against direct convolution
+    {
+        mut std::audio::buffer taps = std::audio::buffer::silent(48000, 1, 400);
+        taps.samples[100] = 1.0;
+        taps.samples[300] = 0.5;
+        mut std::audio::convolution c = std::audio::convolution::make(std::audio::sound{ .audio = move taps });
+        c.prepare(48000, 1, 256);
+        mut std::darray<f32> x = sine(440.0, 0.5, 3000);
+        std::darray<f32> dry = x.clone();
+        run(mut c, mut x, 1);
+        usize lat = cast<usize>(c.latency());
+        mut f32 worst = 0.0;
+        for (usize i : 600..3000) {
+            f32 want = dry[i - lat - 100] + 0.5 * dry[i - lat - 300];
+            worst = worst.max((x[i] - want).abs());
+        }
+        std::println(f"convolution, two taps: latency {lat}, like the taps {worst < 0.00001}");
+        // long enough for the late part (from frame 3968 on, computed on the worker)
+        mut std::audio::buffer noise = std::audio::buffer::silent(48000, 2, 9000);
+        mut u64 seed = 7;
+        for (usize i : 0..18000) {
+            seed = seed *% 6364136223846793005 +% 1442695040888963407;
+            noise.samples[i] = (cast::round<f32>(seed >> 40) / 8388608.0 - 1.0) * (-cast::round<f32>(i / 2) / 3000.0).exp();
+        }
+        std::darray<f32> response = noise.samples.clone();
+        mut std::audio::convolution room = std::audio::convolution::make(std::audio::sound{ .audio = move noise });
+        room.prepare(48000, 2, 256);
+        mut std::darray<f32> y = default;
+        for (usize i : 0..12000) {
+            f32 v = (cast::round<f32>(i) * 0.05).sin() * 0.3;
+            y.push(v);
+            y.push(-v * 0.5);
+        }
+        std::darray<f32> input = y.clone();
+        run(mut room, mut y, 2);
+        mut f32 err = 0.0;
+        for (usize n : 10000..11000) {
+            for (usize ch : 0..2) {
+                mut f32 want = 0.0;
+                usize t = n - lat;
+                for (usize k : 0..9000) {
+                    if (k > t) { break; }
+                    want += input[(t - k) * 2 + ch] * response[k * 2 + ch];
+                }
+                err = err.max((y[n * 2 + ch] - want).abs());
+            }
+        }
+        std::println(f"  a stereo response of 9000 frames: like direct convolution {err < 0.0005}, {room.response_frames()} frames");
+        // paced like a stream, the worker computes the late blocks: the same samples
+        mut std::audio::convolution paced = std::audio::convolution::make(std::audio::sound{ .audio = std::audio::buffer{ .rate = 48000, .channels = 2, .samples = response.clone() } });
+        paced.prepare(48000, 2, 256);
+        mut std::darray<f32> z = input.clone();
+        run_paced(mut paced, mut z, 2);
+        mut bool same = true;
+        for (usize i : 0..z.length()) { if (z[i] != y[i]) { same = false; } }
+        std::println(f"  paced like a stream (the late part on its worker): the same samples {same}");
+    }
+
+    // controls as tools see them
+    {
+        std::audio::reverb r = std::audio::reverb::make(1.5, 0.3);
+        mut std::string names = default;
+        for (std::audio::control_info c : std::audio::controls(r)) {
+            names.push_str(c.name);
+            names.push_str(if (c.unit.is_empty()) { " " } else { std::format(f" ({c.unit}) ").as_str() });
+        }
+        std::println(f"reverb controls: {names}");
+        mut std::audio::gain g = std::audio::gain::make(0.0);
+        std::println(f"gain: set 100 dB clamps to {g.set(0, 100.0, 0) && g.decibels.target == 24.0}, no control 5 {!g.set(5, 1.0, 0)}");
+    }
+    return 0;
+}

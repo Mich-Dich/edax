@@ -1,0 +1,365 @@
+// The Edax standard library: module std::audio::effects, effects on blocks of sound (part of std::audio).
+//
+//     mut std::audio::biquad muffle = std::audio::biquad::make(std::audio::filter_shape::low_pass, 800.0, 0.707, 0.0);
+//     muffle.prepare(48000, 2, 1024);                      // allocates: before the audio thread
+//     muffle.process(samples, b);                         // on the audio thread, in place
+//     muffle.set(std::audio::control_index<std::audio::biquad>("frequency"), 3000.0, 4800);   // over 0.1 s
+//
+// An effect changes interleaved samples in place, a block at a time. It allocates in `prepare`
+// only: `process` never waits and never allocates, so it runs on the audio thread (a mixer's bus
+// chain, see audio/mixer.edh, or a stream's own function).
+//
+// Controls are fields of type `std::audio::parameter` marked `@std::audio::control` (their range
+// and unit). Tools list them with `controls(effect)` and get sliders; `set` moves one to a value
+// over a number of frames (a mixer makes that 5 ms at least, so nothing clicks). Controls are
+// numbered in the order of their fields.
+
+namespace std::audio {
+    // The range and unit of an effect's control: what a slider shows, and what `set` clamps to.
+    annotation(std::meta::target::field)
+    struct control {
+        f32             min = 0.0;
+        f32             max = 1.0;
+        std::static_str unit = "";          // "Hz", "dB", "s", ... ("" for a factor)
+        bool            logarithmic = false; // a slider spaced by ratios (frequencies, times)
+    }
+
+    // A control's value as it moves to its target, a sample at a time.
+    struct parameter {
+        f32 value = 0.0;
+        f32 target = 0.0;
+        f32 step = 0.0;
+        u32 left = 0;           // samples until it gets there
+
+        // A parameter at `start`, not moving.
+        static parameter of(f32 start);
+
+        // Moves to `goal` over `frames` samples (at once for 0).
+        void to(f32 goal, u32 frames) mut;
+
+        // The value for this sample; then one sample on.
+        f32 next() mut;
+
+        // `frames` samples on.
+        void skip(u32 frames) mut;
+
+        bool moving();
+    }
+
+    // A control as tools see it.
+    struct control_info {
+        std::static_str name = "";
+        std::static_str unit = "";
+        f32             min = 0.0;
+        f32             max = 1.0;
+        bool            logarithmic = false;
+        f32             value = 0.0;        // its target
+    }
+
+    // The controls of an effect type, in order: their ranges and current values.
+    template<type E>
+    std::darray<control_info> controls(E& effect_value);
+
+    // The number of the control called `name`; panics for a name `E` has no control of.
+    template<type E>
+    usize control_index(std::str name);
+
+    // Moves control `index` of `effect_value` to `value` (clamped to its range) over `frames`
+    // samples; false when there is no such control. What every effect's `set` calls.
+    template<type E>
+    bool set_control(mut E& effect_value, usize index, f32 value, u32 frames);
+
+    // Something that changes blocks of sound in place.
+    interface effect : std::sendable {
+        // Gets ready for blocks of up to `frames` frames of `channels` channels at `rate`:
+        // allocates its delay lines and state. Not on the audio thread; again whenever these change.
+        void prepare(u32 rate, u32 channels, u32 frames) mut;
+
+        // Changes `samples` (interleaved: b.frames frames of b.channels samples) in place.
+        void process(std::span<mut f32> samples, block_info b) mut;
+
+        // Forgets what it holds (tails, delay lines), as if nothing had played.
+        void reset() mut;
+
+        // Moves control `index` to `value` over `frames` samples; false when there is no such control.
+        bool set(usize index, f32 value, u32 frames) mut;
+
+        // Frames by which the effect delays its output (a look-ahead): 0 for most.
+        u32 latency() { return 0; }
+    }
+
+    // ---- effects ---------------------------------------------------------------------------------
+
+    // A volume.
+    class gain : effect {
+    public:
+        @std::audio::control{ .min = -60.0, .max = 24.0, .unit = "dB" }
+        parameter decibels = parameter::of(0.0);
+
+        static gain make(f32 decibels);
+
+        void prepare(u32 rate, u32 channels, u32 frames) mut override;
+        void process(std::span<mut f32> samples, block_info b) mut override;
+        void reset() mut override;
+        bool set(usize index, f32 value, u32 frames) mut override;
+    }
+
+    // Where a stereo sound sits (a balance) and how wide it is (0: mono, 1: as it is, 2: wider).
+    // Other channel counts pass unchanged.
+    class panner : effect {
+    public:
+        @std::audio::control{ .min = -1.0, .max = 1.0 }
+        parameter pan = parameter::of(0.0);
+        @std::audio::control{ .min = 0.0, .max = 2.0 }
+        parameter width = parameter::of(1.0);
+
+        static panner make(f32 pan, f32 width);
+
+        void prepare(u32 rate, u32 channels, u32 frames) mut override;
+        void process(std::span<mut f32> samples, block_info b) mut override;
+        void reset() mut override;
+        bool set(usize index, f32 value, u32 frames) mut override;
+    }
+
+    // The shapes of a biquad filter (the Audio EQ Cookbook's).
+    enum filter_shape : u8 {
+        low_pass,
+        high_pass,
+        band_pass,              // 0 dB at the frequency
+        notch,
+        peak,                   // `gain` at the frequency
+        low_shelf,              // `gain` below the frequency
+        high_shelf,             // `gain` above it
+        all_pass,
+    }
+
+    // A second-order filter: the underwater muffle (low pass), a radio (band pass), an equalizer band.
+    class biquad : effect {
+    public:
+        filter_shape shape = filter_shape::low_pass;
+        @std::audio::control{ .min = 10.0, .max = 22000.0, .unit = "Hz", .logarithmic = true }
+        parameter frequency = parameter::of(1000.0);
+        @std::audio::control{ .min = 0.1, .max = 30.0, .logarithmic = true }
+        parameter q = parameter::of(0.707);
+        @std::audio::control{ .min = -36.0, .max = 36.0, .unit = "dB" }
+        parameter decibels = parameter::of(0.0);   // peak and shelves
+
+        static biquad make(filter_shape shape, f32 frequency, f32 q, f32 decibels);
+
+        // The filter's gain (a factor) at `hertz` with its controls' targets: for tests and
+        // drawing the curve.
+        f32 response(f32 hertz, u32 rate);
+
+        void prepare(u32 rate, u32 channels, u32 frames) mut override;
+        void process(std::span<mut f32> samples, block_info b) mut override;
+        void reset() mut override;
+        bool set(usize index, f32 value, u32 frames) mut override;
+    }
+
+    // Three bands with their own gains, split by Linkwitz-Riley crossovers (flat when the gains
+    // are equal): what a wall or a door does to a sound (the highs lose most), or a simple EQ.
+    class three_band : effect {
+    public:
+        @std::audio::control{ .min = -60.0, .max = 12.0, .unit = "dB" }
+        parameter low = parameter::of(0.0);
+        @std::audio::control{ .min = -60.0, .max = 12.0, .unit = "dB" }
+        parameter mid = parameter::of(0.0);
+        @std::audio::control{ .min = -60.0, .max = 12.0, .unit = "dB" }
+        parameter high = parameter::of(0.0);
+        @std::audio::control{ .min = 40.0, .max = 2000.0, .unit = "Hz", .logarithmic = true }
+        parameter low_crossover = parameter::of(300.0);
+        @std::audio::control{ .min = 1000.0, .max = 16000.0, .unit = "Hz", .logarithmic = true }
+        parameter high_crossover = parameter::of(3000.0);
+
+        static three_band make(f32 low, f32 mid, f32 high);
+
+        void prepare(u32 rate, u32 channels, u32 frames) mut override;
+        void process(std::span<mut f32> samples, block_info b) mut override;
+        void reset() mut override;
+        bool set(usize index, f32 value, u32 frames) mut override;
+    }
+
+    // An echo: the sound again after `time`, `feedback` of it again and again, its highs damped.
+    class delay : effect {
+    public:
+        f32 longest = 2.0;          // seconds the line holds (the largest `time`)
+        @std::audio::control{ .min = 0.001, .max = 10.0, .unit = "s", .logarithmic = true }
+        parameter time = parameter::of(0.25);
+        @std::audio::control{ .min = 0.0, .max = 0.98 }
+        parameter feedback = parameter::of(0.4);
+        @std::audio::control{ .min = 0.0, .max = 1.0 }
+        parameter mix = parameter::of(0.3);
+        @std::audio::control{ .min = 200.0, .max = 22000.0, .unit = "Hz", .logarithmic = true }
+        parameter damping = parameter::of(8000.0);
+
+        static delay make(f32 time, f32 feedback, f32 mix);
+
+        void prepare(u32 rate, u32 channels, u32 frames) mut override;
+        void process(std::span<mut f32> samples, block_info b) mut override;
+        void reset() mut override;
+        bool set(usize index, f32 value, u32 frames) mut override;
+    }
+
+    // Copies of the sound under a slowly moving delay: thicker, wider (each channel's movement is
+    // a quarter turn after the previous one's).
+    class chorus : effect {
+    public:
+        @std::audio::control{ .min = 0.01, .max = 10.0, .unit = "Hz", .logarithmic = true }
+        parameter speed = parameter::of(0.8);
+        @std::audio::control{ .min = 0.0, .max = 10.0, .unit = "ms" }
+        parameter depth = parameter::of(3.0);
+        @std::audio::control{ .min = 1.0, .max = 30.0, .unit = "ms" }
+        parameter center = parameter::of(12.0);
+        @std::audio::control{ .min = 0.0, .max = 0.9 }
+        parameter feedback = parameter::of(0.0);
+        @std::audio::control{ .min = 0.0, .max = 1.0 }
+        parameter mix = parameter::of(0.5);
+
+        static chorus make(f32 speed, f32 depth, f32 mix);
+
+        void prepare(u32 rate, u32 channels, u32 frames) mut override;
+        void process(std::span<mut f32> samples, block_info b) mut override;
+        void reset() mut override;
+        bool set(usize index, f32 value, u32 frames) mut override;
+    }
+
+    // A room: early reflections after a pre-delay, then a tail from a feedback delay network
+    // (8 lines) whose decay time (to -60 dB) is set per band, so a measured or computed room can
+    // drive it. Mono or stereo in, the same channels out (more channels: the first two).
+    class reverb : effect {
+    public:
+        @std::audio::control{ .min = 0.25, .max = 2.0, .logarithmic = true }
+        parameter size = parameter::of(1.0);
+        @std::audio::control{ .min = 0.0, .max = 0.25, .unit = "s" }
+        parameter pre_delay = parameter::of(0.01);
+        @std::audio::control{ .min = 0.05, .max = 30.0, .unit = "s", .logarithmic = true }
+        parameter decay_low = parameter::of(1.8);
+        @std::audio::control{ .min = 0.05, .max = 30.0, .unit = "s", .logarithmic = true }
+        parameter decay_mid = parameter::of(1.5);
+        @std::audio::control{ .min = 0.05, .max = 30.0, .unit = "s", .logarithmic = true }
+        parameter decay_high = parameter::of(0.8);
+        @std::audio::control{ .min = 50.0, .max = 1000.0, .unit = "Hz", .logarithmic = true }
+        parameter low_crossover = parameter::of(250.0);
+        @std::audio::control{ .min = 1000.0, .max = 12000.0, .unit = "Hz", .logarithmic = true }
+        parameter high_crossover = parameter::of(4000.0);
+        @std::audio::control{ .min = 0.0, .max = 1.0 }
+        parameter early = parameter::of(0.5);
+        @std::audio::control{ .min = 0.0, .max = 1.0 }
+        parameter mix = parameter::of(0.25);
+        @std::audio::control{ .min = 0.0, .max = 1.0 }
+        parameter width = parameter::of(1.0);
+
+        static reverb make(f32 decay, f32 mix);
+
+        void prepare(u32 rate, u32 channels, u32 frames) mut override;
+        void process(std::span<mut f32> samples, block_info b) mut override;
+        void reset() mut override;
+        bool set(usize index, f32 value, u32 frames) mut override;
+    }
+
+    // Turns loud parts down: above `threshold` the level rises only 1/`ratio` as fast, with a soft
+    // knee; `attack` and `release` set how fast it reacts. The channels are turned down together.
+    class compressor : effect {
+    public:
+        @std::audio::control{ .min = -60.0, .max = 0.0, .unit = "dB" }
+        parameter threshold = parameter::of(-18.0);
+        @std::audio::control{ .min = 1.0, .max = 30.0, .logarithmic = true }
+        parameter ratio = parameter::of(4.0);
+        @std::audio::control{ .min = 0.0001, .max = 0.5, .unit = "s", .logarithmic = true }
+        parameter attack = parameter::of(0.005);
+        @std::audio::control{ .min = 0.005, .max = 3.0, .unit = "s", .logarithmic = true }
+        parameter release = parameter::of(0.15);
+        @std::audio::control{ .min = 0.0, .max = 24.0, .unit = "dB" }
+        parameter knee = parameter::of(6.0);
+        @std::audio::control{ .min = 0.0, .max = 30.0, .unit = "dB" }
+        parameter makeup = parameter::of(0.0);
+
+        static compressor make(f32 threshold, f32 ratio);
+
+        // The level (dB) out for a steady level in, as the knee and ratio say: for tests and curves.
+        f32 curve(f32 decibels);
+
+        void prepare(u32 rate, u32 channels, u32 frames) mut override;
+        void process(std::span<mut f32> samples, block_info b) mut override;
+        void reset() mut override;
+        bool set(usize index, f32 value, u32 frames) mut override;
+    }
+
+    // A wall at `ceiling`: no sample ever goes above it. It looks 1.5 ms ahead (its latency), so
+    // it turns down before a peak instead of clipping it; it lets go over `release`. On the master
+    // bus, the mix never clips.
+    class limiter : effect {
+    public:
+        @std::audio::control{ .min = -24.0, .max = 0.0, .unit = "dB" }
+        parameter ceiling = parameter::of(-0.3);
+        @std::audio::control{ .min = 0.01, .max = 2.0, .unit = "s", .logarithmic = true }
+        parameter release = parameter::of(0.1);
+
+        static limiter make(f32 ceiling);
+
+        void prepare(u32 rate, u32 channels, u32 frames) mut override;
+        void process(std::span<mut f32> samples, block_info b) mut override;
+        void reset() mut override;
+        bool set(usize index, f32 value, u32 frames) mut override;
+        u32 latency() override;
+    }
+
+    // How a distortion bends the sound.
+    enum distortion_shape : u8 {
+        soft,                   // tanh: warm, engines
+        hard,                   // clipped: harsh, radios
+        fold,                   // folded back: buzzy
+    }
+
+    // Overdriven sound: `drive` up, bent, `tone` (a low pass) and back down to `output`.
+    class distortion : effect {
+    public:
+        distortion_shape shape = distortion_shape::soft;
+        @std::audio::control{ .min = 0.0, .max = 48.0, .unit = "dB" }
+        parameter drive = parameter::of(12.0);
+        @std::audio::control{ .min = 500.0, .max = 22000.0, .unit = "Hz", .logarithmic = true }
+        parameter tone = parameter::of(8000.0);
+        @std::audio::control{ .min = -36.0, .max = 12.0, .unit = "dB" }
+        parameter output = parameter::of(-6.0);
+        @std::audio::control{ .min = 0.0, .max = 1.0 }
+        parameter mix = parameter::of(1.0);
+
+        static distortion make(distortion_shape shape, f32 drive);
+
+        void prepare(u32 rate, u32 channels, u32 frames) mut override;
+        void process(std::span<mut f32> samples, block_info b) mut override;
+        void reset() mut override;
+        bool set(usize index, f32 value, u32 frames) mut override;
+    }
+
+    // A space from its impulse response (a recorded room, a spring, a response a program computed):
+    // the sound convolved with it, by partitioned FFT convolution on two levels: the response's
+    // first 3968 frames in blocks of 128 (the latency) on the audio thread, the rest in blocks of
+    // 2048 on a worker thread of the effect, each a block ahead of when it is heard (so no block
+    // costs more than another). When the worker hasn't started a block in time (an offline render
+    // runs faster than it), the audio thread computes it. A mono response is used for every channel; otherwise channel c uses
+    // the response's channel c (the last one past its channels). The response is resampled to
+    // the stream's rate in `prepare`. To swap it while playing, replace the effect in a mixer
+    // (`mixer::replace_effect`, crossfaded).
+    class convolution : effect {
+    public:
+        @std::audio::control{ .min = 0.0, .max = 1.0 }
+        parameter mix = parameter::of(1.0);
+        @std::audio::control{ .min = -48.0, .max = 24.0, .unit = "dB" }
+        parameter decibels = parameter::of(0.0);
+
+        static convolution make(sound& response);
+
+        // The response's frames at the stream's rate (after `prepare`).
+        usize response_frames();
+
+        void prepare(u32 rate, u32 channels, u32 frames) mut override;
+        void process(std::span<mut f32> samples, block_info b) mut override;
+        void reset() mut override;
+        bool set(usize index, f32 value, u32 frames) mut override;
+        u32 latency() override;
+
+        // Stops the worker.
+        ~convolution();
+    }
+}

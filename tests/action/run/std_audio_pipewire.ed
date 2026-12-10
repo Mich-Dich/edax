@@ -1,0 +1,80 @@
+// RUN: edaxc run %s
+// std::audio on PipeWire: the format parameter built like libspa's spa_format_audio_raw_build
+// (its words, as libspa 1.0 builds them); a stream played and stopped where a PipeWire server
+// answers, an input likewise, and the backend chosen by system::start (PipeWire, else ALSA). The same output with
+// or without a server.
+import std;
+
+bool same(std::darray<u32>& built, std::span<u32> expected) {
+    if (built.length() != expected.length()) { return false; }
+    for (usize i : 0..expected.length()) {
+        if (built[i] != expected[i]) { return false; }
+    }
+    return true;
+}
+
+i32 main() {
+    std::array<u32, 42> mono = [160, 15, 262147, 3, 1, 0, 4, 3, 1, 0, 2, 0, 4, 3, 1, 0, 65537, 0, 4, 3, 283, 0, 65539, 0, 4, 4, 48000, 0, 65540, 0, 4, 4, 1, 0, 65541, 0, 12, 13, 4, 3, 2, 0];
+    std::array<u32, 46> surround = [176, 15, 262147, 3, 1, 0, 4, 3, 1, 0, 2, 0, 4, 3, 1, 0, 65537, 0, 4, 3, 283, 0, 65539, 0, 4, 4, 44100, 0, 65540, 0, 4, 4, 6, 0, 65541, 0, 32, 13, 4, 3, 3, 4, 5, 6, 12, 13];
+    std::array<u32, 42> stereo = [160, 15, 262147, 3, 1, 0, 4, 3, 1, 0, 2, 0, 4, 3, 1, 0, 65537, 0, 4, 3, 283, 0, 65539, 0, 4, 4, 48000, 0, 65540, 0, 4, 4, 2, 0, 65541, 0, 16, 13, 4, 3, 3, 4];
+    std::println(f"format pods like libspa's: mono {same(std::audio::pipewire::float_format(48000, 1), mono.as_span())}, stereo {same(std::audio::pipewire::float_format(48000, 2), stereo.as_span())}, 5.1 {same(std::audio::pipewire::float_format(44100, 6), surround.as_span())}");
+
+    // with a server: a sine plays for 300 ms, the frames counted, then it stops; without one, start_with says so
+    mut bool fine = false;
+    match (std::audio::system::start_with(std::audio::backend::pipewire)) {
+        std::ok(audio) => {
+            mut bool listed = true;
+            for (std::audio::device_info d : audio.devices()) { listed = listed && d.output && !d.id.is_empty(); }
+            match (audio.open_output(std::audio::stream_options{},
+                    [mut phase = 0.0f32](std::span<mut f32> samples, std::audio::block_info b) {
+                        for (usize i : 0..cast<usize>(b.frames)) {
+                            f32 v = 0.1 * phase.sin();
+                            samples[i * 2] = v;
+                            samples[i * 2 + 1] = v;
+                            phase += 6.2831853 * 440.0 / cast::round<f32>(b.rate);
+                        }
+                    })) {
+                std::ok(s) => {
+                    mut std::audio::stream playing = move s;
+                    std::thread::sleep(std::time::duration::milliseconds(300));
+                    playing.stop();
+                    // a server without an output (or a sleeping one) may play nothing; it must stop cleanly
+                    fine = listed && playing.state() == std::audio::stream_state::stopped && playing.format().backend_kind == std::audio::backend::pipewire;
+                },
+                std::error(e) => { fine = false; },
+            }
+        },
+        std::error(e) => { fine = e == std::audio::error::library_missing; },
+    }
+    std::println(f"pipewire: a stream opened, played and stopped where a server answers (or refused where none does) {fine}");
+
+    // capture: the default input opens and stops cleanly (a machine may have no microphone)
+    mut bool captured = false;
+    match (std::audio::system::start_with(std::audio::backend::pipewire)) {
+        std::ok(audio) => {
+            match (audio.open_input(std::audio::stream_options{ .channels = 1 }, [](std::span<f32> samples, std::audio::block_info b) {})) {
+                std::ok(s) => {
+                    mut std::audio::stream mic = move s;
+                    std::thread::sleep(std::time::duration::milliseconds(100));
+                    mic.stop();
+                    captured = mic.state() == std::audio::stream_state::stopped;
+                },
+                std::error(e) => { captured = e == std::audio::error::no_device; },
+            }
+        },
+        std::error(e) => { captured = e == std::audio::error::library_missing; },
+    }
+    std::println(f"pipewire: an input opened and stopped where a server answers {captured}");
+
+    match (std::audio::system::start()) {
+        std::ok(audio) => {
+            bool expected = match (std::audio::system::start_with(std::audio::backend::pipewire)) {
+                std::ok(_) => audio.kind() == std::audio::backend::pipewire,
+                std::error(_) => audio.kind() == std::audio::backend::alsa,
+            };
+            std::println(f"system::start picks PipeWire where it answers, else ALSA {expected}");
+        },
+        std::error(e) => std::println(f"system::start picks PipeWire where it answers, else ALSA {e == std::audio::error::library_missing}"),
+    }
+    return 0;
+}

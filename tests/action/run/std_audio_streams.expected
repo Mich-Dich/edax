@@ -1,0 +1,12 @@
+exit: 0
+--- stdout
+a looping WAV streamed 3 s: the file, then its loop, to the sample true; still playing true, frames played as silence 0
+  stopped: playing false
+an MP3 at 44.1 kHz streamed at 48 kHz: 12000 frames, like the one-shot resampler true, silence after true, ended true
+a 3-D stream on the right: left true, right true
+tempo 127: 22677.165 frames a beat, beat 10 at 227772, next beat after 50000: 69031, next bar: 91709, on a bar true
+crossfade on the bar at frame 48000: B heard from frame 48000 true, before it only A 0.01, A gone 10 ms later 0.25
+  A stopped true, B playing true
+layers from frame 2048: before true, together 0.3, at 9999 0.29, 5 ms after 10000 only the base 0.1
+  both still playing true, frames played as silence 0
+--- stderr

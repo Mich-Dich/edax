@@ -53,6 +53,17 @@ g.set_global_allocator(app, std::sealable_allocator);
 - The type implements `std::allocator`, is `std::shareable` (every thread uses it) and has a `default`.
 - `std::sealable_allocator` is the global allocator plus a switch: after `std::seal_heap()`, every allocation panics with its location. Embedded and real-time programs call `std::seal_heap()` at the end of start-up, so "no allocation after start-up" is checked on every run.
 - `std::no_allocator` panics on the first allocation, for programs that must never use the heap.
+
+### Banning the heap on one thread
+```edax
+{
+    std::no_allocations ban = std::no_allocations::begin();
+    fill(samples, info);            // a heap call in here panics
+}
+```
+- While a `std::no_allocations` is alive, every allocation, reallocation and free **on its thread** panics (`an allocation on a thread that forbids it`). They nest; the heap is allowed again when the last one is destroyed.
+- It is checked where std::trace counts allocations: every build mode but `release` (`std::trace::allocations_compiled()`). In `release` it checks nothing and costs nothing: a debugging aid, as bounds checks in unchecked code would be.
+- For code that must not touch the heap while the rest of the program may: a sound stream's function on its audio thread (`std::audio` bans the heap there unless `stream_options.check_allocations` is false), a frame's hot loop. `std::seal_heap` is the same rule for the whole program after start-up.
 - On targets without the `heap` capability (see [Edax as a Build System](../../build/build-system.md)), only the types with a non-default allocator can allocate.
 
 ## Rationale

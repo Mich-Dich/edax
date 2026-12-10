@@ -1,0 +1,69 @@
+// The Edax standard library: module std::audio::alsa, the ALSA platform layer of std::audio.
+//
+// Programs use std::audio; this module is how std::audio talks to ALSA. It is plain Edax on top
+// of libasound.so.2, which std::audio::system::start loads (dlopen), not the program's link:
+// a program that uses std::audio builds and links like any other, and on a machine without ALSA
+// it gets an error value. On PipeWire and PulseAudio desktops the "default" device goes through
+// their ALSA plugin, so this one backend plays everywhere on Linux.
+//
+// The function table is filled by reflection (std::c_library::table): each field's name is the C
+// symbol it holds. Adding a function is adding a field. Everything here is `unsafe` to call;
+// std::audio is the safe layer on top.
+
+namespace std::audio::alsa {
+    // The libasound functions std::audio uses. snd_pcm_t* and the hint arrays are
+    // `std::raw_ptr<mut u8>`; snd_pcm_uframes_t is `u64`, snd_pcm_sframes_t `i64`.
+    struct functions {
+        std::fn_ptr<i32(std::raw_ptr<mut std::raw_ptr<mut u8>>, std::raw_ptr<u8>, i32, i32)>     snd_pcm_open;
+        std::fn_ptr<i32(std::raw_ptr<mut u8>)>                                                  snd_pcm_close;
+        std::fn_ptr<i32(std::raw_ptr<mut u8>, i32, i32, u32, u32, i32, u32)>                    snd_pcm_set_params;
+        std::fn_ptr<i32(std::raw_ptr<mut u8>, std::raw_ptr<mut u64>, std::raw_ptr<mut u64>)>    snd_pcm_get_params;
+        std::fn_ptr<i64(std::raw_ptr<mut u8>, std::raw_ptr<u8>, u64)>                           snd_pcm_writei;
+        std::fn_ptr<i64(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>, u64)>                       snd_pcm_readi;
+        std::fn_ptr<i32(std::raw_ptr<mut u8>, i32, i32)>                                        snd_pcm_recover;
+        std::fn_ptr<i32(std::raw_ptr<mut u8>)>                                                  snd_pcm_drop;
+        std::fn_ptr<std::raw_ptr<u8>(i32)>                                                      snd_strerror;
+        std::fn_ptr<i32(i32, std::raw_ptr<u8>, std::raw_ptr<mut std::raw_ptr<mut std::raw_ptr<mut u8>>>)> snd_device_name_hint;
+        std::fn_ptr<std::raw_ptr<mut u8>(std::raw_ptr<mut u8>, std::raw_ptr<u8>)>               snd_device_name_get_hint;
+        std::fn_ptr<i32(std::raw_ptr<mut std::raw_ptr<mut u8>>)>                                snd_device_name_free_hint;
+        std::fn_ptr<i32(std::fn_ptr<void(std::raw_ptr<u8>, i32, std::raw_ptr<u8>, i32, std::raw_ptr<u8>)>)> snd_lib_error_set_handler;
+    }
+
+    // snd_pcm_stream_t
+    compile_time i32 stream_playback = 0;
+    compile_time i32 stream_capture = 1;
+
+    // snd_pcm_format_t
+    compile_time i32 format_s16_le = 2;
+    compile_time i32 format_s32_le = 10;
+    compile_time i32 format_float_le = 14;
+
+    // snd_pcm_access_t
+    compile_time i32 access_rw_interleaved = 3;
+
+    // The errors (negative errno values) the stream's loop tells apart
+    compile_time i64 error_pipe = -32;          // an underrun: the device ran out of samples
+
+    // libasound and its functions, shared by a system and the streams it opened (a stream may
+    // outlive its system): the library stays loaded until the last of them is gone.
+    class library : unsafe std::sendable, unsafe std::shareable {
+    public:
+        // libasound.so.2, or none when it isn't there or lacks a function std::audio uses. ALSA's
+        // own messages on stderr ("ALSA lib pcm.c: Unknown PCM ...") are turned off: std::audio
+        // reports failures as error values.
+        static std::option<library> open();
+
+        functions& calls();
+
+        // ALSA's text for an error code (a negative errno value).
+        std::string error_text(i32 code);
+    }
+
+    // An open PCM (snd_pcm_t*), handed from the thread that opened it to the stream's audio thread.
+    class pcm : unsafe std::sendable {
+    public:
+        static pcm make(std::raw_ptr<mut u8> handle);
+
+        std::raw_ptr<mut u8> handle();
+    }
+}

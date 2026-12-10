@@ -1,0 +1,45 @@
+// RUN: edaxc run %s
+// Field generators: written prefixes and suffixes, and @f.annotations (spec 26).
+import std;
+
+annotation(std::meta::target::field)
+struct range {
+    f32 min = 0.0;
+    f32 max = 1.0;
+}
+
+struct particle {
+    @range{ .min = 0.0, .max = 5.0 }
+    f32 speed = 1.0;
+    u32 count = 2;
+}
+
+template<type T>
+struct tracked {
+    for compile_time (std::meta::field f : std::meta::fields<T>()) {
+        @f.annotations
+        f.type f.name = default;
+        bool f.name ~ "_dirty" = false;
+        f.type "previous_" ~ f.name = default;
+    }
+
+    void show() {
+        for compile_time (std::meta::field col : std::meta::fields<tracked<T>>()) {
+            std::print(f"{col.name} ");
+            if compile_time (col.has<range>()) {
+                compile_time range r = col.annotation<range>().expect("r");
+                std::print(f"[range max {r.max}] ");
+            }
+        }
+        std::println("");
+    }
+}
+
+i32 main() {
+    mut tracked<particle> t = default;
+    t.speed_dirty = true;
+    t.previous_count = 7;
+    t.show();
+    std::println(f"{t.speed_dirty} {t.previous_count} {std::size_of<tracked<particle>>()}");
+    return 0;
+}

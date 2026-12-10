@@ -1,0 +1,23 @@
+// RUN: edaxc run %s
+// Fibers (generators §3): std::fiber runs a body on its own stack; suspend and resume.
+import std;
+
+thread_local mut u32 seen = 0;
+
+void count_to(u32 n) {
+    for (u32 i : 0..n) {
+        std::println(f"  fiber step {i}");
+        std::fiber::suspend();
+    }
+}
+
+i32 main() {
+    mut std::fiber f = std::fiber::make([]() { count_to(3); std::println("  fiber done"); });
+    mut u32 rounds = 0;
+    while (f.resume()) {
+        rounds += 1;
+        std::println(f"main after round {rounds}, in fiber: {std::fiber::in_fiber()}");
+    }
+    std::println(f"done {f.is_done()} {f.resume()}");
+    return 0;
+}

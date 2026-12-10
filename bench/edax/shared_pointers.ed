@@ -1,0 +1,18 @@
+// 1000 shared values, each cloned and released 10000 times (atomic counts), reading the value.
+import std;
+
+i32 main() {
+    mut std::darray<std::shared_ptr<u64>> values = default;
+    for (u64 i : 0..1000) {
+        values.push(std::shared_ptr<u64>::make(i));
+    }
+    mut u64 sum = 0;
+    for (u32 pass : 0..10000) {
+        for (std::shared_ptr<u64>& p : values) {
+            std::shared_ptr<u64> c = p.clone();
+            sum += *c;
+        }
+    }
+    std::println(f"{sum}");
+    return 0;
+}

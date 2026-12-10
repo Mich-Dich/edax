@@ -254,6 +254,9 @@ enum class BuildFileAccess { none, read, write };
 BuildFileAccess build_file_access(const sema::Symbol* s);
 // Whether `s` is a method of std::string that build.ed may call on text it read (as_str, length,
 // slice, find, ...): they run like the same methods of std::str.
+// Whether `s` is a method of `std::darray` or `std::string` that compile-time code runs on the
+// container's compile-time value (a list, a text) instead of its body.
+bool compile_time_container_method(const sema::Symbol* s);
 bool build_text_method(const sema::Symbol* s);
 
 // `pattern` with every `{placeholder}` replaced by its value from `values` (a missing one by "").

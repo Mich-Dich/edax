@@ -1,0 +1,35 @@
+// RUN: edaxc explain-checks %s
+// edaxc explain-checks with what calls change (docs/compiler/eir.md, "Effects"): lending a local darray
+// mutably to `[]` changes none of its fields, so its length is still known after the loop body and the
+// loop gets a copy without checks. `grow`'s push changes the length: its loop keeps the check.
+
+import std;
+
+void scale(mut std::darray<f32>& xs, usize n, f32 k) {
+    for (usize i : 0..n) { xs[i] = xs[i] * k; }
+}
+
+f32 total(std::darray<f32>& xs) {
+    mut f32 s = 0.0;
+    for (usize i : 0..xs.length()) { s += xs[i]; }
+    return s;
+}
+
+void grow(mut std::darray<f32>& xs, usize n) {
+    for (usize i : 0..n) {
+        xs.push(xs[i]);
+    }
+}
+
+i32 main() {
+    mut std::darray<f32> xs = default;
+    for (usize i : 0..8) { xs.push(cast::round<f32>(i)); }
+    usize n = 8;
+    mut f32 s = 0.0;
+    for (usize i : 0..n) { xs[i] = xs[i] + 1.0; }
+    for (usize i : 0..n) { s += xs[i]; }
+    scale(mut xs, n, 2.0);
+    grow(mut xs, 4);
+    std::println(f"{s} {total(xs)}");
+    return 0;
+}

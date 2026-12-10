@@ -23,7 +23,7 @@ for (std::map_entry<std::string, u32> e : ages.entries()) { std::println(f"{e.ke
 ### Layout
 | Type | Layout |
 |---|---|
-| `std::hash_map<K, V>` | SwissTable: one control byte per slot (empty, deleted, or 7 bits of the hash), probed 8 at a time with word-wide (SWAR) compares; slots hold key and value together; maximum load 7/8. Removal leaves a tombstone only when a group is full |
+| `std::hash_map<K, V>` | SwissTable: one control byte per slot (empty, deleted, or 7 bits of the hash), probed 16 at a time with one vector compare (`u8x16`, `mask.bits()`); slots hold key and value together; maximum load 7/8. Removal leaves a tombstone only when a group is full |
 | `std::tree_map<K, V>` | B-tree of minimum degree 8 (up to 15 keys per node, leaves without child pointers). `entries()` walks it with a fixed stack, no allocation |
 
 ## Rationale

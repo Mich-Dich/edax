@@ -1,0 +1,21 @@
+// A generator handing out 50M numbers, summed by a `for` loop.
+import std;
+
+generator<u64> numbers(u64 count) {
+    mut u64 x = 88172645463325252;
+    for (u64 i : 0..count) {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        yield x & 1023;
+    }
+}
+
+i32 main() {
+    mut u64 sum = 0;
+    for (u64 v : numbers(50000000)) {
+        sum += v;
+    }
+    std::println(f"{sum}");
+    return 0;
+}

@@ -113,6 +113,22 @@ BuildFileAccess build_file_access(const sema::Symbol* s) {
     return BuildFileAccess::none;
 }
 
+bool compile_time_container_method(const sema::Symbol* s) {
+    static const std::set<std::string> darray = {"from", "with_capacity", "with_allocator", "with_capacity_in", "length", "is_empty",
+                                                 "capacity", "reserve", "shrink_to_fit", "clone", "clear", "push", "pop", "insert",
+                                                 "remove", "swap_remove", "truncate", "resize", "get", "contains", "as_span",
+                                                 "as_mut_span", "operator[]", "prefetch", "prefetch_for_write"};
+    static const std::set<std::string> string = {"from", "with_capacity", "length", "is_empty", "capacity", "reserve", "shrink_to_fit",
+                                                 "clone", "clear", "push_str", "push", "as_str", "starts_with", "ends_with", "contains",
+                                                 "slice", "find", "byte", "truncate"};
+    if (!s || s->kind != sema::SymbolKind::method || !s->parent) return false;
+    const sema::Symbol* owner = s->parent->template_of ? s->parent->template_of : s->parent;
+    if (!owner->module || owner->module->name != "std") return false;
+    if (owner->name == "darray") return darray.contains(s->name);
+    if (owner->name == "string" && !s->parent->template_of) return string.contains(s->name);
+    return false;
+}
+
 bool build_text_method(const sema::Symbol* s) {
     static const std::set<std::string> methods = {"as_str", "length", "is_empty", "slice", "find", "contains", "starts_with", "ends_with", "byte"};
     const sema::Symbol* owner = s ? s->parent : nullptr;
@@ -292,7 +308,7 @@ std::string builtin_name(const CallExpr& c) {
     }
     if (segs.size() == 3 && segs[0].name == "std" && segs[1].name == "meta") {
         const std::string& n = segs[2].name;
-        if (n == "fields" || n == "alternatives" || n == "is_struct" || n == "is_class" || n == "is_enum" || n == "result_of" ||
+        if (n == "fields" || n == "alternatives" || n == "is_struct" || n == "is_class" || n == "is_enum" || n == "is_annotation" || n == "result_of" ||
             n == "is_view" || n == "methods" || n == "interfaces" || n == "template_args" || n == "template_name" || n == "annotation" || n == "has_annotation" ||
             n == "function_annotation" || n == "type_annotation" || n == "file_annotation" || n == "functions_with" ||
             n == "types_with" || n == "interface_hash" || n == "compiler_version" || n == "type_id" || n == "parameters_of" ||
@@ -617,7 +633,15 @@ struct Evaluator::Impl {
         }
         case ExprKind::range: not_constant(e.span, "a range is only a value in a 'for' loop");
         case ExprKind::nullptr_literal: not_constant(e.span, "pointers do not exist at compile time");
-        case ExprKind::lambda: not_constant(e.span, "lambdas cannot run at compile time yet");
+        case ExprKind::lambda: {   // a value: stored as a std::fn_ptr when it captures nothing (static data)
+            const auto& l = e.as<ast::LambdaExpr>();
+            if (!l.captures.empty()) not_constant(e.span, "a lambda with captures cannot be a compile-time value");
+            Value v;
+            v.kind       = Value::Kind::function;
+            v.type       = type_of(e);
+            v.type_value = v.type;
+            return v;
+        }
         case ExprKind::error: unknown();
         }
         unknown();
@@ -1155,6 +1179,17 @@ struct Evaluator::Impl {
             return v;
         }
         if (t->is(Kind::static_str)) return string_value("");
+        if (types::is_std_instance(t, "darray")) {   // a list until the program stores it
+            Value v;
+            v.kind = Value::Kind::list;
+            v.type = t;
+            return v;
+        }
+        if (is_std_string(t)) {
+            Value v = string_value("");
+            v.type  = t;
+            return v;
+        }
         if (types::is_std_instance(t, "option")) {
             Value v;
             v.kind   = Value::Kind::enumeration;
@@ -1900,6 +1935,11 @@ struct Evaluator::Impl {
         if (name == "meta::is_struct") return Value::of_bool(is_user && t->symbol->kind == SymbolKind::struct_, tc.bool_());
         if (name == "meta::is_class") return Value::of_bool(is_user && t->symbol->kind == SymbolKind::class_, tc.bool_());
         if (name == "meta::is_enum") return Value::of_bool(is_user && t->symbol->kind == SymbolKind::enum_, tc.bool_());
+        if (name == "meta::is_annotation") {   // `annotation(...) struct` (spec 29)
+            const ast::Decl* d = is_user ? t->symbol->decl : nullptr;
+            if (is_user && t->symbol->template_of) d = t->symbol->template_of->decl;
+            return Value::of_bool(d && d->kind == ast::DeclKind::struct_ && d->as<ast::TypeDecl>().is_annotation, tc.bool_());
+        }
         Value list;
         list.kind = Value::Kind::list;
         list.type = c.type;
@@ -3703,7 +3743,203 @@ struct Evaluator::Impl {
         not_constant(span, std::format("'{}' is not a field that is known at compile time", name));
     }
 
+    // `std::string` (a class of std, not a template).
+    static bool is_std_string(const Type* t) {
+        t = types::strip_ref(t);
+        return t && t->is(Kind::user) && !t->symbol->template_of && t->symbol->name == "string" && t->symbol->module &&
+               t->symbol->module->name == "std";
+    }
+
+    // The container a std method belongs to, when compile-time code may run it without its body:
+    // `std::darray` and `std::string`, whose storage only exists at run time. Their compile-time
+    // values are a list and a text, and become read-only static data in the program.
+    static const char* container_of(const Symbol* s) {
+        if (!s || s->kind != SymbolKind::method || !s->parent) return nullptr;
+        const Symbol* owner = s->parent->template_of ? s->parent->template_of : s->parent;
+        if (!owner->module || owner->module->name != "std") return nullptr;
+        if (owner->name == "darray") return "darray";
+        if (owner->name == "string" && !s->parent->template_of) return "string";
+        return nullptr;
+    }
+
+    Value option_of(const Type* option, std::optional<Value> payload) {
+        if (!option || !option->is(Kind::user)) unknown();
+        Value out;
+        out.kind   = Value::Kind::enumeration;
+        out.type   = option;
+        out.symbol = option->symbol->members.at(payload ? "some" : "none").front();
+        if (payload) out.elements.push_back(std::move(*payload));
+        return out;
+    }
+
+    // A text argument: a string or a char.
+    std::string text_of(const Value& a) {
+        if (a.kind == Value::Kind::string) return a.string;
+        if (a.kind == Value::Kind::character) {
+            std::string out;
+            char32_t    c = a.character;   // UTF-8
+            if (c < 0x80) {
+                out += static_cast<char>(c);
+            } else if (c < 0x800) {
+                out += static_cast<char>(0xC0 | (c >> 6));
+                out += static_cast<char>(0x80 | (c & 0x3F));
+            } else if (c < 0x10000) {
+                out += static_cast<char>(0xE0 | (c >> 12));
+                out += static_cast<char>(0x80 | ((c >> 6) & 0x3F));
+                out += static_cast<char>(0x80 | (c & 0x3F));
+            } else {
+                out += static_cast<char>(0xF0 | (c >> 18));
+                out += static_cast<char>(0x80 | ((c >> 12) & 0x3F));
+                out += static_cast<char>(0x80 | ((c >> 6) & 0x3F));
+                out += static_cast<char>(0x80 | (c & 0x3F));
+            }
+            return out;
+        }
+        unknown();
+    }
+
+    // A method of `std::darray` or `std::string` run on its compile-time value (a list, a text).
+    // A `mut` method changes the caller's place, as `run` does for methods with bodies.
+    Value container_method(const char* kind, const Symbol* s, std::optional<Value> self, const CallExpr& c) {
+        const std::string& name   = s->name;
+        const Type*        result = type_of(c);
+        bool               list   = std::string_view(kind) == "darray";
+        std::vector<Value> args;
+        for (const ExprPtr& a : c.args) args.push_back(eval(*a));
+        auto index_arg = [&](std::size_t i, std::size_t limit, bool inclusive) {
+            const Value& a = args.at(i);
+            if (a.kind != Value::Kind::integer) unknown();
+            if (inclusive ? a.integer > limit : a.integer >= limit) {
+                failed(c.args[i]->span, std::format("index {} is out of bounds for {} {}", edax::to_string(a.integer), limit,
+                                                    list ? "elements" : "bytes"),
+                       "out of bounds");
+            }
+            return static_cast<std::size_t>(a.integer);
+        };
+        if (!self) {   // static functions
+            if (list && name == "from" && args.size() == 1) {
+                Value v = elements_of(args[0]);
+                if (v.kind != Value::Kind::list) unknown();
+                v.type = result;
+                return v;
+            }
+            if (list && (name == "with_capacity" || name == "with_allocator" || name == "with_capacity_in")) {
+                Value v;
+                v.kind = Value::Kind::list;
+                v.type = result;
+                return v;
+            }
+            if (!list && name == "from" && args.size() == 1) {
+                Value v = string_value(text_of(args[0]));
+                v.type  = result;
+                return v;
+            }
+            if (!list && name == "with_capacity") {
+                Value v = string_value("");
+                v.type  = result;
+                return v;
+            }
+            not_constant(c.span, std::format("'{}::{}' cannot run at compile time", kind, name));
+        }
+        Value& o = *self;
+        if (list ? o.kind != Value::Kind::list : o.kind != Value::Kind::string) unknown();
+        std::optional<Value> out;
+        bool                 changed = false;
+        std::size_t          n       = list ? o.elements.size() : o.string.size();
+        if (name == "length") out = integer(n, usize());
+        else if (name == "is_empty") out = Value::of_bool(n == 0, tc.bool_());
+        else if (name == "capacity") out = integer(n, usize());
+        else if (name == "reserve" || name == "shrink_to_fit") out = Value{};
+        else if (name == "clone") out = o;
+        else if (name == "clear") {
+            if (list) o.elements.clear();
+            else o.string.clear();
+            changed = true;
+            out     = Value{};
+        } else if (list) {
+            if (name == "push" && args.size() == 1) {
+                o.elements.push_back(std::move(args[0]));
+                changed = true;
+                out     = Value{};
+            } else if (name == "pop") {
+                std::optional<Value> last;
+                if (!o.elements.empty()) {
+                    last = std::move(o.elements.back());
+                    o.elements.pop_back();
+                }
+                changed = true;
+                out     = option_of(result, std::move(last));
+            } else if (name == "insert" && args.size() == 2) {
+                std::size_t at = index_arg(0, n, true);
+                o.elements.insert(o.elements.begin() + static_cast<std::ptrdiff_t>(at), std::move(args[1]));
+                changed = true;
+                out     = Value{};
+            } else if (name == "remove" && args.size() == 1) {
+                std::size_t at = index_arg(0, n, false);
+                out            = o.elements[at];
+                o.elements.erase(o.elements.begin() + static_cast<std::ptrdiff_t>(at));
+                changed = true;
+            } else if (name == "swap_remove" && args.size() == 1) {
+                std::size_t at = index_arg(0, n, false);
+                out            = o.elements[at];
+                o.elements[at] = o.elements.back();
+                o.elements.pop_back();
+                changed = true;
+            } else if (name == "truncate" && args.size() == 1) {
+                if (args[0].integer < n) o.elements.resize(static_cast<std::size_t>(args[0].integer));
+                changed = true;
+                out     = Value{};
+            } else if (name == "resize" && args.size() == 2) {
+                if (args[0].integer > 1u << 20) not_constant(c.span, "a compile-time list of more than 2^20 elements");
+                o.elements.resize(static_cast<std::size_t>(args[0].integer), args[1]);
+                changed = true;
+                out     = Value{};
+            } else if (name == "get" && args.size() == 1) {
+                if (args[0].integer < n) out = option_of(result, o.elements[static_cast<std::size_t>(args[0].integer)]);
+                else out = option_of(result, std::nullopt);
+            } else if (name == "contains" && args.size() == 1) {
+                bool found = false;
+                for (const Value& e : o.elements) found = found || equal(e, args[0]);
+                out = Value::of_bool(found, tc.bool_());
+            } else if (name == "as_span" || name == "as_mut_span") {
+                Value v = o;
+                v.type  = result;
+                out     = std::move(v);
+            } else if (name == "operator[]" && args.size() == 1) {
+                out = o.elements[index_arg(0, n, false)];
+            } else if (name == "prefetch" || name == "prefetch_for_write") {
+                out = Value{};
+            }
+        } else {
+            if ((name == "push_str" || name == "push") && args.size() == 1) {
+                o.string += text_of(args[0]);
+                changed = true;
+                out     = Value{};
+            } else if (name == "as_str") {
+                Value v = o;
+                v.type  = result;
+                out     = std::move(v);
+            } else if (name == "starts_with" || name == "ends_with" || name == "contains" || name == "slice" || name == "find" ||
+                       name == "byte") {
+                Value view = o;
+                view.type  = tc.static_str();
+                out        = method(view, name, c);
+            } else if (name == "truncate" && args.size() == 1) {
+                if (args[0].integer < n) o.string.resize(static_cast<std::size_t>(args[0].integer));
+                changed = true;
+                out     = Value{};
+            }
+        }
+        if (!out) not_constant(c.span, std::format("'std::{}::{}' cannot run at compile time", kind, name));
+        if (changed && c.callee->kind == ExprKind::member) {
+            const Expr& object = *c.callee->as<MemberExpr>().object;
+            if (is_place_expr(object)) place(object) = o;
+        }
+        return std::move(*out);
+    }
+
     Value run(const Symbol* s, std::optional<Value> self, const CallExpr& c) {
+        if (const char* k = container_of(s); k && compile_time_container_method(s)) return container_method(k, s, std::move(self), c);
         if (in_build_module(s) && (s->kind == SymbolKind::function || s->kind == SymbolKind::method)) return build_intrinsic(s, self, c);
         if (s->kind == SymbolKind::function && s->name == "reflect" && s->module && s->module->name == "std::graphics::spirv") return spirv_reflect(c);
         if (program.build_graph && build_text_method(s) && self && self->kind == Value::Kind::string) {   // text build.ed read

@@ -1,0 +1,23 @@
+// Integer arithmetic with overflow checks: 10M values, 10 passes of multiply, add and subtract
+// (Edax checks every operation in every build mode).
+import std;
+
+i32 main() {
+    mut std::darray<i32> values = default;
+    mut u32 x = 2463534242;
+    for (u32 i : 0..10000000) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        values.push(cast::truncate<i32>(x % 2001) - 1000);
+    }
+    mut i64 acc = 0;
+    for (u32 pass : 0..10) {
+        for (i32 v : values) {
+            i64 w = cast<i64>(v);
+            acc += w * w - w * 7 + cast<i64>(pass);
+        }
+    }
+    std::println(f"{acc}");
+    return 0;
+}

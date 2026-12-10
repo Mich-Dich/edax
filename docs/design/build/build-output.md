@@ -116,11 +116,11 @@ g.details(app, [std::build::detail::sources, std::build::detail::units]);   // o
 - **The command line overrides both:** `--progress=...`, `--details=sources,units,...|all|none` (`none`: no details, whatever `build.ed` says), `--no-log-file`, `--stop-on-error`.
 
 ### The lines are patterns
-Each line is a pattern with `{name}` placeholders; `{name:<12}` pads to 12 columns on the left, `{name:>8}` on the right, `{name:<*}` to the widest value of the table, `{bar:40}` draws a 40-column bar; `{{` is a `{`.
+Each line is a pattern with `{name}` placeholders; `{name:<12}` pads to 12 columns on the left, `{name:>8}` on the right, `{name:<*}` to the widest value of the table, `{bar:38}` draws a 38-column bar; `{{` is a `{`.
 
 | Pattern | Default | Placeholders |
 |---|---|---|
-| `target_line` (running) | `" {mark} {target:<*} {bar:40} {done:>4}/{total:<4} {elapsed:>8}  {running}"` | `mark target bar percent done total elapsed running` |
+| `target_line` (running) | `" {mark} {target:<*} {bar:38} {done:>4}/{total:<4} {elapsed:>8}  {running}"` | `mark target bar percent done total elapsed running` |
 | `done_line` | `" {mark} {target:<*} {summary:<48} {elapsed:>8}  {output}"` | `mark target summary elapsed output` |
 | `source_row` | `"     {mark} {lines:>12} {size:>10}   {file:<*}  {time:>7}"` | `mark lines size file time` |
 | `last_line` | `"built {targets} in {elapsed} ({up_to_date} up to date): {errors}, {warnings}   details: {log}"` | `targets elapsed up_to_date errors warnings log` |

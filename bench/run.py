@@ -13,7 +13,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent
 
 
-INSTALL_HINT = {"absl": "libabsl-dev", "boost": "libboost-dev", "entt": "libentt-dev (or set EDAX_BENCH_INCLUDE to a folder with entt/entt.hpp)",
+INSTALL_HINT = {"absl": "libabsl-dev", "boost": "libboost-dev libboost-context-dev libboost-serialization-dev", "entt": "libentt-dev (or set EDAX_BENCH_INCLUDE to a folder with entt/entt.hpp)",
                 "glm": "libglm-dev (or set EDAX_BENCH_INCLUDE to a folder with glm/glm.hpp)"}
 
 
@@ -23,6 +23,12 @@ def cxx_flags(source: pathlib.Path) -> list[str] | None:
     for folder in filter(None, os.environ.get("EDAX_BENCH_INCLUDE", "").split(os.pathsep)):   # e.g. where entt/entt.hpp is
         flags.append(f"-I{folder}")
     text = source.read_text()
+    flags.append("-pthread")
+    # Boost libraries that are not header-only.
+    if "boost/context/" in text or "boost/coroutine2/" in text:
+        flags.append("-lboost_context")
+    if "boost/archive/" in text:
+        flags.append("-lboost_serialization")
     if "absl/" in text:
         mods = []
         if "flat_hash_map" in text: mods.append("absl_flat_hash_map")
@@ -93,12 +99,15 @@ def main() -> int:
                     ok = False
                 others.append((impl, t))
             rows.append((name, edax_time, others))
-    print(f"{'benchmark':<14} {'edax':>8}   c++ (time per implementation)              edax / fastest c++")
+    # `unchecked` versions do less than Edax (no overflow checks): shown, but not the fastest C++.
+    print(f"{'benchmark':<16} {'edax':>8}   {'c++ (time per implementation)':<52} {'edax/fastest':>12} {'edax/boost':>11}")
     for name, rt, others in rows:
         cells = "  ".join(f"{impl} {t:6.3f}" for impl, t in others)
-        best = min((t for _, t in others), default=None)
+        best = min((t for impl, t in others if impl != "unchecked"), default=None)
         ratio = f"{rt / best:5.2f}x" if best else "-"
-        print(f"{name:<14} {rt:8.3f}   {cells:<42} {ratio}")
+        boost = next((t for impl, t in others if impl == "boost"), None)
+        vs_boost = f"{rt / boost:5.2f}x" if boost else "-"
+        print(f"{name:<16} {rt:8.3f}   {cells:<52} {ratio:>12} {vs_boost:>11}")
     for impl in sorted(missing):
         print(f"(skipped {impl}: not installed; sudo apt install {INSTALL_HINT.get(impl, impl)})")
     return 0 if ok else 1

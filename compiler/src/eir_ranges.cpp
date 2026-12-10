@@ -9,11 +9,32 @@
 #include "edax/symbols.hpp"
 
 #include <algorithm>
+#include <functional>
 #include <optional>
 #include <map>
 #include <set>
 
 namespace edax::eir {
+
+bool holds_no_references(const types::Type* t, int depth) {
+    if (!t || depth > 8) return false;
+    switch (t->kind) {
+    case types::Kind::int_: case types::Kind::float_: case types::Kind::bool_: case types::Kind::char_: case types::Kind::static_str:
+    case types::Kind::vector: case types::Kind::mask: case types::Kind::void_:
+        return true;
+    case types::Kind::array: return holds_no_references(t->inner, depth + 1);
+    case types::Kind::tuple:
+        return std::all_of(t->args.begin(), t->args.end(), [&](const types::Type* e) { return holds_no_references(e, depth + 1); });
+    case types::Kind::user: {
+        const sema::Symbol* s = t->symbol;
+        if (!s || !s->decl || (s->kind != sema::SymbolKind::struct_ && s->kind != sema::SymbolKind::class_)) return false;
+        if (s->decl->as<ast::TypeDecl>().is_view) return false;
+        return std::all_of(s->template_args.begin(), s->template_args.end(),
+                           [&](const types::Type* a) { return holds_no_references(a, depth + 1); });
+    }
+    default: return false;
+    }
+}
 
 namespace {
 
@@ -131,6 +152,206 @@ struct State {
     bool operator==(const State&) const = default;
 };
 
+// --- effects --------------------------------------------------------------------------------------
+
+// A part of a root that a reference or raw pointer may point into: `field` null for the whole of it.
+struct Origin {
+    LocalId             root  = 0;
+    const sema::Symbol* field = nullptr;
+    auto operator<=>(const Origin&) const = default;
+};
+
+bool indirect(const types::Type* t) { return t && (t->is(Kind::reference) || t->is(Kind::pointer)); }
+
+// Whether a builtin's AST code, which reads `r.reads` by name, can't keep a reference to any of them
+// after statement `st`: its result is dropped or holds none, and no local it reads can store one
+// (references themselves are never rebound). Then what it reads is changed there at most.
+bool builtin_contained(const Function& f, const Statement& st) {
+    const Rvalue& r = st.value;
+    if (st.kind == Statement::Kind::assign) {
+        if (st.place.global || !st.place.projections.empty() || !holds_no_references(f.locals[st.place.local].type)) return false;
+    } else if (st.kind != Statement::Kind::eval) {
+        return false;
+    }
+    for (LocalId l : r.reads) {
+        const types::Type* t = f.locals[l].type;
+        if (!t->is(Kind::reference) && !holds_no_references(t)) return false;
+    }
+    return true;
+}
+
+// Where each reference and raw pointer local of a function may point, relative to its roots (the
+// locals whose objects an analysis follows): flow-insensitive, to a fixed point. `&r.items`, a
+// pointer made from it (`p.offset(i)`) and what a call returns that its effects say may point into
+// an argument all point into the root; a pointer read out of an object (`(*_1).data`) points
+// elsewhere (the heap), and so does a reference read out of one.
+class Origins {
+public:
+    using Set = std::set<Origin>;
+
+    Origins(const Function& f, std::function<bool(LocalId)> is_root, types::TypeContext* tc)
+        : f_(f), is_root_(std::move(is_root)), tc_(tc), of_(f.locals.size()) {
+        for (LocalId l = 1; l < f_.locals.size(); ++l) {
+            if (is_root_(l) && indirect(f_.locals[l].type)) of_[l].insert(Origin{l, nullptr});
+        }
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (const Block& b : f_.blocks) {
+                for (const Statement& st : b.statements) {
+                    if (st.kind != Statement::Kind::assign || st.place.global || !st.place.projections.empty()) continue;
+                    LocalId l = st.place.local;
+                    if (!indirect(f_.locals[l].type) || is_root_(l)) continue;
+                    for (const Origin& o : value(st.value)) changed = of_[l].insert(o).second || changed;
+                }
+            }
+        }
+    }
+
+    // The effects of calling the function `r` calls, or null.
+    const Effects* callee(const Rvalue& r) const {
+        if (!tc_ || r.kind != Rvalue::Kind::call || !r.callee || r.lambda || r.dispatch != Rvalue::Dispatch::direct) return nullptr;
+        return effects_of(r.callee, *tc_);
+    }
+
+    // What `&p` points into.
+    Set place(const Place& p) const {
+        if (p.global) return {};
+        LocalId            l = p.local;
+        const types::Type* t = f_.locals[l].type;
+        std::size_t        i = 0;
+        Set                base;
+        if (!indirect(t)) {
+            if (!is_root_(l)) return {};
+            base.insert(Origin{l, nullptr});
+        } else {
+            if (p.projections.empty() || p.projections[0].kind != Projection::Kind::deref) return {};
+            base = of_[l];
+            i    = 1;
+        }
+        if (base.empty()) return {};
+        const sema::Symbol* field = nullptr;
+        bool                whole = i == p.projections.size();
+        for (std::size_t k = i; k < p.projections.size(); ++k) {
+            const Projection& pr = p.projections[k];
+            if (pr.kind == Projection::Kind::deref) return {};   // through what the object holds: elsewhere
+            if (k == i && pr.kind == Projection::Kind::field) field = pr.field;
+        }
+        if (whole) return base;
+        Set out;
+        for (Origin o : base) {
+            if (!o.field) o.field = field;
+            out.insert(o);
+        }
+        return out;
+    }
+
+    // What the value of operand `o` (a reference or raw pointer) points into.
+    Set operand(const Operand& o) const {
+        if (o.kind == Operand::Kind::constant) return {};
+        if (o.kind == Operand::Kind::ref) return place(o.place);
+        if (o.place.global || !o.place.projections.empty() || !indirect(o.type())) return {};
+        return of_[o.place.local];
+    }
+
+    // Whether operand `o` lends what it points into mutably.
+    static bool lends_mut(const Operand& o) {
+        if (o.kind == Operand::Kind::constant) return false;
+        const types::Type* t = o.type();
+        return indirect(t) && t->is_mut;
+    }
+
+    // What the value `r` (a reference or raw pointer) points into.
+    Set value(const Rvalue& r) const {
+        Set out;
+        if (r.kind == Rvalue::Kind::call) {
+            const Effects* e = callee(r);
+            for (std::size_t j = 0; j < r.operands.size(); ++j) {
+                std::size_t param = j + 1;
+                if (e && (param >= e->params.size() || !e->params[param].result_into)) continue;
+                Set s = operand(r.operands[j]);
+                out.insert(s.begin(), s.end());
+            }
+            return out;
+        }
+        for (const Operand& o : r.operands) {
+            Set s = operand(o);
+            out.insert(s.begin(), s.end());
+        }
+        return out;
+    }
+
+    // What statement `st` may change of the roots: (root, field), field null for any part. Also
+    // what a value lends where it can't be followed (a closure, a struct, the AST's own code):
+    // `escapes`.
+    void writes(const Statement& st, std::vector<Origin>& out, std::vector<Origin>* escapes) const {
+        auto all_of = [&](const Set& s, std::vector<Origin>& into) {
+            for (Origin o : s) into.push_back(o);
+        };
+        bool part = (st.kind == Statement::Kind::assign && !st.place.global && !st.place.projections.empty()) ||
+                    (st.kind == Statement::Kind::drop && !st.place.global);
+        if (part) {
+            Place target = st.place;
+            if (st.kind == Statement::Kind::assign || !target.projections.empty()) {
+                // what the place is part of: `&target`
+                all_of(place(target), out);
+            }
+        }
+        if (st.kind != Statement::Kind::assign && st.kind != Statement::Kind::eval) return;
+        const Rvalue& r = st.value;
+        for (LocalId l : r.reads) {   // the AST code may change it through whatever it is
+            Set s = is_root_(l) && !indirect(f_.locals[l].type) ? Set{Origin{l, nullptr}} : of_[l];
+            bool contained = builtin_contained(f_, st);
+            for (Origin o : s) {
+                o.field = nullptr;
+                out.push_back(o);
+                if (escapes && !contained) escapes->push_back(o);
+            }
+        }
+        if (r.kind == Rvalue::Kind::call) {
+            const Effects* e = callee(r);
+            for (std::size_t j = 0; j < r.operands.size(); ++j) {
+                const Operand& o = r.operands[j];
+                if (!lends_mut(o)) continue;
+                Set s = operand(o);
+                if (s.empty()) continue;
+                std::size_t param = j + 1;
+                if (!e || param >= e->params.size() || e->params[param].all) {
+                    all_of(s, out);
+                    continue;
+                }
+                for (Origin x : s) {
+                    if (x.field) {
+                        if (!e->params[param].fields.empty()) out.push_back(x);
+                        continue;
+                    }
+                    for (const sema::Symbol* fld : e->params[param].fields) out.push_back(Origin{x.root, fld});
+                }
+            }
+            return;
+        }
+        if (r.kind == Rvalue::Kind::use || r.kind == Rvalue::Kind::cast) return;   // a reference or pointer copied: followed
+        bool held = r.kind == Rvalue::Kind::aggregate || r.kind == Rvalue::Kind::tuple || r.kind == Rvalue::Kind::list ||
+                    r.kind == Rvalue::Kind::closure || r.kind == Rvalue::Kind::callable || r.kind == Rvalue::Kind::alternative ||
+                    r.kind == Rvalue::Kind::convert || r.kind == Rvalue::Kind::format_args || r.kind == Rvalue::Kind::resume;
+        for (const Operand& o : r.operands) {
+            if (!lends_mut(o)) continue;
+            Set s = operand(o);
+            for (Origin x : s) {
+                out.push_back(Origin{x.root, nullptr});
+                if (held && escapes) escapes->push_back(Origin{x.root, nullptr});
+            }
+        }
+    }
+
+    const Set& of(LocalId l) const { return of_[l]; }
+
+private:
+    const Function&               f_;
+    std::function<bool(LocalId)>  is_root_;
+    types::TypeContext*           tc_;
+    std::vector<Set>              of_;
+};
+
 TokenKind negated(TokenKind op) {
     switch (op) {
     case TokenKind::less: return TokenKind::greater_eq;
@@ -159,7 +380,7 @@ Range decide(TokenKind op, Range a, Range b) {
 
 class Analysis {
 public:
-    explicit Analysis(Function& f) : f_(f) {}
+    Analysis(Function& f, types::TypeContext* tc) : f_(f), tc_(tc) {}
 
     void run() {
         find_tracked();
@@ -171,6 +392,8 @@ public:
 
 private:
     Function&           f_;
+    types::TypeContext* tc_ = nullptr;
+    std::optional<Origins> origins_;   // where references and pointers point, relative to the stable objects
     std::vector<Key>         keys_;      // the keys met, by KeyId
     std::map<Key, KeyId>     key_ids_;
     std::vector<bool>   tracked_;   // an integer or bool local whose address is never taken
@@ -220,7 +443,7 @@ private:
         for (LocalId l = 1; l < n && !f_.is_generator && !f_.is_resumable; ++l) {
             const types::Type* t = f_.locals[l].type;
             bool reference = t && t->is(Kind::reference);
-            stable_[l] = t && !(reference && (t->is_mut || l > f_.param_count)) && !t->is(Kind::pointer);
+            stable_[l] = t && !(reference && l > f_.param_count) && !t->is(Kind::pointer);
         }
         auto see_place = [&](const Place& p, bool address) {
             if (p.global) return;
@@ -231,28 +454,39 @@ private:
         auto see_operand = [&](const Operand& o) {
             if (o.kind == Operand::Kind::constant) return;
             see_place(o.place, o.kind == Operand::Kind::ref);
-            bool through = !o.place.projections.empty() && o.place.projections[0].kind == Projection::Kind::deref;
-            bool lent_mut = o.kind == Operand::Kind::ref && (!o.ref_type || !o.ref_type->is(Kind::reference) || o.ref_type->is_mut);
-            if (!o.place.global && lent_mut && !(through && f_.locals[o.place.local].type->is(Kind::reference) && !f_.locals[o.place.local].type->is_mut)) {
-                stable_[o.place.local] = false;   // its object may change through what it is lent as
-            }
+            // A raw pointer to it may change it anywhere later; a `mut` reference only where it
+            // is used (a call that changes it, a write through it: see Origins), unless it is
+            // kept in a value (escapes, below).
+            bool pointer = o.kind == Operand::Kind::ref && (!o.ref_type || !o.ref_type->is(Kind::reference));
+            if (!o.place.global && pointer) stable_[o.place.local] = false;
             if (!o.place.global && o.kind == Operand::Kind::move) stable_[o.place.local] = false;
         };
         for (const Block& b : f_.blocks) {
             for (const Statement& s : b.statements) {
                 for (const Operand& o : s.value.operands) see_operand(o);
-                for (LocalId l : s.value.reads) {   // the AST code reads (and may change) it: nothing is assumed
+                // The AST code reads (and may change) it: nothing is assumed of its value; of its
+                // parts, nothing after that statement (Origins), or nowhere when it may keep a
+                // reference to it.
+                bool contained = builtin_contained(f_, s);
+                for (LocalId l : s.value.reads) {
                     tracked_[l] = false;
-                    stable_[l]  = false;
+                    if (!contained) stable_[l] = false;
                 }
                 bool drop = s.kind == Statement::Kind::drop;
                 if (s.kind == Statement::Kind::assign || drop) see_place(s.place, drop);
-                if (s.kind == Statement::Kind::assign && !s.place.global && !s.place.projections.empty()) {   // a part written
-                    bool through = s.place.projections[0].kind == Projection::Kind::deref;
-                    if (!through || !f_.locals[s.place.local].type->is(Kind::reference)) stable_[s.place.local] = false;
-                }
+                // A part written: forgotten there (kill), not everywhere.
             }
             if (b.terminator.kind == Terminator::Kind::branch) see_operand(b.terminator.condition);
+        }
+        // Where references and pointers point, and what goes where it can't be followed.
+        std::vector<bool> root = stable_;
+        origins_.emplace(f_, [root](LocalId l) { return l < root.size() && root[l]; }, tc_);
+        for (const Block& b : f_.blocks) {
+            for (const Statement& st : b.statements) {
+                std::vector<Origin> written, escapes;
+                origins_->writes(st, written, &escapes);
+                for (const Origin& x : escapes) stable_[x.root] = false;
+            }
         }
         kept_.clear();
         slot_.assign(n, -1);
@@ -412,7 +646,7 @@ private:
         if (p.projections[0].kind == Projection::Kind::deref) {
             if (!object->is(Kind::reference)) return std::nullopt;
             if (s.refers[at(l)]) k = keys_[*s.refers[at(l)]];
-            else if (stable_[l] && !object->is_mut) k = Key{l, true, {}};
+            else if (stable_[l] && (!object->is_mut || l <= f_.param_count)) k = Key{l, true, {}};
             else return std::nullopt;
             object = p.projections[0].type;
             first  = 1;
@@ -543,7 +777,7 @@ private:
                 } else if (o.kind == Operand::Kind::copy && o.place.projections.empty()) {   // a copy of a reference
                     LocalId m = o.place.local;
                     if (s.refers[at(m)]) s.refers[at(l)] = s.refers[at(m)];
-                    else if (stable_[m] && !f_.locals[m].type->is_mut) s.refers[at(l)] = intern(Key{m, true, {}});
+                    else if (stable_[m] && (!f_.locals[m].type->is_mut || m <= f_.param_count)) s.refers[at(l)] = intern(Key{m, true, {}});
                 }
             }
             return;
@@ -562,7 +796,33 @@ private:
         }
     }
 
+    // What may have changed in a stable object goes: `x.field` of its root, any part when null.
+    void kill(State& s, const Origin& x) {
+        auto mentions = [&](KeyId k) {
+            const Key& key = keys_[k];
+            if (key.root != x.root) return false;
+            return !x.field || (!key.fields.empty() && key.fields[0] == x.field);
+        };
+        for (auto it = s.less.begin(); it != s.less.end();) {
+            if (mentions(it->first.first) || mentions(it->first.second)) it = s.less.erase(it);
+            else ++it;
+        }
+        for (std::optional<Term>& t : s.same) {
+            if (t && mentions(t->key)) t.reset();
+        }
+        for (std::optional<Relation>& r : s.relation) {
+            if (r && (mentions(r->a.key) || mentions(r->b.key))) r.reset();
+        }
+    }
+
     void transfer(State& s, const Statement& st) {
+        if (origins_) {   // a call that changes a part of a stable object, a write into one
+            std::vector<Origin> written;
+            origins_->writes(st, written, nullptr);
+            for (const Origin& x : written) {
+                if (stable_[x.root]) kill(s, x);
+            }
+        }
         if (st.kind != Statement::Kind::assign || st.place.global || !st.place.projections.empty()) return;
         LocalId l = st.place.local;
         forget_comparisons(s, l);
@@ -898,7 +1158,7 @@ bool same_place(const Place& a, const Place& b) {
 // chooses the copy, where range analysis then proves the checks, or the loop as written.
 class Versioning {
 public:
-    explicit Versioning(Function& f) : f_(f) {}
+    Versioning(Function& f, types::TypeContext* tc) : f_(f), tc_(tc) {}
 
     // Every loop that qualifies is copied, then range analysis runs once over all the copies; a
     // copy that keeps every check is cut off again (the loop is entered as written).
@@ -911,7 +1171,7 @@ public:
         }
         if (copied.empty()) return;
         std::size_t before = f_.proven.size();
-        Analysis(f_).run();
+        Analysis(f_, tc_).run();
         bool cut = false;
         for (const Copied& c : copied) {
             if (checks_in(c.copies) != c.checks) continue;
@@ -926,6 +1186,7 @@ public:
 
 private:
     Function&            f_;
+    types::TypeContext*  tc_ = nullptr;
     std::vector<BlockId> copies_;
     BlockId              pre_ = 0;   // the block version() made go to the tests
 
@@ -1193,9 +1454,57 @@ private:
 
 }   // namespace
 
-void prove_checks(Function& f) {
-    Analysis(f).run();
-    if (!f.is_generator && !f.is_resumable) Versioning(f).run();
+Effects summarize_effects(const Function& f, types::TypeContext* tc) {
+    Effects e;
+    e.params.resize(f.param_count + 1);
+    auto root = [&](LocalId l) { return l >= 1 && l <= f.param_count && indirect(f.locals[l].type); };
+    if (f.is_generator || f.is_resumable) {   // runs later, in steps: anything
+        for (LocalId l = 1; l <= f.param_count; ++l) e.params[l].all = e.params[l].result_into = root(l);
+        return e;
+    }
+    Origins origins(f, root, tc);
+    auto add = [&](const Origin& x) {
+        Effects::Param& p = e.params[x.root];
+        if (p.all) return;
+        if (!x.field) {
+            p.all = true;
+            p.fields.clear();
+        } else if (std::find(p.fields.begin(), p.fields.end(), x.field) == p.fields.end()) {
+            p.fields.push_back(x.field);
+        }
+    };
+    bool returns_indirect = indirect(f.result());
+    for (const Block& b : f.blocks) {
+        for (const Statement& st : b.statements) {
+            std::vector<Origin> written;
+            origins.writes(st, written, nullptr);
+            for (const Origin& x : written) add(x);
+            if (returns_indirect && st.kind == Statement::Kind::assign && !st.place.global && st.place.local == 0 && st.place.projections.empty()) {
+                for (const Origin& x : origins.value(st.value)) e.params[x.root].result_into = true;
+            }
+        }
+    }
+    return e;
+}
+
+const Effects* effects_of(const sema::Symbol* fn, types::TypeContext& tc) {
+    using Id = std::pair<const types::TypeContext*, const sema::Symbol*>;
+    thread_local std::map<Id, std::optional<Effects>> known;
+    thread_local std::set<Id>                         busy;
+    Id id{&tc, fn};
+    if (auto it = known.find(id); it != known.end()) return it->second ? &*it->second : nullptr;
+    if (!busy.insert(id).second) return nullptr;   // it calls itself: not known yet
+    Lowered lowered = lower(fn, tc, Modes{false, false, false, false});
+    std::optional<Effects> e;
+    if (lowered.function) e = summarize_effects(*lowered.function, &tc);
+    busy.erase(id);
+    auto [it, added] = known.emplace(id, std::move(e));
+    return it->second ? &*it->second : nullptr;
+}
+
+void prove_checks(Function& f, types::TypeContext* tc) {
+    Analysis(f, tc).run();
+    if (!f.is_generator && !f.is_resumable) Versioning(f, tc).run();
 }
 
 }   // namespace edax::eir

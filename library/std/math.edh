@@ -974,6 +974,31 @@ namespace std::math {
     // The angle of the rotation that turns `a` into `b`, from 0 to π.
     template<type T = f32> compile_time run_time radians angle(quat<T> a, quat<T> b);
 
+    // The axis a rotation turns around and by how much, from 0 to π (`from_axis_angle` undone).
+    // No rotation gives the axis +x and the angle 0.
+    template<type T = f32>
+    struct axis_angle {
+        vec3<T> axis  = vec3<T>{ .x = scalar_one<T>() };
+        radians angle = rad(0.0);
+    }
+    template<type T = f32> compile_time run_time axis_angle<T> to_axis_angle(quat<T> q);
+
+    // A rotation split into a turn around `axis` (the twist) and the rest (the swing), so that
+    // `q == swing * twist`: how joint limits treat a bone (the twist around the bone, the swing
+    // of the bone's direction). `axis` has unit length.
+    template<type T = f32>
+    struct swing_twist {
+        quat<T> swing = default;
+        quat<T> twist = default;
+    }
+    template<type T = f32> compile_time run_time swing_twist<T> decompose_swing_twist(quat<T> q, vec3<T> axis);
+
+    // The rotation that turns at `angular_velocity` (an axis scaled by radians per second) for
+    // `dt` seconds, and the angular velocity that turns `a` into `b` in `dt` seconds: what
+    // physics and springs on rotations integrate.
+    template<type T = f32> compile_time run_time quat<T> integrate(quat<T> q, vec3<T> angular_velocity, T dt);
+    template<type T = f32> compile_time run_time vec3<T> angular_velocity(quat<T> a, quat<T> b, T dt);
+
     // Whether every component of `a` is within `tolerance` of `b`'s. (`q` and `-q` are the same
     // rotation but not approximately equal here.)
     template<type T = f32> compile_time run_time bool approx_equal(quat<T> a, quat<T> b, T tolerance);
@@ -1088,10 +1113,67 @@ namespace std::math {
     template<type T = f32> vec3<T> smooth_damp(vec3<T> current, vec3<T> target, mut vec3<T>& velocity, T smooth_time, T dt);
     template<type T = f32> vec4<T> smooth_damp(vec4<T> current, vec4<T> target, mut vec4<T>& velocity, T smooth_time, T dt);
 
+    // A spring pulling `value` towards `target`, advanced by `dt`: `frequency` is how many times a
+    // second it would swing (in hertz), `damping` how fast the swinging dies out (0: forever,
+    // below 1: overshoots and settles, 1: critically damped, above 1: creeps in). It solves the
+    // spring exactly over the step, so it stays stable at any frame rate and any stiffness
+    // (secondary motion: antennae, tails, a body bouncing over its legs). `velocity` is state the
+    // caller keeps between frames.
+    template<type T = f32> void spring(mut T& value, mut T& velocity, T target, T frequency, T damping, T dt);
+    template<type T = f32> void spring(mut vec2<T>& value, mut vec2<T>& velocity, vec2<T> target, T frequency, T damping, T dt);
+    template<type T = f32> void spring(mut vec3<T>& value, mut vec3<T>& velocity, vec3<T> target, T frequency, T damping, T dt);
+    template<type T = f32> void spring(mut vec4<T>& value, mut vec4<T>& velocity, vec4<T> target, T frequency, T damping, T dt);
+
     // `x` wrapped into [lo, hi): `wrap(370.0, 0.0, 360.0)` is 10. `ping_pong(x, length)` goes from
     // 0 up to `length` and back down again as `x` grows.
     template<type T = f32> compile_time run_time T wrap(T x, T lo, T hi);
     template<type T = f32> compile_time run_time T ping_pong(T x, T length);
+
+    // ---- random numbers ----------------------------------------------------------------------------------
+
+    // A seeded stream of random numbers (PCG32): the same seed gives the same numbers on every
+    // machine and in every run, so one seed can stand for a whole generated cave or creature.
+    // `split` makes independent streams from one (the legs, the colours, the sounds), so drawing more
+    // numbers from one stream never changes another. 16 bytes, no heap; not for cryptography.
+    struct random {
+        // The stream of `seed`; `stream` picks one of 2⁶³ independent sequences for the same seed.
+        static random make(u64 seed);
+        static random make(u64 seed, u64 stream);
+        // A new stream named `key`, made from where this one is now. This one doesn't advance.
+        random split(u64 key);
+        // A new stream named by text (`rng.split("legs")`).
+        random split(std::str key);
+
+        // 32 or 64 random bits.
+        u32 next_u32() mut;
+        u64 next_u64() mut;
+        // A number from 0 (included) to 1 (not included).
+        f32 unit() mut;
+        f64 unit_f64() mut;
+        // A number from `lo` (included) to `hi` (not included).
+        f32 range(f32 lo, f32 hi) mut;
+        // An integer from `lo` (included) to `hi` (not included); `lo` when they are equal.
+        i32 range(i32 lo, i32 hi) mut;
+        // An index into something of `count` elements (count > 0).
+        usize index(usize count) mut;
+        // true with the probability `p` (0 never, 1 always).
+        bool chance(f32 p) mut;
+        // -1 or 1.
+        f32 sign() mut;
+        // Normally distributed around `mean`: about 68 % within one `deviation`.
+        f32 gaussian(f32 mean, f32 deviation) mut;
+        // A point on the unit sphere, in the unit ball, or in the unit disc, all evenly spread.
+        vec3<f32> on_sphere() mut;
+        vec3<f32> in_ball() mut;
+        vec2<f32> in_disc() mut;
+        // A rotation drawn evenly from all rotations.
+        quat<f32> rotation() mut;
+
+        // The generator's state: where it is in the sequence, and which sequence (odd). Set by
+        // make; copying a stream copies where it is.
+        u64 state = 0;
+        u64 increment = 1;
+    }
 
     // ---- shapes ------------------------------------------------------------------------------------------
     // The shapes of culling, picking and collision tests, with the functions on them below:

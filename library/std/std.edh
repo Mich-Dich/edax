@@ -287,6 +287,11 @@ namespace std {
         // Makes room for at least `n` elements in total, so pushes up to there do not allocate.
         void reserve(usize n) mut;
 
+        // Adds copies of `items` at the end, growing the room like `push` does (at most one
+        // allocation). Numbers, bools and chars are copied as one block of memory.
+        @std::inline_always
+        void append(span<T> items) mut;
+
         // The number of elements there is room for.
         usize capacity();
 
@@ -1620,6 +1625,20 @@ namespace std {
     struct deprecated {
         std::static_str message = "";
     }
+
+    // Run-time type information is stored in the program for this type (`std::meta::runtime_info`,
+    // `std::meta::find_type`); on a method, it is listed and callable through it; on an
+    // annotation type, its uses are listed with the field, method or type they are written on
+    // (spec 26).
+    annotation(std::meta::target::type, std::meta::target::field, std::meta::target::function)
+    struct reflect { }
+
+    // The function may switch the running fiber (`std::raw::stack_switch`, directly or through
+    // what it calls): code that calls it may continue on another thread, so the compiler doesn't
+    // keep a thread_local's address in a register across the call (generators §3). A job
+    // system marks its wait functions.
+    annotation(std::meta::target::function)
+    struct may_switch_fiber { }
 
     // Silences the warning `id` inside the function: `@std::allow{ .id = gfx::deprecated }`.
     annotation(std::meta::target::function)

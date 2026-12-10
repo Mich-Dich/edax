@@ -1,0 +1,18 @@
+// RUN: edaxc run %s
+// std::darray::append: copies of a span at the end (one block copy for numbers, clones otherwise).
+import std;
+
+i32 main() {
+    mut std::darray<u8> bytes = default;
+    for (u32 round : 0..1000) {
+        bytes.append([1, 2, 3]);
+    }
+    bytes.append(std::darray<u8>::from([]).as_span());
+    std::println(f"{bytes.length()} {bytes[2999]}");
+    mut std::darray<std::string> words = default;
+    std::darray<std::string> more = std::darray<std::string>::from([std::string::from("a"), std::string::from("bc")]);
+    words.append(more.as_span());
+    words.append(more.as_span());
+    std::println(f"{words.length()} {words[3].as_str()} {more[1].as_str()}");
+    return 0;
+}

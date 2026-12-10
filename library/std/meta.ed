@@ -24,4 +24,187 @@ namespace std::meta {
         }
         return std::none;
     }
+
+    // --- run-time type information ----------------------------------------------------------
+
+    // The annotations of the type `T` whose own types are marked `@std::reflect`.
+    template<type T>
+    private compile_time std::darray<std::meta::annotation_info> type_annotations() {
+        mut std::darray<std::meta::annotation_info> out = default;
+        for compile_time (type a : std::meta::types_with<std::reflect>()) {
+            if compile_time (std::meta::is_annotation<a>()) {
+                if compile_time (std::meta::has_annotation<a, T>()) {
+                    out.push(std::meta::annotation_info{
+                        .name = std::type_name<a>(), .type_id = std::meta::type_id<a>(),
+                        .write = std::some([](std::raw_ptr<mut u8> to) {
+                            unsafe { std::raw::write(cast::reinterpret<std::raw_ptr<mut a>>(to), std::meta::annotation<a, T>().expect("listed")); }
+                        }),
+                    });
+                }
+            }
+        }
+        return out;
+    }
+
+    template<type T>
+    compile_time std::meta::type_info describe() {
+        mut std::meta::type_info out = default;
+        out.name  = std::type_name<T>();
+        out.id    = std::meta::type_id<T>();
+        out.size  = std::size_of<T>();
+        out.align = std::align_of<T>();
+        if compile_time (std::is_integer<T>() || std::is_float<T>() || std::is_same<T, bool>() || std::is_same<T, char>()) {
+            out.kind = std::meta::type_kind::scalar;
+        } else if compile_time (std::meta::is_enum<T>()) {
+            out.kind = std::meta::type_kind::enum_;
+            for compile_time (std::meta::alternative a : std::meta::alternatives<T>()) {
+                compile_time type pt = a.payload;
+                out.alternatives.push(std::meta::alternative_info{
+                    .name = a.name, .index = a.index, .has_payload = a.has_payload,
+                    .payload_name = if (a.has_payload) { std::type_name<pt>() } else { "" },
+                    .payload_id = if (a.has_payload) { std::meta::type_id<pt>() } else { 0 },
+                });
+            }
+        } else if compile_time (std::meta::is_struct<T>() || std::meta::is_class<T>()) {
+            out.kind = if (std::meta::is_class<T>()) { std::meta::type_kind::class_ } else { std::meta::type_kind::struct_ };
+            for compile_time (std::meta::field f : std::meta::fields<T>()) {
+                compile_time type ft = f.type;
+                mut std::meta::field_info info = std::meta::field_info{
+                    .name = f.name, .type_name = std::type_name<ft>(), .type_id = std::meta::type_id<ft>(),
+                    .index = f.index, .offset = f.offset, .size = std::size_of<ft>(),
+                };
+                for compile_time (type a : std::meta::types_with<std::reflect>()) {
+                    if compile_time (std::meta::is_annotation<a>()) {
+                        if compile_time (f.has<a>()) {
+                            info.annotations.push(std::meta::annotation_info{
+                                .name = std::type_name<a>(), .type_id = std::meta::type_id<a>(),
+                                .write = std::some([](std::raw_ptr<mut u8> to) {
+                                    unsafe { std::raw::write(cast::reinterpret<std::raw_ptr<mut a>>(to), f.annotation<a>().expect("listed")); }
+                                }),
+                            });
+                        }
+                    }
+                }
+                out.fields.push(move info);
+            }
+            for compile_time (std::meta::function m : std::meta::methods<T>()) {
+                if compile_time (m.has<std::reflect>() && !m.is_static) {
+                    compile_time type rt = m.result;
+                    mut std::meta::method_info info = std::meta::method_info{
+                        .name = m.name, .result_name = std::type_name<rt>(), .result_id = std::meta::type_id<rt>(), .is_mut = m.is_mut,
+                    };
+                    for compile_time (std::meta::parameter p : m.parameters) {
+                        compile_time type pt = p.type;
+                        info.parameters.push(std::meta::parameter_info{
+                            .name = p.name, .type_name = std::type_name<pt>(), .type_id = std::meta::type_id<pt>(), .passing = p.passing,
+                        });
+                    }
+                    info.invoke = std::some([](std::raw_ptr<mut u8> self, std::span<std::raw_ptr<mut u8>> args, std::raw_ptr<mut u8> result) {
+                        unsafe {
+                            if compile_time (m.is_mut) {
+                                mut T& object = *cast::reinterpret<std::raw_ptr<mut T>>(self);
+                                if compile_time (std::is_same<rt, void>()) {
+                                    m.call(mut object, for compile_time (std::meta::parameter p : m.parameters) {
+                                        compile_time type pt = p.type;
+                                        p.pass(*cast::reinterpret<std::raw_ptr<mut pt>>(args[p.index]))
+                                    });
+                                } else {
+                                    std::raw::write(cast::reinterpret<std::raw_ptr<mut rt>>(result),
+                                        m.call(mut object, for compile_time (std::meta::parameter p : m.parameters) {
+                                            compile_time type pt = p.type;
+                                            p.pass(*cast::reinterpret<std::raw_ptr<mut pt>>(args[p.index]))
+                                        }));
+                                }
+                            } else {
+                                T& object = *cast::reinterpret<std::raw_ptr<T>>(self);
+                                if compile_time (std::is_same<rt, void>()) {
+                                    m.call(object, for compile_time (std::meta::parameter p : m.parameters) {
+                                        compile_time type pt = p.type;
+                                        p.pass(*cast::reinterpret<std::raw_ptr<mut pt>>(args[p.index]))
+                                    });
+                                } else {
+                                    std::raw::write(cast::reinterpret<std::raw_ptr<mut rt>>(result),
+                                        m.call(object, for compile_time (std::meta::parameter p : m.parameters) {
+                                            compile_time type pt = p.type;
+                                            p.pass(*cast::reinterpret<std::raw_ptr<mut pt>>(args[p.index]))
+                                        }));
+                                }
+                            }
+                        }
+                    });
+                    out.methods.push(move info);
+                }
+            }
+        }
+        out.annotations = std::meta::type_annotations<T>();
+        return out;
+    }
+
+    template<type T>
+    std::meta::type_info& runtime_info() {
+        compile_time std::meta::type_info info = std::meta::describe<T>();
+        return info;
+    }
+
+    template<type Marker>
+    std::option<std::meta::type_info&> find_type(u64 id) {
+        for compile_time (type t : std::meta::types_with<Marker>()) {
+            if (std::meta::type_id<t>() == id) {
+                return std::some(std::meta::runtime_info<t>());
+            }
+        }
+        return std::none;
+    }
+
+    // The value of the annotation of type `A` among `list`, written by its `write` function.
+    template<type A>
+    private std::option<A> read_annotation(std::darray<std::meta::annotation_info>& list) {
+        for (std::meta::annotation_info& a : list) {
+            if (a.type_id == std::meta::type_id<A>()) {
+                std::fn_ptr<void(std::raw_ptr<mut u8>)> write = a.write.expect("every listed annotation can be read");
+                unsafe {
+                    std::raw_ptr<mut A> room = std::raw::allocate<A>(1);
+                    write(cast::reinterpret<std::raw_ptr<mut u8>>(room));
+                    A value = std::raw::read(room);
+                    std::raw::free(room);
+                    return std::some(move value);
+                }
+            }
+        }
+        return std::none;
+    }
+
+    struct type_info {
+        std::option<std::meta::field_info&> field(std::str wanted) {
+            for (std::meta::field_info& f : this.fields) {
+                if (wanted == f.name) { return std::some(f); }
+            }
+            return std::none;
+        }
+
+        std::option<std::meta::method_info&> method(std::str wanted) {
+            for (std::meta::method_info& m : this.methods) {
+                if (wanted == m.name) { return std::some(m); }
+            }
+            return std::none;
+        }
+
+        template<type A>
+        std::option<A> annotation() {
+            return read_annotation<A>(this.annotations);
+        }
+    }
+
+    struct field_info {
+        template<type A>
+        std::option<A> annotation() {
+            return read_annotation<A>(this.annotations);
+        }
+
+        template<type F>
+        unsafe std::option<std::raw_ptr<mut F>> in(std::raw_ptr<mut u8> object) {
+            if (this.type_id != std::meta::type_id<F>()) { return std::none; }
+            return std::some(cast::reinterpret<std::raw_ptr<mut F>>(object.offset(this.offset)));
+        }
+    }
 }

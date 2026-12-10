@@ -28,7 +28,7 @@
 
 namespace edax {
 
-std::string default_target_line() { return " {mark} {target:<*} {bar:40} {done:>4}/{total:<4} {elapsed:>8}  {running}"; }
+std::string default_target_line() { return " {mark} {target:<*} {bar:38} {done:>4}/{total:<4} {elapsed:>8}  {running}"; }
 std::string default_done_line() { return " {mark} {target:<*} {summary:<48} {elapsed:>8}  {output}"; }
 std::string default_source_row() { return "     {mark} {lines:>12} {size:>10}   {file:<*}  {time:>7}"; }
 std::string default_last_line() {
@@ -414,7 +414,7 @@ std::string BuildReport::render(const std::string& pattern, const std::map<std::
         else if (!spec.empty() && std::all_of(spec.begin(), spec.end(), [](char d) { return d >= '0' && d <= '9'; })) width = std::stoul(spec);
         if (field == "bar") {
             double      p      = values.count("bar") ? std::stod(values.at("bar")) : 0;
-            std::size_t n      = width ? width : 40;
+            std::size_t n      = width ? width : 38;
             std::size_t filled = static_cast<std::size_t>(std::lround(p * static_cast<double>(n)));
             std::string bar;
             for (std::size_t k = 0; k < filled; ++k) bar += "━";

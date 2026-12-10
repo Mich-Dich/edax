@@ -42,17 +42,18 @@ Arithmetic on small structs of the same number type is turned into vector instru
 - `edaxc simd-report` shows what a function became.
 
 ### 3. Every value can be moved by copying its bytes
-> **Planned:** the guarantee. Today it is true of the code edaxc generates (every function goes through the mid-level IR, where a move is a `move` operand), but the optimizer isn't told about it yet.
-
 - References can't be stored and views can't outlive their source, so **no Edax value points into itself**. Moving a value is a copy of its bytes; the moved-from value is not destroyed.
 - Growing a `std::darray`, rehashing a map, `std::swap` and sorting are `memcpy`/`memmove` for every element type. There is no "is it nothrow-movable" question as in C++.
+- In the generated code a move or copy of a large value into a place is **one** copy, from the source to the destination (also in debug builds): `big b = move a;` is one `memmove` of `a`'s bytes into `b`.
 - C++ objects that must not move stay behind a pointer in their wrappers (see [C and C++ Interop](../interop/c-interop.md)).
 
 ### 4. In-place construction
-> **Planned:** the guarantee for every case, on the mid-level IR. Today values are built in place in most cases (large results go straight into the caller's memory).
-
-- A `T{...}` or a call returning `T` that initializes a variable, a field, a container slot or a return value is **built in place**: no temporary is made and moved.
-- Library functions that build into a slot (`darray::push_with(make)`) get the same guarantee for `make()`'s result.
+These are built where they go, with no temporary made and copied, in every build mode (the compiler does it, not the optimizer):
+- **A call's result** that initializes or is assigned to a variable, a field of one (`p.x = make()`), or what a reference refers to (`xs[i] = make()`, `r.field = make()`): the callee writes it there. Not when the callee could reach that place while it runs: an argument refers to it (`v = next(v)`), the variable's address is taken somewhere, or the place is behind a reference and an argument holds a reference. Then the result goes through a temporary.
+- **A `T{...}` or `default`** assigned to a place: its fields are stored there one by one (the given ones evaluated first), and a field's default struct is built in its field. A field given by a call (`pair{ .x = make(1), .y = make(2) }`) is built in its field, under the rule above.
+- **The returned value:** `return make();`, `return T{...};`, and a variable that every `return` returns (`mut T r = ...; r.n = 1; return r;`, not dropped or moved elsewhere) are built in the caller's place for the result.
+- **Not covered:** a value passed to a function (`xs.push(make())` builds the argument, then `push` copies it into the darray), and a value assigned over one that needs dropping (`s = make_string()` makes the new one, drops the old, then moves the new one in).
+- Values below 128 bytes travel in registers; these rules matter for the larger ones.
 
 ### 5. Checks that can't fail are removed
 Bounds, overflow and shift checks stay in every safe mode. The compiler removes the ones it can prove never fire:
@@ -70,7 +71,7 @@ A program can add facts:
 | `std::unreachable()` | Yes | Returns `never`. Panics when reached in a safe mode; removed as a path in a mode that allows undefined behaviour |
 | `std::raw::assume(c)`, `std::raw::unreachable()` | `unsafe` | The unchecked intrinsics both are written with |
 
-**Seeing what is left:** `@std::no_checks_left` on a hot function makes every check the optimizer couldn't remove a compile error that names the check's place, when the program is built (like `@std::simd::must_vectorize`, see [SIMD](../simd/simd.md)). The checks of `std::assume` and `std::unreachable` don't count: the program asked for them. `edaxc explain-checks <file>` lists every check of the file's functions (bounds, overflow, the entry checks of what they call) with `kept` or `removed`, as a release build optimizes them. Each function is looked at on its own, for any arguments: a check that only goes away because one caller passes a constant is `kept`.
+**Seeing what is left:** `@std::no_checks_left` on a hot function makes every check the optimizer couldn't remove a compile error that names the check's place, when the program is built (like `@std::simd::must_vectorize`, see [SIMD](../simd/simd.md)). The checks of `std::assume` and `std::unreachable` don't count: the program asked for them. `edaxc explain-checks <file>` lists every check of the file's functions (bounds, overflow, the entry checks of what they call) with `kept` or `removed`, as a release build optimizes them, and `before` for a check a loop's copy runs without because one test before the loop covers it (the loop as written, taken when the test fails, still has it). Each function is looked at on its own, for any arguments: a check that only goes away because one caller passes a constant is `kept`.
 ```
 $ edaxc explain-checks physics/integrate.ed
 physics/integrate.ed: 3 run-time checks, 2 removed by the optimizer, 1 kept

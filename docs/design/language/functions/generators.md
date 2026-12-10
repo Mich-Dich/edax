@@ -1,7 +1,7 @@
 # Generators and Resumable Functions
 
 > **Implemented:** generators (rule 1) with `std::sequence<T>` and `std::boxed_generator<T>`; resumable functions
-> (rule 2) with `std::awaitable<U>` and `std::boxed_awaitable<T>`. **Planned:** `std::raw::stack_switch` (rule 3).
+> (rule 2) with `std::awaitable<U>` and `std::boxed_awaitable<T>`; fibers (rule 3) with `std::raw::stack_switch` and `std::fiber`.
 > Both are compiled from the mid-level IR
 > ([EIR](../../../compiler/eir.md#generators), [resumable functions](../../../compiler/eir.md#resumable-functions)).
 
@@ -86,8 +86,9 @@ resumable<texture> load_texture(std::filesystem::path p, mut io::reader& r) {
 
 ### 3. Fibers
 Fibers (stackful tasks for job systems) are library code on one intrinsic:
-- `std::raw::stack_switch(mut from, to)` (`unsafe`) saves the registers into `from` and continues on `to`'s stack. Stacks come from an allocator with a guard page.
-- Functions that may switch fibers are marked `@std::may_switch_fiber`; the compiler doesn't keep a `thread_local` address in a register across a call to them. The library's job system marks its wait functions.
+- `std::raw::stack_switch(mut from, to)` (`unsafe`) saves the registers into `from` (a `std::raw::fiber_context`) and continues on `to`'s stack. `std::raw::stack_start(top, entry, argument)` makes the context of a fresh stack that runs `entry(argument)` when switched to; `entry` never returns. Stacks come from `std::fiber_stack`, with a guard page. The compiler adds the switch as a few lines of assembly (x86-64, AArch64, RISC-V 64) to programs that use it.
+- Functions that may switch fibers are marked `@std::may_switch_fiber`; the compiler doesn't keep a `thread_local` address in a register across a call to them: a function that calls one gets each thread_local's address again at every use. The library's waits are marked (`std::fiber::suspend`, `resume`).
+- `std::fiber` is the library on top (see [Threads](../../stdlib/concurrency/threads.md)).
 
 ## Rationale
 - **State inline, size known:** C++ coroutines allocate their frame on the heap unless the optimizer removes it. In Edax the frame is part of the value, like a lambda's captures, so the cost is visible and usually zero.

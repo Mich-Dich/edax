@@ -37,6 +37,8 @@ private:
         while (s->template_of && s->template_of->kind == s->kind) s = s->template_of;   // an instance: its template
         best_size_   = where.size();
         best_target_ = s->span;
+        // A generated field (spec 26): the field of the source type it was made for.
+        if (s->kind == sema::SymbolKind::field && s->decl && s->decl->generated_from) best_target_ = s->decl->generated_from->name_span;
     }
 
     void found_file(Span where, Span target) {

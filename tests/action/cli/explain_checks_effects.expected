@@ -1,0 +1,11 @@
+exit: 0
+--- stdout
+tests/action/cli/explain_checks_effects.ed: 7 run-time checks, 4 removed (1 proven by EIR, 3 by the optimizer), 3 kept (2 of them only when the test before their loop fails)
+  before   tests/action/cli/explain_checks_effects.ed:9:28  index {i} out of bounds (length {this.count}) (checked before the loop: its copy runs without it)
+  removed  tests/action/cli/explain_checks_effects.ed:9:36  index {i} out of bounds (length {this.count})
+  removed  tests/action/cli/explain_checks_effects.ed:14:43  the entry check of std::darray<f32>::[] (proven by EIR's range analysis)
+  kept     tests/action/cli/explain_checks_effects.ed:20:17  index {i} out of bounds (length {this.count})
+  before   tests/action/cli/explain_checks_effects.ed:29:28  index {i} out of bounds (length {this.count}) (checked before the loop: its copy runs without it)
+  removed  tests/action/cli/explain_checks_effects.ed:29:36  index {i} out of bounds (length {this.count})
+  removed  tests/action/cli/explain_checks_effects.ed:30:33  index {i} out of bounds (length {this.count})
+--- stderr

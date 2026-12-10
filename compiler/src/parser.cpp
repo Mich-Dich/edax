@@ -1369,9 +1369,37 @@ private:
             try {
                 Span fs    = cur().span;
                 auto field = std::make_unique<VariableDecl>(DeclKind::field, fs);
+                FieldGenerator::Naming naming;
+                while (at(TokenKind::at)) {   // `@f.annotations` copies the source field's; others are written
+                    if (peek(1).kind == TokenKind::identifier && peek(1).text == g.var && peek(2).kind == TokenKind::dot &&
+                        peek(3).kind == TokenKind::identifier && peek(3).text == "annotations") {
+                        for (int i = 0; i < 4; ++i) advance();
+                        naming.copy_annotations = true;
+                        continue;
+                    }
+                    field->annotations.push_back(parse_annotation_use());
+                }
                 field->access = access;
                 field->type   = parse_type({});
                 field->name_span = cur().span;
+                // A generated name: `f.name`, with a written prefix and suffix (`"prev_" ~ f.name ~ "_dirty"`).
+                auto affix = [&](const char* where) {
+                    const Token& t = cur();
+                    if (t.kind != TokenKind::string_literal) {
+                        fail(DiagCode::E2001, t.span, std::format("a generated field's {} is a plain string literal", where), "not a string");
+                    }
+                    std::string text = t.value;
+                    bool ok = true;
+                    for (char ch : text) ok = ok && (std::isalnum(static_cast<unsigned char>(ch)) || ch == '_');
+                    if (!ok) report(DiagCode::E2001, t.span, std::format("the {} \"{}\" would not make a name: use letters, digits and '_'", where, text),
+                                    "not part of a name");
+                    advance();
+                    return text;
+                };
+                if (at(TokenKind::string_literal)) {
+                    naming.prefix = affix("prefix");
+                    expect(TokenKind::tilde, "'~' between the prefix and the field's name");
+                }
                 if (!(at(TokenKind::identifier) && cur().text == g.var && peek(1).kind == TokenKind::dot && peek(2).kind == TokenKind::identifier &&
                       peek(2).text == "name")) {
                     fail(DiagCode::E2001, cur().span, std::format("a generated field is named '{}.name'", g.var), "not the field's name");
@@ -1379,11 +1407,13 @@ private:
                 advance();
                 advance();
                 advance();
+                if (accept(TokenKind::tilde)) naming.suffix = affix("suffix");
                 field->name_span = from(field->name_span);
                 if (accept(TokenKind::eq)) field->init = parse_expr();
                 expect(TokenKind::semicolon, "after a generated field");
                 field->span = from(fs);
                 g.fields.push_back(std::move(field));
+                g.names.push_back(std::move(naming));
             } catch (const ParseError&) {
                 synchronize(false);
             }

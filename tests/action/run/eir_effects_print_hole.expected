@@ -1,0 +1,8 @@
+exit: 134
+--- stdout
+7
+6
+5
+4
+--- stderr
+tests/action/run/eir_effects_print_hole.ed:17:14: panic in main: index 4 out of bounds (length 4)

@@ -1,0 +1,15 @@
+exit: 0
+--- stdout
+same seed same numbers: true
+first: 2030274236 2755416591 1103724982
+split stable: true differ: true
+unit mean 0.501 in [0.0000, 1.0000] ; range(0,10)==0: 10000
+gaussian mean 0.01 deviation 1.99; ball max 1.000; quat err 0.000000
+index 4 sign 1.0 chance(0)=false chance(1)=true
+spring damping 0.3: after 2 s x=0.0001 lowest -0.372
+spring damping 1.0: after 2 s x=0.0000 lowest 0.000
+spring damping 2.0: after 2 s x=0.0013 lowest 0.000
+one step -0.11941 1.44209 == fifty -0.11941 1.44209
+twist (0.0, 1.0, 0.0) 70.00 deg; recompose ok true
+integrate 1 rad around z: 1.0000; back (0.0, 0.0, 2.0)
+--- stderr

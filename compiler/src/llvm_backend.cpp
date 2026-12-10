@@ -21,7 +21,9 @@
 #include "llvm/Config/llvm-config.h"
 #include "llvm/IR/Attributes.h"
 #include "llvm/IR/CFG.h"
+#include "llvm/Analysis/ConstantFolding.h"
 #include "llvm/IR/Constants.h"
+#include "llvm/IR/InlineAsm.h"
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/DIBuilder.h"
 #include "llvm/IR/DebugInfoMetadata.h"
@@ -816,12 +818,127 @@ private:
             b_.CreateRet(llvm::ConstantInt::get(llvm::Type::getInt32Ty(ctx_), 0));
         }
         if (diags_.has_errors()) return nullptr;
+        add_stack_switch();
         if (dib_) {
             fix_debug_locations();
             dib_->finalize();
         }
         finish_insights();
         return std::move(mod_);
+    }
+
+    // --- fibers (generators §3) ------------------------------------------------------------
+
+    static bool may_switch_fiber(const Symbol* s) {
+        if (!s) return false;
+        const ast::Decl* d = s->definition ? s->definition : s->decl;
+        if (s->template_of && !d) d = s->template_of->decl;
+        if (d && sema::find_annotation(d->annotations, "std::may_switch_fiber")) return true;
+        if (s->decl && s->decl != d && sema::find_annotation(s->decl->annotations, "std::may_switch_fiber")) return true;
+        return s->name == "edax_stack_switch" || (s->name == "stack_switch" && s->module && s->module->name == "std::thread");
+    }
+
+    // Whether `ef` calls a function that may switch to another fiber.
+    static bool calls_fiber_switch(const eir::Function& ef) {
+        for (const eir::Block& b : ef.blocks) {
+            for (const eir::Statement& st : b.statements) {
+                if (st.value.kind == eir::Rvalue::Kind::call && may_switch_fiber(st.value.callee)) return true;
+            }
+        }
+        return false;
+    }
+
+    // The address of global `g`. In a function that may switch fibers, a thread_local's address
+    // passes through an empty inline-assembly barrier at each use: the optimizer can't see that
+    // it is the same value as before the switch, so it computes it again on the thread the
+    // fiber continues on (no instruction is added for the barrier itself).
+    llvm::Value* global_address(const Symbol* g) {
+        llvm::GlobalVariable* gv = global_of(g);
+        if (!eir_.switches_fibers || !gv->isThreadLocal()) return gv;
+        auto* type = llvm::FunctionType::get(ptr_type(), {ptr_type()}, false);
+        auto* barrier = llvm::InlineAsm::get(type, "", "=r,0", /*hasSideEffects=*/true);
+        return b_.CreateCall(type, barrier, {gv});
+    }
+
+    // The code under `std::raw::stack_switch` and `stack_start`, as assembly in the module when
+    // the program uses them. Weak and hidden: every part of a program split for ThinLTO gets a
+    // copy, and the linker keeps one.
+    //   edax_stack_switch(from, to): saves the callee-saved registers on the running stack,
+    //     stores the stack pointer in *from, loads it from *to, restores that stack's registers
+    //     and returns into it.
+    //   edax_stack_prepare(top, entry, arg): lays out a first frame below `top` so that the
+    //     first switch to it "returns" into edax_fiber_entry, which calls entry(arg). Returns
+    //     the stack pointer to store in the context.
+    void add_stack_switch() {
+        if (!mod_->getFunction("edax_stack_switch") && !mod_->getFunction("edax_stack_prepare")) return;
+        llvm::Triple triple(target_triple());
+        std::string  text;
+        auto header = [&](const char* name) {
+            text += std::format(".weak {0}\n.hidden {0}\n.type {0},@function\n{0}:\n", name);
+        };
+        text += ".text\n.p2align 4\n";
+        if (triple.getArch() == llvm::Triple::x86_64) {
+            // The frame: MXCSR and the x87 control word, r12-r15, rbx, rbp, the return address.
+            // It continues with an indirect jump, not `ret`: after a stack switch the return
+            // doesn't match the call the CPU's return predictor saw, and `ret` would mispredict
+            // every time (Boost.Context does the same).
+            header("edax_stack_switch");
+            text += "leaq -0x38(%rsp), %rsp\nstmxcsr (%rsp)\nfnstcw 4(%rsp)\n"
+                    "movq %r12, 8(%rsp)\nmovq %r13, 16(%rsp)\nmovq %r14, 24(%rsp)\nmovq %r15, 32(%rsp)\n"
+                    "movq %rbx, 40(%rsp)\nmovq %rbp, 48(%rsp)\n"
+                    "movq %rsp, (%rdi)\nmovq (%rsi), %rsp\nmovq 56(%rsp), %r8\n"
+                    "ldmxcsr (%rsp)\nfldcw 4(%rsp)\n"
+                    "movq 8(%rsp), %r12\nmovq 16(%rsp), %r13\nmovq 24(%rsp), %r14\nmovq 32(%rsp), %r15\n"
+                    "movq 40(%rsp), %rbx\nmovq 48(%rsp), %rbp\nleaq 64(%rsp), %rsp\njmp *%r8\n";
+            header("edax_stack_prepare");
+            text += "andq $-16, %rdi\nleaq -72(%rdi), %rax\n"
+                    "movabsq $0x0000037F00001F80, %rcx\nmovq %rcx, 0(%rax)\n"   // MXCSR and the x87 control word: their defaults
+                    "movq %rsi, 8(%rax)\nmovq %rdx, 16(%rax)\n"                      // r12 = entry, r13 = arg
+                    "movq $0, 24(%rax)\nmovq $0, 32(%rax)\nmovq $0, 40(%rax)\nmovq $0, 48(%rax)\n"
+                    "leaq edax_fiber_entry(%rip), %rcx\nmovq %rcx, 56(%rax)\nmovq $0, 64(%rax)\nret\n";
+            header("edax_fiber_entry");
+            text += "movq %r13, %rdi\nandq $-16, %rsp\ncallq *%r12\nud2\n";
+        } else if (triple.getArch() == llvm::Triple::aarch64) {
+            const char* save = "stp x19, x20, [sp, #0]\nstp x21, x22, [sp, #16]\nstp x23, x24, [sp, #32]\nstp x25, x26, [sp, #48]\n"
+                               "stp x27, x28, [sp, #64]\nstp x29, x30, [sp, #80]\nstp d8, d9, [sp, #96]\nstp d10, d11, [sp, #112]\n"
+                               "stp d12, d13, [sp, #128]\nstp d14, d15, [sp, #144]\n";
+            std::string load = save;
+            for (std::size_t at = 0; (at = load.find("stp", at)) != std::string::npos;) load.replace(at, 3, "ldp");
+            header("edax_stack_switch");
+            text += std::string("sub sp, sp, #176\n") + save + "mov x2, sp\nstr x2, [x0]\nldr x2, [x1]\nmov sp, x2\n" + load +
+                    "add sp, sp, #176\nret\n";
+            header("edax_stack_prepare");
+            text += "and x0, x0, #0xfffffffffffffff0\nsub x0, x0, #176\nstp x1, x2, [x0, #0]\n"   // x19 = entry, x20 = arg
+                    "stp xzr, xzr, [x0, #16]\nstp xzr, xzr, [x0, #32]\nstp xzr, xzr, [x0, #48]\nstp xzr, xzr, [x0, #64]\n"
+                    "adr x3, edax_fiber_entry\nstp xzr, x3, [x0, #80]\n"                               // x29 = 0, x30 = the entry
+                    "stp xzr, xzr, [x0, #96]\nstp xzr, xzr, [x0, #112]\nstp xzr, xzr, [x0, #128]\nstp xzr, xzr, [x0, #144]\nret\n";
+            header("edax_fiber_entry");
+            text += "mov x0, x20\nblr x19\nbrk #0\n";
+        } else if (triple.getArch() == llvm::Triple::riscv64) {
+            std::string save, load;
+            const char* regs[] = {"ra", "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11"};
+            for (int i = 0; i < 13; ++i) {
+                save += std::format("sd {}, {}(sp)\n", regs[i], i * 8);
+                load += std::format("ld {}, {}(sp)\n", regs[i], i * 8);
+            }
+            for (int i = 0; i < 12; ++i) {
+                save += std::format("fsd fs{}, {}(sp)\n", i, 104 + i * 8);
+                load += std::format("fld fs{}, {}(sp)\n", i, 104 + i * 8);
+            }
+            header("edax_stack_switch");
+            text += "addi sp, sp, -208\n" + save + "sd sp, 0(a0)\nld sp, 0(a1)\n" + load + "addi sp, sp, 208\nret\n";
+            header("edax_stack_prepare");
+            text += "andi a0, a0, -16\naddi a0, a0, -208\nlla t0, edax_fiber_entry\nsd t0, 0(a0)\nsd a1, 8(a0)\nsd a2, 16(a0)\n";
+            for (int i = 3; i < 13; ++i) text += std::format("sd zero, {}(a0)\n", i * 8);
+            text += "ret\n";
+            header("edax_fiber_entry");
+            text += "mv a0, s1\njalr s0\nunimp\n";
+        } else {
+            diags_.report(DiagCode::E6001, Span{}, std::format("std::raw::stack_switch is not available for {}", triple.str()),
+                          "no fibers on this target");
+            return;
+        }
+        mod_->appendModuleInlineAsm(text);
     }
 
     // --- diagnostics ------------------------------------------------------------------------
@@ -2310,6 +2427,10 @@ private:
             LineCol lc = sources_.file(c.span.file).line_col(c.span.begin);
             eir_proven_.push_back({std::format("{}:{}:{}", sources_.file(c.span.file).path(), lc.line, lc.column), c.what});
         }
+        for (const eir::ProvenCheck& c : made.hoisted) {
+            LineCol lc = sources_.file(c.span.file).line_col(c.span.begin);
+            eir_hoisted_.insert(std::format("{}:{}:{}", sources_.file(c.span.file).path(), lc.line, lc.column));
+        }
         if (eir_mode() == EirMode::report) {   // how many of its checks the range analysis proved
             std::size_t kept = 0;
             for (const eir::Block& b : made.blocks) {
@@ -2324,11 +2445,16 @@ private:
 public:
     // The checks EIR's range analysis proved, as explain-checks lists them: where, and what.
     std::vector<std::pair<std::string, std::string>> eir_proven_;
+    // The checks a loop's copy runs without (a test before the loop chooses it): where.
+    std::set<std::string> eir_hoisted_;
 
 private:
 
     struct EirFrame {
         const eir::Function*            fn = nullptr;
+        // The function calls one that may switch fibers (@std::may_switch_fiber): its
+        // thread_local addresses are computed again at each use (generators §3).
+        bool                            switches_fibers = false;
         std::vector<llvm::Value*>       slots;    // per local (null for a void result)
         std::vector<llvm::BasicBlock*>  blocks;   // per EIR block
         // A generator's resume function: its frame, whether it is destroying the generator, and
@@ -2336,8 +2462,164 @@ private:
         llvm::Value*                    frame   = nullptr;
         llvm::Value*                    destroy = nullptr;
         std::vector<unsigned>           yield_index;
+        // Per local: whether its address is taken anywhere (a reference, a pointer, the AST's code
+        // reading it by name); a call's result goes straight into a local only when it isn't.
+        std::vector<bool>               address_taken;
+        // A call whose result is a field of a `T{...}` built in place, and goes straight into that
+        // field: the call's statement -> the field's place; the literal's statement -> the fields.
+        std::map<const eir::Statement*, eir::Place>                  field_calls;
+        std::map<const eir::Statement*, std::set<const Symbol*>>     fields_built;
     };
     EirFrame eir_;
+
+    // Whether the result of the call `st` assigns can be built where it goes (performance §4): the
+    // callee can't reach that place while it runs. It is a local whose address nothing takes (or a
+    // part of one), or what a reference local refers to when no argument holds a reference: the
+    // aliasing rules give a `mut` reference the only way to the object, and the call gets none.
+    bool in_place(const eir::Statement& st) const { return in_place(st, st.place); }
+
+    bool in_place(const eir::Statement& st, const eir::Place& p) const {
+        if (st.value.kind != eir::Rvalue::Kind::call || eir_.frame || p.global) return false;
+        std::size_t derefs = 0;
+        for (const eir::Projection& pr : p.projections) derefs += pr.kind == eir::Projection::Kind::deref;
+        if (derefs > 1 || (derefs == 1 && p.projections.front().kind != eir::Projection::Kind::deref)) return false;
+        if (derefs == 1) {
+            if (!eir_.fn->locals[p.local].type->is(Kind::reference)) return false;   // a raw pointer: anything may reach it
+            for (const eir::Operand& o : st.value.operands) {
+                if (o.kind == eir::Operand::Kind::ref || !eir::holds_no_references(o.type())) return false;
+            }
+            return true;
+        }
+        if (p.local >= eir_.address_taken.size() || eir_.address_taken[p.local]) return false;
+        for (const eir::Operand& o : st.value.operands) {
+            if (o.kind != eir::Operand::Kind::constant && !o.place.global && o.place.local == p.local) return false;
+        }
+        return true;
+    }
+
+    // `T{...}` and `default` of a struct assigned to a place are built field by field where they go
+    // (performance §4): the fields given are evaluated first, then stored there with the defaults
+    // of the rest, whose initializers can't reach a local or a parameter's object. Not a global:
+    // an initializer may read it.
+    bool built_in_place(const eir::Statement& st) {
+        const eir::Rvalue& r = st.value;
+        if (st.place.global || !r.type || !r.type->is(Kind::user) || !is_struct_symbol(r.type->symbol)) return false;
+        if (r.kind == eir::Rvalue::Kind::aggregate) {
+            auto built = eir_.fields_built.find(&st);
+            std::set<std::string> there;   // already in place: a call put them there
+            std::map<std::string, llvm::Value*> given;
+            for (std::size_t i = 0; i < r.fields.size(); ++i) {
+                if (built != eir_.fields_built.end() && built->second.count(r.fields[i])) {
+                    there.insert(r.fields[i]->name);
+                    continue;
+                }
+                given[r.fields[i]->name] = eir_operand(r.operands[i]);
+            }
+            llvm::Value* at = eir_place(st.place);
+            cur_            = r.span;
+            build_struct(r.type->symbol, given, at, &there);
+            return true;
+        }
+        if (r.kind == eir::Rvalue::Kind::default_) {
+            llvm::Value* at = eir_place(st.place);
+            cur_            = r.span;
+            build_struct(r.type->symbol, {}, at);
+            return true;
+        }
+        return false;
+    }
+
+    void find_addresses_taken(const eir::Function& ef) {
+        eir_.address_taken.assign(ef.locals.size(), false);
+        auto see = [&](const eir::Operand& o, bool address) {
+            if (o.kind == eir::Operand::Kind::constant || o.place.global) return;
+            if (o.kind == eir::Operand::Kind::ref || address) eir_.address_taken[o.place.local] = true;
+        };
+        for (const eir::Block& b : ef.blocks) {
+            for (const eir::Statement& st : b.statements) {
+                for (const eir::Operand& o : st.value.operands) see(o, st.value.by_address);
+                for (eir::LocalId l : st.value.reads) eir_.address_taken[l] = true;
+                for (const auto& binding : st.bindings) eir_.address_taken[binding.second] = true;
+                if (st.bound_this) eir_.address_taken[st.bound_this] = true;
+            }
+            see(b.terminator.condition, false);
+        }
+        find_field_calls(ef);
+    }
+
+    // The pairs `_t = f(...); ...; place = T{ .x = move _t, ... }` in one block where `_t` is a
+    // temporary used nowhere else and the call can be built in `place.x`: nothing in between
+    // reaches `place` (see in_place), so writing that field early changes nothing.
+    void find_field_calls(const eir::Function& ef) {
+        eir_.field_calls.clear();
+        eir_.fields_built.clear();
+        if (eir_.frame) return;
+        std::vector<int> uses(ef.locals.size(), 0);
+        auto count = [&](const eir::Place& p) {
+            if (!p.global && p.local < uses.size()) ++uses[p.local];
+        };
+        for (const eir::Block& b : ef.blocks) {
+            for (const eir::Statement& st : b.statements) {
+                if (st.kind == eir::Statement::Kind::assign || st.kind == eir::Statement::Kind::drop) count(st.place);
+                if (st.kind == eir::Statement::Kind::drop || st.kind == eir::Statement::Kind::storage_live) ++uses[st.local];
+                for (const eir::Operand& o : st.value.operands) {
+                    if (o.kind != eir::Operand::Kind::constant) count(o.place);
+                }
+                for (eir::LocalId l : st.value.reads) ++uses[l];
+            }
+            if (b.terminator.kind == eir::Terminator::Kind::branch && b.terminator.condition.kind != eir::Operand::Kind::constant) {
+                count(b.terminator.condition.place);
+            }
+        }
+        for (const eir::Block& b : ef.blocks) {
+            for (std::size_t j = 0; j < b.statements.size(); ++j) {
+                const eir::Statement& lit = b.statements[j];
+                const eir::Rvalue&    r   = lit.value;
+                if (lit.kind != eir::Statement::Kind::assign || r.kind != eir::Rvalue::Kind::aggregate || lit.place.global) continue;
+                if (!r.type || !r.type->is(Kind::user) || !is_struct_symbol(r.type->symbol) || types::is_union(r.type->symbol)) continue;
+                bool deref = false;
+                for (const eir::Projection& pr : lit.place.projections) deref = deref || pr.kind == eir::Projection::Kind::deref;
+                for (std::size_t k = 0; k < r.operands.size(); ++k) {
+                    const eir::Operand& o = r.operands[k];
+                    if ((o.kind != eir::Operand::Kind::move && o.kind != eir::Operand::Kind::copy) || o.place.global ||
+                        !o.place.projections.empty() || uses[o.place.local] != 2) continue;
+                    eir::LocalId t = o.place.local;
+                    if (t <= ef.param_count || !ef.locals[t].name.empty() || ef.locals[t].symbol) continue;
+                    // the call that made it, earlier in the block, and what lies between
+                    std::optional<std::size_t> made;
+                    for (std::size_t i = j; i-- > 0;) {
+                        const eir::Statement& c = b.statements[i];
+                        if (c.kind == eir::Statement::Kind::assign && !c.place.global && c.place.local == t) {
+                            if (c.place.projections.empty()) made = i;
+                            break;
+                        }
+                    }
+                    if (!made) continue;
+                    eir::Place field = lit.place;
+                    const types::Type* ft = field_type(r.fields[k]);
+                    field.projections.push_back(eir::Projection{eir::Projection::Kind::field, r.fields[k], ft});
+                    field.type = ft;
+                    if (!in_place(b.statements[*made], field)) continue;
+                    bool clear = true;
+                    for (std::size_t i = *made + 1; i < j && clear; ++i) {
+                        const eir::Statement& m = b.statements[i];
+                        if (!m.value.reads.empty() || (!m.place.global && m.place.local == lit.place.local &&
+                                                       (m.kind == eir::Statement::Kind::assign || m.kind == eir::Statement::Kind::drop))) {
+                            clear = false;
+                        }
+                        for (const eir::Operand& x : m.value.operands) {
+                            if (x.kind == eir::Operand::Kind::constant) continue;
+                            if (!x.place.global && x.place.local == lit.place.local) clear = false;
+                            if (deref && (x.kind == eir::Operand::Kind::ref || !eir::holds_no_references(x.type()))) clear = false;
+                        }
+                    }
+                    if (!clear) continue;
+                    eir_.field_calls[&b.statements[*made]] = field;
+                    eir_.fields_built[&lit].insert(r.fields[k]);
+                }
+            }
+        }
+    }
 
     // --- generators (docs/design/language/functions/generators.md, eir.md "Generators") -------
     //
@@ -2496,6 +2778,7 @@ private:
         eir_       = EirFrame{};
         eir_.fn    = &ef;
         eir_.slots.assign(ef.locals.size(), nullptr);
+        eir_.switches_fibers = calls_fiber_switch(ef);
         llvm::BasicBlock* entry = llvm::BasicBlock::Create(ctx_, "entry", fn);
         b_.SetInsertPoint(entry);
         open_scope();
@@ -2531,6 +2814,9 @@ private:
             const eir::Local& l = ef.locals[i];
             if ((i >= 1 && i <= ef.param_count) || l.type->is(Kind::void_)) continue;
             eir_.slots[i] = entry_alloca(lower_type(l.type), i == 0 ? "result" : l.name.empty() ? "tmp" : l.name);
+            if (i == 0) {   // the result: the caller's place for a large one (lower_aggregates)
+                llvm::cast<llvm::AllocaInst>(eir_.slots[i])->setMetadata("edax.result", llvm::MDNode::get(ctx_, {}));
+            }
             if (l.symbol) locals_[l.symbol] = eir_.slots[i];
             if (inspect_ && (l.symbol || i == 0)) {
                 auto* slot        = llvm::cast<llvm::AllocaInst>(eir_.slots[i]);
@@ -2538,6 +2824,7 @@ private:
             }
         }
         eir_.blocks.assign(ef.blocks.size(), nullptr);
+        find_addresses_taken(ef);
         b_.CreateBr(eir_block(0));
         for (std::size_t b = 0; b < ef.blocks.size(); ++b) {
             b_.SetInsertPoint(eir_block(static_cast<eir::BlockId>(b)));
@@ -2759,6 +3046,21 @@ private:
             return;
         }
         case eir::Statement::Kind::assign: {
+            if (built_in_place(st)) return;
+            if (auto it = eir_.field_calls.find(&st); it != eir_.field_calls.end()) {   // a field of a literal built in place
+                llvm::Value* at = eir_place(it->second);
+                llvm::Value* v  = eir_rvalue(st.value);
+                if (auto* call = llvm::dyn_cast_or_null<llvm::CallInst>(v)) call->setMetadata("edax.in_place", llvm::MDNode::get(ctx_, {}));
+                b_.CreateStore(v, at);
+                return;
+            }
+            if (in_place(st)) {   // the place first: lower_aggregates passes it to the call as its result's
+                llvm::Value* at = eir_place(st.place);
+                llvm::Value* v  = eir_rvalue(st.value);
+                if (auto* call = llvm::dyn_cast_or_null<llvm::CallInst>(v)) call->setMetadata("edax.in_place", llvm::MDNode::get(ctx_, {}));
+                b_.CreateStore(v, at);
+                return;
+            }
             llvm::Value* v = eir_rvalue(st.value);
             b_.CreateStore(v, eir_place(st.place));
             return;
@@ -2973,7 +3275,7 @@ private:
     }
 
     llvm::Value* eir_place(const eir::Place& p) {
-        llvm::Value*       at   = p.global ? static_cast<llvm::Value*>(global_of(p.global)) : eir_.slots[p.local];
+        llvm::Value*       at   = p.global ? global_address(p.global) : eir_.slots[p.local];
         const types::Type* type = p.global ? p.global_type : eir_.fn->locals[p.local].type;
         for (const eir::Projection& pr : p.projections) {
             switch (pr.kind) {
@@ -4538,6 +4840,7 @@ private:
                 llvm::Value* pop  = b_.CreateUnaryIntrinsic(llvm::Intrinsic::ctpop, bits);
                 return b_.CreateZExtOrTrunc(pop, i64);
             }
+            if (name == "bits") return b_.CreateZExtOrTrunc(b_.CreateBitCast(v, llvm::IntegerType::get(ctx_, n)), i64);
             if (name == "first") {
                 const types::Type* opt = types::strip_ref(c.type);
                 llvm::Value* bits = b_.CreateBitCast(v, llvm::IntegerType::get(ctx_, n));
@@ -5765,24 +6068,31 @@ private:
 
     // A struct value from the fields given in a literal; the others take their declared
     // initializer, or the default of their type.
-    llvm::Value* build_struct(const Symbol* s, const std::map<std::string, llvm::Value*>& given) {
-        llvm::Type*       st   = user_type(s);
-        llvm::AllocaInst* slot = entry_alloca(st, "value");
+    llvm::Value* build_struct(const Symbol* s, const std::map<std::string, llvm::Value*>& given, llvm::Value* into = nullptr,
+                              const std::set<std::string>* there = nullptr) {
+        llvm::Type*  st   = user_type(s);
+        llvm::Value* slot = into ? into : entry_alloca(st, "value");
         if (types::is_union(s)) b_.CreateStore(llvm::Constant::getNullValue(st), slot);   // the bytes past the member are zero
         for (const Symbol* f : all_fields(s)) {   // the base's fields too: `circle{ .name = ..., .radius = ... }`
             cur_ = f->span;
+            if (there && there->count(f->name)) continue;   // built there already
             llvm::Value* v = nullptr;
             if (auto it = given.find(f->name); it != given.end()) {
                 v = it->second;
             } else {
-                const auto& d = f->decl->as<VariableDecl>();
-                v             = d.init ? gen_expr(*d.init) : default_value(field_type(f), f->span);
+                const auto&        d  = f->decl->as<VariableDecl>();
+                const types::Type* ft = field_type(f);
+                if (!d.init && !types::is_union(s) && ft && ft->is(Kind::user) && is_struct_symbol(ft->symbol)) {
+                    build_struct(ft->symbol, {}, field_address(f, slot));   // its default, built where it goes
+                    continue;
+                }
+                v = d.init ? gen_expr(*d.init) : default_value(ft, f->span);
             }
             if (types::is_union(s) && !given.contains(f->name)) continue;   // a union: the one member the literal sets
             b_.CreateStore(v, field_address(f, slot));   // a base is at offset 0
         }
         if (has_vtable(s)) b_.CreateStore(vtable_of(s), slot);   // the vtable pointer is at offset 0
-        return b_.CreateLoad(st, slot);
+        return into ? nullptr : b_.CreateLoad(st, slot);
     }
 
     llvm::Value* struct_literal(StructLiteralExpr& sl) {
@@ -6884,6 +7194,115 @@ private:
         }
     }
 
+    static bool is_std_string_type(const types::Type* t) {
+        return t && t->is(Kind::user) && !t->symbol->template_of && t->symbol->name == "string" && t->symbol->module &&
+               t->symbol->module->name == "std";
+    }
+
+    // A std::string holding `text` as a constant (its three words, see std.ed): short texts
+    // inline, longer ones pointing at read-only bytes. A constant is never destroyed, so the
+    // bytes are never freed.
+    llvm::Constant* string_constant(const std::string& text, llvm::Type* lt) {
+        constexpr std::size_t inline_bytes = 23;
+        constexpr std::uint64_t heap_bit   = 0x8000000000000000ull;
+        auto* st = llvm::dyn_cast<llvm::StructType>(lt);
+        if (!st || st->getNumElements() != 1) return nullptr;
+        auto* at = llvm::dyn_cast<llvm::ArrayType>(st->getElementType(0));
+        if (!at || at->getNumElements() != 3) return nullptr;
+        llvm::Type* i64 = llvm::Type::getInt64Ty(ctx_);
+        std::array<llvm::Constant*, 3> words{};
+        if (text.size() <= inline_bytes) {
+            std::array<std::uint8_t, 24> bytes{};
+            std::memcpy(bytes.data(), text.data(), text.size());
+            bytes[23] = static_cast<std::uint8_t>(text.size());   // the length in the top byte of word 2
+            for (std::size_t w = 0; w < 3; ++w) {
+                std::uint64_t x = 0;
+                for (std::size_t b = 0; b < 8; ++b) x |= static_cast<std::uint64_t>(bytes[w * 8 + b]) << (8 * b);
+                words[w] = llvm::ConstantInt::get(i64, x);
+            }
+        } else {
+            llvm::Constant* bytes = llvm::ConstantDataArray::getString(ctx_, text, false);
+            auto* g = new llvm::GlobalVariable(*mod_, bytes->getType(), true, llvm::GlobalValue::PrivateLinkage, bytes, "string.static");
+            words[0] = llvm::ConstantExpr::getPtrToInt(g, i64);
+            words[1] = llvm::ConstantInt::get(i64, text.size());
+            words[2] = llvm::ConstantInt::get(i64, text.size() | heap_bit);
+        }
+        return llvm::ConstantStruct::get(st, {llvm::ConstantArray::get(at, {words[0], words[1], words[2]})});
+    }
+
+    // An enum with payloads as a constant of its own struct type `lt`: a byte image with the
+    // payload and the tag (or the niche) at their offsets, read back as `lt`'s parts. Null when a
+    // part isn't plain data (a pointer cut in pieces).
+    llvm::Constant* enum_constant(const Symbol* e, const Symbol* alt, const ct::Value& v, llvm::Type* lt) {
+        const llvm::DataLayout& dl = mod_->getDataLayout();
+        auto* st = llvm::dyn_cast<llvm::StructType>(lt);
+        if (!st) return nullptr;
+        const llvm::StructLayout* sl   = dl.getStructLayout(st);
+        std::uint64_t             size = dl.getTypeAllocSize(st);
+        std::vector<std::pair<std::uint64_t, llvm::Constant*>> parts;
+        llvm::Constant* payload = nullptr;
+        if (carries(alt)) {
+            if (v.elements.empty()) return nullptr;
+            payload = constant_of(v.elements[0], lower_type(payload_of(alt)));
+            if (!payload) return nullptr;
+            parts.push_back({sl->getElementOffset(payload_index(e)), payload});
+        }
+        if (std::optional<types::NicheEnum> n = tc_.niche_enum(e)) {
+            if (alt == n->without) {
+                parts.push_back({n->niche.offset, llvm::ConstantInt::get(llvm::IntegerType::get(ctx_, static_cast<unsigned>(n->niche.size * 8)),
+                                                                         n->niche.value)});
+            }
+        } else {
+            parts.push_back({sl->getElementOffset(0), tag_constant(alt)});
+        }
+        std::sort(parts.begin(), parts.end(), [](auto& a, auto& b) { return a.first < b.first; });
+        std::vector<llvm::Constant*> members;
+        std::uint64_t at = 0;
+        llvm::Type*   i8 = llvm::Type::getInt8Ty(ctx_);
+        for (auto& [offset, c] : parts) {
+            if (offset < at) return nullptr;
+            if (offset > at) members.push_back(llvm::Constant::getNullValue(llvm::ArrayType::get(i8, offset - at)));
+            members.push_back(c);
+            at = offset + dl.getTypeAllocSize(c->getType());
+        }
+        if (at > size) return nullptr;
+        if (size > at) members.push_back(llvm::Constant::getNullValue(llvm::ArrayType::get(i8, size - at)));
+        llvm::Constant* image = llvm::ConstantStruct::getAnon(ctx_, members, true);
+        // `lt`'s parts read from the image: {tag, [n x iA]} or the niche form [n x iA].
+        std::function<llvm::Constant*(llvm::Type*, std::uint64_t)> read = [&](llvm::Type* t, std::uint64_t offset) -> llvm::Constant* {
+            if (auto* s2 = llvm::dyn_cast<llvm::StructType>(t)) {
+                const llvm::StructLayout* l2 = dl.getStructLayout(s2);
+                std::vector<llvm::Constant*> out;
+                for (unsigned i = 0; i < s2->getNumElements(); ++i) {
+                    llvm::Constant* c = read(s2->getElementType(i), offset + l2->getElementOffset(i));
+                    if (!c) return nullptr;
+                    out.push_back(c);
+                }
+                return llvm::ConstantStruct::get(s2, out);
+            }
+            if (auto* a2 = llvm::dyn_cast<llvm::ArrayType>(t)) {
+                std::uint64_t step = dl.getTypeAllocSize(a2->getElementType());
+                std::vector<llvm::Constant*> out;
+                for (std::uint64_t i = 0; i < a2->getNumElements(); ++i) {
+                    llvm::Constant* c = read(a2->getElementType(), offset + i * step);
+                    if (!c) return nullptr;
+                    out.push_back(c);
+                }
+                return llvm::ConstantArray::get(a2, out);
+            }
+            return llvm::ConstantFoldLoadFromConst(image, t, llvm::APInt(64, offset), dl);
+        };
+        return read(st, 0);
+    }
+
+    // The code of a lambda without captures, as a function pointer.
+    llvm::Constant* lambda_pointer(const types::Type* closure) {
+        llvm::IRBuilderBase::InsertPoint saved = b_.saveIP();
+        llvm::Value* v = callable_from_closure(llvm::UndefValue::get(lower_type(closure)), closure, tc_.callable(Kind::fn_ptr, {}, tc_.builtin("void")), Span{});
+        b_.restoreIP(saved);
+        return llvm::dyn_cast<llvm::Constant>(v);
+    }
+
     // A compile-time value as an LLVM constant of type `lt` (for the initial value of a
     // thread_local); null when it has a part that isn't plain data.
     llvm::Constant* constant_of(const ct::Value& v, llvm::Type* lt) {
@@ -6893,11 +7312,45 @@ private:
         case ct::Value::Kind::floating: return float_constant(v, lt);
         case ct::Value::Kind::boolean: return llvm::ConstantInt::getBool(ctx_, v.boolean);
         case ct::Value::Kind::character: return llvm::ConstantInt::get(lt, static_cast<std::uint64_t>(v.character));
-        case ct::Value::Kind::string: return str_constant(v.string);
-        case ct::Value::Kind::enumeration:
-            if (!t || !t->is(Kind::user) || has_payloads(t->symbol)) return nullptr;
-            return tag_constant(alternative(t->symbol, v.symbol->name));
+        case ct::Value::Kind::string:
+            if (is_std_string_type(t)) return string_constant(v.string, lt);
+            return str_constant(v.string);
+        case ct::Value::Kind::enumeration: {
+            if (!t || !t->is(Kind::user)) return nullptr;
+            const Symbol* alt = alternative(t->symbol, v.symbol->name);
+            if (!has_payloads(t->symbol)) return tag_constant(alt);
+            return enum_constant(t->symbol, alt, v, lt);
+        }
+        case ct::Value::Kind::function:   // a lambda without captures, as a std::fn_ptr (spec 18)
+            if (!v.symbol && v.type_value && v.type_value->is(Kind::closure) && lt->isPointerTy()) return lambda_pointer(v.type_value);
+            return nullptr;
         case ct::Value::Kind::list: {   // a std::raw::array
+            if (t && types::is_std_instance(t, "darray") && !t->symbol->template_args.empty()) {   // read-only, never freed
+                llvm::Type* et = lower_type(t->symbol->template_args[0]);
+                std::vector<llvm::Constant*> parts;
+                for (const ct::Value& e : v.elements) {
+                    llvm::Constant* c = constant_of(e, et);
+                    if (!c) return nullptr;
+                    parts.push_back(c);
+                }
+                auto* st = llvm::dyn_cast<llvm::StructType>(lt);
+                std::vector<const Symbol*> fields = fields_of(t->symbol);
+                if (!st || fields.size() != st->getNumElements()) return nullptr;
+                llvm::Constant* data = llvm::ConstantPointerNull::get(llvm::PointerType::get(ctx_, 0));
+                if (!parts.empty()) {
+                    auto* at = llvm::ArrayType::get(et, parts.size());
+                    data     = new llvm::GlobalVariable(*mod_, at, true, llvm::GlobalValue::PrivateLinkage, llvm::ConstantArray::get(at, parts),
+                                                        "darray.static");
+                }
+                std::vector<llvm::Constant*> members;
+                for (std::size_t i = 0; i < fields.size(); ++i) {
+                    llvm::Type* ft = st->getElementType(static_cast<unsigned>(i));
+                    if (fields[i]->name == "data") members.push_back(data);
+                    else if (fields[i]->name == "count" || fields[i]->name == "room") members.push_back(llvm::ConstantInt::get(ft, parts.size()));
+                    else members.push_back(llvm::Constant::getNullValue(ft));   // the allocator: stateless for static data
+                }
+                return llvm::ConstantStruct::get(st, members);
+            }
             if (t && types::is_std_instance(t, "span") && !t->symbol->template_args.empty()) {   // the elements in read-only memory
                 llvm::Type* et = lower_type(t->symbol->template_args[0]);
                 std::vector<llvm::Constant*> parts;
@@ -7327,9 +7780,20 @@ private:
     llvm::GlobalVariable* global_of(const Symbol* g) {
         if (auto it = globals_.find(g); it != globals_.end()) return it->second;
         cur_ = g->span;
+        if (g->kind == SymbolKind::local) {   // a `compile_time` local that owns memory: static data (spec 15)
+            const types::Type* vt = types::strip_ref(g->type);
+            llvm::Type*        t  = lower_type(vt);
+            llvm::Constant*    c  = g->ct_value ? constant_of(*g->ct_value, t) : nullptr;
+            if (!c) unsupported(g->span, "storing this compile_time constant in the program");
+            auto* gv = new llvm::GlobalVariable(*mod_, t, true, llvm::GlobalValue::PrivateLinkage, c, "ct." + g->name);
+            globals_[g] = gv;
+            return gv;
+        }
         const auto&              v     = g->decl->as<VariableDecl>();
         const types::Type*       vt    = tc_.lower(*v.type, sema::substitution_of(g));
-        if (needs_drop(vt) && v.storage != Storage::singleton_) unsupported(v.span, "global variables that need a destructor");
+        if (needs_drop(vt) && v.storage != Storage::singleton_ && v.storage != Storage::compile_time) {   // compile_time: static data, never destroyed
+            unsupported(v.span, "global variables that need a destructor");
+        }
         llvm::Type*              t     = lower_type(vt);
         std::vector<std::string> parts = symbol_scope(g);
         parts.push_back(g->name);
@@ -9530,6 +9994,7 @@ std::vector<CheckSite> explain_checks(sema::Program& program, const SourceManage
         site.where = where;
         auto kept  = after.find(where);
         site.kept  = kept != after.end();
+        site.before_loop = site.kept && gen.eir_hoisted_.count(where);
         for (const std::string& w : site.kept ? kept->second : what) {
             if (!w.empty()) site.what.push_back(w);
         }

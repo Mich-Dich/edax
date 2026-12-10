@@ -1232,6 +1232,12 @@ namespace std::ecs {
             });
         }
 
+        template<type F : std::shareable>
+        void par_each_rows(std::thread_pool& pool, usize rows, F fn) mut {
+            std::ecs::filter none = std::ecs::filter{};
+            this.par_each_split(pool, none, rows.max(1), move fn);
+        }
+
         // ---- resources ----
 
         template<type R>
@@ -1633,6 +1639,36 @@ namespace std::ecs {
         }
 
     private:
+        // par_each in tasks of `rows` entities
+        template<type F : std::shareable>
+        void par_each_split(std::thread_pool& pool, std::ecs::filter& f, usize rows, F fn) mut {
+            check_parameters<F>(false, false);
+            probe_shared_call<F>(fn);
+            u32 q = this.query_of<F>(f);
+            if compile_time (!per_entity<F>()) {
+                unsafe { this.run_once<F>(mut *cast::reinterpret<std::raw_ptr<mut F>>(&fn), nullptr, nullptr); }
+                return;
+            }
+            u32 since = this.since_of(q);
+            mut std::darray<work_item> items = default;
+            this.split(mut items, 0, q, rows);
+            if (items.is_empty()) { return; }
+            if (items.length() == 1) {
+                unsafe { this.run_rows<F>(mut *cast::reinterpret<std::raw_ptr<mut F>>(&fn), q, items[0].match, items[0].from, items[0].to, nullptr, since, nullptr); }
+                return;
+            }
+            std::raw_ptr<u8> body = unsafe { cast::reinterpret<std::raw_ptr<u8>>(&fn) };
+            stage_context ctx = stage_context{ .world = mut &this, .items = items.as_span().as_ptr(), .body = body, .query = q, .since = since };
+            pool.for_index_chunks(items.length(), 1, [&ctx](usize from, usize to) {
+                unsafe {
+                    for (usize i : from..to) {
+                        work_item it = *ctx.items.offset(i);
+                        (*ctx.world).run_rows<F>(mut *cast::reinterpret<std::raw_ptr<mut F>>(ctx.body), ctx.query, it.match, it.from, it.to, nullptr, ctx.since, nullptr);
+                    }
+                }
+            });
+        }
+
         std::darray<record> records = default;
         std::darray<u32> free_slots = default;
         usize live = 0;

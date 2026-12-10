@@ -1,0 +1,16 @@
+// A fiber that suspends 2M times: 4M stack switches (resume and suspend).
+import std;
+
+i32 main() {
+    mut std::fiber f = std::fiber::make([]() {
+        for (u32 i : 0..2000000) {
+            std::fiber::suspend();
+        }
+    });
+    mut u64 rounds = 0;
+    while (f.resume()) {
+        rounds += 1;
+    }
+    std::println(f"{rounds}");
+    return 0;
+}

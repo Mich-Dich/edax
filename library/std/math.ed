@@ -1879,6 +1879,43 @@ namespace std::math {
     }
 
     template<type T>
+    compile_time run_time axis_angle<T> to_axis_angle(quat<T> q) {
+        quat<T> n = if (q.w < 0.0) { -q } else { q };   // the short way: 0 to π
+        T s = (n.x * n.x + n.y * n.y + n.z * n.z).sqrt();
+        if (s < 0.0000001) { return axis_angle<T>{}; }
+        T a = 2.0 * s.atan2(n.w);
+        return axis_angle<T>{ .axis = vec3<T>{ .x = n.x / s, .y = n.y / s, .z = n.z / s }, .angle = cast<radians>(scalar_cast<f32, T>(a)) };
+    }
+
+    template<type T>
+    compile_time run_time swing_twist<T> decompose_swing_twist(quat<T> q, vec3<T> axis) {
+        T d = q.x * axis.x + q.y * axis.y + q.z * axis.z;
+        mut quat<T> twist = quat<T>{ .x = axis.x * d, .y = axis.y * d, .z = axis.z * d, .w = q.w };
+        T len = length(twist);
+        if (len < 0.0000001) {   // a half turn around an axis perpendicular to `axis`: no twist
+            return swing_twist<T>{ .swing = q, .twist = quat<T>{} };
+        }
+        twist = twist * (1.0 / len);
+        return swing_twist<T>{ .swing = q * conjugate(twist), .twist = twist };
+    }
+
+    template<type T>
+    compile_time run_time quat<T> integrate(quat<T> q, vec3<T> angular_velocity, T dt) {
+        vec3<T> h = angular_velocity * (0.5 * dt);
+        T a = (h.x * h.x + h.y * h.y + h.z * h.z).sqrt();
+        if (a < 0.0000001) { return q; }
+        T s = a.sin() / a;
+        quat<T> step = quat<T>{ .x = h.x * s, .y = h.y * s, .z = h.z * s, .w = a.cos() };
+        return normalize(step * q);
+    }
+
+    template<type T>
+    compile_time run_time vec3<T> angular_velocity(quat<T> a, quat<T> b, T dt) {
+        axis_angle<T> d = to_axis_angle(b * conjugate(a));
+        return d.axis * (scalar_cast<T, f32>(cast<f32>(d.angle)) / dt);
+    }
+
+    template<type T>
     compile_time run_time bool approx_equal(quat<T> a, quat<T> b, T tolerance) { return (a.x - b.x).abs() <= tolerance && (a.y - b.y).abs() <= tolerance && (a.z - b.z).abs() <= tolerance && (a.w - b.w).abs() <= tolerance; }
 
     // ---- transforms --------------------------------------------------------------------------------------
@@ -2127,6 +2164,70 @@ namespace std::math {
         return current + d * (max_step / n.sqrt());
     }
 
+    // One step of the damped spring x'' = -ω²(x - target) - 2ζωx', solved in closed form over
+    // `dt` (so any stiffness and step is stable): the new offset and velocity from the old ones.
+    private template<type T, type P>
+    void spring_step(mut P& offset, mut P& velocity, T frequency, T damping, T dt) {
+        T omega = tau * frequency;
+        T zeta  = max(damping, 0.0);
+        if (zeta < 0.9999) {   // under-damped: a decaying oscillation
+            T wd    = omega * (1.0 - zeta * zeta).sqrt();
+            T decay = (-zeta * omega * dt).exp();
+            T c     = (wd * dt).cos();
+            T s     = (wd * dt).sin();
+            P x0    = offset;
+            P v0    = velocity;
+            P b     = (v0 + x0 * (zeta * omega)) * (1.0 / wd);
+            offset   = (x0 * c + b * s) * decay;
+            velocity = (v0 * c - (x0 * wd + b * (zeta * omega)) * s) * decay;
+        } else if (zeta < 1.0001) {   // critically damped
+            T decay  = (-omega * dt).exp();
+            P x0     = offset;
+            P b      = velocity + x0 * omega;
+            offset   = (x0 + b * dt) * decay;
+            velocity = (b - (x0 + b * dt) * omega) * decay;
+        } else {   // over-damped: two decaying exponentials
+            T root = (zeta * zeta - 1.0).sqrt();
+            T r1   = -omega * (zeta - root);
+            T r2   = -omega * (zeta + root);
+            P x0   = offset;
+            P c2   = (velocity - x0 * r1) * (1.0 / (r2 - r1));
+            P c1   = x0 - c2;
+            T e1   = (r1 * dt).exp();
+            T e2   = (r2 * dt).exp();
+            offset   = c1 * e1 + c2 * e2;
+            velocity = c1 * (r1 * e1) + c2 * (r2 * e2);
+        }
+    }
+
+    template<type T>
+    void spring(mut T& value, mut T& velocity, T target, T frequency, T damping, T dt) {
+        mut T offset = value - target;
+        spring_step<T, T>(mut offset, mut velocity, frequency, damping, dt);
+        value = target + offset;
+    }
+
+    template<type T>
+    void spring(mut vec2<T>& value, mut vec2<T>& velocity, vec2<T> target, T frequency, T damping, T dt) {
+        mut vec2<T> offset = value - target;
+        spring_step<T, vec2<T>>(mut offset, mut velocity, frequency, damping, dt);
+        value = target + offset;
+    }
+
+    template<type T>
+    void spring(mut vec3<T>& value, mut vec3<T>& velocity, vec3<T> target, T frequency, T damping, T dt) {
+        mut vec3<T> offset = value - target;
+        spring_step<T, vec3<T>>(mut offset, mut velocity, frequency, damping, dt);
+        value = target + offset;
+    }
+
+    template<type T>
+    void spring(mut vec4<T>& value, mut vec4<T>& velocity, vec4<T> target, T frequency, T damping, T dt) {
+        mut vec4<T> offset = value - target;
+        spring_step<T, vec4<T>>(mut offset, mut velocity, frequency, damping, dt);
+        value = target + offset;
+    }
+
     template<type T>
     T smooth_damp(T current, T target, mut T& velocity, T smooth_time, T dt) {
         T omega = 2.0 / smooth_time;
@@ -2181,6 +2282,101 @@ namespace std::math {
     compile_time run_time T ping_pong(T x, T length) {
         T m = x - 2.0 * length * (x / (2.0 * length)).floor();
         return length - (m - length).abs();
+    }
+
+    // ---- random numbers ----------------------------------------------------------------------------------
+
+    struct random {
+        static random make(u64 seed) { return random::make(seed, 0x5851F42D4C957F2D); }
+
+        static random make(u64 seed, u64 stream) {
+            mut random r = random{ .state = 0, .increment = (stream << 1) | 1 };
+            _ = r.next_u32();
+            r.state = r.state +% seed;
+            _ = r.next_u32();
+            return r;
+        }
+
+        random split(u64 key) {
+            mut u64 h = this.state ^ (key *% 0x9E3779B97F4A7C15);   // splitmix64 of the state and the key
+            h = (h ^ (h >> 30)) *% 0xBF58476D1CE4E5B9;
+            h = (h ^ (h >> 27)) *% 0x94D049BB133111EB;
+            h = h ^ (h >> 31);
+            return random::make(h, key ^ (this.increment >> 1));
+        }
+
+        random split(std::str key) {
+            mut u64 h = 0xCBF29CE484222325;   // FNV-1a: the same on every run, unlike std::hash
+            for (usize i : 0..key.length()) {
+                h = (h ^ cast<u64>(key.byte(i))) *% 0x100000001B3;
+            }
+            return this.split(h);
+        }
+
+        u32 next_u32() mut {
+            u64 old = this.state;
+            this.state = old *% 6364136223846793005 +% this.increment;
+            u32 shifted = cast::truncate<u32>(((old >> 18) ^ old) >> 27);
+            u32 turn = cast::truncate<u32>(old >> 59);
+            return (shifted >> turn) | (shifted << ((32 - turn) & 31));
+        }
+
+        u64 next_u64() mut {
+            u64 high = cast<u64>(this.next_u32());
+            return (high << 32) | cast<u64>(this.next_u32());
+        }
+
+        f32 unit() mut { return cast::round<f32>(this.next_u32() >> 8) * 0.000000059604644775390625; }
+
+        f64 unit_f64() mut { return cast::round<f64>(this.next_u64() >> 11) * 0.00000000000000011102230246251565; }
+
+        f32 range(f32 lo, f32 hi) mut { return lo + (hi - lo) * this.unit(); }
+
+        i32 range(i32 lo, i32 hi) mut {
+            if (hi <= lo) { return lo; }
+            u64 span = cast::truncate<u64>(cast<i64>(hi) - cast<i64>(lo));
+            u64 pick = (cast<u64>(this.next_u32()) * span) >> 32;   // Lemire's multiply: no modulo bias worth noticing
+            return cast::truncate<i32>(cast<i64>(lo) + cast::truncate<i64>(pick));
+        }
+
+        usize index(usize count) mut {
+            u64 pick = if (count <= 0xFFFFFFFF) { (cast<u64>(this.next_u32()) * cast<u64>(count)) >> 32 } else { this.next_u64() % cast<u64>(count) };
+            return cast::truncate<usize>(pick);
+        }
+
+        bool chance(f32 p) mut { return this.unit() < p; }
+
+        f32 sign() mut { return if ((this.next_u32() & 1) == 0) { -1.0 } else { 1.0 }; }
+
+        f32 gaussian(f32 mean, f32 deviation) mut {
+            f32 u1 = 1.0 - this.unit();   // (0, 1]: the logarithm stays finite
+            f32 u2 = this.unit();
+            return mean + deviation * (-2.0 * u1.log()).sqrt() * (tau * u2).cos();
+        }
+
+        vec3<f32> on_sphere() mut {
+            f32 z = this.range(-1.0, 1.0);
+            f32 a = tau * this.unit();
+            f32 r = (1.0 - z * z).max(0.0).sqrt();
+            return vec3<f32>{ .x = r * a.cos(), .y = r * a.sin(), .z = z };
+        }
+
+        vec3<f32> in_ball() mut { return this.on_sphere() * this.unit().pow(0.33333334); }
+
+        vec2<f32> in_disc() mut {
+            f32 r = this.unit().sqrt();
+            f32 a = tau * this.unit();
+            return vec2<f32>{ .x = r * a.cos(), .y = r * a.sin() };
+        }
+
+        quat<f32> rotation() mut {   // Shoemake's method
+            f32 u1 = this.unit();
+            f32 a  = tau * this.unit();
+            f32 b  = tau * this.unit();
+            f32 s1 = (1.0 - u1).sqrt();
+            f32 s2 = u1.sqrt();
+            return quat<f32>{ .x = s1 * a.sin(), .y = s1 * a.cos(), .z = s2 * b.sin(), .w = s2 * b.cos() };
+        }
     }
 
     // ---- shapes ------------------------------------------------------------------------------------------

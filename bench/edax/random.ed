@@ -1,0 +1,13 @@
+// 50M random floats in [0, 1) summed: std::math::random (PCG32). The C++ versions use their
+// libraries' usual engine (Mersenne Twister), so only the mean is compared.
+import std;
+
+i32 main() {
+    mut std::math::random rng = std::math::random::make(42);
+    mut f64 sum = 0.0;
+    for (u32 i : 0..50000000) {
+        sum += cast<f64>(rng.unit());
+    }
+    std::println(f"{sum / 50000000.0:.3}");
+    return 0;
+}

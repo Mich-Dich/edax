@@ -423,3 +423,75 @@ TEST_CASE("codegen: a lambda's reference parameters are noalias like a function'
     CHECK_EQ(g.codes, std::string());
     CHECK(std::regex_search(g.ir, std::regex(R"(define internal void @rl_\S*\(ptr %0, ptr noalias %1, ptr noalias readonly %2\))")));
 }
+
+// --- values built where they go (performance §3, §4) ---------------------------------------
+
+namespace {
+
+// The body of the function whose name ends in `name` (`@r_1a4make(`).
+std::string body_of(const std::string& ir, const std::string& name) {
+    std::smatch m;
+    if (!std::regex_search(ir, m, std::regex("define [^\\n]*@\\S*" + name + "\\([^\\n]*\\{\\n((?:[^\\n]*\\n)*?)\\}"))) return {};
+    return m[1].str();
+}
+
+std::size_t copies_in(const std::string& body) {
+    std::size_t n = 0;
+    for (std::size_t at = 0; (at = body.find("@llvm.mem", at)) != std::string::npos; ++at) {
+        if (body.compare(at, 17, "@llvm.memcpy.p0.p") == 0 || body.compare(at, 18, "@llvm.memmove.p0.p") == 0) ++n;
+    }
+    return n;
+}
+
+const char* big_program =
+    "struct big { u64 a = 1; u64 b = 2; u64 c = 3; u64 d = 4; u64 e = 5; u64 f = 6; u64 g = 7; u64 h = 8;\n"
+    "             u64 i = 9; u64 j = 10; u64 k = 11; u64 l = 12; u64 m = 13; u64 n = 14; u64 o = 15; u64 p = 16; }\n"
+    "struct pair { big x = default; big y = default; }\n";
+
+} // namespace
+
+TEST_CASE("codegen: a call's large result is built in the variable or field it goes to") {
+    Generated g = generate(std::string(big_program) +
+                           "big make(u64 t) { return big{ .a = t }; }\n"
+                           "u64 fill(mut pair& p) { big v = make(1); p.x = make(2); pair q = pair{ .x = make(3), .y = make(4) }; return v.a + q.y.a; }\n"
+                           "u64 main() { mut pair p = default; return fill(mut p); }");
+    CHECK_EQ(g.codes, std::string());
+    std::string fill = body_of(g.ir, "4fill");
+    REQUIRE(!fill.empty());
+    CHECK(std::regex_search(fill, std::regex(R"(call void @\S*4make\(ptr sret\(%big\S*\) %v,)")));   // into `v`
+    CHECK_EQ(copies_in(fill), 0u);   // `p.x` and both fields of `q` too: no temporary copied
+}
+
+TEST_CASE("codegen: a literal and a returned variable are built in the caller's place") {
+    Generated g = generate(std::string(big_program) +
+                           "big make(u64 t) { return big{ .a = t }; }\n"
+                           "big named(u64 t) { mut big r = big{ .b = t }; r.c = t; return r; }\n"
+                           "big forward(u64 t) { big r = make(t); return r; }\n"
+                           "u64 main() { big x = named(2); big y = forward(3); return x.b + y.a; }");
+    CHECK_EQ(g.codes, std::string());
+    for (const char* f : {"4make", "5named", "7forward"}) {
+        std::string body = body_of(g.ir, f);
+        REQUIRE(!body.empty());
+        CHECK_EQ(copies_in(body), 0u);
+    }
+    CHECK(std::regex_search(body_of(g.ir, "7forward"), std::regex(R"(call void @\S*4make\(ptr sret\(%big\S*\) %0,)")));
+}
+
+TEST_CASE("codegen: a call that can reach the place gets a temporary") {
+    // `v = keep(v)` reads `v` while its result is made; `p.x = from(p)` reads `p`.
+    Generated g = generate(std::string(big_program) +
+                           "big keep(big& b) { return big{ .a = b.a + 1 }; }\n"
+                           "u64 twice() { mut big v = default; v = keep(v); return v.a; }\n"
+                           "big from(pair& p) { return big{ .a = p.x.a + 1 }; }\n"
+                           "u64 step(mut pair& p) { p.x = from(p); return p.x.a; }\n"
+                           "u64 main() { mut pair p = default; return twice() + step(mut p); }");
+    CHECK_EQ(g.codes, std::string());
+    CHECK(std::regex_search(body_of(g.ir, "5twice"), std::regex(R"(call void @\S*4keep\(ptr sret\(%big\S*\) %result)")));
+    CHECK(std::regex_search(body_of(g.ir, "4step"), std::regex(R"(call void @\S*4from\(ptr sret\(%big\S*\) %result)")));
+}
+
+TEST_CASE("codegen: a move of a large value is one copy") {
+    Generated g = generate(std::string(big_program) + "u64 main() { big a = big{ .a = 3 }; big b = move a; return b.a; }");
+    CHECK_EQ(g.codes, std::string());
+    CHECK_EQ(copies_in(body_of(g.ir, "4main")), 1u);
+}

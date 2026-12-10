@@ -17,6 +17,11 @@
 //   functions            ->  a large result goes through a pointer the caller passes (sret),
 //                            a large parameter is a pointer to the caller's copy
 //
+// Built in place (performance §4): a call marked `edax.in_place` whose result is stored right
+// away gets the store's address as its result pointer (the generator made sure the callee can't
+// reach that place), and a function's result slot (`edax.result`) is the pointer its caller
+// passes, so a result built there, or a call's result stored there, is never copied.
+//
 // A value's slot is written once, where the value is made, and only read afterwards, so
 // addresses can be shared like the values were. A phi copies its incoming value into its own
 // slot at the end of the predecessor: in a loop the incoming value's slot is written again in
@@ -67,6 +72,9 @@ private:
     std::uint64_t                                    limit_;
     std::map<llvm::Function*, llvm::Function*>       replaced_;   // old -> new
     std::set<llvm::Function*>                        has_sret_;   // new functions with a result pointer first
+    std::set<llvm::Instruction*>                     taken_;      // stores a call or a build wrote in place instead
+    std::set<llvm::Value*>                           elided_;     // loads read at their one store instead
+    std::set<llvm::Instruction*>                     building_;   // insertvalues with a slot of their own being filled
 
     bool large(llvm::Type* t) const {
         return t && (t->isStructTy() || t->isArrayTy()) && t->isSized() && dl_.getTypeAllocSize(t).getFixedValue() >= limit_;
@@ -204,6 +212,17 @@ private:
         dead_.clear();
         phis_.clear();
         phi_slot_.clear();
+        taken_.clear();
+        building_.clear();
+        elided_.clear();
+        if (has_sret_.count(&f)) {   // the result slot is the caller's place
+            for (llvm::Instruction& i : f.getEntryBlock()) {
+                auto* a = llvm::dyn_cast<llvm::AllocaInst>(&i);
+                if (!a || !a->getMetadata("edax.result")) continue;
+                a->replaceAllUsesWith(f.getArg(0));
+                break;
+            }
+        }
         if (auto it = param_addresses_.find(&f); it != param_addresses_.end()) {
             for (auto& [old_arg, addr] : pending_args_) {
                 if (llvm::cast<llvm::Argument>(addr)->getParent() == &f) address_[old_arg] = addr;
@@ -253,6 +272,7 @@ private:
     }
 
     void lower(llvm::Instruction* i) {
+        if (taken_.count(i)) return;
         if (auto* call = llvm::dyn_cast<llvm::CallInst>(i)) {
             lower_call(call);
             return;
@@ -261,7 +281,8 @@ private:
             llvm::Value* v = ret->getReturnValue();
             if (v && large(v->getType()) && has_sret_.count(fn_)) {
                 llvm::IRBuilder<> b(ret);
-                copy(b, fn_->getArg(0), address(v, ret), v->getType());
+                llvm::Value*      from = address(v, ret);
+                if (from != fn_->getArg(0)) copy(b, fn_->getArg(0), from, v->getType());
                 b.CreateRetVoid();
                 dead_.push_back(ret);
             }
@@ -271,7 +292,14 @@ private:
             llvm::Value* v = st->getValueOperand();
             if (!large(v->getType()) || st->isVolatile() || st->isAtomic()) return;
             llvm::IRBuilder<> b(st);
-            copy(b, st->getPointerOperand(), address(v, st), v->getType());
+            llvm::Value*      from = address(v, st);
+            if (from == st->getPointerOperand()) {   // the value stored where it was read from
+            } else if (elided_.count(v)) {   // straight from the source, which may be the same object
+                llvm::Align a = dl_.getABITypeAlign(v->getType());
+                b.CreateMemMove(st->getPointerOperand(), a, from, a, dl_.getTypeAllocSize(v->getType()).getFixedValue());
+            } else {
+                copy(b, st->getPointerOperand(), from, v->getType());
+            }
             dead_.push_back(st);
             return;
         }
@@ -293,6 +321,19 @@ private:
         llvm::Type* t = i->getType();
         if (auto* ld = llvm::dyn_cast<llvm::LoadInst>(i)) {
             if (ld->isVolatile() || ld->isAtomic()) return;
+            if (has_sret_.count(fn_) && ld->getPointerOperand() == fn_->getArg(0) && ld->hasOneUse() &&
+                llvm::isa<llvm::ReturnInst>(*ld->user_begin()) && ld->getNextNode() == *ld->user_begin()) {
+                address_[ld] = fn_->getArg(0);   // the result returned from where it was built
+                dead_.push_back(ld);
+                return;
+            }
+            if (auto* st = ld->hasOneUse() ? llvm::dyn_cast<llvm::StoreInst>(*ld->user_begin()) : nullptr;
+                st && st->getValueOperand() == ld && st->getParent() == ld->getParent() && unchanged_until(ld, st)) {
+                address_[ld] = ld->getPointerOperand();   // a move or copy: one copy, from the source at the store
+                elided_.insert(ld);
+                dead_.push_back(ld);
+                return;
+            }
             llvm::AllocaInst* s = slot(t, "load");
             llvm::IRBuilder<> b(ld);
             copy(b, s, ld->getPointerOperand(), t);
@@ -301,10 +342,18 @@ private:
             return;
         }
         if (auto* iv = llvm::dyn_cast<llvm::InsertValueInst>(i)) {
-            llvm::AllocaInst* s = slot(t, "build");
             llvm::IRBuilder<> b(iv);
-            llvm::Value* agg = iv->getAggregateOperand();
-            if (!llvm::isa<llvm::UndefValue>(agg)) copy(b, s, address(agg, iv), t);
+            llvm::Value* agg  = iv->getAggregateOperand();
+            auto*        prev = llvm::dyn_cast<llvm::InsertValueInst>(agg);
+            llvm::Value* s    = nullptr;
+            if (prev && prev->hasOneUse() && building_.count(prev)) {
+                s = address_.at(prev);   // the value before is used up: the next field goes into its slot
+            } else {
+                s = built_in_place(iv);
+                if (!s) s = slot(t, "build");
+                if (!llvm::isa<llvm::UndefValue>(agg)) copy(b, s, address(agg, iv), t);
+            }
+            building_.insert(iv);
             llvm::Value* at = element(b, t, s, iv->getIndices());
             llvm::Value* x  = iv->getInsertedValueOperand();
             if (large(x->getType())) copy(b, at, address(x, iv), x->getType());
@@ -341,6 +390,59 @@ private:
         // Other instructions keep their large result; its users store it into a slot.
     }
 
+    // The store that takes `call`'s result, when the result can be built there: the generator
+    // marked the call, the store comes right after it, and its address is known before the call.
+    llvm::StoreInst* stored_in_place(llvm::CallInst* call) const {
+        if (!call->getMetadata("edax.in_place") || !call->hasOneUse()) return nullptr;
+        auto* st = llvm::dyn_cast<llvm::StoreInst>(*call->user_begin());
+        if (!st || st->getValueOperand() != call || st->isVolatile() || st->isAtomic()) return nullptr;
+        for (llvm::Instruction* i = call->getNextNode(); i != st; i = i->getNextNode()) {
+            if (!i || i->mayReadOrWriteMemory()) return nullptr;
+        }
+        llvm::Value* at = st->getPointerOperand();
+        if (llvm::isa<llvm::Argument>(at) || llvm::isa<llvm::GlobalValue>(at)) return st;
+        auto* def = llvm::dyn_cast<llvm::Instruction>(at);
+        if (!def) return nullptr;
+        if (llvm::isa<llvm::AllocaInst>(def) && def->getParent() == &def->getFunction()->getEntryBlock()) return st;
+        return def->getParent() == call->getParent() && def->comesBefore(call) ? st : nullptr;
+    }
+
+    // Whether no instruction from `from` to `to` (in one block) writes memory.
+    static bool unchanged_until(llvm::Instruction* from, llvm::Instruction* to) {
+        for (llvm::Instruction* i = from->getNextNode(); i != to; i = i->getNextNode()) {
+            if (!i || i->mayWriteToMemory()) return false;
+        }
+        return true;
+    }
+
+    // Where a value built field by field from `first` on (`insertvalue` after `insertvalue`) is
+    // stored right after, when it can be built there: nothing in between touches memory and the
+    // store's address is known before `first`. The store is then taken.
+    llvm::Value* built_in_place(llvm::InsertValueInst* first) {
+        llvm::Instruction* last = first;
+        while (last->hasOneUse()) {
+            auto* next = llvm::dyn_cast<llvm::InsertValueInst>(*last->user_begin());
+            if (!next || next->getAggregateOperand() != last) break;
+            last = next;
+        }
+        if (!last->hasOneUse()) return nullptr;
+        auto* st = llvm::dyn_cast<llvm::StoreInst>(*last->user_begin());
+        if (!st || st->getValueOperand() != last || st->isVolatile() || st->isAtomic() || st->getParent() != first->getParent()) return nullptr;
+        for (llvm::Instruction* i = first; i != st; i = i->getNextNode()) {
+            if (!i || i->mayReadOrWriteMemory()) return nullptr;
+        }
+        llvm::Value* at = st->getPointerOperand();
+        bool before = llvm::isa<llvm::Argument>(at) || llvm::isa<llvm::GlobalValue>(at);
+        if (auto* def = llvm::dyn_cast<llvm::Instruction>(at)) {
+            before = (llvm::isa<llvm::AllocaInst>(def) && def->getParent() == &def->getFunction()->getEntryBlock()) ||
+                     (def->getParent() == first->getParent() && def->comesBefore(first));
+        }
+        if (!before) return nullptr;
+        taken_.insert(st);
+        dead_.push_back(st);
+        return at;
+    }
+
     void lower_call(llvm::CallInst* call) {
         llvm::FunctionType* ft = call->getFunctionType();
         llvm::Function*     callee = call->getCalledFunction();
@@ -355,9 +457,15 @@ private:
         }
         llvm::IRBuilder<>         b(call);
         std::vector<llvm::Value*> args;
-        llvm::AllocaInst*         result = nullptr;
+        llvm::Value*              result = nullptr;
         if (large(ft->getReturnType())) {
-            result = slot(ft->getReturnType(), "result");
+            if (llvm::StoreInst* st = stored_in_place(call)) {
+                result = st->getPointerOperand();
+                taken_.insert(st);
+                dead_.push_back(st);
+            } else {
+                result = slot(ft->getReturnType(), "result");
+            }
             args.push_back(result);
         }
         for (llvm::Use& op : call->args()) args.push_back(large(op->getType()) ? address(op.get(), call) : op.get());

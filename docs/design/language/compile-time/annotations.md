@@ -150,7 +150,7 @@ annotation(std::meta::target::type) struct hashable {
 | `@std::layout{ .align, .packed, .no_implicit_padding }` | type | The memory layout of a struct or class (see [Memory Layout](../user-types/layout.md)) |
 | `@std::diagnostic_frame{ .hide }` | function, type | Its instances leave the instantiation chains of errors (see [Templates](templates.md)) |
 | `@std::dispatch_hint<T>` | a call (the one annotation on an expression) | A guarded direct call to `T`'s implementation (see [Performance](../performance/performance.md)) |
-| `@std::reflect` | type, field, function | Run-time type information is emitted for it (see [Metaprogramming](metaprogramming.md)); **planned** |
+| `@std::reflect` | type, field, function | Run-time type information is emitted for it; a method is callable through it; an annotation type is listed where it is used (see [Metaprogramming](metaprogramming.md)) |
 | `@std::hot_reload_state` | `@std::plugin_entry` class | Its fields are carried over by name when the plugin is reloaded (see [Dynamic Libraries](../../stdlib/system/dynamic-libraries.md)) |
 | `@std::test` | function | A test: `edaxc test` finds and runs every `@std::test` function of the test targets (see [Edax as a Build System](../../build/build-system.md)). The function takes no parameters and returns `void` |
 

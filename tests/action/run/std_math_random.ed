@@ -1,0 +1,80 @@
+// RUN: edaxc run %s
+// std::math additions for procedural animation: seeded random streams (PCG32, split), springs solved over the step,
+// swing-twist, axis-angle, integrating rotations.
+import std;
+import std::math;
+
+namespace m = std::math;
+
+i32 main() {
+    // determinism
+    mut m::random a = m::random::make(42);
+    mut m::random b = m::random::make(42);
+    mut bool same = true;
+    for (u32 i : 0..1000) { if (a.next_u32() != b.next_u32()) { same = false; } }
+    std::println(f"same seed same numbers: {same}");
+    mut m::random r = m::random::make(1);
+    std::println(f"first: {r.next_u32()} {r.next_u32()} {r.next_u32()}");
+    m::random legs = r.split("legs");
+    m::random legs2 = r.split("legs");
+    m::random cols = r.split("colours");
+    mut m::random l1 = legs;
+    mut m::random l2 = legs2;
+    mut m::random c1 = cols;
+    std::println(f"split stable: {l1.next_u32() == l2.next_u32()} differ: {l1.next_u32() != c1.next_u32()}");
+    // distributions
+    mut f32 sum = 0.0;
+    mut f32 lo = 1.0;
+    mut f32 hi = 0.0;
+    mut i32 counts0 = 0;
+    mut f32 g2 = 0.0;
+    mut f32 gs = 0.0;
+    mut f32 radius_max = 0.0;
+    mut f32 qlen_err = 0.0;
+    for (u32 i : 0..100000) {
+        f32 u = r.unit();
+        sum += u;
+        lo = lo.min(u);
+        hi = hi.max(u);
+        if (r.range(0, 10) == 0) { counts0 += 1; }
+        f32 g = r.gaussian(0.0, 2.0);
+        gs += g;
+        g2 += g * g;
+        radius_max = radius_max.max(m::length(r.in_ball()));
+        qlen_err = qlen_err.max((m::length(r.rotation()) - 1.0).abs());
+    }
+    std::println(f"unit mean {sum / 100000.0:.3} in [{lo:.4}, {hi:.4}] ; range(0,10)==0: {counts0}");
+    std::println(f"gaussian mean {gs / 100000.0:.2} deviation {(g2 / 100000.0).sqrt():.2}; ball max {radius_max:.3}; quat err {qlen_err:.6}");
+    std::println(f"index {r.index(7)} sign {r.sign()} chance(0)={r.chance(0.0)} chance(1)={r.chance(1.0)}");
+    // spring
+    std::array<f32, 3> dampings = [0.3, 1.0, 2.0];
+    for (f32 damping : dampings) {
+        mut f32 x = 1.0;
+        mut f32 v = 0.0;
+        mut f32 peak = 0.0;
+        for (u32 i : 0..120) {
+            m::spring(mut x, mut v, 0.0, 2.0, damping, 1.0 / 60.0);
+            peak = peak.min(x);
+        }
+        std::println(f"spring damping {damping}: after 2 s x={x:.4} lowest {peak:.3}");
+    }
+    // spring vs one big step = many small steps (exact solution)
+    mut m::vec3 p = m::vec3{ .x = 1.0 };
+    mut m::vec3 pv = default;
+    m::spring(mut p, mut pv, m::vec3{}, 1.5, 0.4, 0.5);
+    mut m::vec3 q = m::vec3{ .x = 1.0 };
+    mut m::vec3 qv = default;
+    for (u32 i : 0..50) { m::spring(mut q, mut qv, m::vec3{}, 1.5, 0.4, 0.01); }
+    std::println(f"one step {p.x:.5} {pv.x:.5} == fifty {q.x:.5} {qv.x:.5}");
+    // quats
+    m::quat t = m::quat::from_axis_angle(m::vec3{ .y = 1.0 }, m::deg(70.0));
+    m::quat s = m::quat::from_axis_angle(m::vec3{ .x = 1.0 }, m::deg(30.0));
+    m::quat full = s * t;
+    m::swing_twist<f32> st = m::decompose_swing_twist(full, m::vec3{ .y = 1.0 });
+    m::axis_angle<f32> tw = m::to_axis_angle(st.twist);
+    std::println(f"twist {tw.axis} {cast<f32>(tw.angle) * 57.29578:.2} deg; recompose ok {m::approx_equal(st.swing * st.twist, full, 0.0001)}");
+    m::vec3 w = m::vec3{ .z = 2.0 };
+    m::quat after = m::integrate(m::quat{}, w, 0.5);
+    std::println(f"integrate 1 rad around z: {cast<f32>(m::angle(m::quat{}, after)):.4}; back {m::angular_velocity(m::quat{}, after, 0.5)}");
+    return 0;
+}

@@ -1,7 +1,7 @@
 // RUN: edaxc run %s
 // std::ecs: entities, components (spawn, add, replace, remove, get, find), queries whose
 // lambda parameters are the query (entity, resources, filters), each_table over column spans and
-// par_each on a thread pool.
+// par_each and par_each_rows on a thread pool.
 import std;
 import std::ecs;
 
@@ -85,6 +85,11 @@ void queries() {
     mut f64 big = 0.0;
     w.each([mut &big](position& p) { big += cast<f64>(p.x); });
     std::println(f"parallel sum {big}");
+    // a few entities, each a task of its own
+    w.par_each_rows(pool, 1, [](mut position& p, velocity& v) { p.x += v.x; });
+    mut f64 again = 0.0;
+    w.each([mut &again](position& p) { again += cast<f64>(p.x); });
+    std::println(f"parallel by rows sum {again}");
 }
 
 i32 main() {

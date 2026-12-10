@@ -39,6 +39,10 @@ compile_time u32 area = square(16);
   ```edax
   compile_time std::darray<argument_spec> specs = build_specs();
   ```
+- Compile-time code runs these methods of `std::darray` without their bodies: `from`, `with_capacity`, `length`, `is_empty`, `push`, `pop`, `insert`, `remove`, `swap_remove`, `truncate`, `resize`, `clear`, `get`, `contains`, `clone`, `as_span`, `[]`; and of `std::string`: `from`, `with_capacity`, `length`, `is_empty`, `push_str`, `push`, `as_str`, `clear`, `truncate`, `clone` and the text methods below.
+- Such a constant, global or local, is used **in place**: reading it, borrowing it, iterating it and `.clone()` work; moving it out is the usual E5001. A function may return a reference to it (`std::meta::runtime_info<T>()` does).
+- A lambda without captures may be a compile-time value; it is stored as a `std::fn_ptr`. Its body is run-time code, and it may use the compile-time constants around it without capturing them.
+- **Planned:** `std::hash_map` and `std::tree_map` at compile time.
 
 ### `compile_time` parameters
 A function parameter marked `compile_time` takes a compile-time value and is a compile-time constant in the body; the function is instantiated once per distinct set of such arguments (see [Functions](../functions/functions.md)).

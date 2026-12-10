@@ -69,7 +69,7 @@ w.each_table([](std::span<mut position> ps, std::span<velocity> vs) {
 ```
 `std::span<T>`, `std::span<mut T>`, `std::span<ecs::entity>` and resources may be parameters.
 
-**In parallel.** `w.par_each(pool, fn)` splits the matching rows into chunks of 4096 and runs them on a `std::thread_pool`. `fn` must be `std::shareable` and must not change its own captures; mutable data comes in through its `mut T&` parameters, which are different rows on every thread.
+**In parallel.** `w.par_each(pool, fn)` splits the matching rows into chunks of 4096 and runs them on a `std::thread_pool`. For work that is heavy per entity (a pose, a path, an AI's decision), `w.par_each_rows(pool, rows, fn)` makes tasks of at most `rows` entities, so a few dozen entities already spread over every thread. `fn` must be `std::shareable` and must not change its own captures; mutable data comes in through its `mut T&` parameters, which are different rows on every thread.
 
 ### 3. Resources and events
 - A **resource** is one value per world (the frame time, input, a random generator). Its type is marked `@ecs::resource`; `w.set_resource(r)`, `w.resource<R>()`, `w.resource_mut<R>()`, `w.has_resource<R>()`, `w.take_resource<R>()`. Queries and systems get it as a parameter.

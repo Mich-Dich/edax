@@ -1,0 +1,94 @@
+// RUN: edaxc run %s
+// std::fsm: a machine made from data (conditions, any-state transitions, exit times, events, consumed triggers, bad
+// machines refused), a tracker over an enum, and a data machine's names bound to an enum.
+import std;
+import std::fsm;
+
+enum door : u8 { closed, opening, open, closing }
+
+enum noise : u8 { creak, bang }
+
+i32 main() {
+    // values: 0 "pushed" (a trigger), 1 "force" (a number); states: 0 closed, 1 opening, 2 open, 3 broken
+    mut std::darray<std::fsm::transition> ts = default;
+    mut std::fsm::transition push = std::fsm::transition{ .from = 0, .to = 1 };
+    push.conditions.push(std::fsm::condition{ .value = 0 });
+    push.consumes.push(0);
+    ts.push(move push);
+    ts.push(std::fsm::transition{ .from = 1, .to = 2, .exit_time = 1.0 });                    // when opening ends
+    ts.push(std::fsm::transition{ .from = 2, .to = 0, .event = 7 });                          // when event 7 happens
+    mut std::fsm::transition smash = std::fsm::transition{ .to = 3 };                         // from any state
+    smash.conditions.push(std::fsm::condition{ .value = 1, .test = std::fsm::compare::greater, .than = 100.0 });
+    ts.push(move smash);
+    std::fsm::machine m = std::fsm::machine::make(4, 2, move ts).expect("a valid machine");
+    std::println(f"states {m.state_count()}, values {m.value_count()}, transitions {m.transitions().length()}");
+
+    mut std::darray<f32> values = std::darray<f32>::from([0.0, 0.0]);
+    std::darray<u32> none = default;
+    std::println(f"closed, nothing set: {m.choose_now(0, values.as_span()).is_some()}");
+    values[0] = 1.0;
+    usize t = m.choose_now(0, values.as_span()).expect("the push");
+    u32 now = m.take(t, values.as_mut_span());
+    std::println(f"pushed: transition {t} to {now}, trigger after {values[0]}");
+    std::println(f"opening, exit time not passed: {m.choose(1, values.as_span(), std::fsm::step{ .before = 0.2, .after = 0.6, .looping = false }, none.as_span()).is_some()}");
+    usize ended = m.choose(1, values.as_span(), std::fsm::step{ .before = 0.6, .after = 1.0, .looping = false }, none.as_span()).expect("one");
+    std::println(f"opening, exit time reached: {ended}");
+    std::println(f"opening, exit time waits for choose: {m.choose_now(1, values.as_span()).is_some()}");
+    std::array<u32, 1> other = [3];
+    std::array<u32, 2> heard = [3, 7];
+    std::println(f"open, other event: {m.choose(2, values.as_span(), std::fsm::step{}, other.as_span()).is_some()}");
+    usize on_event = m.choose(2, values.as_span(), std::fsm::step{}, heard.as_span()).expect("one");
+    std::println(f"open, event 7: {on_event}");
+    values[1] = 150.0;
+    usize smashed = m.choose_now(2, values.as_span()).expect("smash");
+    std::println(f"force from open: {smashed}, from broken: {m.choose_now(3, values.as_span()).is_some()}");
+
+    // exit times of looping states: crossed in the step, also around the end
+    std::println(f"looping 0.5, 0.4 to 0.6: {std::fsm::reached(0.5, std::fsm::step{ .before = 0.4, .after = 0.6 })}");
+    std::println(f"looping 0.5, 0.6 to 0.7: {std::fsm::reached(0.5, std::fsm::step{ .before = 0.6, .after = 0.7 })}");
+    std::println(f"looping 0.1, 0.9 around to 0.2: {std::fsm::reached(0.1, std::fsm::step{ .before = 0.9, .after = 0.2, .wrapped = true })}");
+
+    // refused
+    mut std::darray<std::fsm::transition> bad = default;
+    bad.push(std::fsm::transition{ .from = 0, .to = 9 });
+    match (std::fsm::machine::make(2, 0, move bad)) {
+        std::ok(_) => std::println("bad machine made"),
+        std::error(why) => std::println(f"refused: {why.as_str()}"),
+    }
+    mut std::darray<std::fsm::transition> bad_value = default;
+    mut std::fsm::transition reads = std::fsm::transition{ .to = 1 };
+    reads.conditions.push(std::fsm::condition{ .value = 4 });
+    bad_value.push(move reads);
+    match (std::fsm::machine::make(2, 1, move bad_value)) {
+        std::ok(_) => std::println("bad machine made"),
+        std::error(why) => std::println(f"refused: {why.as_str()}"),
+    }
+
+    // a tracker over an enum
+    mut std::fsm::tracker<door> d = std::fsm::tracker<door>::make(door::closed);
+    std::println(f"entered closed at the start: {d.entered(door::closed)}");
+    d.update(0.5);
+    d.update(0.25);
+    std::println(f"time in closed: {d.time}, changed: {d.changed}");
+    d.go(door::opening);
+    std::println(f"entered opening: {d.entered(door::opening)}, left closed: {d.left(door::closed)}, time {d.time}");
+    d.update(0.1);
+    std::println(f"a step later: entered {d.entered(door::opening)}, left {d.left(door::closed)}");
+    match (d.current) {
+        door::opening => std::println("matched opening"),
+        _ => std::println("matched something else"),
+    }
+
+    // names of a data machine bound to enums
+    std::array<std::string, 4> names = [std::string::from("open"), std::string::from("ajar"), std::string::from("closed"), std::string::from("bang")];
+    std::darray<std::option<door>> as_door = std::fsm::bind_names<door>(names.as_span());
+    for (usize i : 0..as_door.length()) {
+        match (as_door[i]) {
+            std::some(s) => std::println(f"{names[i].as_str()} -> {std::meta::name_of(s)}"),
+            std::none => std::println(f"{names[i].as_str()} -> none"),
+        }
+    }
+    std::darray<i32> where = std::fsm::indices_of<noise>(names.as_span());
+    std::println(f"creak at {where[0]}, bang at {where[1]}");
+    return 0;
+}

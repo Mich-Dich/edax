@@ -1,0 +1,13 @@
+// 2M lines formatted into strings: a text, an integer, a float with 2 decimals, hex.
+import std;
+
+i32 main() {
+    mut usize total = 0;
+    for (u32 i : 0..2000000) {
+        f64 x = cast<f64>(i) * 0.37;
+        std::string line = std::format(f"item {i} costs {x:.2} id {i:x}");
+        total += line.length();
+    }
+    std::println(f"{total}");
+    return 0;
+}

@@ -1,0 +1,22 @@
+// RUN: edaxc run --mode=release %s
+// A call in a std::println hole that shrinks the darray inside the loop: EIR forgets its length
+// there (docs/compiler/eir.md, "Effects"), so the loop keeps its bounds check and it panics.
+
+import std;
+
+usize shrink(mut std::darray<f32>& xs) {
+    xs.pop();
+    return xs.length();
+}
+i32 main() {
+    mut std::darray<f32> xs = default;
+    for (usize i : 0..8) { xs.push(cast::round<f32>(i)); }
+    usize n = 8;
+    mut f32 s = 0.0;
+    for (usize i : 0..n) {
+        s += xs[i];
+        std::println(f"{shrink(mut xs)}");
+    }
+    std::println(f"{s}");
+    return 0;
+}

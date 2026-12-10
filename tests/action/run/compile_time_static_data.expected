@@ -1,0 +1,20 @@
+exit: 0
+--- stdout
+7 0 10 20 30 41 | 6 10
+abababababababababab! 21
+short 5
+a much longer text than twenty-three bytes 42
+a much longer text than twenty-three bytes
+a 2
+b 1
+twice 14
+thrice 21
+5
+0
+9
+verbose 3: v loud
+output-directory-for-generated-files 1:
+2 3 2
+108 108 6
+6
+--- stderr

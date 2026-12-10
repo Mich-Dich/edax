@@ -251,6 +251,8 @@ private:
         if (name == "std::asset") return {"std::asset"};
         // Events: the bus, inboxes and the router, for programs that name them.
         if (name == "std::event" || name.starts_with("std::event::")) return {"std::event"};
+        // State machines (from data, and over an enum), for programs that name them.
+        if (name == "std::fsm") return {"std::fsm"};
         // Starting other programs, for programs that name it.
         // windowing's file dialogs run the desktop's dialog programs, so whatever brings the windows brings it too
         if (name == "std::process") return {"std::process", "std::windowing", "std::graphics::vulkan", "std::hot_reload"};

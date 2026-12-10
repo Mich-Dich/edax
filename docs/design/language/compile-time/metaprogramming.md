@@ -132,11 +132,41 @@ for compile_time (std::meta::field f : std::meta::fields<T>()) {
 `std::meta::layout_hash<T>()` is a `u64` of `T`'s name **and shape**: its fields and enum alternatives with their types, element and parameter types, size and alignment, recursively. Two builds give the same hash for `T` exactly when `T` has the same name and layout in both, so it tells whether data made by another build can be read as `T` (`std::plugin_library::value<T>`, see [Dynamic Libraries and Plugins](../../stdlib/system/dynamic-libraries.md)).
 
 ### Run-time type information, when asked for
-> **Planned:** `@std::reflect`, `std::meta::runtime_info` and compile-time values as static data are not implemented yet.
+`std::meta::runtime_info<T>()` returns a reference to a **static, read-only table** describing `T`, a `std::meta::type_info`. It is built at compile time by `std::meta::describe<T>()`, which is ordinary compile-time code over the reflection above, and stored in the program as static data. Types nobody asks about cost nothing.
 
-`@std::reflect` on a type (or a call of `std::meta::runtime_info<T>()`) makes the compiler emit a **static, read-only table**: name, size, alignment, type id, fields (name, offset, type id, annotations that are `@std::reflect` themselves), methods marked `@std::reflect` (callable through it), enum alternatives. Editors, property grids, serializers, undo and network replication read it. Types that don't ask cost nothing.
+```edax
+@std::reflect
+annotation(std::meta::target::field)
+struct range { f32 min = 0.0; f32 max = 1.0; }
 
-Compile-time values that hold texts, function pointers and lists become static data the same way, so lookup tables and baked curves are written as compile-time code.
+@std::reflect
+struct particle {
+    @range{ .max = 10.0 }
+    f32 speed = 1.0;
+
+    @std::reflect
+    void grow(f64 amount) mut { ... }
+}
+
+std::meta::type_info& t = std::meta::runtime_info<particle>();
+for (std::meta::field_info& f : t.fields) {
+    std::option<range> r = f.annotation<range>();    // `range` is @std::reflect
+}
+std::option<std::meta::type_info&> found = std::meta::find_type(id_read_from_a_file);
+```
+
+| Part | Holds |
+|---|---|
+| `type_info` | `name`, `id` (the `type_id`), `size`, `align`, `kind` (`scalar`, `struct_`, `class_`, `enum_`, `other`), `fields`, `alternatives`, `methods`, `annotations`; `field(name)`, `method(name)`, `annotation<A>()` |
+| `field_info` | `name`, `type_name`, `type_id`, `index`, `offset`, `size`, `annotations`; `annotation<A>()`; `unsafe in<F>(object)`: the field's address in an object, when `F` is its type |
+| `alternative_info` | `name`, `index`, `has_payload`, `payload_name`, `payload_id` |
+| `method_info` | `name`, `result_name`, `result_id`, `is_mut`, `parameters` (`parameter_info`: `name`, `type_name`, `type_id`, `passing`), `annotations`, `invoke` |
+| `annotation_info` | `name`, `type_id`, `write` (copies the value out) |
+
+- **`@std::reflect`** on a type puts it in `std::meta::find_type(id)`'s list (built with `std::meta::types_with<std::reflect>()`); on a method, the method is listed in `methods` and callable through `invoke(self, arguments, result)`, where each argument is the address of a value (moved out when passed by value); on an annotation type, its uses are listed with the field, method or type they are written on.
+- Only what the type shows is listed: the visible fields, as for `std::meta::fields<T>()`.
+
+**Compile-time values as static data.** A compile-time value whose type owns memory (`std::darray`, `std::string`, structs and enums holding them, spans, `std::fn_ptr` made from lambdas without captures) is stored in the program's read-only memory and used in place; it is never destroyed (see [Compile-Time Evaluation](compile-time.md)). A function may return a reference to it without a parameter to borrow from, which is how `runtime_info` returns its table.
 
 ### Types whose fields come from another type
 A struct or class template may declare fields with `for compile_time` over the fields of one of its type parameters. Each field written in the block becomes one field per field of that type, named after it:
@@ -157,7 +187,9 @@ ps.position.push(p0);                             // `position` is declared in `
 - A generated name that equals a written field's, or a second field in one block (both would be named `f.name`), is an error of the instance that asks for it.
 - Methods of the template reach the generated fields through reflection on the instance itself: `for compile_time (std::meta::field col : std::meta::fields<soa_columns<T, A>>())`, `col.get(mut this)`.
 - Generators nest: `soa<f.type>` in one template, `std::darray<f.type>` in `soa`, gives a column per field of each component (the `ecs_soa` benchmark).
-- **Planned:** written prefixes and suffixes (`f.name ~ "_dirty"`, open question 9), `@f.annotations` to copy the field's annotations, "go to definition" landing on the source field, and generated fields in `edaxc expand`.
+- A generated name may have a written prefix and suffix: `bool f.name ~ "_dirty" = false;`, `f.type "previous_" ~ f.name = default;` (letters, digits and `_`). A block may then write several fields; two with the same prefix and suffix are an error.
+- `@f.annotations` before a generated field copies the source field's annotations to it; other annotations written there are added after them. "Go to definition" on a generated field lands on the source field.
+- **Planned:** generated fields in `edaxc expand`.
 - This is how SoA containers, ECS tables, GPU mirrors of CPU structs (`gpu_mirror<T>` inserting std140 padding) and replication deltas are written as library code.
 
 ### Arguments from a list

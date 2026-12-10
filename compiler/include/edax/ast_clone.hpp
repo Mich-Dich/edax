@@ -41,6 +41,7 @@ public:
     BlockPtr block(const BlockExpr& b);
     ExprPtr  expr(const Expr& e);
     TypePtr  type(const TypeExpr& t);
+    Path     path(const Path& p);
 
     // A copy of a resolved function (an instance of a method template, spec 14): it is no longer
     // a template, and its parameters and locals get fresh symbols.
@@ -49,7 +50,6 @@ public:
 private:
     SymbolRef ref(SymbolRef s) const;
     SymbolRef fresh(SymbolRef s);
-    Path      path(const Path& p);
     StmtPtr   stmt(const Stmt& s);
     StmtPtr   stmt_inner(const Stmt& s);
     PatternPtr pattern(const Pattern& p);

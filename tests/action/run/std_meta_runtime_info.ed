@@ -1,0 +1,73 @@
+// RUN: edaxc run %s
+// std::meta::runtime_info, @std::reflect, std::meta::find_type (spec 26).
+import std;
+
+@std::reflect
+annotation(std::meta::target::field)
+struct range {
+    f32 min = 0.0;
+    f32 max = 1.0;
+}
+
+@std::reflect
+struct particle {
+    f32 x = 0.0;
+    @range{ .min = 0.0, .max = 10.0 }
+    f32 speed = 1.0;
+    u8 alive = 1;
+    f64 mass = 2.5;
+
+    @std::reflect
+    f32 scaled(f32 by) { return this.speed * by; }
+
+    @std::reflect
+    void grow(f64 amount) mut { this.mass += amount; }
+}
+
+@std::reflect
+enum shape : u8 {
+    circle(f32),
+    square,
+}
+
+i32 main() {
+    std::meta::type_info& t = std::meta::runtime_info<particle>();
+    std::println(f"{t.name} size {t.size} align {t.align} fields {t.fields.length()} methods {t.methods.length()}");
+    for (std::meta::field_info& f : t.fields) {
+        std::print(f"  {f.name}: {f.type_name} @{f.offset}");
+        std::option<range> r = f.annotation<range>();
+        if (r.is_some()) {
+            range v = r.expect("some");
+            std::print(f" range {v.min}..{v.max}");
+        }
+        std::println("");
+    }
+    mut particle p = default;
+    mut f32 by = 3.0;
+    mut f32 out = 0.0;
+    std::meta::method_info& m = t.method("scaled").expect("scaled");
+    std::array<std::raw_ptr<mut u8>, 1> args = [unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(mut &by) }];
+    unsafe {
+        m.invoke.expect("callable")(cast::reinterpret<std::raw_ptr<mut u8>>(mut &p), args.as_span(), cast::reinterpret<std::raw_ptr<mut u8>>(mut &out));
+    }
+    std::println(f"scaled -> {out}");
+    mut f64 amount = 1.5;
+    std::array<std::raw_ptr<mut u8>, 1> grow_args = [unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(mut &amount) }];
+    unsafe {
+        t.method("grow").expect("grow").invoke.expect("callable")(cast::reinterpret<std::raw_ptr<mut u8>>(mut &p), grow_args.as_span(),
+                                                                  cast::reinterpret<std::raw_ptr<mut u8>>(mut &out));
+    }
+    std::println(f"grow -> {p.mass}");
+    std::meta::field_info& speed = t.field("speed").expect("speed");
+    unsafe {
+        std::raw_ptr<mut f32> at = speed.in<f32>(cast::reinterpret<std::raw_ptr<mut u8>>(mut &p)).expect("an f32");
+        std::raw::write(at, 9.5);
+        std::println(f"speed set to {p.speed}; as u32: {speed.in<u32>(cast::reinterpret<std::raw_ptr<mut u8>>(mut &p)).is_some()}");
+    }
+    std::meta::method_info& g = t.method("grow").expect("grow");
+    std::println(f"{g.name} mut {g.is_mut} returns {g.result_name}, {g.parameters.length()} parameter {g.parameters[0].name}: {g.parameters[0].type_name}");
+    std::meta::type_info& s = std::meta::find_type(std::meta::type_id<shape>()).expect("found");
+    for (std::meta::alternative_info& a : s.alternatives) { std::println(f"  {a.name} {a.has_payload} {a.payload_name}"); }
+    std::println(f"{std::meta::find_type(12345).is_some()}");
+    return 0;
+}

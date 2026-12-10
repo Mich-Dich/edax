@@ -1,11 +1,12 @@
 exit: 1
 --- stdout
 --- stderr
-error[E3075]: 'f.name' names a second field after each field of p; a generator makes one field per field
+error[E3075]: this field is named like an earlier one of the block for each field of p
   --> tests/action/check/field_generators.ed:9:9
    |
  9 |         f.type f.name = default;
-   |         ^^^^^^^^^^^^^^^^^^^^^^^^ second generated field
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^ same generated name
+   = note: give one a prefix or a suffix: 'f.name ~ "_dirty"', '"prev_" ~ f.name'
    |
 38 |     twice<p> t = default;
    |     --------

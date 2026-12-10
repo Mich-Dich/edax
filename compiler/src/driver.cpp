@@ -580,19 +580,22 @@ ExitCode run_explain_checks(const Options& opts, sema::Program& program, SourceM
         rows.push_back(Row{c.where, std::stoull(c.where.substr(colon1 + 1, colon2 - colon1 - 1)), std::stoull(c.where.substr(colon2 + 1)), &c});
     }
     std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return std::tie(a.line, a.column) < std::tie(b.line, b.column); });
-    std::size_t kept = 0, proven = 0;
+    std::size_t kept = 0, proven = 0, before = 0;
     for (const Row& r : rows) {
         kept += r.site->kept ? 1 : 0;
+        before += r.site->before_loop ? 1 : 0;
         proven += !r.site->what.empty() && r.site->what[0].ends_with("(proven by EIR's range analysis)");
     }
     std::string removed = proven ? std::format("{} removed ({} proven by EIR, {} by the optimizer)", rows.size() - kept, proven,
                                                rows.size() - kept - proven)
                                  : std::format("{} removed by the optimizer", rows.size() - kept);
-    s.out << std::format("{}: {} run-time check{}, {}, {} kept\n", file, rows.size(), rows.size() == 1 ? "" : "s", removed, kept);
+    std::string loops = before ? std::format(" ({} of them only when the test before their loop fails)", before) : "";
+    s.out << std::format("{}: {} run-time check{}, {}, {} kept{}\n", file, rows.size(), rows.size() == 1 ? "" : "s", removed, kept, loops);
     for (const Row& r : rows) {
         std::string what;
         for (const std::string& w : r.site->what) what += (what.empty() ? "" : "; ") + w;
-        s.out << std::format("  {:<8} {}  {}\n", r.site->kept ? "kept" : "removed", r.where, what);
+        if (r.site->before_loop) what += " (checked before the loop: its copy runs without it)";
+        s.out << std::format("  {:<8} {}  {}\n", r.site->before_loop ? "before" : r.site->kept ? "kept" : "removed", r.where, what);
     }
     return ExitCode::success;
 }

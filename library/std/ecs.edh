@@ -276,6 +276,10 @@ namespace std::ecs {
         void par_each(std::thread_pool& pool, F fn) mut;
         template<type F : std::shareable>
         void par_each(std::thread_pool& pool, std::ecs::filter& f, F fn) mut;
+        // `par_each` with at most `rows` entities per task (par_each takes thousands): for work heavy
+        // enough per entity (poses, AI, pathfinding) that a few dozen entities are worth every thread.
+        template<type F : std::shareable>
+        void par_each_rows(std::thread_pool& pool, usize rows, F fn) mut;
 
         // ---- resources ----
         // Sets the resource (`R` must be @std::ecs::resource), replacing the old value.

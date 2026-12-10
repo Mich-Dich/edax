@@ -110,6 +110,29 @@ std::thread::scoped_handle<f64> half = std::thread::spawn([left]() { return sum(
 - A reference to a `thread_local` can't be captured by `std::thread::spawn` (it would reach another thread's copy).
 - **Cost:** because the initializer is evaluated at compile time, accessing a `thread_local` is a load at a fixed offset from the thread pointer. C++ needs a hidden "already initialized?" check for some thread-locals; Edax never does.
 
+### Fibers: `std::fiber`
+A fiber is a function running on a stack of its own (`std::fiber_stack`: whole pages with a guard page below them). `resume` runs it until it calls `std::fiber::suspend` or its body returns; the next `resume`, on any thread, continues it where it stopped, however deeply nested the call that suspended is. A job system keeps the fibers of waiting jobs and resumes them on its workers.
+
+```edax
+mut std::fiber f = std::fiber::make([]() {
+    load_part(1);
+    std::fiber::suspend();           // `f.resume()` returns true here
+    load_part(2);
+});
+while (f.resume()) { do_other_work(); }
+```
+
+| Function | What it does |
+|---|---|
+| `std::fiber::make(body)`, `with_stack(body, bytes)` | A fiber that runs `body` (a sendable `std::function<void()>`) when first resumed; 64 KiB of stack, or the size given |
+| `f.resume()` | Runs it until it suspends (true) or ends (false); an ended fiber returns false at once |
+| `std::fiber::suspend()` | Back to the code that resumed the running fiber; panics outside a fiber |
+| `std::fiber::in_fiber()`, `f.is_done()` | Whether code runs in a fiber; whether the body returned |
+
+- They are library code on one intrinsic (see [Generators](../../language/functions/generators.md)): `std::raw::stack_switch(mut from, to)` saves the registers into `from` and continues on `to`'s stack; `std::raw::stack_start(top, entry, argument)` makes a context that starts `entry(argument)` on a fresh stack. Both are `unsafe`. On x86-64, AArch64 and RISC-V 64.
+- **thread_locals and switching:** a function that calls one marked `@std::may_switch_fiber` (`suspend`, `resume`, `stack_switch`, a job system's waits) reads each thread_local's address again after the call: the fiber may have moved to another thread meanwhile, and an address kept in a register would be the old thread's.
+- Destroying a fiber that has not ended frees its stack without destroying what its frames hold.
+
 ### Performance tools
 | Tool | Purpose |
 |---|---|

@@ -283,3 +283,178 @@ namespace std::thread {
         unsafe { std::raw::spin_hint(); }
     }
 }
+
+namespace std::raw {
+    private extern(std::build::language::c) {
+        // The assembly the compiler adds to programs that use fibers.
+        void edax_stack_switch(std::raw_ptr<mut std::raw::fiber_context> from, std::raw_ptr<std::raw::fiber_context> to);
+        std::raw_ptr<mut u8> edax_stack_prepare(std::raw_ptr<mut u8> top, std::fn_ptr<void(std::raw_ptr<mut u8>)> entry,
+                                                std::raw_ptr<mut u8> argument);
+        // The memory of fiber stacks.
+        std::raw_ptr<mut u8> mmap(std::raw_ptr<mut u8> address, usize length, i32 protection, i32 flags, i32 fd, i64 offset);
+        i32 mprotect(std::raw_ptr<mut u8> address, usize length, i32 protection);
+        i32 munmap(std::raw_ptr<mut u8> address, usize length);
+        i64 sysconf(i32 name);
+    }
+
+    unsafe void stack_switch(mut std::raw::fiber_context& from, std::raw::fiber_context& to) {
+        unsafe { edax_stack_switch(mut &from, &to); }
+    }
+
+    unsafe std::raw::fiber_context stack_start(std::raw_ptr<mut u8> top, std::fn_ptr<void(std::raw_ptr<mut u8>)> entry,
+                                                std::raw_ptr<mut u8> argument) {
+        unsafe { return std::raw::fiber_context{ .sp = edax_stack_prepare(top, entry, argument) }; }
+    }
+}
+
+namespace std {
+
+    private compile_time i32 page_size_name = 30;   // _SC_PAGESIZE (Linux)
+
+    // What a fiber needs at a fixed address: its contexts, its body and its stack.
+    private struct fiber_state {
+        std::raw::fiber_context own = std::raw::fiber_context{};
+        std::raw::fiber_context caller = std::raw::fiber_context{};
+        std::option<std::function<void(), std::sendable>> body = std::none;
+        std::fiber_stack stack = default;
+        std::raw_ptr<mut fiber_state> outer = nullptr;
+        bool started = false;
+        bool done = false;
+        bool running = false;
+    }
+
+    // The address of the fiber state running on this thread, or 0.
+    private thread_local mut usize current_fiber = 0;
+
+    class fiber_stack {
+    public:
+        static fiber_stack make(usize size) {
+            mut usize page = 4096;
+            unsafe {
+                i64 asked = std::raw::sysconf(page_size_name);
+                if (asked > 0) { page = cast::truncate<usize>(asked); }
+            }
+            usize length = (size + page - 1) / page * page;
+            mut fiber_stack out = default;
+            unsafe {
+                // PROT_READ | PROT_WRITE; MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK
+                std::raw_ptr<mut u8> base = std::raw::mmap(nullptr, length + page, 3, 0x2 | 0x20 | 0x20000, -1, 0);
+                if (cast::reinterpret<usize>(base) == ~0usize || !base) {
+                    std::panic(f"std::fiber_stack::make: no memory for a stack of {length} bytes");
+                }
+                _ = std::raw::mprotect(base, page, 0);   // the guard page: PROT_NONE
+                out.base = base;
+            }
+            out.length = length;
+            out.guard = page;
+            return out;
+        }
+
+        std::raw_ptr<mut u8> top() {
+            unsafe { return this.base.offset(this.guard + this.length); }
+        }
+
+        usize size() { return this.length; }
+
+        ~fiber_stack() {
+            if (this.base) {
+                unsafe { _ = std::raw::munmap(this.base, this.guard + this.length); }
+            }
+        }
+
+    private:
+        // The mapping: the guard page, then the stack.
+        std::raw_ptr<mut u8> base = nullptr;
+        usize length = 0;
+        usize guard = 0;
+    }
+
+    // Where every fiber starts: runs the body, marks the fiber done and leaves its stack for good.
+    private void fiber_main(std::raw_ptr<mut u8> argument) {
+        unsafe {
+            std::raw_ptr<mut fiber_state> s = cast::reinterpret<std::raw_ptr<mut fiber_state>>(argument);
+            {
+                std::function<void(), std::sendable> body = std::take(mut (*s).body).expect("a fiber runs its body once");
+                body();
+            }
+            (*s).done = true;
+            edax_switch_back(s);
+        }
+        std::panic("a fiber that ended was resumed");
+    }
+
+    // Leaves the fiber `s` for the code that resumed it.
+    @std::may_switch_fiber
+    private unsafe void edax_switch_back(std::raw_ptr<mut fiber_state> s) {
+        unsafe { std::raw::stack_switch(mut (*s).own, (*s).caller); }
+    }
+
+    class fiber {
+    public:
+        static fiber make(std::function<void(), std::sendable> body) {
+            return std::fiber::with_stack(move body, 65536);
+        }
+
+        static fiber with_stack(std::function<void(), std::sendable> body, usize stack_size) {
+            mut fiber out = default;
+            unsafe {
+                std::raw_ptr<mut fiber_state> s = std::raw::allocate<fiber_state>(1);
+                std::raw::write(s, fiber_state{ .body = std::some(move body), .stack = std::fiber_stack::make(stack_size) });
+                out.state = s;
+            }
+            return out;
+        }
+
+        bool resume() mut {
+            unsafe {
+                std::raw_ptr<mut fiber_state> s = this.state;
+                if ((*s).done) { return false; }
+                if ((*s).running) { std::panic("std::fiber::resume: the fiber is already running"); }
+                if (!(*s).started) {
+                    (*s).started = true;
+                    std::raw_ptr<mut u8> top = (*s).stack.top();
+                    (*s).own = std::raw::stack_start(top, [](std::raw_ptr<mut u8> a) { fiber_main(a); },
+                                                     cast::reinterpret<std::raw_ptr<mut u8>>(s));
+                }
+                (*s).outer = cast::reinterpret<std::raw_ptr<mut fiber_state>>(current_fiber);
+                current_fiber = cast::reinterpret<usize>(s);
+                (*s).running = true;
+                std::raw::stack_switch(mut (*s).caller, (*s).own);
+                // Back here when the fiber suspended or ended, maybe on another thread than it
+                // was resumed from: current_fiber is this thread's.
+                (*s).running = false;
+                current_fiber = cast::reinterpret<usize>((*s).outer);
+                return !(*s).done;
+            }
+        }
+
+        bool is_done() {
+            unsafe { return (*this.state).done; }
+        }
+
+        static void suspend() {
+            unsafe {
+                std::raw_ptr<mut fiber_state> s = cast::reinterpret<std::raw_ptr<mut fiber_state>>(current_fiber);
+                if (!s) { std::panic("std::fiber::suspend: no fiber is running"); }
+                std::raw::stack_switch(mut (*s).own, (*s).caller);
+            }
+        }
+
+        static bool in_fiber() {
+            return current_fiber != 0;
+        }
+
+        ~fiber() {
+            if (this.state) {
+                unsafe {
+                    std::raw::drop(this.state);
+                    std::raw::free(this.state);
+                }
+            }
+        }
+
+    private:
+        // On the heap, so the contexts stay put when the fiber moves.
+        std::raw_ptr<mut fiber_state> state = nullptr;
+    }
+}

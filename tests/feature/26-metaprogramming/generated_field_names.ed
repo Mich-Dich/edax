@@ -1,0 +1,17 @@
+// feature 26: generated fields need names of their own (spec 26).
+import std;
+
+template<type T>
+struct twice {
+    for compile_time (std::meta::field f : std::meta::fields<T>()) {
+        f.type f.name = default;
+        f.type f.name ~ "_old" = default;
+        bool f.name ~ "_old" = false;       //~ error[E3075]: this field is named like an earlier one
+    }
+}
+
+struct point { f32 x = 0.0; }
+
+void generated() {
+    twice<point> t = default;
+}

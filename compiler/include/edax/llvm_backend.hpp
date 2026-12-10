@@ -95,6 +95,7 @@ struct CheckSite {
     std::string              where;   // "file:line:column"
     std::vector<std::string> what;    // the messages, or "the checks of <function>"
     bool                     kept = false;
+    bool                     before_loop = false;   // kept in the loop as written; a test before the loop runs a copy without it
 };
 
 // Generates the program, optimizes it like a release build and lists its checks.

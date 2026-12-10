@@ -4,7 +4,9 @@
 
 #include "edax/compile_time.hpp"
 
+#include <algorithm>
 #include <format>
+#include <optional>
 #include <set>
 
 namespace edax::eir {
@@ -792,6 +794,81 @@ void elaborate_drops(Function& f, const types::Type* bool_type) {
         }
         f.blocks[b].statements = std::move(out);
     }
+}
+
+void place_result(Function& f, const types::Type* void_type) {
+    if (f.is_generator || f.is_resumable || !f.returns_value()) return;
+    const types::Type* rt = f.result();   // a number stays in a register anyway
+    if (!rt->is(types::Kind::user) && !rt->is(types::Kind::array) && !rt->is(types::Kind::tuple)) return;
+    // The local every `_0 = copy|move _t` names, and that local 0 appears nowhere else.
+    std::optional<LocalId> chosen;
+    bool                   other = false;
+    auto names_result = [](const Place& p) { return !p.global && p.local == 0; };
+    for (const Block& b : f.blocks) {
+        for (const Statement& st : b.statements) {
+            bool whole = st.kind == Statement::Kind::assign && names_result(st.place) && st.place.projections.empty();
+            if (whole && st.value.kind == Rvalue::Kind::use && st.value.operands.size() == 1) {
+                const Operand& o = st.value.operands[0];
+                if ((o.kind == Operand::Kind::copy || o.kind == Operand::Kind::move) && !o.place.global && o.place.projections.empty() &&
+                    o.place.local != 0) {
+                    if (chosen && *chosen != o.place.local) return;
+                    chosen = o.place.local;
+                    continue;
+                }
+            }
+            bool by_local = st.kind == Statement::Kind::storage_live || st.kind == Statement::Kind::drop;
+            bool by_place = st.kind == Statement::Kind::assign || st.kind == Statement::Kind::drop;
+            if ((by_place && names_result(st.place)) || (by_local && st.local == 0)) other = true;
+            for (const Operand& o : st.value.operands) other = other || ((o.kind != Operand::Kind::constant) && names_result(o.place));
+        }
+        const Operand& c = b.terminator.condition;
+        if (b.terminator.kind == Terminator::Kind::branch && c.kind != Operand::Kind::constant && names_result(c.place)) other = true;
+    }
+    if (!chosen || other) return;
+    LocalId t = *chosen;
+    if (t <= f.param_count || t == f.yield_local || f.locals[t].type != f.locals[0].type) return;
+    for (const Block& b : f.blocks) {
+        for (const Statement& st : b.statements) {
+            if (st.kind == Statement::Kind::drop && (st.local == t || (!st.place.global && st.place.local == t))) return;   // may be dropped
+            if (std::find(st.value.reads.begin(), st.value.reads.end(), t) != st.value.reads.end()) return;   // the AST's code reads its slot
+            if (st.bound_this == t) return;
+            for (const auto& binding : st.bindings) {
+                if (binding.second == t) return;
+            }
+        }
+    }
+    // Rename: every use of `t` is the result's.
+    auto rename = [&](Place& p) {
+        if (!p.global && p.local == t) p.local = 0;
+    };
+    for (Block& b : f.blocks) {
+        std::vector<Statement> kept;
+        for (Statement& st : b.statements) {
+            bool self = st.kind == Statement::Kind::assign && names_result(st.place) && st.place.projections.empty() &&
+                        st.value.kind == Rvalue::Kind::use && st.value.operands.size() == 1 && !st.value.operands[0].place.global &&
+                        st.value.operands[0].kind != Operand::Kind::constant && st.value.operands[0].place.local == t;
+            if (self) continue;
+            bool names_local = st.kind == Statement::Kind::storage_live ||
+                               (st.kind == Statement::Kind::note && (st.note == Statement::NoteKind::owned || st.note == Statement::NoteKind::moved));
+            if (names_local && st.local == t) st.local = 0;
+            if (st.kind == Statement::Kind::assign || st.kind == Statement::Kind::drop) rename(st.place);
+            for (Operand& o : st.value.operands) {
+                if (o.kind != Operand::Kind::constant) rename(o.place);
+            }
+            for (LocalId& d : st.dropped) {
+                if (d == t) d = 0;
+            }
+            kept.push_back(std::move(st));
+        }
+        b.statements = std::move(kept);
+        if (b.terminator.kind == Terminator::Kind::branch && b.terminator.condition.kind != Operand::Kind::constant) rename(b.terminator.condition.place);
+    }
+    // The debugger shows the result under the variable's name.
+    f.locals[0].name = f.locals[t].name;
+    f.locals[0].span = f.locals[t].span;
+    f.locals[t].name.clear();
+    f.locals[t].symbol = nullptr;
+    if (void_type) f.locals[t].type = void_type;   // unused now: no slot
 }
 
 }   // namespace edax::eir

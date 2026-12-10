@@ -1,0 +1,36 @@
+// Generic code over a struct's fields by compile-time reflection: every numeric field of 1M
+// records summed, 100 times, by a function that knows nothing about the record type.
+import std;
+
+struct item {
+    u32 id = 0;
+    f32 weight = 0.0;
+    i16 delta = 0;
+    f32 price = 0.0;
+    u8 flags = 0;
+}
+
+template<type T>
+f64 numeric_sum(T& value) {
+    mut f64 s = 0.0;
+    for compile_time (std::meta::field f : std::meta::fields<T>()) {
+        s += cast<f64>(f.get(value));
+    }
+    return s;
+}
+
+i32 main() {
+    mut std::darray<item> items = default;
+    for (u32 i : 0..1000000) {
+        items.push(item{ .id = i, .weight = cast::round<f32>(i % 7), .delta = cast::truncate<i16>(i % 200) - 100, .price = 0.5,
+                         .flags = cast::truncate<u8>(i) });
+    }
+    mut f64 total = 0.0;
+    for (u32 pass : 0..100) {
+        for (item& it : items) {
+            total += numeric_sum(it);
+        }
+    }
+    std::println(f"{cast::truncate<u64>(total)}");
+    return 0;
+}

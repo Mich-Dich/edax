@@ -197,7 +197,8 @@ TEST_CASE("eir: fields are places, struct values are aggregates, casts are value
     edax::eir::Lowered m = edax::eir::lower(function(p, "moved"), *p.program.types);
     REQUIRE(m.function.has_value());
     CHECK(edax::eir::verify(*m.function).empty());
-    CHECK(contains(edax::eir::print(*m.function, "moved"), "= CheckedAdd(copy _3.x, copy _2);"));
+    // `q` is what it returns: built in the result (place_result).
+    CHECK(contains(edax::eir::print(*m.function, "moved"), "= CheckedAdd(copy _0.x, copy _2);"));
     edax::eir::Lowered w = edax::eir::lower(function(p, "widen"), *p.program.types);
     REQUIRE(w.function.has_value());
     CHECK(contains(edax::eir::print(*w.function, "widen"), "= cast<u64>(copy _1);"));

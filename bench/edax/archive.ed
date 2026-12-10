@@ -1,0 +1,31 @@
+// 200k records (numbers and a name) saved to bytes and loaded back, 5 times.
+import std;
+
+struct record {
+    u32 id = 0;
+    f32 x = 0.0;
+    f32 y = 0.0;
+    f32 z = 0.0;
+    std::string name = default;
+}
+
+i32 main() {
+    mut std::darray<record> list = default;
+    for (u32 i : 0..200000) {
+        list.push(record{ .id = i, .x = cast::round<f32>(i % 100), .y = 1.5, .z = -2.0, .name = std::format(f"node{i % 1000}") });
+    }
+    mut u64 check = 0;
+    for (u32 round : 0..5) {
+        std::darray<u8> bytes = std::archive::save(list);
+        mut std::darray<record> back = default;
+        match (std::archive::load(bytes.as_span(), mut back)) {
+            std::ok(_) => {},
+            std::error(e) => { std::println(f"error {e}"); return 1; },
+        }
+        for (record& r : back) {
+            check += cast<u64>(r.id) + cast<u64>(r.name.length()) + cast::truncate<u64>(r.x);
+        }
+    }
+    std::println(f"{check}");
+    return 0;
+}

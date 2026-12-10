@@ -1,0 +1,177 @@
+import std;
+
+namespace std::fsm {
+    bool holds(std::fsm::condition c, std::span<f32> values) {
+        if (cast<usize>(c.value) >= values.length()) { return false; }
+        f32 v = values[cast<usize>(c.value)];
+        return match (c.test) {
+            std::fsm::compare::is_set => v != 0.0,
+            std::fsm::compare::is_not_set => v == 0.0,
+            std::fsm::compare::greater => v > c.than,
+            std::fsm::compare::less => v < c.than,
+            std::fsm::compare::at_least => v >= c.than,
+            std::fsm::compare::at_most => v <= c.than,
+        };
+    }
+
+    bool reached(f32 at, std::fsm::step s) {
+        if (!s.looping) { return s.after >= at; }
+        if (!s.wrapped) { return s.before < at && s.after >= at; }
+        return s.before < at || s.after >= at;
+    }
+
+    // Whether every condition of `t` holds on `values`.
+    private bool all_hold(std::fsm::transition& t, std::span<f32> values) {
+        for (std::fsm::condition c : t.conditions) {
+            if (!std::fsm::holds(c, values)) { return false; }
+        }
+        return true;
+    }
+
+    class machine {
+    public:
+        static std::result<machine, std::string> make(usize states, usize values, std::darray<std::fsm::transition> transitions) {
+            if (states == 0) { return std::error(std::string::from("a machine needs a state")); }
+            mut std::darray<std::darray<u32>> from_state = default;
+            for (usize s : 0..states) { from_state.push(std::darray<u32>{}); }
+            mut std::darray<u32> any = default;
+            for (usize i : 0..transitions.length()) {
+                std::fsm::transition& t = transitions[i];
+                if (cast<usize>(t.to) >= states) { return std::error(std::format(f"transition {i} goes to state {t.to} of {states}")); }
+                if (t.from >= 0 && cast::truncate<usize>(cast<i64>(t.from)) >= states) {
+                    return std::error(std::format(f"transition {i} comes from state {t.from} of {states}"));
+                }
+                for (std::fsm::condition c : t.conditions) {
+                    if (cast<usize>(c.value) >= values) { return std::error(std::format(f"transition {i} tests value {c.value} of {values}")); }
+                }
+                for (u32 v : t.consumes) {
+                    if (cast<usize>(v) >= values) { return std::error(std::format(f"transition {i} consumes value {v} of {values}")); }
+                }
+                if (t.from < 0) { any.push(cast::truncate<u32>(i)); }
+                else { from_state[cast::truncate<usize>(cast<i64>(t.from))].push(cast::truncate<u32>(i)); }
+            }
+            return std::ok(machine{
+                .state_total = states,
+                .value_total = values,
+                .all = move transitions,
+                .from_state = move from_state,
+                .any = move any,
+            });
+        }
+
+        usize state_count() { return this.state_total; }
+
+        usize value_count() { return this.value_total; }
+
+        std::span<std::fsm::transition> transitions() { return this.all.as_span(); }
+
+        std::option<usize> choose_now(u32 state, std::span<f32> values) {
+            if (cast<usize>(state) >= this.state_total) { return std::none; }
+            for (u32 i : this.from_state[cast<usize>(state)]) {
+                std::fsm::transition& t = this.all[cast<usize>(i)];
+                if (t.exit_time < 0.0 && t.event < 0 && std::fsm::all_hold(t, values)) { return std::some(cast<usize>(i)); }
+            }
+            for (u32 i : this.any) {
+                std::fsm::transition& t = this.all[cast<usize>(i)];
+                if (t.to == state) { continue; }
+                if (t.exit_time < 0.0 && t.event < 0 && std::fsm::all_hold(t, values)) { return std::some(cast<usize>(i)); }
+            }
+            return std::none;
+        }
+
+        std::option<usize> choose(u32 state, std::span<f32> values, std::fsm::step s, std::span<u32> events) {
+            if (cast<usize>(state) >= this.state_total) { return std::none; }
+            for (u32 i : this.from_state[cast<usize>(state)]) {
+                if (this.may_take(cast<usize>(i), values, s, events)) { return std::some(cast<usize>(i)); }
+            }
+            for (u32 i : this.any) {
+                if (this.all[cast<usize>(i)].to == state) { continue; }
+                if (this.may_take(cast<usize>(i), values, s, events)) { return std::some(cast<usize>(i)); }
+            }
+            return std::none;
+        }
+
+        u32 take(usize t, std::span<mut f32> values) {
+            std::fsm::transition& chosen = this.all[t];
+            for (u32 v : chosen.consumes) {
+                if (cast<usize>(v) < values.length()) { values[cast<usize>(v)] = 0.0; }
+            }
+            return chosen.to;
+        }
+
+    private:
+        usize                                   state_total = 0;
+        usize                                   value_total = 0;
+        std::darray<std::fsm::transition>       all = default;
+        // by state, the transitions from it; then the ones from any state
+        std::darray<std::darray<u32>>           from_state = default;
+        std::darray<u32>                        any = default;
+
+        // Whether transition `i` may be taken after step `s`
+        bool may_take(usize i, std::span<f32> values, std::fsm::step s, std::span<u32> events) {
+            std::fsm::transition& t = this.all[i];
+            if (!std::fsm::all_hold(t, values)) { return false; }
+            if (t.exit_time >= 0.0 && !std::fsm::reached(t.exit_time, s)) { return false; }
+            if (t.event >= 0) {
+                mut bool heard = false;
+                for (u32 e : events) {
+                    if (cast<i64>(e) == cast<i64>(t.event)) { heard = true; }
+                }
+                if (!heard) { return false; }
+            }
+            return true;
+        }
+    }
+
+    template<type S>
+    struct tracker {
+        static tracker<S> make(S start) {
+            return tracker<S>{ .current = start, .changed = true };
+        }
+
+        void go(S next) mut {
+            this.previous = std::some(this.current);
+            this.current = next;
+            this.time = 0.0;
+            this.changed = true;
+        }
+
+        void update(f32 seconds) mut {
+            this.time += seconds;
+            this.changed = false;
+        }
+
+        bool entered(S s) { return this.changed && this.current == s; }
+
+        bool left(S s) {
+            if (!this.changed) { return false; }
+            return match (this.previous) {
+                std::some(p) => p == s,
+                std::none => false,
+            };
+        }
+    }
+
+    template<type S>
+    std::darray<std::option<S>> bind_names(std::span<std::string> names) {
+        mut std::darray<std::option<S>> out = std::darray<std::option<S>>::with_capacity(names.length());
+        for (std::string& n : names) { out.push(std::meta::from_name<S>(n.as_str())); }
+        return out;
+    }
+
+    template<type S>
+    std::darray<i32> indices_of(std::span<std::string> names) {
+        mut std::darray<i32> out = default;
+        for compile_time (std::meta::alternative a : std::meta::alternatives<S>()) {
+            mut i32 found = -1;
+            for (usize i : 0..names.length()) {
+                if (names[i].as_str() == a.name) {
+                    found = cast::truncate<i32>(i);
+                    break;
+                }
+            }
+            out.push(found);
+        }
+        return out;
+    }
+}

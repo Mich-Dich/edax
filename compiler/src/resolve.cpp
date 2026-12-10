@@ -2429,7 +2429,8 @@ private:
         bool crossed_lambda = false;
         for (auto it = scopes_.rbegin(); it != scopes_.rend(); ++it) {
             if (auto found = it->names.find(name); found != it->names.end()) {
-                if (crossed_lambda) {
+                // A compile-time constant is not captured: each use is its value (spec 15, 26).
+                if (crossed_lambda && !found->second->is_compile_time_local) {
                     Diagnostic& e = error(DiagCode::E3050, use,
                                           std::format("the lambda uses '{}' without capturing it", name),
                                           "not captured");
@@ -3155,6 +3156,7 @@ private:
             v.symbol = declare_local(v.name, v.name_span, LocalKind::variable, v.is_mut,
                                      v.type->kind == TypeKind::reference);
             v.symbol->is_type_value = v.storage == Storage::compile_time && is_type_type(*v.type);
+            v.symbol->is_compile_time_local = v.storage == Storage::compile_time;
             return;
         }
         case StmtKind::assign: {
@@ -3362,6 +3364,7 @@ private:
             f.symbol = declare_local(f.name, f.name_span, LocalKind::loop_variable, f.is_mut,
                                      f.type->kind == TypeKind::reference);
             f.symbol->is_type_value = f.is_compile_time && is_type_type(*f.type);
+            f.symbol->is_compile_time_local = f.is_compile_time;   // a constant in each copy, usable in lambdas
             ++fn_.loop_depth;
             resolve_block(*f.body);
             --fn_.loop_depth;

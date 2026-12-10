@@ -1,0 +1,11 @@
+exit: 0
+--- stdout
+  fiber step 0
+main after round 1, in fiber: false
+  fiber step 1
+main after round 2, in fiber: false
+  fiber step 2
+main after round 3, in fiber: false
+  fiber done
+done true false
+--- stderr

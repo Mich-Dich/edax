@@ -648,6 +648,8 @@ struct Decl : Node<DeclKind> {
     std::vector<AnnotationUse> annotations;   // `@name{...}` written before it (spec 29)
     // Set on members an annotation's `generate` block added (spec 29): the annotation use.
     const AnnotationUse*       generated_by = nullptr;
+    // A field a field generator made (spec 26): the field of the source type it was made for.
+    const Decl*                generated_from = nullptr;
     // The parameters' symbols from the latest resolution of this declaration (name resolution).
     mutable std::vector<SymbolRef> template_param_symbols;
     using Node::Node;
@@ -737,11 +739,19 @@ struct GenerateBlock {
 // the template is instantiated, one per field of `T` for each field written in the block. In
 // `fields`, the type `f.type` is the NamedType `$field.type`, and the name `f.name` is "".
 struct FieldGenerator {
+    // How one written field is named and annotated: `"prev_" ~ f.name ~ "_dirty"` and
+    // `@f.annotations` (copies the source field's annotations).
+    struct Naming {
+        std::string prefix;
+        std::string suffix;
+        bool        copy_annotations = false;
+    };
     Span                 span;
     std::string          var;            // `f`
     TypePtr              source;         // `T` of `std::meta::fields<T>()`
     std::size_t          position = 0;   // the number of members written before it
     std::vector<DeclPtr> fields;         // VariableDecl (DeclKind::field)
+    std::vector<Naming>  names;          // one per field
 };
 
 struct TypeDecl : Decl {

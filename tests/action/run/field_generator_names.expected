@@ -1,0 +1,5 @@
+exit: 0
+--- stdout
+speed [range max 5.0] speed_dirty previous_speed count count_dirty previous_count 
+true 7 24
+--- stderr

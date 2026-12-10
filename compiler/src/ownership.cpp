@@ -1,4 +1,5 @@
 #include "edax/ownership.hpp"
+#include "edax/ast_walk.hpp"
 #include "edax/compile_time.hpp"
 
 #include "edax/ast_printer.hpp"
@@ -410,6 +411,62 @@ private:
         }
     }
 
+    // A `compile_time` constant (global or local) whose value is stored in the program: static
+    // data, which lives as long as the program does (spec 15).
+    static bool is_static_data(const Symbol* s) {
+        if (!s) return false;
+        if (s->kind == SymbolKind::local) return s->is_compile_time_local;
+        return s->kind == SymbolKind::global && s->decl && s->decl->kind == DeclKind::variable &&
+               s->decl->as<VariableDecl>().storage == Storage::compile_time;
+    }
+
+    // The path, member or index chain `e` starts at (`table.items[2]` -> table), or null.
+    static const Symbol* root_symbol(const Expr& e) {
+        switch (e.kind) {
+        case ExprKind::path: return e.as<PathExpr>().symbol;
+        case ExprKind::member: return root_symbol(*e.as<MemberExpr>().object);
+        case ExprKind::index: return root_symbol(*e.as<IndexExpr>().object);
+        default: return nullptr;
+        }
+    }
+
+    // Whether `v` is (a part of) static data, `std::none`, `std::some` of static data, or the
+    // result of a call that borrows from nothing (which can only be static data itself).
+    bool static_value(const Expr& v) {
+        if (v.kind == ExprKind::path) {
+            const Symbol* s = v.as<PathExpr>().symbol;
+            if (s && s->kind == SymbolKind::alternative) return true;
+        }
+        if (is_static_data(root_symbol(v))) return true;
+        if (v.kind != ExprKind::call) return false;
+        const auto& c = v.as<CallExpr>();
+        const Symbol* callee = c.callee->kind == ExprKind::path ? c.callee->as<PathExpr>().symbol : nullptr;
+        if (callee && callee->kind == SymbolKind::alternative) return c.args.size() == 1 && static_value(*c.args[0]);
+        if (!callee || callee->kind != SymbolKind::function) return false;
+        for (const ExprPtr& a : c.args) {
+            if (a->type && is_view(a->type)) return false;
+        }
+        return v.type && is_view(v.type);
+    }
+
+    // Whether every value the body returns is (a part of) static data: then a reference result
+    // needs no parameter to borrow from.
+    bool returns_static_data(const FunctionDecl& f) {
+        if (!f.body) return false;
+        bool any = false, all = true;
+        auto returned = [&](const Expr& v) {
+            any = true;
+            all = all && static_value(v);
+        };
+        ast::walk_exprs(*f.body, [&](Expr& e) {
+            if (e.kind == ExprKind::lambda) return false;
+            if (e.kind == ExprKind::return_ && e.as<ReturnExpr>().value) returned(*e.as<ReturnExpr>().value);
+            return true;
+        });
+        if (f.body->tail) returned(*f.body->tail);
+        return any && all;
+    }
+
     // A function returning a reference or view must have one place to borrow from (spec 12).
     void check_signature(const Symbol& s, bool is_method) {
         const FunctionDecl* f = s.function();
@@ -427,6 +484,12 @@ private:
             if (is_view(t) || (f->is_template && t && t->kind == Kind::error)) sources.push_back(&p);
         }
         if (sources.size() == 1) return;
+        if (const FunctionDecl* b = body_of(&s); sources.empty() && b) {
+            if (returns_static_data(*b)) return;
+            // A std template whose body is parsed at its first use: its returns are checked in
+            // the instances (E5013), where the body exists.
+            if (b->is_template && b->has_deferred_body()) return;
+        }   // a compile_time constant lives as long as the program
         if (sources.empty() && has_singletons_) {   // `mut renderer& renderer()`: borrows a singleton's field
             if (auto it = summaries_.find(body_of(&s)); it != summaries_.end() && it->second.returns) return;
         }
@@ -1850,6 +1913,7 @@ private:
             return;
         }
         if (root->is_reference || is_view(root->type) || root->local_kind == LocalKind::ref_param) return;
+        if (is_static_data(root)) return;   // a compile_time constant: stored in the program
         if (auto bound = binding_places_.find(root); bound != binding_places_.end()) {   // a binding into a matched place
             check_returned_reference(const_cast<Expr&>(*bound->second));
             return;

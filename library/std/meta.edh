@@ -25,6 +25,120 @@ namespace std::meta {
         by_mut_reference,
     }
 
+    // --- run-time type information (`@std::reflect`, spec 26) -------------------------------
+
+    // What a `std::meta::type_info` describes.
+    enum type_kind : u8 {
+        // An integer, a float, `bool` or `char`.
+        scalar,
+        struct_,
+        class_,
+        enum_,
+        // Anything else: texts, containers, references, callables.
+        other,
+    }
+
+    // An annotation of a field, a method or a type whose own type is marked `@std::reflect`:
+    // its type and a way to read its value.
+    struct annotation_info {
+        std::static_str name    = "";
+        u64             type_id = 0;
+        // Writes the annotation's value to `out`, which must point to room for one value of
+        // that type (`field_info::annotation<A>()` does it safely).
+        std::option<std::fn_ptr<void(std::raw_ptr<mut u8>)>> write = std::none;
+    }
+
+    // One field of a reflected struct or class.
+    struct field_info {
+        std::static_str                 name      = "";
+        std::static_str                 type_name = "";
+        u64                             type_id   = 0;
+        usize                           index     = 0;
+        usize                           offset    = 0;
+        usize                           size      = 0;
+        std::darray<annotation_info>    annotations = default;
+
+        // The annotation of type `A`, when it is there and `A` is marked `@std::reflect`.
+        template<type A>
+        std::option<A> annotation();
+
+        // The field of the object at `object` (a `T` of the type this field belongs to), as a
+        // `F`; `none` when `F` is not the field's type.
+        template<type F>
+        unsafe std::option<std::raw_ptr<mut F>> in(std::raw_ptr<mut u8> object);
+    }
+
+    // One alternative of a reflected enum.
+    struct alternative_info {
+        std::static_str name         = "";
+        usize           index        = 0;
+        bool            has_payload  = false;
+        std::static_str payload_name = "";
+        u64             payload_id   = 0;
+    }
+
+    // One parameter of a reflected method.
+    struct parameter_info {
+        std::static_str    name      = "";
+        std::static_str    type_name = "";
+        u64                type_id   = 0;
+        std::meta::passing passing   = std::meta::passing::by_value;
+    }
+
+    // A method marked `@std::reflect`, callable through `invoke`: `self` points to the object,
+    // `arguments[i]` to the value of parameter `i` (for `mut T&` parameters, the place itself),
+    // `result` to room for the result (ignored for `void`). Arguments passed by value are moved
+    // out of their places, which must then not be used.
+    struct method_info {
+        std::static_str                 name        = "";
+        std::static_str                 result_name = "";
+        u64                             result_id   = 0;
+        bool                            is_mut      = false;
+        std::darray<parameter_info>     parameters  = default;
+        std::darray<annotation_info>    annotations = default;
+        std::option<std::fn_ptr<void(std::raw_ptr<mut u8>, std::span<std::raw_ptr<mut u8>>, std::raw_ptr<mut u8>)>> invoke = std::none;
+    }
+
+    // The static, read-only description of a type: `std::meta::runtime_info<T>()`. Only types
+    // that ask for it (`@std::reflect`, or a call of runtime_info) have one.
+    struct type_info {
+        std::static_str                  name         = "";
+        u64                              id           = 0;
+        usize                            size         = 0;
+        usize                            align        = 0;
+        std::meta::type_kind             kind         = std::meta::type_kind::other;
+        std::darray<field_info>          fields       = default;
+        std::darray<alternative_info>    alternatives = default;
+        std::darray<method_info>         methods      = default;
+        std::darray<annotation_info>     annotations  = default;
+
+        // The field called `wanted`, or `none`.
+        std::option<std::meta::field_info&> field(std::str wanted);
+
+        // The method called `wanted`, or `none`.
+        std::option<std::meta::method_info&> method(std::str wanted);
+
+        // The annotation of type `A` on the type itself (`A` marked `@std::reflect`).
+        template<type A>
+        std::option<A> annotation();
+    }
+
+    // The description `runtime_info<T>()` stores in the program, computed by reflection (the
+    // same `std::meta::fields<T>()` compile-time code uses). Methods are listed when marked
+    // `@std::reflect`; annotations when their type is.
+    template<type T>
+    compile_time std::meta::type_info describe();
+
+    // The run-time type information of `T`: static data, made once per type that asks.
+    template<type T>
+    std::meta::type_info& runtime_info();
+
+    // The run-time type information of the type with id `id`, among the types marked
+    // `@std::reflect` in the program; `none` for others. Serializers and editors find a type
+    // from an id stored in a file with it.
+    template<type Marker = std::reflect>
+    std::option<std::meta::type_info&> find_type(u64 id);
+
     // The name of the alternative `value` holds: `std::meta::name_of(color::red)` is "red".
     // Works at run time too.
     template<type E>

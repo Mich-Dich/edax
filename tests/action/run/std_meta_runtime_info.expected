@@ -1,0 +1,15 @@
+exit: 0
+--- stdout
+particle size 24 align 8 fields 4 methods 2
+  x: f32 @0
+  speed: f32 @4 range 0.0..10.0
+  alive: u8 @8
+  mass: f64 @16
+scaled -> 3.0
+grow -> 4.0
+speed set to 9.5; as u32: false
+grow mut true returns void, 1 parameter amount: f64
+  circle true f32
+  square false 
+false
+--- stderr

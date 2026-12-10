@@ -1,0 +1,27 @@
+// An event bus with 100 handlers of one event type: 1M events sent, each to every handler.
+import std;
+
+struct hit {
+    u32 amount = 0;
+}
+
+struct world {
+    u64 total = 0;
+}
+
+i32 main() {
+    mut std::event::bus<world> bus = std::event::bus<world>::make(std::event::bus_options{});
+    mut std::darray<std::event::subscription> subs = default;
+    for (u64 k : 0..100) {
+        subs.push(bus.subscribe<hit>([key = k](mut hit& e, mut std::event::dispatch<world>& d) -> std::event::flow {
+            d.context().total += cast<u64>(e.amount) ^ key;
+            return std::event::flow::pass;
+        }));
+    }
+    mut world w = world{};
+    for (u32 i : 0..1000000) {
+        _ = bus.send(mut w, hit{ .amount = i & 255 });
+    }
+    std::println(f"{w.total}");
+    return 0;
+}

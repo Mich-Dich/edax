@@ -81,6 +81,7 @@ f32x8 limited = hot.select(f32x8::splat(80.0), temperatures);    // 80 where hot
 | `m.any()`, `m.all()`, `m.none()` | `bool` |
 | `m.count()` | `usize`: lanes that are set |
 | `m.first()` | `std::option<usize>`: the first lane that is set |
+| `m.bits()` | `u64`: lane i is bit i (SSE's movemask); masks of up to 64 lanes. For table lookups that compare a group of bytes at once (`std::hash_map`) |
 | `m.select(a, b)` | Lane by lane: `a` where set, `b` where not. The **only** per-lane condition |
 | `m & n`, `m \| n`, `m ^ n`, `!m` | Combining masks |
 

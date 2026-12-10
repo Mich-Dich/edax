@@ -1,0 +1,18 @@
+// feature 26: compile-time values that own memory are static data: read in place, never moved.
+import std;
+
+compile_time std::darray<u32> make() {
+    mut std::darray<u32> r = default;
+    r.push(1);
+    return r;
+}
+compile_time std::darray<u32> list = make();
+
+void take(std::darray<u32> d) { }
+
+void uses() {
+    std::darray<u32> moved = list;          //~ error[E5001]: 'list' has type 'std::darray<u32>', which is not a copy type
+    take(list);                             //~ error[E5001]
+    std::darray<u32> copy = list.clone();
+    take(move copy);
+}

@@ -404,6 +404,139 @@ done:
   ret i1 %r
 }
 
+;
+; `v` (finite) with `p` decimals, as printf's "%.*f" writes it, into %out; the length, or -1 when
+; it doesn't apply (p > 17, or |v| >= 2^52: then snprintf does it). Exact: v is m * 2^e, so
+; v * 10^p is m * 10^p / 2^-e, rounded to the nearest integer, ties to even like glibc; that
+; integer's digits are the text.
+@edax_pow10 = private constant [18 x i64] [i64 1, i64 10, i64 100, i64 1000, i64 10000, i64 100000, i64 1000000, i64 10000000, i64 100000000, i64 1000000000, i64 10000000000, i64 100000000000, i64 1000000000000, i64 10000000000000, i64 100000000000000, i64 1000000000000000, i64 10000000000000000, i64 100000000000000000]
+define internal i32 @edax_fixed(ptr %out, double %v, i32 %p, i1 %plus) {
+entry:
+  %digits = alloca [24 x i8]
+  %pok = icmp ule i32 %p, 17
+  br i1 %pok, label %decode, label %no
+decode:
+  %bits = bitcast double %v to i64
+  %expf = lshr i64 %bits, 52
+  %exp = and i64 %expf, 2047
+  %frac = and i64 %bits, 4503599627370495
+  %sub = icmp eq i64 %exp, 0
+  %mn = or i64 %frac, 4503599627370496
+  %m = select i1 %sub, i64 %frac, i64 %mn
+  %e0 = sub i64 %exp, 1075
+  %e = select i1 %sub, i64 -1074, i64 %e0
+  %big = icmp sge i64 %e, 0
+  br i1 %big, label %no, label %scale
+scale:
+  %pz = zext i32 %p to i64
+  %powp = getelementptr inbounds [18 x i64], ptr @edax_pow10, i64 0, i64 %pz
+  %pow = load i64, ptr %powp
+  %m128 = zext i64 %m to i128
+  %pow128 = zext i64 %pow to i128
+  %prod = mul i128 %m128, %pow128
+  %sh = sub i64 0, %e
+  %tiny = icmp uge i64 %sh, 112
+  br i1 %tiny, label %zero, label %divide
+zero:
+  br label %rounded
+divide:
+  %sh128 = zext i64 %sh to i128
+  %q0 = lshr i128 %prod, %sh128
+  %one = shl i128 1, %sh128
+  %mask = sub i128 %one, 1
+  %rem = and i128 %prod, %mask
+  %shm1 = sub i128 %sh128, 1
+  %half = shl i128 1, %shm1
+  %above = icmp ugt i128 %rem, %half
+  %tie = icmp eq i128 %rem, %half
+  %odd128 = and i128 %q0, 1
+  %odd = icmp ne i128 %odd128, 0
+  %tieup = and i1 %tie, %odd
+  %up = or i1 %above, %tieup
+  %upz = zext i1 %up to i128
+  %q1 = add i128 %q0, %upz
+  br label %rounded
+rounded:
+  %q = phi i128 [ 0, %zero ], [ %q1, %divide ]
+  %ip128 = udiv i128 %q, %pow128
+  %fp128v = urem i128 %q, %pow128
+  %ip = trunc i128 %ip128 to i64
+  %fp = trunc i128 %fp128v to i64
+  %neg = icmp slt i64 %bits, 0
+  %posplus = and i1 %plus, true
+  br i1 %neg, label %minus, label %maybeplus
+minus:
+  store i8 45, ptr %out
+  br label %intpart
+maybeplus:
+  br i1 %posplus, label %plusb, label %intpart
+plusb:
+  store i8 43, ptr %out
+  br label %intpart
+intpart:
+  %at0 = phi i64 [ 1, %minus ], [ 1, %plusb ], [ 0, %maybeplus ]
+  br label %iloop
+iloop:
+  %iv = phi i64 [ %ip, %intpart ], [ %iq, %iloop ]
+  %ic = phi i64 [ 0, %intpart ], [ %ic1, %iloop ]
+  %iq = udiv i64 %iv, 10
+  %ir = urem i64 %iv, 10
+  %ich = trunc i64 %ir to i8
+  %ich48 = add i8 %ich, 48
+  %islot = getelementptr inbounds [24 x i8], ptr %digits, i64 0, i64 %ic
+  store i8 %ich48, ptr %islot
+  %ic1 = add i64 %ic, 1
+  %imore = icmp ne i64 %iq, 0
+  br i1 %imore, label %iloop, label %icopy
+icopy:
+  br label %cloop
+cloop:
+  %ck = phi i64 [ 0, %icopy ], [ %ck1, %cloop ]
+  %src = sub i64 %ic1, 1
+  %srci = sub i64 %src, %ck
+  %sp = getelementptr inbounds [24 x i8], ptr %digits, i64 0, i64 %srci
+  %ch = load i8, ptr %sp
+  %dsti = add i64 %at0, %ck
+  %dp = getelementptr inbounds i8, ptr %out, i64 %dsti
+  store i8 %ch, ptr %dp
+  %ck1 = add i64 %ck, 1
+  %cmore = icmp ult i64 %ck1, %ic1
+  br i1 %cmore, label %cloop, label %afterint
+afterint:
+  %at1 = add i64 %at0, %ic1
+  %nofrac = icmp eq i32 %p, 0
+  br i1 %nofrac, label %done0, label %point
+done0:
+  %len0 = trunc i64 %at1 to i32
+  ret i32 %len0
+point:
+  %dotp = getelementptr inbounds i8, ptr %out, i64 %at1
+  store i8 46, ptr %dotp
+  %at2 = add i64 %at1, 1
+  br label %floop
+floop:
+  %fk = phi i64 [ 0, %point ], [ %fk1, %floop ]
+  %fv = phi i64 [ %fp, %point ], [ %fq, %floop ]
+  %fq = udiv i64 %fv, 10
+  %fr = urem i64 %fv, 10
+  %fch = trunc i64 %fr to i8
+  %fch48 = add i8 %fch, 48
+  %fpos0 = sub i64 %pz, 1
+  %fpos1 = sub i64 %fpos0, %fk
+  %fposa = add i64 %at2, %fpos1
+  %fdp = getelementptr inbounds i8, ptr %out, i64 %fposa
+  store i8 %fch48, ptr %fdp
+  %fk1 = add i64 %fk, 1
+  %fmore = icmp ult i64 %fk1, %pz
+  br i1 %fmore, label %floop, label %fdone
+fdone:
+  %at3 = add i64 %at2, %pz
+  %len = trunc i64 %at3 to i32
+  ret i32 %len
+no:
+  ret i32 -1
+}
+
 ; Floats: NaN, infinities, a fixed precision, or the shortest text that reads back exactly
 ; (with ".0" for whole numbers).
 ; %width: 16, 32 or 64 (the shortest text must read back as the same value of that width).
@@ -437,6 +570,13 @@ notinf:
   %hasprec = icmp sge i32 %precv, 0
   br i1 %hasprec, label %precb, label %shortb
 precb:
+  %kf = call i32 @edax_fixed(ptr %tmp, double %v, i32 %precv, i1 %plus)
+  %fast = icmp sge i32 %kf, 0
+  br i1 %fast, label %fastb, label %slowb
+fastb:
+  store i32 %kf, ptr %n
+  br label %emit
+slowb:
   %pfmt = select i1 %plus, ptr @edax_cfmt_plus_f, ptr @edax_cfmt_f
   %kp = call i32 (ptr, i64, ptr, ...) @snprintf(ptr %tmp, i64 512, ptr %pfmt, i32 %precv, double %v)
   store i32 %kp, ptr %n

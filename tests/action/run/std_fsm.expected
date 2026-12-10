@@ -1,0 +1,27 @@
+exit: 0
+--- stdout
+states 4, values 2, transitions 4
+closed, nothing set: false
+pushed: transition 0 to 1, trigger after 0.0
+opening, exit time not passed: false
+opening, exit time reached: 1
+opening, exit time waits for choose: false
+open, other event: false
+open, event 7: 2
+force from open: 3, from broken: false
+looping 0.5, 0.4 to 0.6: true
+looping 0.5, 0.6 to 0.7: false
+looping 0.1, 0.9 around to 0.2: true
+refused: transition 0 goes to state 9 of 2
+refused: transition 0 tests value 4 of 1
+entered closed at the start: true
+time in closed: 0.75, changed: false
+entered opening: true, left closed: true, time 0.0
+a step later: entered false, left false
+matched opening
+open -> open
+ajar -> none
+closed -> closed
+bang -> none
+creak at -1, bang at 3
+--- stderr

@@ -33,12 +33,84 @@ Requirements: a C++20 compiler; optionally `libabsl-dev`, `libboost-dev`, EnTT (
 | `ecs` | 1M entities with `vec3` position and velocity columns, three systems as lambdas that a generic `each` calls per entity, 200 frames (C++: `std::vector` columns, the shape of EnTT's `view.each`) |
 | `ecs_soa` | The same with one column per component field, made by field-generating templates (C++: the columns written by hand) |
 | `ecs_world` | `std::ecs`: spawn 1M entities, add components, 100 frames of two queries, 1M lookups, add/remove churn, destroy (C++: EnTT 3.13, `cpp/ecs_world.entt.cpp`; needs `entt/entt.hpp`: `libentt-dev`, or `EDAX_BENCH_INCLUDE=<folder>`). `EDAX_BENCH_PHASES=1` prints each phase's time |
+| `fibers` | `std::fiber`: 2M suspends and resumes, 4M stack switches (C++: Boost.Context `fiber`; without Boost, POSIX `swapcontext`) |
+| `generators` | a `generator<u64>` handing out 50M xorshift values to a `for` loop (C++: a C++20 coroutine generator; Boost.Coroutine2 `pull_type`) |
+| `virtual_calls` | 1M shapes of 3 kinds behind an interface in random order, 100 passes of `area()` (C++: virtual functions through `unique_ptr`; Boost.Variant2 `visit` by value) |
+| `callbacks` | 1000 stored `std::function`s with a captured value, 20M calls (C++: `std::function`, `boost::function`) |
+| `format` | 2M f-strings with an integer, a float with 2 decimals and hex into `std::string` (C++: `std::format`, `boost::format`) |
+| `shared_pointers` | 1000 `std::shared_ptr<u64>`, each cloned and released 10000 times (C++: `std::shared_ptr`, `boost::shared_ptr`; both with a second thread started, so the counts are atomic) |
+| `events` | `std::event::bus` with 100 handlers, 1M events (C++: a vector of `std::function`; Boost.Signals2) |
+| `archive` | `std::archive`: 200k records with a string saved and loaded 5 times (C++: fields copied by hand; Boost.Serialization binary archive). Edax's archive is self-describing (field name hashes, so changed structs still load); the other two are not |
+| `checked_math` | 10M `i32`, 10 passes of multiply, add, subtract with overflow checks (C++: `__builtin_*_overflow`; Boost.SafeNumerics `safe<int64_t>`; `unchecked`: plain C++ without checks, shown but not counted as the fastest) |
+| `thread_pool` | `std::thread_pool::reduce_chunks` over 50M `f64`, 10 times (C++: one `std::thread` per CPU; Boost.Asio `thread_pool`) |
+| `random` | 50M `f32` in [0, 1) from `std::math::random` (PCG32); C++ uses Mersenne Twister (`std::mt19937`, Boost.Random), so only the mean is compared |
+| `geometry_bounds` | `std::geometry::bounds` of 10M points, 5 times (C++: a min/max loop; Boost.Geometry `envelope`) |
+| `reflection` | every numeric field of 1M records summed by generic code, 100 times: `for compile_time` over `std::meta::fields<T>()` (C++: Boost.Describe with `mp_for_each`; without Boost, the fields written by hand) |
 | `math_scene` | `std::math`: 20k nodes in a tree, 300 frames of building local matrices from position, interpolated rotation and scale, multiplying them down the tree, moving every node's box to world space and culling it (C++: GLM 1.0.1, `cpp/math_scene.glm.cpp`; needs `glm/glm.hpp`: `libglm-dev`, or `EDAX_BENCH_INCLUDE=<folder>`). Measured: Edax 0.195 s, GLM 0.350 s (GCC 13), 0.377 s (Clang 18) |
 
 The `ecs` row's gap to g++ (loops over `vec3` columns) depends on the size of the data: with 4096
 entities, where the arrays stay in the cache, the same three loops take 3.8 s in LLVM's code (Edax,
 clang++) and 11.4 s in g++'s for 100 000 frames; only with a million entities, when memory is the
 limit, g++ is ahead (1.2 s against 1.65 s for 400 frames).
+
+## Results against Boost (2026-12-10, after optimizing; Boost 1.83, GCC 13.3 `-O2` for C++)
+
+Every workload Boost has a library for has a `cpp/<name>.boost.cpp`. Boost's compiled libraries
+come from `libboost-context-dev` and `libboost-serialization-dev`; `run.py` links them. Measured
+in a shared 2-core cloud container (Xeon at 2.1 GHz), best of 7. Times there vary by 10-30% from
+run to run, so differences under about 1.3x are noise. Below 1 means Edax is faster.
+
+| Benchmark | Edax (s) | Boost (s) | C++ without Boost (s) | Edax / Boost | Before optimizing |
+|---|---|---|---|---|---|
+| sort | 0.027 | 0.076 | 0.125 | 0.35x | |
+| sort_by_key | 0.008 | 0.041 | 0.040 | 0.19x | |
+| tree_map | 0.554 | 2.114 | 2.131 | 0.26x | (Abseil B-tree 0.523) |
+| vec_push_sum | 0.110 | 0.314 | 0.252 | 0.35x | |
+| string_build | 0.017 | 0.050 | 0.023 | 0.33x | |
+| text_parse | 0.180 | 0.202 | 0.201 | 0.89x | |
+| hash_words | 0.085 | 0.111 | 0.188 | 0.77x | |
+| hash_int | 0.302 | 0.240 | 1.197 | 1.26x | 1.43x |
+| generators | 0.095 | 1.038 | 0.096 | 0.09x | |
+| format | 0.188 | 1.525 | 0.364 | 0.12x | 0.554 s, 1.55x `std::format` |
+| events | 0.268 | 1.343 | 0.223 | 0.20x | |
+| random | 0.071 | 0.167 | 0.124 | 0.42x | |
+| checked_math | 0.256 | 0.577 | 0.313 (unchecked 0.271) | 0.44x | |
+| thread_pool | 0.499 | 0.890 | 0.906 | 0.56x | |
+| geometry_bounds | 0.311 | 0.463 | 0.445 | 0.67x | |
+| callbacks | 0.021 | 0.028 | 0.040 | 0.77x | |
+| shared_pointers | 0.089-0.113 | 0.115 | 0.156 | 0.8-1.0x | 0.112 s |
+| fibers | 0.021 | 0.021 (Context) | 0.655 (swapcontext) | 1.04x | 0.069 s, 3.5x |
+| archive | 0.145 | 0.112 | 0.071 | 1.30x | 0.409 s, 3.2x |
+| reflection | 0.338 | 0.246 (Describe) | 0.215 | 1.38x | |
+| virtual_calls | 0.850 | 0.537 (Variant2) | 0.888 | 1.58x | |
+
+Without a Boost library, in the same run: ecs 0.639 s (C++ 0.453), ecs_soa 0.379 (0.537),
+particles 0.339 (0.319), plot_decimate 0.221 (0.726), math_scene 0.161 (GLM 0.302).
+
+What changed:
+- `fibers`: the x86-64 switch ends with an indirect jump instead of `ret` (after a stack switch
+  `ret` missed the CPU's return predictor every time), and thread_locals in functions that may
+  switch pass through an empty inline-assembly barrier instead of a call.
+- `format`: floats with a precision (`{x:.2}`) are formatted exactly in integer arithmetic
+  (`edax_fixed` in the runtime, rounded like printf; 3000 random values checked against printf)
+  instead of glibc's `snprintf`.
+- `archive`: numbers and texts are copied as blocks (`darray::append`, new), not pushed byte by
+  byte; section sizes are patched with one copy.
+- `shared_pointers`: `make` puts the counts and the value in one allocation.
+- `hash_int`: `hash_map` compares 16 control bytes at once with `u8x16` and `mask.bits()` (new)
+  instead of 8 with integer tricks.
+
+What is left, and why:
+- `reflection`: Edax's loop is the same instructions clang makes for the C++ version, and
+  clang++ takes as long (0.355 s against GCC's 0.219 s for the same source). The difference is
+  LLVM's against GCC's code for this loop on this CPU, not reflection.
+- `virtual_calls`: Edax ties C++'s virtual functions. Boost.Variant2 stores the shapes by value and
+  needs no pointer per shape; the Edax way to get that is an enum with payloads and `match`.
+- `archive`: `std::archive` writes and checks a name hash per field, so changed structs still
+  load; the other two write only values.
+- `ecs`, `particles`: GCC vectorizes the 12-byte `vec3` columns better at the SSE2 baseline (see
+  above; with `--cpu=x86_64_v3` Edax is ahead).
+- `hash_int`: within noise of Boost's `unordered_flat_map` now; random lookups wait on memory.
 
 ## Results (spec 34, x86-64 baseline, GCC 13 `-O2` for C++)
 

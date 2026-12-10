@@ -1,0 +1,20 @@
+// The bounding box of 10M points, 5 times (std::geometry::bounds over a span).
+import std;
+
+i32 main() {
+    mut std::darray<std::math::vec3<f32>> points = default;
+    mut u32 x = 2463534242;
+    for (u32 i : 0..10000000) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        points.push(std::math::vec3<f32>{ .x = cast::round<f32>(x % 2000) - 1000.0, .y = cast::round<f32>((x >> 11) % 500), .z = cast::round<f32>((x >> 3) % 300) - 7.0 });
+    }
+    mut f32 check = 0.0;
+    for (u32 round : 0..5) {
+        std::math::aabb<f32> box = std::geometry::bounds(points.as_span(), [](std::math::vec3<f32>& p) -> std::math::vec3<f32> { return p; });
+        check += box.min.x + box.min.y + box.min.z + box.max.x + box.max.y + box.max.z;
+    }
+    std::println(f"{cast::truncate<i64>(check)}");
+    return 0;
+}

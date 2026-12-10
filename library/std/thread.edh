@@ -140,3 +140,72 @@ namespace std::thread {
     // Tells the CPU the thread is busy-waiting (`pause` on x86, `yield` on ARM).
     void spin_hint();
 }
+
+// Fibers (generators §3): code that runs on a stack of its own and can stop in the middle of
+// nested calls (`std::fiber::suspend`), to be continued later, on any thread. They are library
+// code on one intrinsic, `std::raw::stack_switch`.
+namespace std::raw {
+    // Where a stopped stack's registers are kept: the stack pointer it was left at.
+    struct fiber_context {
+        std::raw_ptr<mut u8> sp = nullptr;
+    }
+
+    // Saves the registers of the running code on its stack, records where in `from`, and
+    // continues on the stack `to` was saved from. It returns when something switches back to
+    // `from`. Both contexts must stay where they are while a stack is stopped.
+    @std::may_switch_fiber
+    unsafe void stack_switch(mut std::raw::fiber_context& from, std::raw::fiber_context& to);
+
+    // A context that starts `entry(argument)` on the stack whose highest address is `top` when
+    // it is switched to. `entry` must never return: it ends by switching away for good.
+    unsafe std::raw::fiber_context stack_start(std::raw_ptr<mut u8> top, std::fn_ptr<void(std::raw_ptr<mut u8>)> entry,
+                                                std::raw_ptr<mut u8> argument);
+}
+
+namespace std {
+    // Memory for a fiber's stack, with a guard page below it: running past the end stops the
+    // program with a fault instead of overwriting other memory.
+    class fiber_stack : unsafe std::sendable {
+    public:
+        // A stack of at least `size` bytes (rounded up to whole pages), plus the guard page.
+        static fiber_stack make(usize size);
+
+        // The highest address: stacks grow down from it.
+        std::raw_ptr<mut u8> top();
+
+        // The usable bytes, without the guard page.
+        usize size();
+
+        ~fiber_stack();
+    }
+
+    // A function running on its own stack: `resume` runs it until it calls `std::fiber::suspend`
+    // or ends, and the next `resume` continues it there, on whatever thread calls it. A job
+    // system keeps fibers of waiting jobs and resumes them on its worker threads.
+    class fiber : unsafe std::sendable {
+    public:
+        // A fiber that runs `body` when first resumed, on a stack of 64 KiB.
+        static fiber make(std::function<void(), std::sendable> body);
+
+        // The same on a stack of `stack_size` bytes.
+        static fiber with_stack(std::function<void(), std::sendable> body, usize stack_size);
+
+        // Runs the fiber until it suspends or ends. Returns true while it has more to run, false
+        // once its body returned. Resuming an ended fiber does nothing and returns false.
+        @std::may_switch_fiber
+        bool resume() mut;
+
+        // Whether the body returned.
+        bool is_done();
+
+        // Stops the running fiber; its `resume` returns true, and the next `resume` continues
+        // here. Panics when no fiber is running.
+        @std::may_switch_fiber
+        static void suspend();
+
+        // Whether code is running inside a fiber.
+        static bool in_fiber();
+
+        ~fiber();
+    }
+}

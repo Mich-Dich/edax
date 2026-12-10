@@ -1,0 +1,20 @@
+// A parallel reduction over 50M f64 on a thread pool with one worker per CPU, 10 times.
+import std;
+
+i32 main() {
+    mut std::darray<f64> data = default;
+    for (u32 i : 0..50000000) {
+        data.push(cast<f64>(i % 1000) * 0.001);
+    }
+    std::thread_pool pool = std::thread_pool::make(std::thread_pool::options{ .threads = std::thread::available_parallelism() });
+    mut f64 total = 0.0;
+    for (u32 round : 0..10) {
+        total += pool.reduce_chunks(data.as_span(), 1 << 20, 0.0, [](std::span<f64> chunk) -> f64 {
+            mut f64 s = 0.0;
+            for (f64 v : chunk) { s += v * v; }
+            return s;
+        }, [](f64 a, f64 b) -> f64 { return a + b; });
+    }
+    std::println(f"{cast::truncate<u64>(total / 1000.0)}");
+    return 0;
+}

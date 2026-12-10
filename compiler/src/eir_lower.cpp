@@ -226,7 +226,8 @@ private:
         }
         tidy();
         elaborate_drops(fn_, tc_.bool_());
-        if (modes_.prove_checks) prove_checks(fn_);
+        place_result(fn_, tc_.void_());
+        if (modes_.prove_checks) prove_checks(fn_, &tc_);
         return std::move(fn_);
     }
 
@@ -768,9 +769,26 @@ private:
 
     static bool is_void(const Expr& e) { return !e.type || e.type->is(Kind::void_) || e.type->is(Kind::never); }
 
+    // A path to a `compile_time` global that owns memory (a std::darray, a std::string, a struct
+    // holding one): its value is static data in the program, used in place and never destroyed.
+    bool static_constant(const Expr& e) const {
+        if (e.kind != ExprKind::path) return false;
+        const Symbol* s = e.as<PathExpr>().symbol;
+        if (!s) return false;
+        if (s->kind == SymbolKind::local) {   // a `compile_time` local: the same static data
+            if (!s->is_compile_time_local || !s->ct_value) return false;
+        } else {
+            if (!e.constant) return false;
+            if (s->kind != SymbolKind::global || !s->decl || s->decl->kind != ast::DeclKind::variable) return false;
+            if (s->decl->as<ast::VariableDecl>().storage != Storage::compile_time) return false;
+        }
+        const types::Type* t = types::strip_ref(e.type);
+        return t && const_cast<Lowerer*>(this)->needs_drop(t);
+    }
+
     // A value known when compiling: the checker's (a scalar), a literal, or a negated integer literal.
     bool is_constant(const Expr& e) {
-        if (e.constant) {
+        if (e.constant && !static_constant(e)) {
             using VK = ct::Value::Kind;
             VK k = e.constant->kind;
             if (k != VK::integer && k != VK::floating && k != VK::boolean && k != VK::character && !valued(types::strip_ref(e.type))) {
@@ -807,7 +825,7 @@ private:
         switch (e.kind) {
         case ExprKind::path: {
             const Symbol* s = e.as<PathExpr>().symbol;
-            return s && (s->kind == SymbolKind::local || s->kind == SymbolKind::global) && !e.constant;
+            return s && (s->kind == SymbolKind::local || s->kind == SymbolKind::global) && (!e.constant || static_constant(e));
         }
         case ExprKind::this_: return true;
         case ExprKind::member: return names_place(*e.as<MemberExpr>().object);
@@ -818,11 +836,11 @@ private:
 
     // The AST backend's notion of a place (is_place): what `match` borrows instead of owning. A
     // member is one even of a temporary; so are `operator[]` and calls returning a reference.
-    static bool is_place(const Expr& e) {
+    bool is_place(const Expr& e) {
         switch (e.kind) {
         case ExprKind::path: {
             const Symbol* s = e.as<PathExpr>().symbol;
-            return s && (s->kind == SymbolKind::local || s->kind == SymbolKind::global) && !e.constant;
+            return s && (s->kind == SymbolKind::local || s->kind == SymbolKind::global) && (!e.constant || static_constant(e));
         }
         case ExprKind::this_:
         case ExprKind::member: return true;
@@ -841,7 +859,7 @@ private:
         switch (e.kind) {
         case ExprKind::path: {
             const Symbol* s = e.as<PathExpr>().symbol;
-            if (s && s->kind == SymbolKind::global && !e.constant) {
+            if (s && ((s->kind == SymbolKind::global && !e.constant) || static_constant(e))) {
                 const types::Type* t = e.type;
                 if (!t || t->is(Kind::reference)) fail(e.span, "this global variable");
                 Place p;

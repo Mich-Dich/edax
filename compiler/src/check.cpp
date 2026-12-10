@@ -5545,6 +5545,7 @@ private:
         const FunctionDecl* f = callee->function();
         if (!f || f->is_compile_time) return;
         if (callee->name == "$check") return;   // a distinct type's check: an entry check, folded with its cast
+        if (ct::compile_time_container_method(callee)) return;   // std::darray / std::string on their compile-time values
         if (in_build_script()) {   // build.ed reads files with std::filesystem; a step writes them
             ct::BuildFileAccess access = ct::build_file_access(callee);
             if (access == ct::BuildFileAccess::read || ct::build_text_method(callee)) return;
@@ -6792,6 +6793,13 @@ private:
         if (t->is(Kind::mask)) {
             if ((name == "any" || name == "all" || name == "none") && args.empty()) return set(c, tc_.bool_());
             if (name == "count" && args.empty()) return set(c, tc_.builtin("usize"));
+            if (name == "bits" && args.empty()) {   // lane i is bit i (SSE's movemask)
+                if (t->bits > 64) {
+                    error(DiagCode::E4010, c.span, std::format("'bits' needs a mask of at most 64 lanes, not {}", t->bits), "too many lanes");
+                    return set(c, tc_.error());
+                }
+                return set(c, tc_.builtin("u64"));
+            }
             if (name == "first" && args.empty()) {
                 if (const Symbol* opt = std_item("option")) return set(c, tc_.instance(opt, {tc_.builtin("usize")}));
                 return set(c, tc_.error());
@@ -6975,6 +6983,9 @@ private:
         fn_.in_function     = true;
         fn_.lambda          = true;
         fn_.name            = "lambda";
+        // A lambda never runs at compile time: in compile-time code it is a value (a
+        // std::fn_ptr stored as static data), so its body is run-time code (spec 15).
+        fn_.is_compile_time = false;
         for (Capture& cap : l.captures) {
             if (cap.init) {
                 const Type* t = infer(*cap.init);
@@ -8843,12 +8854,17 @@ public:
                               std::format("std::meta::fields needs a struct or class, not {}", types::to_string(source)), "not a struct or class");
                 continue;
             }
-            if (g.fields.size() > 1) {   // each would be named after the same field
-                diags_.report(DiagCode::E3075, g.fields[1]->span,
-                              std::format("'{}.name' names a second field after each field of {}; a generator makes one field per field",
-                                          g.var, types::to_string(source)),
-                              "second generated field");
-                g.fields.resize(1);
+            g.names.resize(g.fields.size());
+            for (std::size_t i = 0; i < g.fields.size(); ++i) {   // two written fields with the same name for each field
+                for (std::size_t j = 0; j < i; ++j) {
+                    if (g.names[i].prefix != g.names[j].prefix || g.names[i].suffix != g.names[j].suffix) continue;
+                    Diagnostic& d = diags_.report(DiagCode::E3075, g.fields[i]->span,
+                                                  std::format("this field is named like an earlier one of the block for each field of {}",
+                                                              types::to_string(source)),
+                                                  "same generated name");
+                    d.notes.push_back(Note{std::format("give one a prefix or a suffix: '{0}.name ~ \"_dirty\"', '\"prev_\" ~ {0}.name'", g.var),
+                                           std::nullopt});
+                }
             }
             std::vector<DeclPtr> made;
             for (const Symbol* f : source->symbol->member_order) {
@@ -8858,8 +8874,10 @@ public:
                                                                         : f->decl->access != Access::private_ && f->decl->access != Access::protected_;
                 if (!shown) continue;
                 const Type* ft = program_.types->lower(*f->decl->as<VariableDecl>().type, sema::substitution_of(f));
-                for (const DeclPtr& written : g.fields) {
-                    const auto& w      = written->as<VariableDecl>();
+                for (std::size_t k = 0; k < g.fields.size(); ++k) {
+                    const auto& w      = g.fields[k]->as<VariableDecl>();
+                    const FieldGenerator::Naming& naming = g.names[k];
+                    std::string name   = naming.prefix + f->name + naming.suffix;
                     std::string hidden = "$field" + std::to_string(counter++);
                     TemplateParam tp;
                     tp.is_type = true;
@@ -8872,18 +8890,36 @@ public:
                     field->access    = w.access;
                     field->type      = c.type(*w.type);
                     rename_generated_type(*field->type, hidden);
-                    field->name      = f->name;
+                    field->name      = name;
                     field->name_span = w.name_span;
+                    field->generated_from = f->decl;
                     for (const DeclPtr& m : td.members) {
-                        if (m->kind == DeclKind::field && m->name == f->name) {
+                        if (m->kind == DeclKind::field && m->name == name) {
                             Diagnostic& d = diags_.report(DiagCode::E3075, w.name_span,
-                                                          std::format("the field generated for '{}' of {} has the name of a written field",
-                                                                      f->name, types::to_string(source)),
+                                                          name == f->name
+                                                              ? std::format("the field generated for '{}' of {} has the name of a written field",
+                                                                            f->name, types::to_string(source))
+                                                              : std::format("the field '{}' generated for '{}' of {} has the name of a written field",
+                                                                            name, f->name, types::to_string(source)),
                                                           "generated here");
                             d.notes.push_back(Note{"written here", m->name_span});
                         }
                     }
                     if (w.init) field->init = c.expr(*w.init);
+                    // Annotations: the source field's (`@f.annotations`), then the written ones.
+                    auto copy_annotation = [&](const AnnotationUse& a) {
+                        AnnotationUse u;
+                        u.path         = c.path(a.path);
+                        u.span         = a.span;
+                        u.value        = a.value ? c.expr(*a.value) : nullptr;
+                        u.symbol       = a.symbol;
+                        u.value_symbol = a.value_symbol;
+                        field->annotations.push_back(std::move(u));
+                    };
+                    if (naming.copy_annotations) {
+                        for (const AnnotationUse& a : f->decl->annotations) copy_annotation(a);
+                    }
+                    for (const AnnotationUse& a : w.annotations) copy_annotation(a);
                     made.push_back(std::move(field));
                 }
             }

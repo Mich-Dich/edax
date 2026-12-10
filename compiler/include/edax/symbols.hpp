@@ -118,6 +118,7 @@ struct Symbol {
 
     // Compile time (spec 15, 26).
     bool is_type_value = false;   // a compile_time variable or parameter of type `type`: usable as a type
+    bool is_compile_time_local = false;   // a `compile_time` local constant: static data when it owns memory (spec 15)
     const ast::TypeExpr* value_type = nullptr;   // template value parameters: `usize` in `template<usize N>`
     std::shared_ptr<const ct::Value> ct_value;   // the value of a compile_time constant, once evaluated
 

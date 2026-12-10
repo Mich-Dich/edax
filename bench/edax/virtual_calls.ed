@@ -1,0 +1,47 @@
+// 1M shapes of three kinds behind an interface, in random order: 100 passes summing their area
+// (100M calls through the interface's table).
+import std;
+
+interface shape {
+    f64 area();
+}
+
+struct circle : shape {
+    f64 r = 0.0;
+    f64 area() override { return 3.0 * this.r * this.r; }
+}
+
+struct square : shape {
+    f64 side = 0.0;
+    f64 area() override { return this.side * this.side; }
+}
+
+struct triangle : shape {
+    f64 b = 0.0;
+    f64 h = 0.0;
+    f64 area() override { return 0.5 * this.b * this.h; }
+}
+
+i32 main() {
+    mut std::darray<std::unique_ptr<shape>> shapes = default;
+    mut u32 x = 2463534242;
+    for (u32 i : 0..1000000) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        f64 v = cast<f64>(x % 100);
+        match (x % 3) {
+            0 => shapes.push(std::unique_ptr<circle>::make(circle{ .r = v })),
+            1 => shapes.push(std::unique_ptr<square>::make(square{ .side = v })),
+            _ => shapes.push(std::unique_ptr<triangle>::make(triangle{ .b = v, .h = 2.0 })),
+        }
+    }
+    mut f64 total = 0.0;
+    for (u32 pass : 0..100) {
+        for (std::unique_ptr<shape>& s : shapes) {
+            total += s->area();
+        }
+    }
+    std::println(f"{cast::truncate<u64>(total)}");
+    return 0;
+}

@@ -477,6 +477,26 @@ namespace std {
             this.room = n;
         }
 
+        void append(span<T> items) mut {
+            usize n = items.length();
+            if (n == 0) { return; }
+            usize wanted = this.count + n;
+            if (wanted > this.room) {
+                mut usize next = this.room * 2;
+                if (next < wanted) { next = wanted; }
+                this.reserve(next);
+            }
+            if compile_time (std::is_integer<T>() || std::is_float<T>() || std::is_same<T, bool>() || std::is_same<T, char>()) {
+                unsafe { std::raw::copy(this.data.offset(this.count), items.as_ptr(), n); }
+                this.count = wanted;
+            } else {
+                for (T& item : items) {
+                    unsafe { std::raw::write(this.data.offset(this.count), item.clone()); }
+                    this.count += 1;
+                }
+            }
+        }
+
         usize capacity() { return this.room; }
 
         void truncate(usize n) mut {
@@ -2406,10 +2426,13 @@ namespace std {
             mut std::raw_ptr<mut T> p = nullptr;
             mut std::raw_ptr<mut shared_counts> c = nullptr;
             unsafe {
-                p = std::raw::allocate<T>(1);
-                std::raw::write(p, move value);
-                c = std::raw::allocate<shared_counts>(1);
-                std::raw::write(c, shared_counts{ .strong = std::atomic<usize>::make(1), .weak = std::atomic<usize>::make(1) });
+                std::raw_ptr<mut shared_block<T>> b = std::raw::allocate<shared_block<T>>(1);
+                std::raw::write(b, shared_block<T>{
+                    .counts = shared_counts{ .strong = std::atomic<usize>::make(1), .weak = std::atomic<usize>::make(1) },
+                    .value = move value,
+                });
+                c = mut &(*b).counts;
+                p = mut &(*b).value;
             }
             return shared_ptr<T>{ .target = p, .counts = c };
         }
@@ -2440,8 +2463,7 @@ namespace std {
             unsafe {
                 if (this.counts->strong.fetch_wrapping_sub(1, std::memory_order::release) == 1) {
                     std::atomic_fence(std::memory_order::acquire);
-                    std::raw::drop(this.target);
-                    std::raw::free(this.target);
+                    std::raw::drop(this.target);   // its memory goes with the counts' (one block)
                     release_counts(this.counts);   // the strong owners' share of the weak count
                 }
             }
@@ -2453,7 +2475,15 @@ namespace std {
         std::raw_ptr<mut shared_counts> counts;
     }
 
-    // Gives up one share of the weak count; the last one frees the counts.
+    // The counts and the value of a shared_ptr in one allocation, the counts first: one cache line
+    // for small values, and one allocation instead of two. Freed through the counts' address.
+    template<type T>
+    private struct shared_block {
+        shared_counts counts;
+        T value;
+    }
+
+    // Gives up one share of the weak count; the last one frees the counts (and the value's memory with them).
     private unsafe void release_counts(std::raw_ptr<mut shared_counts> counts) {
         if (counts->weak.fetch_wrapping_sub(1, std::memory_order::release) == 1) {
             std::atomic_fence(std::memory_order::acquire);
@@ -2680,30 +2710,26 @@ namespace std {
     }
 
     // --- hash_map: a SwissTable-style table (spec 20) ---------------------------------------------
-    // Control bytes: 0x80 empty, 0xFE deleted, 0x00..0x7F full (the low 7 bits of the hash). Groups of 8
-    // control bytes start at multiples of 8 and are read as one u64 (little-endian: byte j of the group
-    // is bits 8j..8j+7), so a lookup compares 8 slots with a few integer operations. Probing visits
-    // groups in triangular steps, which covers every group of a power-of-two table.
+    // Control bytes: 0x80 empty, 0xFE deleted, 0x00..0x7F full (the low 7 bits of the hash). Groups of
+    // 16 control bytes start at multiples of 16 and are read as one u8x16, so a lookup compares 16
+    // slots with one vector compare. Probing visits groups in triangular steps, which covers every
+    // group of a power-of-two table.
 
     private compile_time u8 ctrl_empty = 0x80u8;
     private compile_time usize no_slot = 18446744073709551615usize;   // "not found"
     private compile_time u8 ctrl_deleted = 0xFEu8;
-    private compile_time u64 group_lsbs = 0x0101010101010101u64;
-    private compile_time u64 group_msbs = 0x8080808080808080u64;
+    private compile_time usize group_width = 16;
 
-    // The bytes of `group` equal to `h2` (one high bit per byte; may include a rare false positive,
-    // which the key comparison rejects).
-    private u64 group_match(u64 group, u8 h2) {
-        u64 x = group ^ (group_lsbs *% cast<u64>(h2));
-        return (x -% group_lsbs) & ~x & group_msbs;
-    }
+    // A group: the control bytes of 16 slots, compared all at once (one SSE2 / NEON compare and
+    // a movemask). Bit i of a result is slot i of the group.
+    private u64 group_match(u8x16 group, u8 h2) { return (group == u8x16::splat(h2)).bits(); }
 
-    private u64 group_empty(u64 group) { return group & (~group << 6) & group_msbs; }
+    private u64 group_empty(u8x16 group) { return (group == u8x16::splat(ctrl_empty)).bits(); }
 
-    private u64 group_free(u64 group) { return group & (~group << 7) & group_msbs; }
+    private u64 group_free(u8x16 group) { return (group >= u8x16::splat(0x80u8)).bits(); }
 
-    // The slot of a match bit: the byte it is in.
-    private usize group_slot(u64 bits) { return cast<usize>(std::trailing_zeros(bits) >> 3); }
+    // The slot of a match bit.
+    private usize group_slot(u64 bits) { return cast<usize>(std::trailing_zeros(bits)); }
 
     // A key and its value, next to each other in the table.
     private template<type K, type V>
@@ -2761,7 +2787,7 @@ namespace std {
             unsafe {
                 // A group that still has an empty byte ends every probe that reaches it, so the slot
                 // can become empty again; otherwise it must stay a tombstone.
-                u64 group = this.group_at(found >> 3);
+                u8x16 group = this.group_at(found >> 4);
                 if (group_empty(group) != 0) {
                     std::raw::write(this.ctrl.offset(found), ctrl_empty);
                     this.growth_left += 1;
@@ -2807,7 +2833,7 @@ namespace std {
 
         void reserve(usize n) mut {
             // Room for n at a load of 7/8.
-            mut usize want = 8;
+            mut usize want = group_width;
             while (want - want / 8 < n) { want *= 2; }
             if (want > this.capacity()) { this.rehash(want); }
         }
@@ -2844,14 +2870,14 @@ namespace std {
                 std::raw_ptr<mut hash_slot<K, V>> slot_base = this.slots;
                 usize cap = this.capacity();
                 if (control) {
-                    free_in<u64, A>(mut this.alloc, cast::reinterpret<std::raw_ptr<mut u64>>(control), cap >> 3);
+                    free_in<u8x16, A>(mut this.alloc, cast::reinterpret<std::raw_ptr<mut u8x16>>(control), cap >> 4);
                     free_in<hash_slot<K, V>, A>(mut this.alloc, slot_base, cap);
                 }
             }
         }
 
     private:
-        std::raw_ptr<mut u8> ctrl = nullptr;           // capacity control bytes, 8-byte aligned
+        std::raw_ptr<mut u8> ctrl = nullptr;           // capacity control bytes, 16-byte aligned
         std::raw_ptr<mut hash_slot<K, V>> slots = nullptr;
         usize mask = 0;                                // capacity - 1; capacity 0 before the first insert
         usize count = 0;
@@ -2863,22 +2889,22 @@ namespace std {
             return this.mask + 1;
         }
 
-        u64 group_at(usize g) {
-            unsafe { return std::raw::read(cast::reinterpret<std::raw_ptr<u64>>(this.ctrl.offset(g << 3))); }
+        u8x16 group_at(usize g) {
+            unsafe { return std::raw::read(cast::reinterpret<std::raw_ptr<u8x16>>(this.ctrl.offset(g << 4))); }
         }
 
         // The slot holding `key` (whose hash is `h`), or no_slot.
         usize find(K& key, u64 h) {
             if (this.count == 0) { return no_slot; }
-            usize groups = this.mask >> 3;
+            usize groups = this.mask >> 4;
             u8 h2 = cast::truncate<u8>(h & 0x7F);
             mut usize g = cast::truncate<usize>(h >> 7) & groups;
             mut usize step = 0;
             while (true) {
-                u64 group = this.group_at(g);
+                u8x16 group = this.group_at(g);
                 mut u64 hits = group_match(group, h2);
                 while (hits != 0) {
-                    usize i = (g << 3) | group_slot(hits);
+                    usize i = (g << 4) | group_slot(hits);
                     unsafe {
                         if ((*this.slots.offset(i)).key == key) { return i; }
                     }
@@ -2893,12 +2919,12 @@ namespace std {
 
         // The first empty or deleted slot on the probe sequence of `h`.
         usize free_slot(u64 h) {
-            usize groups = this.mask >> 3;
+            usize groups = this.mask >> 4;
             mut usize g = cast::truncate<usize>(h >> 7) & groups;
             mut usize step = 0;
             while (true) {
                 u64 free = group_free(this.group_at(g));
-                if (free != 0) { return (g << 3) | group_slot(free); }
+                if (free != 0) { return (g << 4) | group_slot(free); }
                 step +%= 1;
                 g = (g +% step) & groups;
             }
@@ -2922,7 +2948,7 @@ namespace std {
         void grow() mut {
             usize cap = this.capacity();
             if (cap == 0) {
-                this.rehash(8);
+                this.rehash(group_width);
             } else if (this.count * 2 < cap - cap / 8) {
                 this.rehash(cap);
             } else {
@@ -2940,13 +2966,13 @@ namespace std {
             this.growth_left = cap - cap / 8;
         }
 
-        // Moves every entry into a new table of `cap` slots (a power of two, at least 8).
+        // Moves every entry into a new table of `cap` slots (a power of two, at least 16).
         void rehash(usize cap) mut {
             std::raw_ptr<mut u8> old_ctrl = this.ctrl;
             std::raw_ptr<mut hash_slot<K, V>> old_slots = this.slots;
             usize old_cap = this.capacity();
             unsafe {
-                this.ctrl = cast::reinterpret<std::raw_ptr<mut u8>>(allocate_in<u64, A>(mut this.alloc, cap >> 3));
+                this.ctrl = cast::reinterpret<std::raw_ptr<mut u8>>(allocate_in<u8x16, A>(mut this.alloc, cap >> 4));
                 this.slots = allocate_in<hash_slot<K, V>, A>(mut this.alloc, cap);
             }
             this.mask = cap - 1;
@@ -2967,7 +2993,7 @@ namespace std {
             }
             unsafe {
                 if (old_ctrl) {
-                    free_in<u64, A>(mut this.alloc, cast::reinterpret<std::raw_ptr<mut u64>>(old_ctrl), old_cap >> 3);
+                    free_in<u8x16, A>(mut this.alloc, cast::reinterpret<std::raw_ptr<mut u8x16>>(old_ctrl), old_cap >> 4);
                     free_in<hash_slot<K, V>, A>(mut this.alloc, old_slots, old_cap);
                 }
             }

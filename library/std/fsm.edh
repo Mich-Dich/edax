@@ -1,0 +1,118 @@
+// The Edax standard library: module std::fsm (fsm.md). State machines, two kinds:
+//
+//   std::fsm::machine     made from data (an asset, a file, a tool): states and transitions by
+//                         index, conditions on an array of values, exit times and events. Read-only
+//                         once made, so one machine is shared by every runner (every creature of a
+//                         kind) and by threads; a runner is just a state index and its progress.
+//   std::fsm::tracker<S>  for code: the states are the alternatives of a payload-free enum S; it
+//                         keeps the state, the one before, how long it has been in it and whether it
+//                         changed in this step. Code decides with `match`.
+//
+// Data and code meet once: `std::fsm::bind_names<S>(names)` maps a machine's state names (or a
+// value's, an event's) to S, so code reads a data machine through its own enum and nothing is
+// looked up by name while it runs.
+import std;
+
+namespace std::fsm {
+    // How a condition tests its value.
+    enum compare : u8 {
+        is_set,                 // not 0: a flag set, a trigger fired
+        is_not_set,
+        greater,
+        less,
+        at_least,
+        at_most,
+    }
+
+    // One test of a transition: value `value` compared with `than`.
+    struct condition {
+        u32                     value = 0;
+        std::fsm::compare       test = std::fsm::compare::is_set;
+        f32                     than = 0.0;
+    }
+
+    // A way from one state to another. It may be taken when every condition holds and, when
+    // given, the state reached its exit time or the event happened in the step.
+    struct transition {
+        i32                     from = -1;          // -1: from any state but `to`
+        u32                     to = 0;
+        std::darray<std::fsm::condition> conditions = default;
+        f32                     exit_time = -1.0;   // the state's progress (0 to 1) it waits for; < 0: none
+        i32                     event = -1;         // an event of the step it waits for; -1: none
+        f32                     duration = 0.0;     // how long the change takes: the user's (a blend)
+        std::darray<u32>        consumes = default; // values set to 0 when it is taken (triggers)
+    }
+
+    // What a state did in one step, for transitions that wait for an exit time: its progress
+    // before and after (0 to 1), whether it went around and whether it loops.
+    struct step {
+        f32                     before = 0.0;
+        f32                     after = 0.0;
+        bool                    wrapped = false;
+        bool                    looping = true;
+    }
+
+    // States and transitions made from data. Transitions are tried in the order they were given,
+    // the ones from a state before the ones from any state.
+    class machine : unsafe std::sendable, unsafe std::shareable {
+    public:
+        // A machine of `states` states over `values` values; error when a transition names a
+        // state or a value it hasn't.
+        static std::result<machine, std::string> make(usize states, usize values, std::darray<std::fsm::transition> transitions);
+
+        usize state_count();
+        usize value_count();
+        std::span<std::fsm::transition> transitions();
+
+        // The transition to take from `state` before it moves: the first whose conditions hold on
+        // `values` and that waits for no exit time and no event; none when none may be taken.
+        std::option<usize> choose_now(u32 state, std::span<f32> values);
+
+        // The transition to take from `state` after it moved by `s`: the first whose conditions
+        // hold, whose exit time was reached in `s` and whose event is among `events` (the events
+        // of the step).
+        std::option<usize> choose(u32 state, std::span<f32> values, std::fsm::step s, std::span<u32> events);
+
+        // The state transition `t` leads to; the values it consumes set to 0 in `values`.
+        u32 take(usize t, std::span<mut f32> values);
+    }
+
+    // Whether `c` holds for `values` (false for a value past the end).
+    bool holds(std::fsm::condition c, std::span<f32> values);
+
+    // Whether a state passed progress `at` in step `s`: a looping state when it crossed it in the
+    // step, a one-shot state once it is at or past it.
+    bool reached(f32 at, std::fsm::step s);
+
+    // A state machine for code over the alternatives of the payload-free enum S.
+    template<type S>
+    struct tracker {
+        S                       current;
+        std::option<S>          previous = std::none;
+        f32                     time = 0.0;         // seconds in `current`
+        bool                    changed = false;    // `current` was entered in this step
+
+        // A tracker in `start`.
+        static tracker<S> make(S start);
+
+        // Goes to `next` (also when it is the current state: it starts again).
+        void go(S next) mut;
+
+        // Starts a step of `seconds`: the time in the state grows, `changed` is cleared.
+        void update(f32 seconds) mut;
+
+        // Whether `s` was entered, or left, in this step.
+        bool entered(S s);
+        bool left(S s);
+    }
+
+    // For each of `names`, the alternative of S with that name (none for a name S hasn't): how a
+    // data machine's states (or values, events) are read as an enum of the program.
+    template<type S>
+    std::darray<std::option<S>> bind_names(std::span<std::string> names);
+
+    // For each alternative of S, in declaration order, its index in `names` (-1 when `names` hasn't
+    // it): the other direction, for setting values or going to states by enum.
+    template<type S>
+    std::darray<i32> indices_of(std::span<std::string> names);
+}

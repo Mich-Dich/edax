@@ -23,6 +23,7 @@
 - Smart pointers to interfaces (`std::unique_ptr<printable>`) are fat pointers (see [Inheritance and Interfaces](../../language/user-types/inheritance-and-interfaces.md)).
 - A `std::unique_ptr<circle>` converts implicitly to a `std::unique_ptr<shape>` when `circle` derives from `shape` (likewise `shared_ptr` and `weak_ptr`), like `circle&` → `shape&`. Destroying it runs `circle`'s destructor: the destructor of an `open` class is virtual (see [Inheritance and Interfaces](../../language/user-types/inheritance-and-interfaces.md)).
 - `std::shared_ptr<T>::weak()` makes a `std::weak_ptr<T>`; `shared.owners()` is the number of owners.
+- `std::shared_ptr<T>::make` makes one allocation holding the counts and the value, the counts first (like C++'s `make_shared`): a clone and a read of a small value touch one cache line. The value is destroyed with its last owner; its memory goes with the counts, when the last `weak_ptr` is gone too.
 - The smart pointers are written in Edax, on `std::raw` (see [Raw Memory: `std::raw`](raw-memory.md)). `std::unique_ptr<T, A>` and `std::shared_ptr<T, A>` take an allocator like the containers (see [Allocators](allocators.md)).
 
 ## Rationale

@@ -1,0 +1,17 @@
+// 1000 stored callables (std::function, each with its own captured value), called 20M times.
+import std;
+
+i32 main() {
+    mut std::darray<std::function<u64(u64)>> handlers = default;
+    for (u64 i : 0..1000) {
+        handlers.push([k = i](u64 x) -> u64 { return (x ^ k) + 1; });
+    }
+    mut u64 acc = 0;
+    for (u32 pass : 0..20000) {
+        for (std::function<u64(u64)>& h : handlers) {
+            acc = h(acc);
+        }
+    }
+    std::println(f"{acc}");
+    return 0;
+}

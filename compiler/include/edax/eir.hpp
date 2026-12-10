@@ -295,10 +295,44 @@ Lowered lower_lambda(const ast::LambdaExpr& lambda, types::TypeContext& tc, Mode
 // value (the drop stays), surely doesn't (it goes), or maybe (a flag local tracks it). `lower` runs it.
 void elaborate_drops(Function& f, const types::Type* bool_type);
 
+// What calling a function may change in the objects its reference (and raw pointer) parameters
+// refer to, and whether what it returns may point into one of them (eir.md, "Effects"). Range
+// analysis uses it to keep what it knows about a local across a call that borrows it mutably:
+// `xs[i] = v` (`operator[]` changes no field of the darray) keeps `xs.count`.
+struct Effects {
+    struct Param {
+        bool                             all = false;           // may change any part of it
+        std::vector<const sema::Symbol*> fields;                // else: these fields of it (none: nothing)
+        bool                             result_into = false;   // the result may point into it
+    };
+    std::vector<Param> params;   // indexed by local: 1..param_count (entry 0 unused)
+};
+
+// The effects of `f`, from its statements; the effects of what it calls come from `tc` (null:
+// anything may change).
+Effects summarize_effects(const Function& f, types::TypeContext* tc);
+
+// The effects of calling `fn` (lowered and summarized once per thread), or null when they aren't
+// known (no body, not expressible in EIR, or a call of itself in progress).
+const Effects* effects_of(const sema::Symbol* fn, types::TypeContext& tc);
+
 // Check removal (eir.md): a range analysis of the function's integer locals, refined by the
 // branches it takes; an assert whose condition holds on every path is removed and listed in
-// `f.proven`. `lower` runs it unless the modes say not to.
-void prove_checks(Function& f);
+// `f.proven`. `lower` runs it unless the modes say not to. With `tc`, calls keep what they don't
+// change (their effects); without it a call may change whatever it borrows mutably.
+void prove_checks(Function& f, types::TypeContext* tc = nullptr);
+
+// Whether a value of type `t` surely holds no reference or view (ownership-and-references.md: only
+// `view` types store references): what safe code puts into it can't point into another local. A
+// raw pointer field may, but only `unsafe` code makes one from an address. False when unsure.
+bool holds_no_references(const types::Type* t, int depth = 0);
+
+// The returned variable built in place (performance §4): when every value the function returns is
+// the same local of a struct, array or tuple type (`big x = ...; x.tag = 1; return x;`) and nothing drops it or reads it by name
+// from the AST's code, that local becomes the result (local 0) and the `_0 = move _t` go. It is
+// then built where the caller wants the result (the backend passes that place). The local left
+// over gets `void_type` (no slot).
+void place_result(Function& f, const types::Type* void_type);
 
 // The text form (`edaxc dump-eir`).
 std::string print(const Function& f, const std::string& name);

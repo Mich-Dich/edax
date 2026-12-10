@@ -10,4 +10,5 @@ moved 10 entities, sum 15.0
 enemies not dead: 3
 table total 15.0
 parallel sum 20025.0
+parallel by rows sum 40035.0
 --- stderr

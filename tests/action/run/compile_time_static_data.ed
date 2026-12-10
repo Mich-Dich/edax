@@ -1,0 +1,102 @@
+// RUN: edaxc run %s
+// Compile-time values that own memory (std::darray, std::string, structs and lists of them,
+// lambdas as std::fn_ptr, enums with payloads) stored in the program as read-only static data.
+import std;
+
+view struct entry {
+    std::static_str name;
+    std::span<u32> values;
+}
+
+struct op {
+    std::static_str name;
+    std::fn_ptr<u32(u32)> run;
+}
+
+compile_time std::darray<u32> build_list() {
+    mut std::darray<u32> r = default;
+    for (u32 i : 0..5) { r.push(i * 10); }
+    r.insert(0, 7);
+    std::option<u32> last = r.pop();
+    r.push(last.value_or(0) + 1);
+    return r;
+}
+
+compile_time std::string build_text() {
+    mut std::string s = default;
+    for (u32 i : 0..10) { s.push_str("ab"); }
+    s.push('!');
+    return s;
+}
+
+compile_time std::darray<std::string> words() {
+    mut std::darray<std::string> w = default;
+    w.push(std::string::from("short"));
+    w.push(std::string::from("a much longer text than twenty-three bytes"));
+    return w;
+}
+
+compile_time std::darray<u32> list = build_list();
+compile_time std::string text = build_text();
+compile_time std::darray<std::string> all_words = words();
+compile_time std::span<entry> entries = [entry{ .name = "a", .values = [1, 2] }, entry{ .name = "b", .values = [3] }];
+compile_time std::span<op> ops = [op{ .name = "twice", .run = [](u32 x) -> u32 { return x * 2; } },
+                                  op{ .name = "thrice", .run = [](u32 x) -> u32 { return x * 3; } }];
+compile_time std::span<std::option<u32>> maybe = [std::some(5u32), std::none, std::some(9u32)];
+
+struct option_spec {
+    std::string long_name = default;
+    std::darray<std::string> aliases = default;
+    u32 flags = 0;
+}
+
+compile_time std::darray<option_spec> specs() {
+    mut std::darray<option_spec> out = default;
+    mut option_spec a = default;
+    a.long_name = std::string::from("verbose");
+    a.aliases.push(std::string::from("v"));
+    a.aliases.push(std::string::from("loud"));
+    a.flags = 3;
+    out.push(move a);
+    mut option_spec b = default;
+    b.long_name = std::string::from("output-directory-for-generated-files");
+    b.flags = 1;
+    out.push(move b);
+    return out;
+}
+
+compile_time std::darray<option_spec> all_specs = specs();
+compile_time std::darray<std::darray<u32>> grid = std::darray<std::darray<u32>>::from([std::darray<u32>::from([1, 2]), std::darray<u32>::from([3])]);
+
+u32 local_sum() {
+    compile_time std::darray<u32> local = build_list();
+    mut u32 s = 0;
+    for (u32 x : local) { s += x; }
+    return s;
+}
+
+std::darray<u32>& shared_list() {
+    return list;
+}
+
+i32 main() {
+    for (u32 x : list) { std::print(f"{x} "); }
+    std::println(f"| {list.length()} {list[2]}");
+    std::println(f"{text.as_str()} {text.length()}");
+    for (std::string& w : all_words) { std::println(f"{w.as_str()} {w.length()}"); }
+    std::string copy = all_words[1].clone();
+    std::println(f"{copy.as_str()}");
+    for (entry& e : entries) { std::println(f"{e.name} {e.values.length()}"); }
+    for (op& o : ops) { std::println(f"{o.name} {o.run(7)}"); }
+    for (std::option<u32>& m : maybe) { std::println(f"{m.value_or(0)}"); }
+    for (option_spec& sp : all_specs) {
+        std::print(f"{sp.long_name.as_str()} {sp.flags}:");
+        for (std::string& a : sp.aliases) { std::print(f" {a.as_str()}"); }
+        std::println("");
+    }
+    std::println(f"{grid[0][1]} {grid[1][0]} {grid.length()}");
+    std::println(f"{local_sum()} {local_sum()} {shared_list().length()}");
+    std::darray<u32> owned = list.clone();
+    std::println(f"{owned.length()}");
+    return 0;
+}

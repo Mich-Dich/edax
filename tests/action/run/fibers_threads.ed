@@ -1,0 +1,47 @@
+// RUN: edaxc run --mode=release %s
+// A fiber continued on other threads reads each thread's thread_local after suspending, also
+// when optimized: its address is not kept across @std::may_switch_fiber calls (generators §3).
+import std;
+
+thread_local mut u32 worker = 0;
+
+// Reads this thread's `worker` before and after suspending: the fiber may continue elsewhere.
+@std::may_switch_fiber
+void step_twice(mut std::darray<u32>& seen) {
+    seen.push(worker);
+    std::fiber::suspend();
+    seen.push(worker);
+    std::fiber::suspend();
+    seen.push(worker);
+}
+
+i32 main() {
+    std::shared_ptr<std::mutex<std::darray<u32>>> log = std::shared_ptr<std::mutex<std::darray<u32>>>::make(std::mutex<std::darray<u32>>::make(default));
+    std::shared_ptr<std::mutex<std::darray<u32>>> inner = log.clone();
+    mut std::fiber f = std::fiber::make([move inner]() {
+        mut std::darray<u32> seen = default;
+        step_twice(mut seen);
+        mut std::mutex_guard<std::darray<u32>> g = inner->lock();
+        for (u32 x : seen) { (*g).push(x); }
+    });
+    worker = 1;
+    _ = f.resume();
+    std::thread::handle<std::fiber> a = std::thread::spawn([mut move f]() -> std::fiber {
+        worker = 2;
+        mut std::fiber g = std::take(mut f);
+        _ = g.resume();
+        return g;
+    });
+    mut std::fiber back = a.join();
+    std::thread::handle<bool> b = std::thread::spawn([mut move back]() -> bool {
+        worker = 3;
+        mut std::fiber g = std::take(mut back);
+        return g.resume();
+    });
+    bool more = b.join();
+    std::mutex_guard<std::darray<u32>> g = log->lock();
+    std::print(f"more {more}:");
+    for (u32 x : *g) { std::print(f" {x}"); }
+    std::println("");
+    return 0;
+}

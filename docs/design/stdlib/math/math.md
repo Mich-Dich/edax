@@ -99,11 +99,13 @@ The plain names are **right-handed with clip-space depth from 0 to 1**: Vulkan, 
 | | |
 |---|---|
 | Make | `identity()`, `from_axis_angle(axis, angle)`, `rotation_x/y/z(angle)`, `from_euler(pitch, yaw, roll)`, `from_mat3(m)`, `from_mat4(m)`, `look_rotation(forward, up)`, `rotation_between(from, to)` |
-| Use | `q * q` (the right one first), `q * v` (rotates a `vec3`), `conjugate`, `inverse`, `normalize`, `dot`, `length`, `nlerp`, `slerp`, `angle(a, b)` |
-| Read | `q.axis()`, `q.angle()`, `q.to_euler()`, `q.forward()`, `q.right()`, `q.up()` |
+| Use | `q * q` (the right one first), `q * v` (rotates a `vec3`), `conjugate`, `inverse`, `normalize`, `dot`, `length`, `nlerp`, `slerp`, `angle(a, b)`, `integrate(q, angular_velocity, dt)`, `angular_velocity(a, b, dt)` |
+| Read | `q.axis()`, `q.angle()`, `q.to_euler()`, `q.forward()`, `q.right()`, `q.up()`, `to_axis_angle(q)` (an `axis_angle`: the short way, 0 to π), `decompose_swing_twist(q, axis)` (a `swing_twist` with `q == swing * twist`) |
 
 - Euler angles are pitch (around x), yaw (around y), roll (around z), applied roll first, then pitch, then yaw: a first-person camera with y up. `to_euler` returns the `euler_angles` that `from_euler` takes.
 - `nlerp` is several times cheaper than `slerp`, follows the same path and is only slightly uneven in speed: the usual choice for blending animations.
+- The swing-twist split is how joint limits see a bone: the twist is the turn around the bone's own axis, the swing the change of its direction, and each gets its own limit.
+- `integrate` turns a rotation at an angular velocity (an axis scaled by radians per second) for `dt` seconds, exactly; `angular_velocity` is its inverse. Rotational springs and physics step with them.
 
 `transform` is a translation, a rotation and a scale: what a scene keeps per object (40 bytes instead of 64, it interpolates, and it never drifts into a shear).
 - `parent * child` puts the child into the parent's space; `to_mat4()` is the matrix for the GPU; `transform::from_mat4(m)` takes a matrix apart.
@@ -126,8 +128,10 @@ The plain names are **right-handed with clip-space depth from 0 to 1**: Vulkan, 
 - A frustum made from `projection * view` is in world space; from `projection * view * model`, in the object's space.
 - Frustum tests are conservative, as culling wants: a shape just outside a corner can count as visible.
 
-### 9. Curves
+### 9. Curves and springs
 `bezier(p0, p1, p2, t)` (quadratic), `bezier(p0, p1, p2, p3, t)` (cubic), `bezier_tangent`, `hermite(p0, m0, p1, m1, t)`, `catmull_rom(p0, p1, p2, p3, t)`: on numbers and vectors.
+
+`spring(mut value, mut velocity, target, frequency, damping, dt)` moves a number or vector like a damped spring: `frequency` in hertz, `damping` 0 (swings forever) to 1 (critically damped) and above (creeps in). It solves the spring over the step instead of stepping it, so one big step lands where many small ones do and no stiffness makes it explode. Secondary motion (tails, antennae, a body bouncing on its legs) is built from it.
 
 ### 10. Easing: `std::math::ease`
 `in_`, `out_` and `in_out_` forms of `quad cubic quart quint sine expo circ back elastic bounce`: `t` from 0 to 1 in, the eased progress out. `m::lerp(from, to, ease::out_cubic(t))`.
@@ -143,7 +147,21 @@ The plain names are **right-handed with clip-space depth from 0 to 1**: Vulkan, 
 - Every function takes an optional `seed` and is a pure function of its input: the same value on every machine and thread, in any order, so a world can be generated in pieces.
 - The lattice is hashed, not looked up in a permutation table: the noise doesn't repeat every 256 units.
 
-### 12. Packed formats: `std::math::pack`
+### 12. Random numbers: `std::math::random`
+A seeded stream of numbers (PCG32, 16 bytes, no heap): `mut m::random rng = m::random::make(seed);`. The same seed gives the same numbers on every machine and in every run, so one seed stands for a whole generated cave or creature.
+
+| | |
+|---|---|
+| Streams | `make(seed)`, `make(seed, stream)`, `split(key)`, `split("name")` |
+| Bits | `next_u32()`, `next_u64()` |
+| Numbers | `unit()` (0 to 1, 1 excluded), `unit_f64()`, `range(lo, hi)` (f32, or i32 with `hi` excluded), `index(count)`, `chance(p)`, `sign()`, `gaussian(mean, deviation)` |
+| Shapes | `on_sphere()`, `in_ball()`, `in_disc()`, `rotation()` (all evenly spread) |
+
+- `split` makes an independent stream from a key without advancing the one it comes from: `rng.split("legs")` and `rng.split("colours")` stay the same when the other one draws more numbers, so a generator can grow without changing what it already made. Keys made of text are hashed the same way on every run (`std::hash` has a per-process seed and isn't used).
+- Noise (section 11) is for values that depend on a position; `random` is for sequences of choices.
+- Not for cryptography.
+
+### 13. Packed formats: `std::math::pack`
 | Function | Bits | |
 |---|---|---|
 | `unorm8(vec4)`, `snorm8(vec4)` | 4 × 8 | Colours; `VK_FORMAT_R8G8B8A8_UNORM`, `GL_RGBA` + `GL_UNSIGNED_BYTE` |
@@ -154,7 +172,7 @@ The plain names are **right-handed with clip-space depth from 0 to 1**: Vulkan, 
 - Each has its `unpack_...`. Values outside the range are clamped, packing rounds to the nearest step, the first component is in the lowest bits.
 - Half floats need no function: `v.to<f16>()`.
 
-### 13. Rectangles and colours
+### 14. Rectangles and colours
 `rect` is a top-left corner and a size (`x`, `y`, `width`, `height`), y down as on screens.
 - `rect::from_corners(a, b)` (any order), `rect::at(origin, size)`; `left`, `top`, `right`, `bottom`, `origin`, `size`, `center`.
 - `contains(p)`: the left and top edges are inside, the right and bottom edges aren't, so rectangles that share an edge don't both contain a point on it.

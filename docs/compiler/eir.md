@@ -18,8 +18,8 @@ checks are decided while LLVM instructions are emitted, so:
   can't overflow when `i < len`, needs the checks as values the compiler can look at (performance §5).
 - **Generators need a state machine.** A resumable function is split at its suspension points; the locals that live across
   one go into the frame. That is a transformation of a control-flow graph with explicit locals (generators page).
-- **Moves and in-place construction can't be promised.** They are true of the code edaxc generates, but nothing says so
-  (performance §3, §4).
+- **Moves and in-place construction can't be promised.** They were true of the code edaxc generated, but nothing said so
+  (performance §3, §4). Now they are: see [Built in place](#built-in-place).
 - **The backend is one 570 KB file** where semantics and LLVM details are mixed.
 
 ## Shape
@@ -201,8 +201,9 @@ the caller, where the loop around it is:
 - **Getters.** A method that only returns a field of `this` (`usize length() { return this.count; }`) is not called: its
   value is read where it is (`_3 = copy (*_4).count`).
 - **What range analysis adds.** Relations between *terms*: a key plus a number. A key is a tracked local, a constant,
-  or a stable place, a field of what an immutable reference parameter refers to (`(*_1).count`) or of a parameter that
-  is never written or lent mutably (`_1.count` of a `std::span`). The aliasing rule keeps such an object as it is while
+  or a stable place, a field of what a reference parameter refers to (`(*_1).count`) or of a local or parameter whose
+  address no raw pointer, move or stored value takes (`_1.count` of a `std::span`, of a local `std::darray`); what
+  a statement changes of it is forgotten there (see [What calls change](#what-calls-change)). The aliasing rule keeps such an object as it is while
   the function runs (not for a type marked `@std::interior_mutable`, and not in generators or resumables, whose caller
   runs between their steps). A copy remembers what it equals, a reference what it refers to, and the `.0` of a
   `CheckedAdd` / `CheckedSub` with a constant is its operand plus or minus it (it is read only after the assert that
@@ -212,7 +213,7 @@ the caller, where the loop around it is:
   `while (i < xs.length())`, `if (i < xs.length())`, `xs[i] * xs[i + 1]` after `i + 1 < xs.length()`,
   `xs[xs.length() - 1]` after `xs.length() > 0`, and a `grid::cell(x, y)` check `x < this.width && y < this.height`
   inside a loop over both.
-- **What it leaves.** `xs[i]` with an index from outside; a `mut` reference (`xs.pop()` may run in the loop). The
+- **What it leaves.** `xs[i]` with an index from outside; a length a call in the loop may change (`xs.pop()`). The
   condition's temporaries of a removed check go too.
 
 ## Loops checked before they run
@@ -230,12 +231,66 @@ E6c checks that once, before the loop, without changing what the program does:
 - **The same program.** Both ways run the same statements; the copy only lacks checks proven never to fail on it. When
   a test fails, the loop as written panics at the same index, after the same work.
 - **Reporting.** `Function::hoisted` lists the checks the copy doesn't need; `dump-eir` ends with "checked before the
-  loop, so not in its copy". `explain-checks` still lists them as kept: the loop as written has them.
+  loop, so not in its copy". `explain-checks` lists them as `before` ("checked before the loop: its copy runs without
+  it") and counts them among the kept ones, since the loop as written has them; `@std::no_checks_left` still reports
+  them.
 - A run `xs[i]`, `xs[i + 1]`, `xs[i + 2]` outside a loop stays three checks: one test for all of them would have to be
   made without overflowing and give the same panic. LLVM merges them when it can.
 - **Soundness.** 520 random functions (loops and `if`s over `std::darray` and `std::span` with `<`, `<=`, `!=`, `+ 1`
   bounds and shifted indexes, up to the length or to a bound from outside) panicked and printed the same with and
   without range analysis and the loops' copies.
+
+## What calls change
+
+Up to E9 a local or a `mut` reference parameter lent mutably anywhere (`xs[i] = v` lends `&mut xs` to `operator[]`)
+was not stable at all: its length was unknown everywhere, and a loop over a local `std::darray` up to `n` kept its checks.
+E10 forgets only what a statement may change, where it runs:
+- **Where references point.** `Origins` follows, to a fixed point over the whole function, what each reference and raw
+  pointer local may point into: a root (a stable local, or what a reference parameter refers to) and, when known, its
+  first field. `&mut _1`, `&(*_2).items`, a pointer made from one (`p.offset(i)`) and a call's result its effects say
+  may point into an argument all point into their root.
+- **What a statement changes.** A write or `drop` through a place, a `mut` argument (mapped through the callee's
+  effects), and the locals a builtin's AST code reads by name. Range analysis removes, at that statement, the facts
+  about those roots and fields (`kill`); a write to `xs.items[i]` leaves `xs.count` alone.
+- **Effects of a function** (`summarize_effects`, `effects_of`): per parameter, the fields of what it refers to that the
+  function may change (`all` when unsure), and whether the result may point into it. They come from the callee's own
+  EIR, lowered without proving its checks, cached per type context, with a guard for recursion (a function being
+  summarized changes everything). `operator[] mut` of `std::darray` changes none of its fields; `push` changes
+  `count`. Generators and resumables change everything.
+- **Escapes.** A reference kept where it can't be followed (a struct, tuple, list, closure, callable, `std::format_args`,
+  a moved value) makes its root unstable everywhere, as does a raw pointer to it. A builtin's AST code (`std::println`
+  with a hole `{total(xs)}`) only changes what it reads at that statement when it can't keep a reference: its result is
+  dropped or holds none, and every local it reads is a reference or holds none (only `view` types store references).
+- **Proven now.** `for (usize i : 0..n) { xs[i] = xs[i] + 1.0; }` over a local or a `mut std::darray<f32>&` parameter
+  runs as a copy without checks after one test `n <= xs.count`; `for (usize i : 0..xs.length())` is proven outright.
+  A loop calling `xs.push(...)` or a function that does keeps its checks.
+- **Soundness.** 316 random programs that end (loops over a local and a `mut` reference parameter, writes through `[]`, calls that
+  keep, grow, shrink or replace the darray, also in `std::println` holes, references to elements) printed and panicked
+  the same with and without range analysis, in debug and release builds.
+
+## Built in place
+
+What performance §3–4 promise, made by `place_result` (EIR) and the backend:
+- **The returned variable.** `place_result` runs after drop elaboration: when every `_0 = copy|move _t` names the same
+  local `_t` of a struct, array or tuple type, `_0` appears nowhere else, `_t` is not a parameter, not dropped, and not
+  read by name by a builtin's AST code, every use of `_t` becomes `_0` and those statements go. `_t` keeps its index
+  with type `void` (no slot); `_0` takes its name for the debugger.
+- **The result slot is the caller's.** The backend marks `_0`'s slot `edax.result`; for a function whose large result
+  goes through a pointer (`lower_aggregates`), that slot is the pointer. A `return` of what is there copies nothing.
+- **A call into a place** (`in_place`): `place = f(...)` with the place a local whose address nothing takes (no `ref`
+  operand, no builtin reading it by name, no entry-check binding) and that no argument names, or `(*_r).…` through
+  one reference local when no argument holds a reference (`holds_no_references`). The backend computes the place first
+  and marks the call `edax.in_place`; `lower_aggregates` passes the store's address as the call's result pointer.
+  Calls whose old value needs dropping never take this path: the lowering builds those in a temporary, drops, moves.
+- **Literals** (`built_in_place`): `place = T{...}` and `place = default T` of a struct store each field into the
+  place (given operands evaluated first), and a defaulted struct field is built in its field. Not into a global.
+- **Call fields of a literal** (`find_field_calls`): `_t = f(...); ...; place = T{ .x = move _t, ... }` in one block,
+  `_t` an unnamed temporary used only there, the call allowed into `place.x` by the rule above, and nothing in between
+  touching `place`'s local (or holding a reference, through a deref): the call writes `place.x` and the literal skips it.
+- **Moves.** A large load whose one use is a store with no write in between is copied once, from the source at the
+  store (`memmove`: the two may be one object).
+- **Tests.** Unit tests count the `memcpy`/`memmove` in the unoptimized IR of the cases above, and check that `v =
+  keep(v)` and `p.x = from(p)` keep their temporary.
 
 ## Enums and `match`
 
@@ -546,6 +601,8 @@ benchmarks is in EIR.
 | E8d | Dynamic dispatch and SIMD | classes with a base or a vtable as values, virtual calls, interface references and calls (fields, smart pointers, between interfaces), SIMD vectors, masks and their operators (see [Dynamic dispatch and SIMD](#dynamic-dispatch-and-simd)) | done |
 | E8e | The AST backend goes | what is left (`map_error` / `or_error`, `std::panic`, references to the value of `if` / `match`, arguments of `std::print` that don't only read, `cast::checked` / `cast::dynamic`, `@std::dispatch_hint`, wrapped bodies, loops that take a container's elements, tuple patterns, tuples of references, unions); insights and `@std::simd::must_vectorize` from EIR; every function from EIR; the AST function bodies and control flow deleted (see [The last constructs](#the-last-constructs)) | done |
 | E9 | Interface templates | `template<type T> interface I`: instances implemented by types and type templates, extending each other, defaults with the instance's types, deduction from the implemented instance; generators as `std::sequence<T>` and resumables as `std::awaitable<U>` (interface references through a table of their own, `for` and `await` through the table), `std::boxed_generator<T>` and `std::boxed_awaitable<T>`, generators and resumables calling themselves through a box (see [Interface templates](#interface-templates)) | done |
+| E10 | What calls change | where references and pointers point (`Origins`), what each statement changes, effect summaries of callees; stable locals and `mut` reference parameters forgotten only where something changes them; `explain-checks` shows checks a loop's copy runs without as `before` (see [What calls change](#what-calls-change)) | done |
+| E11 | Built in place | the returned variable as the result (`place_result`), the result slot as the caller's pointer, calls into the place they initialize or are assigned to, literals field by field, call fields of a literal, a move as one copy (see [Built in place](#built-in-place)) | done |
 
 E2 was planned as ownership and E3 as references and methods; they swapped places, because almost every value that needs
 dropping is used through methods, and methods over plain data (`std::math`, most of the library's helpers) need no drops.

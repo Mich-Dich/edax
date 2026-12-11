@@ -5,8 +5,8 @@ set of compiler intrinsics in `std::raw`; all of them require `unsafe`:
 
 | Intrinsic | Does |
 |---|---|
-| `std::raw::allocate<T>(n)` | Heap memory for `n` values of `T` (`std::raw_ptr<mut T>`); panics when out of memory |
-| `std::raw::reallocate(p, n)` | Grows or shrinks the block to `n` values (it may move) |
+| `std::raw::allocate<T>(n)` | Heap memory for `n` values of `T` (`std::raw_ptr<mut T>`), on `T`'s alignment (also past 16 bytes, e.g. `std::cache_aligned<T>`, through `aligned_alloc` or the global allocator's `alignment`); panics when out of memory |
+| `std::raw::reallocate(p, n)` | Grows or shrinks the block to `n` values (it may move; an over-aligned block keeps its alignment) |
 | `std::raw::free(p)` | Releases the block. The values in it are **not** destroyed |
 | `std::raw::read(p)` | Moves the value out of `*p` (the memory is left as if moved from) |
 | `std::raw::write(p, v)` | Moves `v` into `*p` **without** destroying what was there |

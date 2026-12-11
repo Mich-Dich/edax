@@ -30,7 +30,7 @@ _ = events.send(mut w, damage{ .amount = 30 });
 | Call | Does |
 |---|---|
 | `bus<C>::make(options)` | A bus; `options.max_cascade` (10000): follow-ups per `send` before it panics (an event loop) |
-| `subscribe<E>([options,] handler)` | `handler(mut E&, mut dispatch<C>&) -> flow` for every `E` from now on. Returns a `subscription` |
+| `subscribe<E>([options,] handler)` | `handler(mut E&, mut dispatch<C>&) -> flow` for every `E` from now on. Returns a `subscription`. `handler` is any callable of that shape (a lambda, a `std::function`); the bus keeps it behind one function table, so a send costs one indirect call per handler |
 | `send<E>(mut ctx, event)` | Delivers now: handlers in priority order (higher first, equal ones in subscription order) until one returns `flow::stop`; then the follow-ups. Returns `stop` if a handler stopped it |
 | `enqueue<E>(event)`, `dispatch_queued(mut ctx)` | Keeps the event; later sends everything kept, in order, each with its follow-ups. Returns how many |
 | `subscriber_count<E>()` | Handlers still subscribed |

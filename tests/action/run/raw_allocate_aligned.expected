@@ -1,0 +1,4 @@
+exit: 0
+--- stdout
+aligned and kept: true
+--- stderr

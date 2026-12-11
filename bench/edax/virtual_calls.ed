@@ -1,5 +1,5 @@
 // 1M shapes of three kinds behind an interface, in random order: 100 passes summing their area
-// (100M calls through the interface's table).
+// (100M calls through the interface's table; the by-value counterpart is variant_calls).
 import std;
 
 interface shape {

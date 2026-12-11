@@ -130,14 +130,13 @@ namespace std::event {
     public:
         static std::event::bus<C> make(std::event::bus_options options) { return std::event::bus<C>{ .settings = options }; }
 
-        template<type E>
-        std::event::subscription subscribe(std::function<std::event::flow(mut E&, mut std::event::dispatch<C>&)> handler) mut {
-            return this.subscribe<E>(std::event::subscribe_options{}, move handler);
+        template<type E, type F>
+        std::event::subscription subscribe(F handler) mut {
+            return this.subscribe<E, F>(std::event::subscribe_options{}, move handler);
         }
 
-        template<type E>
-        std::event::subscription subscribe(std::event::subscribe_options options,
-                                           std::function<std::event::flow(mut E&, mut std::event::dispatch<C>&)> handler) mut {
+        template<type E, type F>
+        std::event::subscription subscribe(std::event::subscribe_options options, F handler) mut {
             compile_time check (!std::meta::is_view<E>()) else f"an event may be kept for later, so it can't borrow; '{std::type_name<E>()}' is a view";
             std::shared_ptr<std::atomic<bool>> flag = std::shared_ptr<std::atomic<bool>>::make(std::atomic<bool>::make(true));
             mut std::darray<std::event::handler_entry<C>>& list = this.tables.get_or_insert(std::meta::type_id<E>(), std::darray<std::event::handler_entry<C>>{});

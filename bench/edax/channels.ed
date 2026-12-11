@@ -1,0 +1,20 @@
+// std::channel: two producer threads send 2M numbers each through a bounded channel (1024) to
+// the main thread, which sums them.
+import std;
+
+i32 main() {
+    std::channel<u64> ch = std::channel<u64>::bounded(1024);
+    std::channel_sender<u64> a = ch.sender();
+    std::channel_sender<u64> b = ch.sender();
+    std::channel_receiver<u64> r = ch.receiver();
+    std::thread::handle<void> ta = std::thread::spawn([move a]() { for (u64 i : 0..2000000) { _ = a.send(i); } });
+    std::thread::handle<void> tb = std::thread::spawn([move b]() { for (u64 i : 0..2000000) { _ = b.send(i * 2); } });
+    mut u64 sum = 0;
+    for (u32 n : 0..4000000) {
+        sum += r.receive().expect("a value");
+    }
+    ta.join();
+    tb.join();
+    std::println(f"{sum}");
+    return 0;
+}

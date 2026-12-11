@@ -34,6 +34,11 @@ i32 main() {
         values.push(1);
         std::println(f"{text.length()} {values.length()}: {app::blocks.load(std::memory_order::relaxed)} blocks in use");
     }
+    unsafe {   // an over-aligned type: the allocator is asked for its alignment
+        std::raw_ptr<mut std::cache_aligned<u64>> p = std::raw::allocate<std::cache_aligned<u64>>(3);
+        std::println(f"aligned: {cast::reinterpret<u64>(p) % 64 == 0}, {app::blocks.load(std::memory_order::relaxed)} block in use");
+        std::raw::free(p);
+    }
     std::println(f"after: {app::blocks.load(std::memory_order::relaxed)} blocks in use, {app::bytes.load(std::memory_order::relaxed) > 0}");
     return 0;
 }

@@ -1,0 +1,10 @@
+exit: 0
+--- stdout
+original: 3360 bytes, as made by zlib: true
+dynamic: 3360 bytes, same: true
+dynamic cut off fails: true
+fixed: 3360 bytes, same: true
+fixed cut off fails: true
+stored: 500 bytes, same: true
+stored cut off fails: true
+--- stderr

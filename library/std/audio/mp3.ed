@@ -408,6 +408,15 @@ namespace std::audio {
         }
     }
 
+    // Eight bytes as a big-endian number (one load and a byte swap once optimized).
+    @std::inline_always
+    private unsafe u64 mp3_load_be64(std::raw_ptr<u8> p) {
+        mut u64 v = 0;
+        std::raw::copy(cast::reinterpret<std::raw_ptr<mut u8>>(mut &v), p, 8);
+        return ((v & 0xff) << 56) | ((v & 0xff00) << 40) | ((v & 0xff0000) << 24) | ((v & 0xff000000) << 8)
+             | ((v >> 8) & 0xff000000) | ((v >> 24) & 0xff0000) | ((v >> 40) & 0xff00) | (v >> 56);
+    }
+
     // Reads bits from the most significant down; reading past `limit` gives zeros (as minimp3's get_bits)
     private view struct mp3_bits {
         std::span<u8>   bytes;
@@ -415,8 +424,13 @@ namespace std::audio {
         usize           limit = 0;
 
         // The 32 bits from `at` (zeros past the bytes)
+        @std::inline_always
         u32 window(usize at) {
             usize first = at >> 3;
+            if (first + 8 <= this.bytes.length()) {   // one big-endian load
+                u64 word = unsafe { mp3_load_be64(this.bytes.as_ptr().offset(first)) };
+                return cast::truncate<u32>((word << cast<u64>(at & 7)) >> 32);
+            }
             mut u64 v = 0;
             for (usize i : 0..5) {
                 v <<= 8;
@@ -425,11 +439,13 @@ namespace std::audio {
             return cast::truncate<u32>(v >> cast<u64>(8 - (at & 7)));
         }
 
+        @std::inline_always
         u32 peek(u32 n) {
             if (n == 0) { return 0; }
             return this.window(this.pos) >> (32 - n);
         }
 
+        @std::inline_always
         void skip(u32 n) mut { this.pos += cast<usize>(n); }
 
         u32 get(u32 n) mut {
@@ -670,6 +686,9 @@ namespace std::audio {
         mut usize scale = 0;
         mut usize d = out_at;
         usize end = out_at + 576;
+        run_time check (end <= dst.length()) else "mp3_huffman out of range";
+        // (every write below is guarded by `< end`, checked against the length above)
+        std::raw_ptr<mut f32> out = unsafe { dst.as_mut_ptr() };
         mut i32 np = 0;
         while (big_val_cnt > 0 && ireg < 3) {
             usize table = cast<usize>(gr.table_select[ireg]);
@@ -703,7 +722,7 @@ namespace std::audio {
                             i32 negative = cast::truncate<i32>(bs.peek(1));
                             v = mp3_pow43[cast::truncate<usize>(16 + lsb - 16 * negative)] * one;
                         }
-                        if (d < end) { dst[d] = v; }
+                        if (d < end) { unsafe { std::raw::write(out.offset(d), v); } }
                         d += 1;
                         if (lsb != 0) { bs.skip(1); }
                         leaf >>= 4;
@@ -738,7 +757,7 @@ namespace std::audio {
             }
             for (usize s : 0..2) {
                 if ((leaf & (128 >> cast::truncate<i32>(s))) != 0) {
-                    if (d + s < end) { dst[d + s] = if (bs.peek(1) == 1) { -one } else { one }; }
+                    if (d + s < end) { unsafe { std::raw::write(out.offset(d + s), if (bs.peek(1) == 1) { -one } else { one }); } }
                     bs.skip(1);
                 }
             }
@@ -752,7 +771,7 @@ namespace std::audio {
             }
             for (usize s : 2..4) {
                 if ((leaf & (128 >> cast::truncate<i32>(s))) != 0) {
-                    if (d + s < end) { dst[d + s] = if (bs.peek(1) == 1) { -one } else { one }; }
+                    if (d + s < end) { unsafe { std::raw::write(out.offset(d + s), if (bs.peek(1) == 1) { -one } else { one }); } }
                     bs.skip(1);
                 }
             }
@@ -762,11 +781,16 @@ namespace std::audio {
     }
 
     private void mp3_midside(mut std::darray<f32>& g, usize left, usize n) {
-        for (usize i : 0..n) {
-            f32 a = g[left + i];
-            f32 b = g[left + 576 + i];
-            g[left + i] = a + b;
-            g[left + 576 + i] = a - b;
+        run_time check (left + 576 + n <= g.length() && n <= 576) else "mp3_midside out of range";
+        unsafe {
+            std::raw_ptr<mut f32> l = g.as_mut_ptr().offset(left);
+            std::raw_ptr<mut f32> r = l.offset(576);
+            for (usize i : 0..n) {
+                f32 a = *l.offset(i);
+                f32 b = *r.offset(i);
+                std::raw::write(l.offset(i), a + b);
+                std::raw::write(r.offset(i), a - b);
+            }
         }
     }
 
@@ -866,17 +890,21 @@ namespace std::audio {
     }
 
     private void mp3_antialias(mut std::darray<f32>& g, usize at, i32 nbands) {
-        mut usize base = at;
-        mut i32 n = nbands;
-        while (n > 0) {
-            for (usize i : 0..8) {
-                f32 u = g[base + 18 + i];
-                f32 dn = g[base + 17 - i];
-                g[base + 18 + i] = u * mp3_alias_butterflies[i] - dn * mp3_alias_butterflies[8 + i];
-                g[base + 17 - i] = u * mp3_alias_butterflies[8 + i] + dn * mp3_alias_butterflies[i];
+        run_time check (nbands <= 0 || at + 18 * cast::truncate<usize>(cast<i64>(nbands)) + 8 <= g.length()) else "mp3_antialias out of range";
+        std::raw_ptr<mut f32> gp = unsafe { g.as_mut_ptr() };
+        unsafe {
+            mut usize base = at;
+            mut i32 n = nbands;
+            while (n > 0) {
+                for (usize i : 0..8) {
+                    f32 u = *gp.offset(base + 18 + i);
+                    f32 dn = *gp.offset(base + 17 - i);
+                    std::raw::write(gp.offset(base + 18 + i), u * mp3_alias_butterflies[i] - dn * mp3_alias_butterflies[8 + i]);
+                    std::raw::write(gp.offset(base + 17 - i), u * mp3_alias_butterflies[8 + i] + dn * mp3_alias_butterflies[i]);
+                }
+                n -= 1;
+                base += 18;
             }
-            n -= 1;
-            base += 18;
         }
     }
 
@@ -920,31 +948,37 @@ namespace std::audio {
     }
 
     private void mp3_imdct36(mut std::darray<f32>& g, usize at, mut std::darray<f32>& overlap, usize overlap_at, usize window, usize nbands) {
-        for (usize j : 0..nbands) {
-            usize b = at + j * 18;
-            usize o = overlap_at + j * 9;
-            mut std::array<f32, 9> co = default;
-            mut std::array<f32, 9> si = default;
-            co[0] = -g[b];
-            si[0] = g[b + 17];
-            for (usize i : 0..4) {
-                si[8 - 2 * i] = g[b + 4 * i + 1] - g[b + 4 * i + 2];
-                co[1 + 2 * i] = g[b + 4 * i + 1] + g[b + 4 * i + 2];
-                si[7 - 2 * i] = g[b + 4 * i + 4] - g[b + 4 * i + 3];
-                co[2 + 2 * i] = -(g[b + 4 * i + 3] + g[b + 4 * i + 4]);
-            }
-            mp3_dct3_9(mut co);
-            mp3_dct3_9(mut si);
-            si[1] = -si[1];
-            si[3] = -si[3];
-            si[5] = -si[5];
-            si[7] = -si[7];
-            for (usize i : 0..9) {
-                f32 ovl = overlap[o + i];
-                f32 sum = co[i] * mp3_twiddle9[9 + i] + si[i] * mp3_twiddle9[i];
-                overlap[o + i] = co[i] * mp3_twiddle9[i] - si[i] * mp3_twiddle9[9 + i];
-                g[b + i] = ovl * mp3_window[window + i] - sum * mp3_window[window + 9 + i];
-                g[b + 17 - i] = ovl * mp3_window[window + 9 + i] + sum * mp3_window[window + i];
+        run_time check (at + 18 * nbands <= g.length() && overlap_at + 9 * nbands <= overlap.length()) else "mp3_imdct36 out of range";
+        // (raw pointers: the indices stay inside the ranges checked above)
+        std::raw_ptr<mut f32> gp = unsafe { g.as_mut_ptr() };
+        std::raw_ptr<mut f32> op = unsafe { overlap.as_mut_ptr() };
+        unsafe {
+            for (usize j : 0..nbands) {
+                usize b = at + j * 18;
+                usize o = overlap_at + j * 9;
+                mut std::array<f32, 9> co = default;
+                mut std::array<f32, 9> si = default;
+                co[0] = -*gp.offset(b);
+                si[0] = *gp.offset(b + 17);
+                for (usize i : 0..4) {
+                    si[8 - 2 * i] = *gp.offset(b + 4 * i + 1) - *gp.offset(b + 4 * i + 2);
+                    co[1 + 2 * i] = *gp.offset(b + 4 * i + 1) + *gp.offset(b + 4 * i + 2);
+                    si[7 - 2 * i] = *gp.offset(b + 4 * i + 4) - *gp.offset(b + 4 * i + 3);
+                    co[2 + 2 * i] = -(*gp.offset(b + 4 * i + 3) + *gp.offset(b + 4 * i + 4));
+                }
+                mp3_dct3_9(mut co);
+                mp3_dct3_9(mut si);
+                si[1] = -si[1];
+                si[3] = -si[3];
+                si[5] = -si[5];
+                si[7] = -si[7];
+                for (usize i : 0..9) {
+                    f32 ovl = *op.offset(o + i);
+                    f32 sum = co[i] * mp3_twiddle9[9 + i] + si[i] * mp3_twiddle9[i];
+                    std::raw::write(op.offset(o + i), co[i] * mp3_twiddle9[i] - si[i] * mp3_twiddle9[9 + i]);
+                    std::raw::write(gp.offset(b + i), ovl * mp3_window[window + i] - sum * mp3_window[window + 9 + i]);
+                    std::raw::write(gp.offset(b + 17 - i), ovl * mp3_window[window + 9 + i] + sum * mp3_window[window + i]);
+                }
             }
         }
     }
@@ -1026,162 +1060,182 @@ namespace std::audio {
 
     // The synthesis' DCT-II over the 32 subbands, for each of `n` time slots
     private void mp3_dct_ii(mut std::darray<f32>& g, usize at, usize n) {
-        for (usize k : 0..n) {
-            usize y = at + k;
-            mut std::array<f32, 32> t = default;      // t[0..8), t[8..16), t[16..24), t[24..32): minimp3's t[4][8]
-            for (usize i : 0..8) {
-                f32 x0 = g[y + i * 18];
-                f32 x1 = g[y + (15 - i) * 18];
-                f32 x2 = g[y + (16 + i) * 18];
-                f32 x3 = g[y + (31 - i) * 18];
-                f32 t0 = x0 + x3;
-                f32 t1 = x1 + x2;
-                f32 t2 = (x1 - x2) * mp3_secants[3 * i];
-                f32 t3 = (x0 - x3) * mp3_secants[3 * i + 1];
-                t[i] = t0 + t1;
-                t[8 + i] = (t0 - t1) * mp3_secants[3 * i + 2];
-                t[16 + i] = t3 + t2;
-                t[24 + i] = (t3 - t2) * mp3_secants[3 * i + 2];
+        run_time check (n <= 18 && at + 576 <= g.length()) else "mp3_dct_ii out of range";
+        // (raw pointers: every index is below at + 576, checked above)
+        std::raw_ptr<mut f32> gp = unsafe { g.as_mut_ptr() };
+        unsafe {
+            for (usize k : 0..n) {
+                usize y = at + k;
+                mut std::array<f32, 32> t = default;      // t[0..8), t[8..16), t[16..24), t[24..32): minimp3's t[4][8]
+                for (usize i : 0..8) {
+                    f32 x0 = *gp.offset(y + i * 18);
+                    f32 x1 = *gp.offset(y + (15 - i) * 18);
+                    f32 x2 = *gp.offset(y + (16 + i) * 18);
+                    f32 x3 = *gp.offset(y + (31 - i) * 18);
+                    f32 t0 = x0 + x3;
+                    f32 t1 = x1 + x2;
+                    f32 t2 = (x1 - x2) * mp3_secants[3 * i];
+                    f32 t3 = (x0 - x3) * mp3_secants[3 * i + 1];
+                    t[i] = t0 + t1;
+                    t[8 + i] = (t0 - t1) * mp3_secants[3 * i + 2];
+                    t[16 + i] = t3 + t2;
+                    t[24 + i] = (t3 - t2) * mp3_secants[3 * i + 2];
+                }
+                for (usize r : 0..4) {
+                    usize x = r * 8;
+                    mut f32 x0 = t[x];
+                    mut f32 x1 = t[x + 1];
+                    mut f32 x2 = t[x + 2];
+                    mut f32 x3 = t[x + 3];
+                    mut f32 x4 = t[x + 4];
+                    mut f32 x5 = t[x + 5];
+                    mut f32 x6 = t[x + 6];
+                    mut f32 x7 = t[x + 7];
+                    mut f32 xt = x0 - x7;
+                    x0 += x7;
+                    x7 = x1 - x6;
+                    x1 += x6;
+                    x6 = x2 - x5;
+                    x2 += x5;
+                    x5 = x3 - x4;
+                    x3 += x4;
+                    x4 = x0 - x3;
+                    x0 += x3;
+                    x3 = x1 - x2;
+                    x1 += x2;
+                    t[x] = x0 + x1;
+                    t[x + 4] = (x0 - x1) * 0.70710677;
+                    x5 = x5 + x6;
+                    x6 = (x6 + x7) * 0.70710677;
+                    x7 = x7 + xt;
+                    x3 = (x3 + x4) * 0.70710677;
+                    x5 -= x7 * 0.198912367;
+                    x7 += x5 * 0.382683432;
+                    x5 -= x7 * 0.198912367;
+                    x0 = xt - x6;
+                    xt += x6;
+                    t[x + 1] = (xt + x7) * 0.50979561;
+                    t[x + 2] = (x4 + x3) * 0.54119611;
+                    t[x + 3] = (x0 - x5) * 0.60134488;
+                    t[x + 5] = (x0 + x5) * 0.89997619;
+                    t[x + 6] = (x4 - x3) * 1.30656302;
+                    t[x + 7] = (xt - x7) * 2.56291556;
+                }
+                mut usize out = y;
+                for (usize i : 0..7) {
+                    std::raw::write(gp.offset(out), t[i]);
+                    std::raw::write(gp.offset(out + 18), t[16 + i] + t[24 + i] + t[24 + i + 1]);
+                    std::raw::write(gp.offset(out + 2 * 18), t[8 + i] + t[8 + i + 1]);
+                    std::raw::write(gp.offset(out + 3 * 18), t[16 + i + 1] + t[24 + i] + t[24 + i + 1]);
+                    out += 4 * 18;
+                }
+                std::raw::write(gp.offset(out), t[7]);
+                std::raw::write(gp.offset(out + 18), t[16 + 7] + t[24 + 7]);
+                std::raw::write(gp.offset(out + 2 * 18), t[8 + 7]);
+                std::raw::write(gp.offset(out + 3 * 18), t[24 + 7]);
             }
-            for (usize r : 0..4) {
-                usize x = r * 8;
-                mut f32 x0 = t[x];
-                mut f32 x1 = t[x + 1];
-                mut f32 x2 = t[x + 2];
-                mut f32 x3 = t[x + 3];
-                mut f32 x4 = t[x + 4];
-                mut f32 x5 = t[x + 5];
-                mut f32 x6 = t[x + 6];
-                mut f32 x7 = t[x + 7];
-                mut f32 xt = x0 - x7;
-                x0 += x7;
-                x7 = x1 - x6;
-                x1 += x6;
-                x6 = x2 - x5;
-                x2 += x5;
-                x5 = x3 - x4;
-                x3 += x4;
-                x4 = x0 - x3;
-                x0 += x3;
-                x3 = x1 - x2;
-                x1 += x2;
-                t[x] = x0 + x1;
-                t[x + 4] = (x0 - x1) * 0.70710677;
-                x5 = x5 + x6;
-                x6 = (x6 + x7) * 0.70710677;
-                x7 = x7 + xt;
-                x3 = (x3 + x4) * 0.70710677;
-                x5 -= x7 * 0.198912367;
-                x7 += x5 * 0.382683432;
-                x5 -= x7 * 0.198912367;
-                x0 = xt - x6;
-                xt += x6;
-                t[x + 1] = (xt + x7) * 0.50979561;
-                t[x + 2] = (x4 + x3) * 0.54119611;
-                t[x + 3] = (x0 - x5) * 0.60134488;
-                t[x + 5] = (x0 + x5) * 0.89997619;
-                t[x + 6] = (x4 - x3) * 1.30656302;
-                t[x + 7] = (xt - x7) * 2.56291556;
-            }
-            mut usize out = y;
-            for (usize i : 0..7) {
-                g[out] = t[i];
-                g[out + 18] = t[16 + i] + t[24 + i] + t[24 + i + 1];
-                g[out + 2 * 18] = t[8 + i] + t[8 + i + 1];
-                g[out + 3 * 18] = t[16 + i + 1] + t[24 + i] + t[24 + i + 1];
-                out += 4 * 18;
-            }
-            g[out] = t[7];
-            g[out + 18] = t[16 + 7] + t[24 + 7];
-            g[out + 2 * 18] = t[8 + 7];
-            g[out + 3 * 18] = t[24 + 7];
         }
     }
 
     // Two output samples (frames `pcm` and `pcm + 16 * nch`) from the window's centre taps
     private void mp3_synth_pair(mut std::darray<f32>& pcm, usize at, usize nch, std::darray<f32>& z, usize zat) {
-        mut f32 a = (z[zat + 14 * 64] - z[zat]) * 29.0;
-        a += (z[zat + 64] + z[zat + 13 * 64]) * 213.0;
-        a += (z[zat + 12 * 64] - z[zat + 2 * 64]) * 459.0;
-        a += (z[zat + 3 * 64] + z[zat + 11 * 64]) * 2037.0;
-        a += (z[zat + 10 * 64] - z[zat + 4 * 64]) * 5153.0;
-        a += (z[zat + 5 * 64] + z[zat + 9 * 64]) * 6574.0;
-        a += (z[zat + 8 * 64] - z[zat + 6 * 64]) * 37489.0;
-        a += z[zat + 7 * 64] * 75038.0;
-        pcm[at] = a * (1.0 / 32768.0);
-        usize z2 = zat + 2;
-        mut f32 b = z[z2 + 14 * 64] * 104.0;
-        b += z[z2 + 12 * 64] * 1567.0;
-        b += z[z2 + 10 * 64] * 9727.0;
-        b += z[z2 + 8 * 64] * 64019.0;
-        b += z[z2 + 6 * 64] * -9975.0;
-        b += z[z2 + 4 * 64] * -45.0;
-        b += z[z2 + 2 * 64] * 146.0;
-        b += z[z2] * -5.0;
-        pcm[at + 16 * nch] = b * (1.0 / 32768.0);
+        run_time check (zat + 2 + 14 * 64 < z.length() && at + 16 * nch < pcm.length()) else "mp3_synth_pair out of range";
+        std::raw_ptr<mut f32> pp = unsafe { pcm.as_mut_ptr() };
+        std::raw_ptr<f32> zp = z.as_span().as_ptr();
+        unsafe {
+            mut f32 a = (*zp.offset(zat + 14 * 64) - *zp.offset(zat)) * 29.0;
+            a += (*zp.offset(zat + 64) + *zp.offset(zat + 13 * 64)) * 213.0;
+            a += (*zp.offset(zat + 12 * 64) - *zp.offset(zat + 2 * 64)) * 459.0;
+            a += (*zp.offset(zat + 3 * 64) + *zp.offset(zat + 11 * 64)) * 2037.0;
+            a += (*zp.offset(zat + 10 * 64) - *zp.offset(zat + 4 * 64)) * 5153.0;
+            a += (*zp.offset(zat + 5 * 64) + *zp.offset(zat + 9 * 64)) * 6574.0;
+            a += (*zp.offset(zat + 8 * 64) - *zp.offset(zat + 6 * 64)) * 37489.0;
+            a += *zp.offset(zat + 7 * 64) * 75038.0;
+            std::raw::write(pp.offset(at), a * (1.0 / 32768.0));
+            usize z2 = zat + 2;
+            mut f32 b = *zp.offset(z2 + 14 * 64) * 104.0;
+            b += *zp.offset(z2 + 12 * 64) * 1567.0;
+            b += *zp.offset(z2 + 10 * 64) * 9727.0;
+            b += *zp.offset(z2 + 8 * 64) * 64019.0;
+            b += *zp.offset(z2 + 6 * 64) * -9975.0;
+            b += *zp.offset(z2 + 4 * 64) * -45.0;
+            b += *zp.offset(z2 + 2 * 64) * 146.0;
+            b += *zp.offset(z2) * -5.0;
+            std::raw::write(pp.offset(at + 16 * nch), b * (1.0 / 32768.0));
+        }
     }
 
     // 64 output frames from two time slots of the subbands (`xl` in grbuf; right at xl + 576)
     private void mp3_synth(std::darray<f32>& g, usize xl, mut std::darray<f32>& pcm, usize dstl, usize nch, mut std::darray<f32>& lins, usize lins_at) {
-        usize xr = xl + 576 * (nch - 1);
-        usize dstr = dstl + (nch - 1);
-        usize zlin = lins_at + 15 * 64;
-        lins[zlin + 4 * 15] = g[xl + 18 * 16];
-        lins[zlin + 4 * 15 + 1] = g[xr + 18 * 16];
-        lins[zlin + 4 * 15 + 2] = g[xl];
-        lins[zlin + 4 * 15 + 3] = g[xr];
-        lins[zlin + 4 * 31] = g[xl + 1 + 18 * 16];
-        lins[zlin + 4 * 31 + 1] = g[xr + 1 + 18 * 16];
-        lins[zlin + 4 * 31 + 2] = g[xl + 1];
-        lins[zlin + 4 * 31 + 3] = g[xr + 1];
-        mp3_synth_pair(mut pcm, dstr, nch, lins, lins_at + 4 * 15 + 1);
-        mp3_synth_pair(mut pcm, dstr + 32 * nch, nch, lins, lins_at + 4 * 15 + 64 + 1);
-        mp3_synth_pair(mut pcm, dstl, nch, lins, lins_at + 4 * 15);
-        mp3_synth_pair(mut pcm, dstl + 32 * nch, nch, lins, lins_at + 4 * 15 + 64);
-        mut usize ii = 15;
-        while (ii > 0) {
-            ii -= 1;
-            usize i = ii;
-            lins[zlin + 4 * i] = g[xl + 18 * (31 - i)];
-            lins[zlin + 4 * i + 1] = g[xr + 18 * (31 - i)];
-            lins[zlin + 4 * i + 2] = g[xl + 1 + 18 * (31 - i)];
-            lins[zlin + 4 * i + 3] = g[xr + 1 + 18 * (31 - i)];
-            lins[zlin + 4 * (i + 16)] = g[xl + 1 + 18 * (1 + i)];
-            lins[zlin + 4 * (i + 16) + 1] = g[xr + 1 + 18 * (1 + i)];
-            lins[zlin + 4 * i - 64 + 2] = g[xl + 18 * (1 + i)];
-            lins[zlin + 4 * i - 64 + 3] = g[xr + 18 * (1 + i)];
-            mut std::array<f32, 4> a = default;
-            mut std::array<f32, 4> b = default;
-            // S0(0) S2(1) S1(2) S2(3) S1(4) S2(5) S1(6) S2(7)
-            for (usize k : 0..8) {
-                f32 w0 = mp3_synthesis_window[(14 - i) * 16 + 2 * k];
-                f32 w1 = mp3_synthesis_window[(14 - i) * 16 + 2 * k + 1];
-                usize vz = zlin + 4 * i - k * 64;
-                usize vy = zlin + 4 * i - (15 - k) * 64;
-                for (usize j : 0..4) {
-                    f32 z = lins[vz + j];
-                    f32 y = lins[vy + j];
-                    if (k == 0) {
-                        b[j] = z * w1 + y * w0;
-                        a[j] = z * w0 - y * w1;
-                    } else if ((k & 1) == 1) {
-                        b[j] += z * w1 + y * w0;
-                        a[j] += y * w1 - z * w0;
+        run_time check (nch >= 1 && nch <= 2 && xl + 576 * (nch - 1) + 18 * 31 + 2 <= g.length() && lins_at + 15 * 64 + 4 * 32 <= lins.length()
+                        && dstl + 64 * nch <= pcm.length()) else "mp3_synth out of range";
+        // (raw pointers: the indices below stay inside the ranges checked above)
+        std::raw_ptr<f32> gp = g.as_span().as_ptr();
+        std::raw_ptr<mut f32> lp = unsafe { lins.as_mut_ptr() };
+        std::raw_ptr<mut f32> pp = unsafe { pcm.as_mut_ptr() };
+        unsafe {
+            usize xr = xl + 576 * (nch - 1);
+            usize dstr = dstl + (nch - 1);
+            usize zlin = lins_at + 15 * 64;
+            std::raw::write(lp.offset(zlin + 4 * 15), *gp.offset(xl + 18 * 16));
+            std::raw::write(lp.offset(zlin + 4 * 15 + 1), *gp.offset(xr + 18 * 16));
+            std::raw::write(lp.offset(zlin + 4 * 15 + 2), *gp.offset(xl));
+            std::raw::write(lp.offset(zlin + 4 * 15 + 3), *gp.offset(xr));
+            std::raw::write(lp.offset(zlin + 4 * 31), *gp.offset(xl + 1 + 18 * 16));
+            std::raw::write(lp.offset(zlin + 4 * 31 + 1), *gp.offset(xr + 1 + 18 * 16));
+            std::raw::write(lp.offset(zlin + 4 * 31 + 2), *gp.offset(xl + 1));
+            std::raw::write(lp.offset(zlin + 4 * 31 + 3), *gp.offset(xr + 1));
+            mp3_synth_pair(mut pcm, dstr, nch, lins, lins_at + 4 * 15 + 1);
+            mp3_synth_pair(mut pcm, dstr + 32 * nch, nch, lins, lins_at + 4 * 15 + 64 + 1);
+            mp3_synth_pair(mut pcm, dstl, nch, lins, lins_at + 4 * 15);
+            mp3_synth_pair(mut pcm, dstl + 32 * nch, nch, lins, lins_at + 4 * 15 + 64);
+            mut usize ii = 15;
+            while (ii > 0) {
+                ii -= 1;
+                usize i = ii;
+                std::raw::write(lp.offset(zlin + 4 * i), *gp.offset(xl + 18 * (31 - i)));
+                std::raw::write(lp.offset(zlin + 4 * i + 1), *gp.offset(xr + 18 * (31 - i)));
+                std::raw::write(lp.offset(zlin + 4 * i + 2), *gp.offset(xl + 1 + 18 * (31 - i)));
+                std::raw::write(lp.offset(zlin + 4 * i + 3), *gp.offset(xr + 1 + 18 * (31 - i)));
+                std::raw::write(lp.offset(zlin + 4 * (i + 16)), *gp.offset(xl + 1 + 18 * (1 + i)));
+                std::raw::write(lp.offset(zlin + 4 * (i + 16) + 1), *gp.offset(xr + 1 + 18 * (1 + i)));
+                std::raw::write(lp.offset(zlin + 4 * i - 64 + 2), *gp.offset(xl + 18 * (1 + i)));
+                std::raw::write(lp.offset(zlin + 4 * i - 64 + 3), *gp.offset(xr + 18 * (1 + i)));
+                // The four interleaved lanes (left/right, two time slots) as one vector each: the
+                // same operations per lane, in the same order, as minimp3's scalar code.
+                // S0(0) S2(1) S1(2) S2(3) S1(4) S2(5) S1(6) S2(7)
+                std::span<f32> lanes = std::span<f32>::from_raw(lp, lins.length());
+                usize row = (14 - i) * 16;
+                f32x4 z0 = f32x4::load_unchecked(lanes, zlin + 4 * i);
+                f32x4 y0 = f32x4::load_unchecked(lanes, zlin + 4 * i - 15 * 64);
+                f32x4 v0 = f32x4::splat(mp3_synthesis_window[row]);
+                f32x4 v1 = f32x4::splat(mp3_synthesis_window[row + 1]);
+                mut f32x4 bv = z0 * v1 + y0 * v0;
+                mut f32x4 av = z0 * v0 - y0 * v1;
+                for (usize k : 1..8) {
+                    f32x4 w0 = f32x4::splat(mp3_synthesis_window[row + 2 * k]);
+                    f32x4 w1 = f32x4::splat(mp3_synthesis_window[row + 2 * k + 1]);
+                    f32x4 z = f32x4::load_unchecked(lanes, zlin + 4 * i - k * 64);
+                    f32x4 y = f32x4::load_unchecked(lanes, zlin + 4 * i - (15 - k) * 64);
+                    bv = bv + (z * w1 + y * w0);
+                    if ((k & 1) == 1) {
+                        av = av + (y * w1 - z * w0);
                     } else {
-                        b[j] += z * w1 + y * w0;
-                        a[j] += z * w0 - y * w1;
+                        av = av + (z * w0 - y * w1);
                     }
                 }
+                std::array<f32, 4> a = [av[0], av[1], av[2], av[3]];
+                std::array<f32, 4> b = [bv[0], bv[1], bv[2], bv[3]];
+                f32 scale = 1.0 / 32768.0;
+                std::raw::write(pp.offset(dstr + (15 - i) * nch), a[1] * scale);
+                std::raw::write(pp.offset(dstr + (17 + i) * nch), b[1] * scale);
+                std::raw::write(pp.offset(dstl + (15 - i) * nch), a[0] * scale);
+                std::raw::write(pp.offset(dstl + (17 + i) * nch), b[0] * scale);
+                std::raw::write(pp.offset(dstr + (47 - i) * nch), a[3] * scale);
+                std::raw::write(pp.offset(dstr + (49 + i) * nch), b[3] * scale);
+                std::raw::write(pp.offset(dstl + (47 - i) * nch), a[2] * scale);
+                std::raw::write(pp.offset(dstl + (49 + i) * nch), b[2] * scale);
             }
-            f32 scale = 1.0 / 32768.0;
-            pcm[dstr + (15 - i) * nch] = a[1] * scale;
-            pcm[dstr + (17 + i) * nch] = b[1] * scale;
-            pcm[dstl + (15 - i) * nch] = a[0] * scale;
-            pcm[dstl + (17 + i) * nch] = b[0] * scale;
-            pcm[dstr + (47 - i) * nch] = a[3] * scale;
-            pcm[dstr + (49 + i) * nch] = b[3] * scale;
-            pcm[dstl + (47 - i) * nch] = a[2] * scale;
-            pcm[dstl + (49 + i) * nch] = b[2] * scale;
         }
     }
 
@@ -1359,7 +1413,7 @@ namespace std::audio {
             }
             usize frame_channels = cast<usize>(h.channels());
             if (frame_channels == c) {
-                for (usize i : from * c..(from + count) * c) { out.push(this.pcm[i]); }
+                out.append(this.pcm.as_span().slice(from * c, (from + count) * c));
             } else if (frame_channels == 1) {
                 // a mono frame in a stereo stream: both sides
                 for (usize i : from..from + count) {
@@ -1595,12 +1649,12 @@ namespace std::audio {
             usize have = this.reserve.min(begin);
             this.main_data.clear();
             usize from = this.reserve - have;
-            for (usize i : 0..have) { this.main_data.push(this.reserve_bytes[from + i]); }
+            this.main_data.append(this.reserve_bytes.as_span().slice(from, from + have));
             usize data_at = frame + 4 + bs.pos / 8;
-            for (usize i : 0..frame_bytes) { this.main_data.push(this.data[data_at + i]); }
+            this.main_data.append(this.data.as_span().slice(data_at, data_at + frame_bytes));
             usize main_length = this.main_data.length();
             // room for the Huffman reader's look-ahead
-            for (usize i : 0..8) { this.main_data.push(0); }
+            this.main_data.resize(main_length + 8, 0);
             bool complete = this.reserve >= begin;
             mut usize frames = 0;
             mut usize pos = 0;

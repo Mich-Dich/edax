@@ -71,12 +71,12 @@ namespace std::event {
     public:
         static std::event::bus<C> make(std::event::bus_options options);
 
-        // `handler(mut event, mut dispatch)` for every `E` sent from now on.
-        template<type E>
-        std::event::subscription subscribe(std::function<std::event::flow(mut E&, mut std::event::dispatch<C>&)> handler) mut;
-        template<type E>
-        std::event::subscription subscribe(std::event::subscribe_options options,
-                                           std::function<std::event::flow(mut E&, mut std::event::dispatch<C>&)> handler) mut;
+        // `handler(mut event, mut dispatch)` for every `E` sent from now on. `handler` is any callable
+        // of that shape (a lambda, a std::function), kept behind one function table.
+        template<type E, type F>
+        std::event::subscription subscribe(F handler) mut;
+        template<type E, type F>
+        std::event::subscription subscribe(std::event::subscribe_options options, F handler) mut;
 
         // Delivers `event` now, then its follow-ups. `stop` when a handler stopped it.
         template<type E>

@@ -18,7 +18,7 @@
 | `decode(file)` | Any of them, told apart by the file's first bytes (a picture whose format isn't known in advance: a thumbnail, a wiki picture) |
 
 - They return `std::result<rgba8, decode_error>`: `wrong_format` (not a file of that format), `damaged`, `unsupported` (interlaced PNG, progressive JPEG), `too_large` (above 32768 pixels a side).
-- `inflate_zlib(data)` is the zlib/deflate decoder PNG uses (stored, fixed and dynamic Huffman blocks), for other formats that need it. Checksums are not verified.
+- `inflate_zlib(data)` is the zlib/deflate decoder PNG uses (stored, fixed and dynamic Huffman blocks), for other formats that need it. Checksums are not verified. It reads through a 64-bit bit buffer and decodes with 11-bit tables whose entries hold a length's base and extra bits, or two literals at once; damaged or cut-off input fails without reading or writing out of bounds.
 
 ### Encoding
 - `encode_png(image)`: RGBA, 8 bits, with **stored** deflate blocks: correct PNGs that every program reads, but not compressed. Meant for screenshots and tests.

@@ -1,0 +1,29 @@
+// RUN: edaxc run %s
+// std::darray::set_length and as_mut_ptr, std::span<mut T>::as_mut_ptr: filling reserved room
+// through a raw pointer without filling it twice; std::darray::from copying numbers in one block.
+import std;
+
+i32 main() {
+    mut std::darray<u32> squares = std::darray<u32>::with_capacity(8);
+    unsafe {
+        std::raw_ptr<mut u32> at = squares.as_mut_ptr();
+        for (usize i : 0..8) { std::raw::write(at.offset(i), cast::truncate<u32>(i * i)); }
+        squares.set_length(8);
+    }
+    std::println(f"{squares.length()} {squares[7]}");
+    // growing keeps what set_length counted in
+    squares.reserve(100);
+    std::println(f"{squares[3]} capacity >= 100: {squares.capacity() >= 100}");
+    mut std::darray<u8> bytes = default;
+    bytes.resize(4, 0);
+    unsafe {
+        std::raw_ptr<mut u8> p = bytes.as_mut_span().as_mut_ptr();
+        std::raw::write(p.offset(2), 9);
+    }
+    std::println(f"{bytes[2]}");
+    std::darray<f64> copied = std::darray<f64>::from([1.5, 2.5]);
+    std::println(f"{copied.length()} {copied[1]}");
+    std::darray<std::string> names = std::darray<std::string>::from([std::string::from("a"), std::string::from("bc")]);
+    std::println(f"{names[1]}");
+    return 0;
+}

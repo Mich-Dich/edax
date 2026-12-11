@@ -80,42 +80,79 @@ namespace std::audio {
         return at;
     }
 
-    // Reads bits from the most significant down (FLAC's order); past the end it reads zeros and remembers it
+    // Reads bits from the most significant down (FLAC's order) through a 64-bit buffer whose
+    // next bit is its top bit. Past the end it reads zeros; `is_short` tells whether it got there.
     private view struct msb_bits {
         std::span<u8>   bytes;
-        usize           at = 0;             // in bits
-        bool            short = false;
+        usize           next = 0;           // the next byte to load into the buffer
+        u64             cache = 0;
+        u64             have = 0;           // bits in the buffer
+
+        // To bit `at` of the bytes.
+        void seek(usize at) mut {
+            this.next = at >> 3;
+            this.cache = 0;
+            this.have = 0;
+            this.refill();
+            this.drop(cast<u64>(at & 7));
+        }
+
+        // The bit the next read starts at.
+        usize position() { return this.next * 8 - cast::truncate<usize>(this.have); }
+
+        bool is_short() { return this.position() > this.bytes.length() * 8; }
+
+        // At least 57 bits in the buffer.
+        @std::inline_always
+        void refill() mut {
+            if (this.have > 56) {
+                return;
+            }
+            if (this.next + 8 <= this.bytes.length()) {
+                u64 word = unsafe { load_be64(this.bytes.as_ptr().offset(this.next)) };
+                this.cache |= word >> (this.have & 63);
+                this.next = this.next +% cast::truncate<usize>((63 -% this.have) >> 3);
+                this.have |= 56;
+                return;
+            }
+            while (this.have <= 56) {
+                u64 b = if (this.next < this.bytes.length()) { cast<u64>(this.bytes[this.next]) } else { 0 };
+                this.cache |= b << ((56 -% this.have) & 63);
+                this.next += 1;
+                this.have += 8;
+            }
+        }
+
+        // Drops `n` bits (at most `have`).
+        @std::inline_always
+        void drop(u64 n) mut {
+            // (two shifts: n may be 64 when the whole buffer goes)
+            this.cache = (this.cache << (n >> 1)) << ((n -% (n >> 1)) & 63);
+            this.have = this.have -% n;
+        }
+
+        // `n` bits (up to 32) as an unsigned number, without a refill: the buffer must hold them.
+        @std::inline_always
+        u64 take(u32 n) mut {
+            u64 v = (this.cache >> 1) >> ((63 -% cast<u64>(n)) & 63);   // (0 for n == 0)
+            this.drop(cast<u64>(n));
+            return v;
+        }
 
         u32 bit() mut {
-            usize byte = this.at >> 3;
-            if (byte >= this.bytes.length()) {
-                this.short = true;
-                this.at += 1;
-                return 0;
-            }
-            u32 b = (cast<u32>(this.bytes[byte]) >> (7 - cast::truncate<u32>(this.at & 7))) & 1;
-            this.at += 1;
-            return b;
+            this.refill();
+            return cast::truncate<u32>(this.take(1));
         }
 
         // `n` bits (up to 64) as an unsigned number
+        @std::inline_always
         u64 bits(u32 n) mut {
-            mut u64 v = 0;
-            mut u32 left = n;
-            // whole bytes when aligned
-            while (left >= 8 && (this.at & 7) == 0) {
-                usize byte = this.at >> 3;
-                if (byte >= this.bytes.length()) {
-                    this.short = true;
-                    v = v << 8;
-                } else {
-                    v = (v << 8) | cast<u64>(this.bytes[byte]);
-                }
-                this.at += 8;
-                left -= 8;
+            if (n > 32) {
+                u64 high = this.bits(n - 32);
+                return (high << 32) | this.bits(32);
             }
-            for (u32 i : 0..left) { v = (v << 1) | cast<u64>(this.bit()); }
-            return v;
+            this.refill();
+            return this.take(n);
         }
 
         // `n` bits as a two's complement number
@@ -127,29 +164,43 @@ namespace std::audio {
         }
 
         // Zeros up to the next one, counted (the one read)
+        @std::inline_always
         u64 unary() mut {
-            mut u64 n = 0;
-            while (true) {
-                // a whole zero byte at once
-                if ((this.at & 7) == 0) {
-                    usize byte = this.at >> 3;
-                    if (byte >= this.bytes.length()) {
-                        this.short = true;
-                        return n;
-                    }
-                    if (this.bytes[byte] == 0) {
-                        n += 8;
-                        this.at += 8;
-                        continue;
-                    }
-                }
-                if (this.bit() == 1) { return n; }
-                if (this.short) { return n; }
-                n += 1;
+            this.refill();
+            if (this.cache != 0) {   // the usual case: the one is in the buffer
+                u64 zeros = cast<u64>(std::leading_zeros(this.cache));
+                this.drop(zeros + 1);
+                return zeros;
             }
+            return this.long_unary();
         }
 
-        void align() mut { this.at = (this.at + 7) & ~cast<usize>(7); }
+        u64 long_unary() mut {
+            mut u64 n = 0;
+            while (true) {
+                this.refill();
+                if (this.cache != 0) {
+                    u64 zeros = cast<u64>(std::leading_zeros(this.cache));
+                    this.drop(zeros + 1);
+                    return n + zeros;
+                }
+                n += this.have;
+                this.drop(this.have);
+                if (this.is_short()) { return n; }
+            }
+            return n;
+        }
+
+        void align() mut { this.drop(this.have & 7); }
+    }
+
+    // Eight bytes as a big-endian number (one load and a byte swap once optimized).
+    @std::inline_always
+    private unsafe u64 load_be64(std::raw_ptr<u8> p) {
+        mut u64 v = 0;
+        std::raw::copy(cast::reinterpret<std::raw_ptr<mut u8>>(mut &v), p, 8);
+        return ((v & 0xff) << 56) | ((v & 0xff00) << 40) | ((v & 0xff0000) << 24) | ((v & 0xff000000) << 8)
+             | ((v >> 8) & 0xff000000) | ((v >> 24) & 0xff0000) | ((v >> 40) & 0xff00) | (v >> 56);
     }
 
     // A FLAC seek point: the first frame of a FLAC frame and that frame's byte offset (from the first frame)
@@ -186,7 +237,7 @@ namespace std::audio {
                 if (kind == 0) {
                     if (size < 34) { return std::error(decode_error::damaged); }
                     mut msb_bits r = msb_bits{ .bytes = block };
-                    r.at = 80;          // block sizes and frame sizes
+                    r.seek(80);         // block sizes and frame sizes
                     rate = cast::truncate<u32>(r.bits(20));
                     channels = cast::truncate<u32>(r.bits(3)) + 1;
                     bits = cast::truncate<u32>(r.bits(5)) + 1;
@@ -195,7 +246,7 @@ namespace std::audio {
                 } else if (kind == 3) {
                     for (usize p : 0..size / 18) {
                         mut msb_bits r = msb_bits{ .bytes = block };
-                        r.at = p * 18 * 8;
+                        r.seek(p * 18 * 8);
                         u64 frame = r.bits(64);
                         u64 offset = r.bits(64);
                         // placeholder points are all ones
@@ -249,7 +300,7 @@ namespace std::audio {
             }
             if (this.at + 2 > this.file.length()) { return std::ok(0); }
             mut msb_bits r = msb_bits{ .bytes = this.file.as_span() };
-            r.at = this.at * 8 + 16;
+            r.seek(this.at * 8 + 16);
             u32 size_code = cast::truncate<u32>(r.bits(4));
             u32 rate_code = cast::truncate<u32>(r.bits(4));
             u32 assignment = cast::truncate<u32>(r.bits(4));
@@ -274,7 +325,7 @@ namespace std::audio {
             if (rate_code == 12) { _ = r.bits(8); } else if (rate_code == 13 || rate_code == 14) { _ = r.bits(16); }
             if (rate_code == 15) { return std::error(decode_error::damaged); }
             _ = r.bits(8);      // CRC-8
-            if (block == 0 || r.short) { return std::error(decode_error::damaged); }
+            if (block == 0 || r.is_short()) { return std::error(decode_error::damaged); }
             mut u32 bits = match (bits_code) {
                 0 => this.stream_bits,
                 1 => 8,
@@ -299,29 +350,49 @@ namespace std::audio {
             }
             r.align();
             _ = r.bits(16);     // CRC-16
-            if (r.short) { return std::error(decode_error::damaged); }
-            this.at = r.at / 8;
+            if (r.is_short()) { return std::error(decode_error::damaged); }
+            this.at = r.position() / 8;
             // undoing the stereo decorrelation, then interleaved as f32
+            // (wrapping: valid samples have at most 33 bits)
             if (assignment >= 8) {
-                for (usize i : 0..block) {
-                    i64 a = this.work[i];
-                    i64 b = this.work[block + i];
-                    (i64 left, i64 right) = match (assignment) {
-                        8 => (a, a - b),
-                        9 => (a + b, b),
-                        _ => {
-                            i64 mid = (a << 1) | (b & 1);
-                            ((mid + b) >> 1, (mid - b) >> 1)
-                        },
-                    };
-                    this.work[i] = left;
-                    this.work[block + i] = right;
+                unsafe {
+                    std::raw_ptr<mut i64> l = this.work.as_mut_ptr();
+                    std::raw_ptr<mut i64> s = l.offset(block);
+                    if (assignment == 8) {          // left and side
+                        for (usize i : 0..block) { std::raw::write(s.offset(i), *l.offset(i) -% *s.offset(i)); }
+                    } else if (assignment == 9) {   // side and right
+                        for (usize i : 0..block) { std::raw::write(l.offset(i), *l.offset(i) +% *s.offset(i)); }
+                    } else {                        // mid and side
+                        for (usize i : 0..block) {
+                            i64 side = *s.offset(i);
+                            i64 mid = (*l.offset(i) << 1) | (side & 1);
+                            std::raw::write(l.offset(i), (mid +% side) >> 1);
+                            std::raw::write(s.offset(i), (mid -% side) >> 1);
+                        }
+                    }
                 }
             }
-            f64 scale = 1.0 / cast::round<f64>(cast<u64>(1) << cast<u64>(bits - 1));
-            out.reserve(block * c);
-            for (usize i : 0..block) {
-                for (usize ch : 0..c) { out.push(cast::round<f32>(cast::round<f64>(this.work[ch * block + i]) * scale)); }
+            // To f32 and interleaved. Scaling by a power of two after rounding to f32 gives the same
+            // value as scaling first; the samples have at most 32 bits now, so they go through i32
+            // (whose conversion to f32 vectorizes).
+            f32 scale = cast::round<f32>(1.0 / cast::round<f64>(cast<u64>(1) << cast<u64>(bits - 1)));
+            usize start = out.length();
+            out.reserve(start + block * c);
+            unsafe {
+                std::raw_ptr<mut f32> to = out.as_mut_ptr().offset(start);
+                std::raw_ptr<i64> from = this.work.as_span().as_ptr();
+                if (c == 2) {
+                    std::raw_ptr<i64> right = from.offset(block);
+                    for (usize i : 0..block) {
+                        std::raw::write(to.offset(2 * i), cast::round<f32>(cast::truncate<i32>(*from.offset(i))) * scale);
+                        std::raw::write(to.offset(2 * i + 1), cast::round<f32>(cast::truncate<i32>(*right.offset(i))) * scale);
+                    }
+                } else {
+                    for (usize i : 0..block) {
+                        for (usize ch : 0..c) { std::raw::write(to.offset(i * c + ch), cast::round<f32>(*from.offset(ch * block + i)) * scale); }
+                    }
+                }
+                out.set_length(start + block * c);
             }
             return std::ok(block);
         }
@@ -390,14 +461,72 @@ namespace std::audio {
                 if (precision == 16) { return std::error(decode_error::damaged); }
                 i64 shift = r.signed_bits(5);
                 if (shift < 0) { return std::error(decode_error::unsupported); }
-                this.warm.clear();
-                for (usize i : 0..order) { this.warm.push(r.signed_bits(precision)); }
+                // The coefficients kept oldest sample first, so the sum runs forward over the samples.
+                this.warm.resize(order, 0);
+                for (usize i : 0..order) { this.warm[order - 1 - i] = r.signed_bits(precision); }
                 this.residual(mut r, from, block, order)?;
-                for (usize i : order..block) {
-                    usize n = from + i;
-                    mut i64 sum = 0;
-                    for (usize j : 0..order) { sum += this.warm[j] * this.work[n - 1 - j]; }
-                    this.work[n] = this.work[n] + (sum >> shift);
+                // Wrapping: a valid stream's sums stay far below 2^63 (coefficients of 15 bits, samples
+                // of 33, at most 32 of them); a damaged one gives wrong samples, not a panic.
+                i64 down = shift & 63;
+                unsafe {
+                    std::raw_ptr<mut i64> w = this.work.as_mut_ptr().offset(from);
+                    std::raw_ptr<i64> c = this.warm.as_span().as_ptr();
+                    if (order <= 8) {
+                        // Up to 8 coefficients in registers, newest sample last (zeros past the order):
+                        // scalar multiplies, which beat 64-bit vector ones without AVX-512.
+                        mut std::array<i64, 8> k = default;
+                        for (usize j : 0..order) { k[8 - order + j] = *c.offset(j); }
+                        i64 k0 = k[0];
+                        i64 k1 = k[1];
+                        i64 k2 = k[2];
+                        i64 k3 = k[3];
+                        i64 k4 = k[4];
+                        i64 k5 = k[5];
+                        i64 k6 = k[6];
+                        i64 k7 = k[7];
+                        // (samples before the first are not read: their coefficients are 0, but the
+                        // window would start before `w`, so the first 8 - order samples use the loop)
+                        usize unrolled = order.max(8).min(block);
+                        for (usize i : order..unrolled) {
+                            std::raw_ptr<i64> past = w.offset(i - order);
+                            mut i64 sum = 0;
+                            for (usize j : 0..order) { sum = sum +% *c.offset(j) *% *past.offset(j); }
+                            std::raw::write(w.offset(i), *w.offset(i) +% (sum >> down));
+                        }
+                        if (unrolled < block) {
+                            // The last 8 samples ride in registers: each new one depends on the one
+                            // before through a multiply and adds, not through a store and a reload.
+                            std::raw_ptr<i64> p = w.offset(unrolled - 8);
+                            mut i64 s0 = *p;
+                            mut i64 s1 = *p.offset(1);
+                            mut i64 s2 = *p.offset(2);
+                            mut i64 s3 = *p.offset(3);
+                            mut i64 s4 = *p.offset(4);
+                            mut i64 s5 = *p.offset(5);
+                            mut i64 s6 = *p.offset(6);
+                            mut i64 s7 = *p.offset(7);
+                            for (usize i : unrolled..block) {
+                                i64 older = k0 *% s0 +% k1 *% s1 +% k2 *% s2 +% k3 *% s3 +% k4 *% s4 +% k5 *% s5 +% k6 *% s6;
+                                i64 v = *w.offset(i) +% ((older +% k7 *% s7) >> down);
+                                std::raw::write(w.offset(i), v);
+                                s0 = s1;
+                                s1 = s2;
+                                s2 = s3;
+                                s3 = s4;
+                                s4 = s5;
+                                s5 = s6;
+                                s6 = s7;
+                                s7 = v;
+                            }
+                        }
+                    } else {
+                        for (usize i : order..block) {
+                            std::raw_ptr<i64> past = w.offset(i - order);
+                            mut i64 sum = 0;
+                            for (usize j : 0..order) { sum = sum +% *c.offset(j) *% *past.offset(j); }
+                            std::raw::write(w.offset(i), *w.offset(i) +% (sum >> down));
+                        }
+                    }
                 }
             } else {
                 return std::error(decode_error::damaged);
@@ -405,7 +534,7 @@ namespace std::audio {
             if (wasted > 0) {
                 for (usize i : 0..block) { this.work[from + i] = this.work[from + i] << cast<i64>(wasted); }
             }
-            if (r.short) { return std::error(decode_error::damaged); }
+            if (r.is_short()) { return std::error(decode_error::damaged); }
             return std::ok();
         }
 
@@ -427,13 +556,39 @@ namespace std::audio {
                     for (usize i : 0..count) { this.work[n + i] = r.signed_bits(raw); }
                 } else {
                     u32 k = cast::truncate<u32>(parameter);
-                    for (usize i : 0..count) {
-                        u64 high = r.unary();
-                        u64 v = (high << cast<u64>(k)) | r.bits(k);
-                        // zigzag: 0, -1, 1, -2, ...
-                        this.work[n + i] = if ((v & 1) != 0) { -cast::truncate<i64>(v >> 1) - 1 } else { cast::truncate<i64>(v >> 1) };
-                        if (r.short) { return std::error(decode_error::damaged); }
+                    u64 wide = cast<u64>(k);
+                    if (n + count > this.work.length()) { return std::error(decode_error::damaged); }
+                    // A local copy of the reader: its fields stay in registers while the samples are
+                    // written (through `r` they would be reloaded after every write).
+                    mut msb_bits b = r;
+                    unsafe {
+                        std::raw_ptr<mut i64> to = this.work.as_mut_ptr().offset(n);
+                        for (usize i : 0..count) {
+                            if (b.have < 32) {   // (a sample is usually far shorter: refill every few)
+                                b.refill();
+                            }
+                            mut u64 v = 0;
+                            u64 zeros = cast<u64>(std::leading_zeros(b.cache));   // (64 when it is 0)
+                            u64 used = zeros +% 1 +% wide;
+                            if (used <= b.have) {   // the usual case: the whole code is buffered
+                                // (shifts by at most 57, and the value's bits by 64 - wide in two steps)
+                                u64 rest = b.cache << ((zeros +% 1) & 63);
+                                v = (zeros << wide) | ((rest >> 1) >> ((63 -% wide) & 63));
+                                b.cache = rest << (wide & 63);
+                                b.have = b.have -% used;
+                            } else {   // (through `r`, so that `b`'s address never escapes)
+                                r = b;
+                                u64 high = r.unary();
+                                r.refill();
+                                v = (high << wide) | r.take(k);   // (k < 31: refill keeps 57 bits)
+                                b = r;
+                            }
+                            // zigzag: 0, -1, 1, -2, ...
+                            std::raw::write(to.offset(i), cast::truncate<i64>(v >> 1) ^ -cast::truncate<i64>(v & 1));
+                        }
                     }
+                    r = b;
+                    if (r.is_short()) { return std::error(decode_error::damaged); }
                 }
                 n += count;
             }

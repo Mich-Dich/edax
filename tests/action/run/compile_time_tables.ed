@@ -1,0 +1,30 @@
+// RUN: edaxc run %s
+// compile_time arrays and structs indexed at run time: used in place as static data (not
+// rebuilt on the stack at every use); a copy of one is still a separate value.
+import std;
+
+private compile_time std::array<f32, 8> weights = [0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0];
+
+private struct limits {
+    i32 low = 0;
+    i32 high = 0;
+    std::array<u8, 4> steps = default;
+}
+
+private compile_time limits range = limits{ .low = -3, .high = 7, .steps = [1, 2, 4, 8] };
+private compile_time (u16, u16) pair = (11, 22);
+
+f32 weight(usize i) { return weights[i & 7]; }
+
+i32 main() {
+    mut f32 sum = 0.0;
+    for (usize i : 0..100) { sum += weight(i); }
+    std::println(f"{sum}");
+    mut u32 steps = 0;
+    for (usize i : 0..4) { steps += cast<u32>(range.steps[i]); }
+    std::println(f"{range.low} {range.high} {steps} {pair.1}");
+    mut std::array<f32, 8> copy = weights;
+    copy[0] = 100.0;
+    std::println(f"{copy[0]} {weights[0]}");
+    return 0;
+}

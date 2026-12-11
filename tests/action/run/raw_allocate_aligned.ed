@@ -1,0 +1,22 @@
+// RUN: edaxc run %s
+// std::raw::allocate of a type aligned past 16 bytes (std::cache_aligned): the memory starts on
+// the type's alignment, also after reallocate (malloc alone only promises 16).
+import std;
+
+i32 main() {
+    mut bool all = true;
+    for (usize n : 1..40) {
+        unsafe {
+            mut std::raw_ptr<mut std::cache_aligned<std::atomic<u64>>> p = std::raw::allocate<std::cache_aligned<std::atomic<u64>>>(n);
+            if (cast::reinterpret<u64>(p) % 64 != 0) { all = false; }
+            std::raw_ptr<mut u64> first = cast::reinterpret<std::raw_ptr<mut u64>>(p);
+            std::raw::write(first, 4242);
+            p = std::raw::reallocate(p, n * 3);
+            if (cast::reinterpret<u64>(p) % 64 != 0) { all = false; }
+            if (std::raw::read(cast::reinterpret<std::raw_ptr<mut u64>>(p)) != 4242) { all = false; }
+            std::raw::free(p);
+        }
+    }
+    std::println(f"aligned and kept: {all}");
+    return 0;
+}

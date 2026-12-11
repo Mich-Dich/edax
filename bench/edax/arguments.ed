@@ -1,0 +1,39 @@
+// std::args: a command line of 12 arguments (positional, flags, options with values, a repeated
+// option, an enum) read into a struct 200k times.
+import std;
+
+enum render_api : u8 { vulkan, opengl, software_raster }
+
+struct options {
+    @std::args::positional{ .help = "The project file" }
+    std::filesystem::path project = default;
+
+    @std::args::flag{ .short_name = "v", .help = "More output" }
+    u32 verbosity = 0;
+
+    @std::args::flag{ .short_name = "q" }
+    bool quiet = false;
+
+    @std::args::option{ .short_name = "t", .help = "Worker threads" }
+    u32 threads = 4;
+
+    @std::args::option{ .help = "Graphics backend" }
+    render_api renderer = render_api::vulkan;
+
+    @std::args::option{ .name = "plugin", .value_name = "name" }
+    std::darray<std::string> plugins = default;
+
+    f64 scale = 1.0;
+}
+
+i32 main() {
+    std::array<std::str, 13> line = ["editor", "game.edp", "-v", "-v", "--threads", "8", "--renderer", "opengl",
+                                     "--plugin", "physics", "--plugin", "audio", "--scale=1.5"];
+    mut u64 check = 0;
+    for (u32 i : 0..200000) {
+        options o = std::args::parse<options>(line.as_span()).expect("parses");
+        check += cast<u64>(o.verbosity) + cast<u64>(o.threads) + cast<u64>(o.plugins.length()) + cast<u64>(o.project.as_str().length());
+    }
+    std::println(f"{check}");
+    return 0;
+}

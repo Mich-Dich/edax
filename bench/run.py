@@ -13,7 +13,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent
 
 
-INSTALL_HINT = {"absl": "libabsl-dev", "boost": "libboost-dev libboost-context-dev libboost-serialization-dev", "entt": "libentt-dev (or set EDAX_BENCH_INCLUDE to a folder with entt/entt.hpp)",
+INSTALL_HINT = {"libflac": "libflac-dev", "mpg123": "libmpg123-dev", "libvorbis": "libvorbis-dev", "libpng": "libpng-dev", "stb": "libstb-dev", "libsamplerate": "libsamplerate0-dev", "absl": "libabsl-dev", "boost": "libboost-dev libboost-context-dev libboost-serialization-dev", "entt": "libentt-dev (or set EDAX_BENCH_INCLUDE to a folder with entt/entt.hpp)",
                 "glm": "libglm-dev (or set EDAX_BENCH_INCLUDE to a folder with glm/glm.hpp)"}
 
 
@@ -29,6 +29,22 @@ def cxx_flags(source: pathlib.Path) -> list[str] | None:
         flags.append("-lboost_context")
     if "boost/archive/" in text:
         flags.append("-lboost_serialization")
+    if "FLAC/" in text:
+        flags.append("-lFLAC")
+    if "mpg123.h" in text:
+        flags.append("-lmpg123")
+    if "vorbis/" in text:
+        flags += ["-lvorbisfile", "-lvorbis", "-logg"]
+    if "boost/log/" in text:
+        flags += ["-DBOOST_LOG_DYN_LINK", "-lboost_log_setup", "-lboost_log", "-lboost_thread"]
+    if "<png.h>" in text:
+        flags.append("-lpng")
+    if "samplerate.h" in text:
+        flags.append("-lsamplerate")
+    if "boost/thread/" in text:
+        flags.append("-lboost_thread")
+    if "boost/program_options" in text:
+        flags.append("-lboost_program_options")
     if "absl/" in text:
         mods = []
         if "flat_hash_map" in text: mods.append("absl_flat_hash_map")
@@ -47,7 +63,7 @@ def timed(exe: str, runs: int) -> tuple[float, str]:
     best, output = float("inf"), ""
     for _ in range(runs):
         start = time.perf_counter()
-        p = subprocess.run([exe], capture_output=True, text=True)
+        p = subprocess.run([exe], capture_output=True, text=True, cwd=ROOT)
         elapsed = time.perf_counter() - start
         if p.returncode != 0:
             raise RuntimeError(f"{exe} failed ({p.returncode}): {p.stderr[-500:]}")

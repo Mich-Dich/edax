@@ -1,0 +1,43 @@
+// 1M shapes of three kinds stored by value as an enum with payloads, in random order: 100 passes
+// summing their area with a match (the by-value counterpart of virtual_calls).
+import std;
+
+struct triangle { f64 b = 0.0; f64 h = 0.0; }
+
+enum shape : u8 {
+    circle(f64),
+    square(f64),
+    triangle(triangle),
+}
+
+f64 area(shape& s) {
+    return match (s) {
+        shape::circle(r) => 3.0 * r * r,
+        shape::square(side) => side * side,
+        shape::triangle(t) => 0.5 * t.b * t.h,
+    };
+}
+
+i32 main() {
+    mut std::darray<shape> shapes = default;
+    mut u32 x = 2463534242;
+    for (u32 i : 0..1000000) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        f64 v = cast<f64>(x % 100);
+        match (x % 3) {
+            0 => shapes.push(shape::circle(v)),
+            1 => shapes.push(shape::square(v)),
+            _ => shapes.push(shape::triangle(triangle{ .b = v, .h = 2.0 })),
+        }
+    }
+    mut f64 total = 0.0;
+    for (u32 pass : 0..100) {
+        for (shape& s : shapes) {
+            total += area(s);
+        }
+    }
+    std::println(f"{cast::truncate<u64>(total)}");
+    return 0;
+}

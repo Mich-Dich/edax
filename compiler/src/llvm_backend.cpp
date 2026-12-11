@@ -4276,7 +4276,37 @@ private:
         llvm::Value* v = gen_expr(e);
         auto*        c = llvm::dyn_cast<llvm::ConstantInt>(v);
         if (!c) return llvm::AtomicOrdering::SequentiallyConsistent;
-        switch (c->getZExtValue()) {
+        return ordering_of(c->getZExtValue(), use);
+    }
+
+    // The order is often a parameter of a std function (`atomic::store(v, order)`) and becomes a
+    // constant only once LLVM inlines it. Rather than falling back to sequentially consistent
+    // (an `xchg` for every x86 store), emit one instruction per order behind a switch: inlining
+    // folds the switch away and leaves the cheap instruction. `make` builds one variant and
+    // returns its value (or null).
+    llvm::Value* per_ordering(llvm::Value* order, const std::function<llvm::Value*(std::uint64_t)>& make) {
+        if (auto* c = llvm::dyn_cast<llvm::ConstantInt>(order)) return make(c->getZExtValue());
+        auto* done  = llvm::BasicBlock::Create(ctx_, "order.done", cur_fn_);
+        auto* other = llvm::BasicBlock::Create(ctx_, "order.seq", cur_fn_);
+        auto* sw    = b_.CreateSwitch(b_.CreateZExtOrTrunc(order, llvm::Type::getInt8Ty(ctx_)), other, 4);
+        std::vector<std::pair<llvm::Value*, llvm::BasicBlock*>> results;
+        for (std::uint64_t k = 0; k <= 4; ++k) {
+            llvm::BasicBlock* bb = k == 4 ? other : llvm::BasicBlock::Create(ctx_, "order", cur_fn_, other);
+            if (k < 4) sw->addCase(llvm::ConstantInt::get(llvm::Type::getInt8Ty(ctx_), k), bb);
+            b_.SetInsertPoint(bb);
+            llvm::Value* r = make(k);
+            results.push_back({r, b_.GetInsertBlock()});
+            b_.CreateBr(done);
+        }
+        b_.SetInsertPoint(done);
+        if (!results[0].first) return nullptr;
+        auto* phi = b_.CreatePHI(results[0].first->getType(), results.size());
+        for (auto& [r, bb] : results) phi->addIncoming(r, bb);
+        return phi;
+    }
+
+    llvm::AtomicOrdering ordering_of(std::uint64_t order, char use) {
+        switch (order) {
         case 0: return llvm::AtomicOrdering::Monotonic;
         case 1: return use == 's' ? llvm::AtomicOrdering::Monotonic : llvm::AtomicOrdering::Acquire;
         case 2: return use == 'l' || use == 'f' ? llvm::AtomicOrdering::Monotonic : llvm::AtomicOrdering::Release;
@@ -4309,7 +4339,10 @@ private:
             return nullptr;
         }
         if (name == "atomic_fence") {
-            b_.CreateFence(ordering(*c.args[0], 'r'));
+            per_ordering(gen_expr(*c.args[0]), [&](std::uint64_t k) -> llvm::Value* {
+                if (k != 0) b_.CreateFence(ordering_of(k, 'r'));   // a relaxed fence is no fence
+                return nullptr;
+            });
             return nullptr;
         }
         if (name == "futex_wait_for") {
@@ -4333,25 +4366,41 @@ private:
         auto to_mem   = [&](llvm::Value* v) { return is_bool ? b_.CreateZExt(v, mem) : v; };
         auto from_mem = [&](llvm::Value* v) { return is_bool ? b_.CreateICmpNE(v, llvm::ConstantInt::get(mem, 0)) : v; };
         if (name == "atomic_load") {
-            llvm::LoadInst* l = b_.CreateAlignedLoad(mem, p, align);
-            l->setAtomic(ordering(*c.args[1], 'l'));
-            return from_mem(l);
+            llvm::Value* order = gen_expr(*c.args[1]);
+            return from_mem(per_ordering(order, [&](std::uint64_t k) -> llvm::Value* {
+                llvm::LoadInst* l = b_.CreateAlignedLoad(mem, p, align);
+                l->setAtomic(ordering_of(k, 'l'));
+                return l;
+            }));
         }
         if (name == "atomic_store") {
-            llvm::Value*     v  = to_mem(gen_expr(*c.args[1]));
-            llvm::StoreInst* st = b_.CreateAlignedStore(v, p, align);
-            st->setAtomic(ordering(*c.args[2], 's'));
+            llvm::Value* v     = to_mem(gen_expr(*c.args[1]));
+            llvm::Value* order = gen_expr(*c.args[2]);
+            per_ordering(order, [&](std::uint64_t k) -> llvm::Value* {
+                b_.CreateAlignedStore(v, p, align)->setAtomic(ordering_of(k, 's'));
+                return nullptr;
+            });
             return nullptr;
         }
         if (name == "atomic_compare_exchange") {
             llvm::Value* expected_at = gen_expr(*c.args[1]);
             llvm::Value* desired     = to_mem(gen_expr(*c.args[2]));
-            llvm::AtomicOrdering ok  = ordering(*c.args[3], 'r');
-            llvm::AtomicOrdering bad = ordering(*c.args[4], 'f');
-            llvm::Value* weak        = gen_expr(*c.args[5]);
-            llvm::Value* expected    = b_.CreateLoad(mem, expected_at);
-            auto*        x           = b_.CreateAtomicCmpXchg(p, expected, desired, align, ok, bad);
-            if (auto* w = llvm::dyn_cast<llvm::ConstantInt>(weak); w && w->isOne()) x->setWeak(true);
+            llvm::Value* ok_order  = gen_expr(*c.args[3]);
+            llvm::Value* bad_order = gen_expr(*c.args[4]);
+            llvm::Value* weak      = gen_expr(*c.args[5]);
+            llvm::Value* expected  = b_.CreateLoad(mem, expected_at);
+            llvm::Value* x = per_ordering(ok_order, [&](std::uint64_t ok) -> llvm::Value* {
+                return per_ordering(bad_order, [&](std::uint64_t bad) -> llvm::Value* {
+                    llvm::AtomicOrdering success = ordering_of(ok, 'r');
+                    llvm::AtomicOrdering failure = ordering_of(bad, 'f');
+                    // LLVM wants the failure order no stronger than the success order
+                    if (failure == llvm::AtomicOrdering::Acquire && success == llvm::AtomicOrdering::Release) success = llvm::AtomicOrdering::AcquireRelease;
+                    else if (llvm::isStrongerThan(failure, success)) success = failure;
+                    auto* one = b_.CreateAtomicCmpXchg(p, expected, desired, align, success, failure);
+                    if (auto* w = llvm::dyn_cast<llvm::ConstantInt>(weak); w && w->isOne()) one->setWeak(true);
+                    return one;
+                });
+            });
             b_.CreateStore(b_.CreateExtractValue(x, 0), expected_at);   // the value that was there
             return b_.CreateExtractValue(x, 1);
         }
@@ -4361,8 +4410,11 @@ private:
                                       : name == "atomic_fetch_and" ? llvm::AtomicRMWInst::And
                                       : name == "atomic_fetch_or"  ? llvm::AtomicRMWInst::Or
                                                                    : llvm::AtomicRMWInst::Xor;
-        llvm::Value* v = to_mem(gen_expr(*c.args[1]));
-        return from_mem(b_.CreateAtomicRMW(op, p, v, align, ordering(*c.args[2], 'r')));
+        llvm::Value* v     = to_mem(gen_expr(*c.args[1]));
+        llvm::Value* order = gen_expr(*c.args[2]);
+        return from_mem(per_ordering(order, [&](std::uint64_t k) -> llvm::Value* {
+            return b_.CreateAtomicRMW(op, p, v, align, ordering_of(k, 'r'));
+        }));
     }
 
     // A raw SIMD intrinsic (SIMD, "Raw intrinsics"): the LLVM intrinsic, with the arguments and
@@ -4460,6 +4512,16 @@ private:
         const Symbol* heap = (name == "allocate" || name == "reallocate" || name == "free") ? chosen_heap(name) : nullptr;
         if (heap) {
             // build.ed chose a global allocator (allocators): std::raw goes through it.
+            std::uint64_t align = name == "free" ? 0 : mod_->getDataLayout().getABITypeAlign(lower_type(pt->inner)).value();
+            if (align > 16) {   // over-aligned: the heap's aligned variants
+                const Symbol* aligned = program_.std_module->item("std::raw_heap_" + name + "_aligned");
+                if (!aligned) unsupported(c.span, "over-aligned allocations through this std");
+                llvm::Function* fa    = function_of(aligned);
+                llvm::Value*    old   = name == "reallocate" ? gen_expr(*c.args[0]) : nullptr;
+                llvm::Value*    bytes = byte_count(pt->inner, gen_expr(*c.args.back()), c.span);
+                llvm::Value*    a     = llvm::ConstantInt::get(i64, align);
+                return old ? b_.CreateCall(fa, {old, bytes, a}) : b_.CreateCall(fa, {bytes, a});
+            }
             llvm::Function* f = function_of(heap);
             if (name == "free") {
                 llvm::Value* p = gen_expr(*c.args[0]);
@@ -4475,8 +4537,23 @@ private:
             llvm::Value* old   = name == "reallocate" ? gen_expr(*c.args[0]) : nullptr;
             llvm::Value* bytes = byte_count(pt->inner, gen_expr(*c.args.back()), c.span);
             bytes = b_.CreateSelect(b_.CreateICmpEQ(bytes, llvm::ConstantInt::get(i64, 0)), llvm::ConstantInt::get(i64, 1), bytes);
-            llvm::Value* p = old ? b_.CreateCall(libc("realloc", ptr, {ptr, i64}), {old, bytes})
-                                 : b_.CreateCall(libc("malloc", ptr, {i64}), {bytes});
+            std::uint64_t align = mod_->getDataLayout().getABITypeAlign(lower_type(pt->inner)).value();
+            llvm::Value* p = nullptr;
+            if (align > 16) {
+                // malloc only promises 16: over-aligned types (a cache_aligned<T>, wide vectors)
+                // need aligned_alloc, whose size must be a multiple of the alignment.
+                llvm::Value* mask    = llvm::ConstantInt::get(i64, align - 1);
+                llvm::Value* rounded = b_.CreateAnd(b_.CreateAdd(bytes, mask), b_.CreateNot(mask));
+                p = b_.CreateCall(libc("aligned_alloc", ptr, {i64, i64}), {llvm::ConstantInt::get(i64, align), rounded});
+                if (old) {   // realloc can't keep the alignment: move the values (the new size is readable in a realloc'd block)
+                    llvm::Value* moved = b_.CreateCall(libc("realloc", ptr, {ptr, i64}), {old, bytes});
+                    b_.CreateMemCpy(p, llvm::MaybeAlign(align), moved, llvm::MaybeAlign(), bytes);
+                    b_.CreateCall(libc("free", llvm::Type::getVoidTy(ctx_), {ptr}), {moved});
+                }
+            } else {
+                p = old ? b_.CreateCall(libc("realloc", ptr, {ptr, i64}), {old, bytes})
+                        : b_.CreateCall(libc("malloc", ptr, {i64}), {bytes});
+            }
             check(b_.CreateICmpNE(p, llvm::ConstantPointerNull::get(llvm::PointerType::get(ctx_, 0))), c.span, "out of memory");
             return p;
         }

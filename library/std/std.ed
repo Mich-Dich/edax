@@ -133,6 +133,7 @@ namespace std {
 
     // The C library's size of a block (for std::trace's heap counters).
     private extern(std::build::language::c) usize malloc_usable_size(std::raw_ptr<mut u8> block);
+    private extern(std::build::language::c) std::raw_ptr<mut u8> aligned_alloc(usize alignment, usize size);
 
     // How many std::no_allocations are alive on this thread
     private thread_local mut u32 heap_banned = 0;
@@ -169,6 +170,7 @@ namespace std {
             if compile_time (std::trace::allocations_compiled()) { std::trace::heap_allocated(bytes); }
             unsafe {
                 std::raw::write(cast::reinterpret<std::raw_ptr<mut usize>>(p), bytes);
+                std::raw::write(cast::reinterpret<std::raw_ptr<mut usize>>(p.offset(8)), 16);   // the alignment
                 return p.offset(16);
             }
         } else {
@@ -197,6 +199,7 @@ namespace std {
                     std::trace::heap_allocated(bytes);
                 }
                 std::raw::write(cast::reinterpret<std::raw_ptr<mut usize>>(q), bytes);
+                std::raw::write(cast::reinterpret<std::raw_ptr<mut usize>>(q.offset(8)), 16);
                 return q.offset(16);
             }
         } else {
@@ -220,10 +223,13 @@ namespace std {
         if compile_time (custom_heap()) {
             mut chosen_heap h = default;
             unsafe {
-                std::raw_ptr<mut u8> p = cast::reinterpret<std::raw_ptr<mut u8>>(cast::reinterpret<usize>(block) - 16);
-                usize old = std::raw::read(cast::reinterpret<std::raw_ptr<mut usize>>(p));
+                std::raw_ptr<mut u8> header = cast::reinterpret<std::raw_ptr<mut u8>>(cast::reinterpret<usize>(block) - 16);
+                usize old = std::raw::read(cast::reinterpret<std::raw_ptr<mut usize>>(header));
+                usize alignment = std::raw::read(cast::reinterpret<std::raw_ptr<mut usize>>(header.offset(8)));
                 if compile_time (std::trace::allocations_compiled()) { std::trace::heap_freed(old); }
-                h.free(p, old + 16, 16);
+                // (the header ends at the block; an over-aligned block's memory starts `alignment` before it)
+                std::raw_ptr<mut u8> p = cast::reinterpret<std::raw_ptr<mut u8>>(cast::reinterpret<usize>(block) - alignment);
+                h.free(p, old + alignment, alignment);
             }
         } else {
             unsafe {
@@ -233,6 +239,47 @@ namespace std {
                 std::raw::free(block);
             }
         }
+    }
+
+    // std::raw::allocate of a type aligned past 16 bytes (a std::cache_aligned, wide vectors): the
+    // same as raw_heap_allocate, on that alignment. With a global allocator the 16-byte header
+    // (size, alignment) ends at the block, which starts `alignment` into the allocator's memory.
+    private std::raw_ptr<mut u8> raw_heap_allocate_aligned(usize bytes, usize alignment) {
+        if compile_time (std::trace::allocations_compiled()) { check_heap_ban("an allocation"); }
+        if compile_time (custom_heap()) {
+            mut chosen_heap h = default;
+            std::raw_ptr<mut u8> p = h.allocate(bytes + alignment, alignment);
+            run_time check (p != nullptr) else "out of memory";
+            if compile_time (std::trace::allocations_compiled()) { std::trace::heap_allocated(bytes); }
+            unsafe {
+                std::raw_ptr<mut u8> block = p.offset(alignment);
+                std::raw::write(cast::reinterpret<std::raw_ptr<mut usize>>(block.offset(0 - 16)), bytes);
+                std::raw::write(cast::reinterpret<std::raw_ptr<mut usize>>(block.offset(0 - 8)), alignment);
+                return block;
+            }
+        } else {
+            usize rounded = ((bytes + alignment - 1) / alignment).max(1) * alignment;   // (aligned_alloc wants a multiple)
+            std::raw_ptr<mut u8> p = unsafe { aligned_alloc(alignment, rounded) };
+            run_time check (p != nullptr) else "out of memory";
+            if compile_time (std::trace::allocations_compiled()) {
+                if (std::trace::enabled()) { std::trace::heap_allocated(unsafe { malloc_usable_size(p) }); }
+            }
+            return p;
+        }
+    }
+
+    // reallocate for those: a new aligned block, the values copied over, the old one freed
+    private std::raw_ptr<mut u8> raw_heap_reallocate_aligned(std::raw_ptr<mut u8> block, usize bytes, usize alignment) {
+        if (!block) { return raw_heap_allocate_aligned(bytes, alignment); }
+        usize old = if compile_time (custom_heap()) {
+            unsafe { std::raw::read(cast::reinterpret<std::raw_ptr<mut usize>>(block.offset(0 - 16))) }
+        } else {
+            unsafe { malloc_usable_size(block) }
+        };
+        std::raw_ptr<mut u8> moved = raw_heap_allocate_aligned(bytes, alignment);
+        unsafe { std::raw::copy(moved, block, old.min(bytes)); }
+        raw_heap_free(block);
+        return moved;
     }
 
     private struct arena_block {
@@ -312,6 +359,9 @@ namespace std {
     struct sealable_allocator {
         std::raw_ptr<mut u8> allocate(usize size, usize alignment) mut override {
             run_time check (!is_heap_sealed()) else "allocation after std::seal_heap()";
+            if (alignment > 16) {   // (malloc promises 16; aligned_alloc wants a multiple of the alignment)
+                unsafe { return aligned_alloc(alignment, ((size + alignment - 1) / alignment).max(1) * alignment); }
+            }
             unsafe { return malloc(size); }
         }
 
@@ -319,6 +369,14 @@ namespace std {
 
         unsafe std::raw_ptr<mut u8> reallocate(std::raw_ptr<mut u8> block, usize old_size, usize new_size, usize alignment) mut override {
             run_time check (!is_heap_sealed()) else "allocation after std::seal_heap()";
+            if (alignment > 16) {   // realloc would lose the alignment
+                std::raw_ptr<mut u8> moved = this.allocate(new_size, alignment);
+                if (moved) {
+                    std::raw::copy(moved, block, old_size.min(new_size));
+                    std::free(block);
+                }
+                return moved;
+            }
             return realloc(block, new_size);
         }
     }
@@ -355,8 +413,15 @@ namespace std {
         static darray<T, A> from(span<T> items) {
             mut darray<T, A> out = default;
             out.reserve(items.length());
-            for (T& item : items) {
-                out.push(item.clone());
+            if compile_time (std::is_integer<T>() || std::is_float<T>() || std::is_same<T, bool>() || std::is_same<T, char>()) {
+                unsafe {
+                    std::raw::copy(out.data, items.as_ptr(), items.length());   // one block copy
+                    out.count = items.length();
+                }
+            } else {
+                for (T& item : items) {
+                    out.push(item.clone());
+                }
             }
             return out;
         }
@@ -498,6 +563,13 @@ namespace std {
         }
 
         usize capacity() { return this.room; }
+
+        unsafe void set_length(usize n) mut {
+            if compile_time (checks_bounds()) { run_time check (n <= this.room) else f"set_length({n}) past the capacity {this.room}"; }
+            this.count = n;
+        }
+
+        unsafe std::raw_ptr<mut T> as_mut_ptr() mut { return this.data; }
 
         void truncate(usize n) mut {
             compile_time check (!std::meta::must_consume<T>()) else f"{std::type_name<T>()} is @std::must_consume, and truncate() destroys the elements past n; take them out and consume each";
@@ -1003,6 +1075,8 @@ namespace std {
         span<T> as_span() {
             unsafe { return span<T>::from_raw(this.data, this.count); }
         }
+
+        std::raw_ptr<mut T> as_mut_ptr() { return this.data; }
 
         span_mut<T> slice(usize from, usize to) move {
             run_time check (from <= to && to <= this.count) else f"span slice {from}..{to} out of bounds (length {this.count})";
@@ -3964,10 +4038,10 @@ namespace std {
         u32                                     lock = 0;            // unbounded: guards first/count/capacity/values
         usize                                   first = 0;
         usize                                   count = 0;
-        u32                                     items = 0;           // futex words: bumped on every send / receive / close
-        u32                                     room = 0;
-        u32                                     waiting_items = 0;   // threads sleeping on them
-        u32                                     waiting_room = 0;
+        std::cache_aligned<u32>                 items = std::cache_aligned<u32>::make(0);           // futex words: bumped when a sleeper must look again
+        std::cache_aligned<u32>                 room = std::cache_aligned<u32>::make(0);
+        std::cache_aligned<u32>                 waiting_items = std::cache_aligned<u32>::make(0);   // threads sleeping on them
+        std::cache_aligned<u32>                 waiting_room = std::cache_aligned<u32>::make(0);
     }
 
     // Bumps the futex word and wakes its sleepers, if there may be any. The bump and the sleepers'
@@ -3975,6 +4049,38 @@ namespace std {
     private unsafe void signal(std::raw_ptr<u32> word, std::raw_ptr<u32> waiting, u32 count) {
         _ = std::raw::atomic_fetch_add(word, 1, std::memory_order::sequentially_consistent);
         if (std::raw::atomic_load(waiting, std::memory_order::sequentially_consistent) != 0) { std::raw::futex_wake(word, count); }
+    }
+
+    // Wakes one thread sleeping on the futex word (it moves on, so a thread about to sleep doesn't).
+    private unsafe void wake_one(std::raw_ptr<u32> word) {
+        _ = std::raw::atomic_fetch_add(word, 1, std::memory_order::sequentially_consistent);
+        std::raw::futex_wake(word, 1);
+    }
+
+    // After a send or a receive on an unbounded channel: wakes one sleeper, touching the futex word
+    // only when there is one. The fence pairs with the sleeper's count increment (it re-tries after
+    // it), so either this sees the sleeper or the sleeper's re-try sees the change. (Bounded
+    // channels pair with their compare-exchange instead and need no fence.)
+    private unsafe void notify(std::raw_ptr<u32> word, std::raw_ptr<u32> waiting) {
+        std::raw::atomic_fence(std::memory_order::sequentially_consistent);
+        if (std::raw::atomic_load(waiting, std::memory_order::relaxed) != 0) { wake_one(word); }
+    }
+
+    // A sleeper counted itself in and found nothing: whether a value is on its way anyway (a
+    // sender claimed a place but hasn't written it yet), so it must not sleep.
+    private unsafe template<type T>
+    bool value_coming(std::raw_ptr<mut channel_state<T>> s) {
+        if (!(*s).bounded) { return false; }
+        usize sent = (*(*s).send_at).load(std::memory_order::sequentially_consistent);
+        return sent != (*(*s).receive_at).load(std::memory_order::sequentially_consistent);
+    }
+
+    // The same for room: a receiver claimed a place but hasn't freed it yet.
+    private unsafe template<type T>
+    bool room_coming(std::raw_ptr<mut channel_state<T>> s) {
+        if (!(*s).bounded) { return false; }
+        usize received = (*(*s).receive_at).load(std::memory_order::sequentially_consistent);
+        return (*(*s).send_at).load(std::memory_order::sequentially_consistent) - received < (*s).capacity;
     }
 
     private unsafe template<type T>
@@ -4000,8 +4106,8 @@ namespace std {
     private unsafe template<type T>
     void close_channel(std::raw_ptr<mut channel_state<T>> s) {
         if ((*s).closed.exchange(1, std::memory_order::sequentially_consistent) == 0) {
-            signal(&(*s).items, &(*s).waiting_items, 0x7FFFFFFF);
-            signal(&(*s).room, &(*s).waiting_room, 0x7FFFFFFF);
+            signal(&(*s).items.value, &(*s).waiting_items.value, 0x7FFFFFFF);
+            signal(&(*s).room.value, &(*s).waiting_room.value, 0x7FFFFFFF);
         }
     }
 
@@ -4036,6 +4142,7 @@ namespace std {
             std::raw::write((*s).values.offset(at), move value);
             (*s).count += 1;
             unlock_word(&(*s).lock);
+            notify(&(*s).items.value, &(*s).waiting_items.value);
             return std::none;
         }
         usize cap = (*s).capacity;
@@ -4044,10 +4151,14 @@ namespace std {
             std::raw_ptr<mut usize> turn = (*s).turns.offset(pos % cap);
             usize t = std::raw::atomic_load(turn, std::memory_order::acquire);
             if (t == 2 * pos) {   // the slot waits for this position's sender
-                match ((*(*s).send_at).compare_exchange_weak(pos, pos + 1, std::memory_order::relaxed, std::memory_order::relaxed)) {
+                // Sequentially consistent: a receiver going to sleep counts itself in, then looks at
+                // `send_at` (`value_coming`), so it sees this claim or this sees the receiver.
+                match ((*(*s).send_at).compare_exchange_weak(pos, pos + 1, std::memory_order::sequentially_consistent, std::memory_order::relaxed)) {
                     std::ok(_) => {
+                        u32 sleepers = std::raw::atomic_load(&(*s).waiting_items.value, std::memory_order::sequentially_consistent);
                         std::raw::write((*s).values.offset(pos % cap), move value);
                         std::raw::atomic_store(turn, 2 * pos + 1, std::memory_order::release);
+                        if (sleepers != 0) { wake_one(&(*s).items.value); }
                         return std::none;
                     },
                     std::error(now) => { pos = now; },
@@ -4074,6 +4185,7 @@ namespace std {
             (*s).first = ((*s).first + 1) % (*s).capacity;
             (*s).count -= 1;
             unlock_word(&(*s).lock);
+            notify(&(*s).room.value, &(*s).waiting_room.value);
             return std::some(move out);
         }
         usize cap = (*s).capacity;
@@ -4082,10 +4194,12 @@ namespace std {
             std::raw_ptr<mut usize> turn = (*s).turns.offset(pos % cap);
             usize t = std::raw::atomic_load(turn, std::memory_order::acquire);
             if (t == 2 * pos + 1) {   // a sender filled the slot for this position
-                match ((*(*s).receive_at).compare_exchange_weak(pos, pos + 1, std::memory_order::relaxed, std::memory_order::relaxed)) {
-                    std::ok(_) => {
+                match ((*(*s).receive_at).compare_exchange_weak(pos, pos + 1, std::memory_order::sequentially_consistent, std::memory_order::relaxed)) {
+                    std::ok(_) => {   // (the same pairing with sleeping senders, `room_coming`)
+                        u32 sleepers = std::raw::atomic_load(&(*s).waiting_room.value, std::memory_order::sequentially_consistent);
                         T out = std::raw::read((*s).values.offset(pos % cap));
                         std::raw::atomic_store(turn, 2 * (pos + cap), std::memory_order::release);
+                        if (sleepers != 0) { wake_one(&(*s).room.value); }
                         return std::some(move out);
                     },
                     std::error(now) => { pos = now; },
@@ -4117,19 +4231,8 @@ namespace std {
         (*s).first    = 0;
     }
 
-    // Sleeps until the futex word moves on from `seen` (a send, a receive or a close happened).
-    private unsafe void sleep_on(std::raw_ptr<u32> word, std::raw_ptr<u32> waiting, u32 seen) {
-        _ = std::raw::atomic_fetch_add(waiting, 1, std::memory_order::sequentially_consistent);
-        std::raw::futex_wait(word, seen);
-        _ = std::raw::atomic_fetch_sub(waiting, 1, std::memory_order::sequentially_consistent);
-    }
-
-    // The same, waking up at most `ns` nanoseconds later.
-    private unsafe void sleep_on_for(std::raw_ptr<u32> word, std::raw_ptr<u32> waiting, u32 seen, u64 ns) {
-        _ = std::raw::atomic_fetch_add(waiting, 1, std::memory_order::sequentially_consistent);
-        std::raw::futex_wait_for(word, seen, ns);
-        _ = std::raw::atomic_fetch_sub(waiting, 1, std::memory_order::sequentially_consistent);
-    }
+    // How often a sender (receiver) re-tries a full (empty) channel before going to sleep
+    private compile_time u32 channel_spins = 64;
 
     template<type T>
     class channel {
@@ -4178,18 +4281,31 @@ namespace std {
             mut T pending = move value;
             unsafe {
                 std::raw_ptr<mut channel_state<T>> s = this.state;
+                mut u32 tries = 0;
                 while (true) {
                     if ((*s).closed.load(std::memory_order::acquire) != 0) { return std::error(move pending); }
-                    u32 seen = std::raw::atomic_load(&(*s).room, std::memory_order::sequentially_consistent);
+                    match (put_value(s, move pending)) {
+                        std::none => { return std::ok(); },
+                        std::some(back) => { pending = move back; },
+                    }
+                    if (tries < channel_spins) {   // full: a receive is usually close, spin a little first
+                        tries += 1;
+                        std::raw::spin_hint();
+                        continue;
+                    }
+                    // Sleep: count in as a sleeper, then try once more (see `notify`)
+                    u32 seen = std::raw::atomic_load(&(*s).room.value, std::memory_order::sequentially_consistent);
+                    _ = std::raw::atomic_fetch_add(&(*s).waiting_room.value, 1, std::memory_order::sequentially_consistent);
                     match (put_value(s, move pending)) {
                         std::none => {
-                            signal(&(*s).items, &(*s).waiting_items, 1);
+                            _ = std::raw::atomic_fetch_sub(&(*s).waiting_room.value, 1, std::memory_order::relaxed);
                             return std::ok();
                         },
                         std::some(back) => { pending = move back; },
                     }
-                    if ((*s).closed.load(std::memory_order::acquire) != 0) { return std::error(move pending); }
-                    sleep_on(&(*s).room, &(*s).waiting_room, seen);   // full: wait for a receive
+                    if ((*s).closed.load(std::memory_order::sequentially_consistent) == 0 && !room_coming(s)) { std::raw::futex_wait(&(*s).room.value, seen); }
+                    _ = std::raw::atomic_fetch_sub(&(*s).waiting_room.value, 1, std::memory_order::relaxed);
+                    tries = 0;
                 }
             }
             return std::error(move pending);
@@ -4200,10 +4316,7 @@ namespace std {
                 std::raw_ptr<mut channel_state<T>> s = this.state;
                 if ((*s).closed.load(std::memory_order::acquire) != 0) { return std::error(std::send_error<T>::closed(move value)); }
                 match (put_value(s, move value)) {
-                    std::none => {
-                        signal(&(*s).items, &(*s).waiting_items, 1);
-                        return std::ok();
-                    },
+                    std::none => { return std::ok(); },
                     std::some(back) => { return std::error(std::send_error<T>::full(move back)); },
                 }
             }
@@ -4238,11 +4351,10 @@ namespace std {
         std::option<T> receive() {
             unsafe {
                 std::raw_ptr<mut channel_state<T>> s = this.state;
+                mut u32 tries = 0;
                 while (true) {
-                    u32 seen = std::raw::atomic_load(&(*s).items, std::memory_order::sequentially_consistent);
                     match (take_value(s)) {
                         std::some(v) => {
-                            signal(&(*s).room, &(*s).waiting_room, 1);
                             return std::some(move v);
                         },
                         std::none => { },
@@ -4254,7 +4366,23 @@ namespace std {
                             std::none => { return std::none; },
                         }
                     }
-                    sleep_on(&(*s).items, &(*s).waiting_items, seen);   // empty: wait for a send or a close
+                    if (tries < channel_spins) {   // empty: spin a little before sleeping
+                        tries += 1;
+                        std::raw::spin_hint();
+                        continue;
+                    }
+                    u32 seen = std::raw::atomic_load(&(*s).items.value, std::memory_order::sequentially_consistent);
+                    _ = std::raw::atomic_fetch_add(&(*s).waiting_items.value, 1, std::memory_order::sequentially_consistent);
+                    match (take_value(s)) {
+                        std::some(v) => {
+                            _ = std::raw::atomic_fetch_sub(&(*s).waiting_items.value, 1, std::memory_order::relaxed);
+                            return std::some(move v);
+                        },
+                        std::none => { },
+                    }
+                    if ((*s).closed.load(std::memory_order::sequentially_consistent) == 0 && !value_coming(s)) { std::raw::futex_wait(&(*s).items.value, seen); }
+                    _ = std::raw::atomic_fetch_sub(&(*s).waiting_items.value, 1, std::memory_order::relaxed);
+                    tries = 0;
                 }
             }
             return std::none;
@@ -4265,7 +4393,6 @@ namespace std {
                 std::raw_ptr<mut channel_state<T>> s = this.state;
                 match (take_value(s)) {
                     std::some(v) => {
-                        signal(&(*s).room, &(*s).waiting_room, 1);
                         return std::ok(move v);
                     },
                     std::none => { },
@@ -4280,10 +4407,8 @@ namespace std {
             unsafe {
                 std::raw_ptr<mut channel_state<T>> s = this.state;
                 while (true) {
-                    u32 seen = std::raw::atomic_load(&(*s).items, std::memory_order::sequentially_consistent);
                     match (take_value(s)) {
                         std::some(v) => {
-                            signal(&(*s).room, &(*s).waiting_room, 1);
                             return std::ok(move v);
                         },
                         std::none => { },
@@ -4296,7 +4421,17 @@ namespace std {
                     }
                     u64 now = std::time::instant::now().nanos;
                     if (now >= deadline) { return std::error(std::receive_error::timed_out); }
-                    sleep_on_for(&(*s).items, &(*s).waiting_items, seen, deadline - now);
+                    u32 seen = std::raw::atomic_load(&(*s).items.value, std::memory_order::sequentially_consistent);
+                    _ = std::raw::atomic_fetch_add(&(*s).waiting_items.value, 1, std::memory_order::sequentially_consistent);
+                    match (take_value(s)) {
+                        std::some(v) => {
+                            _ = std::raw::atomic_fetch_sub(&(*s).waiting_items.value, 1, std::memory_order::relaxed);
+                            return std::ok(move v);
+                        },
+                        std::none => { },
+                    }
+                    if ((*s).closed.load(std::memory_order::sequentially_consistent) == 0 && !value_coming(s)) { std::raw::futex_wait_for(&(*s).items.value, seen, deadline - now); }
+                    _ = std::raw::atomic_fetch_sub(&(*s).waiting_items.value, 1, std::memory_order::relaxed);
                 }
             }
             return std::error(std::receive_error::closed);

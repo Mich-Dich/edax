@@ -3,4 +3,4 @@ exit: 134
 2 numbers without the heap
 12 numbers with it
 --- stderr
-<std>/std.ed:145:13: panic in std::check_heap_ban: an allocation on a thread that forbids it (a std::no_allocations is alive: an audio thread's function?)
+<std>/std.ed:146:13: panic in std::check_heap_ban: an allocation on a thread that forbids it (a std::no_allocations is alive: an audio thread's function?)

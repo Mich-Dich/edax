@@ -19,7 +19,7 @@ The synchronized types are the only types that change through an immutable refer
 | `fetch_wrapping_add(v, order)`, `fetch_wrapping_sub(v, order) → T` | Add/subtract, **wrapping** on overflow, return the old value |
 | `fetch_and`, `fetch_or`, `fetch_xor` `(v, order) → T` | Bit operations, return the old value |
 
-- `std::memory_order` names: `relaxed`, `acquire`, `release`, `acquire_release`, `sequentially_consistent`. Full words, like the rest of `std` (see [The Standard Library](../README.md)).
+- `std::memory_order` names: `relaxed`, `acquire`, `release`, `acquire_release`, `sequentially_consistent`. Full words, like the rest of `std` (see [The Standard Library](../README.md)). The order is a constant once the atomic's method is inlined, so each compiles to its own instruction: a release store is a plain `mov` on x86-64, not the `xchg` of a sequentially consistent one.
 - Atomic arithmetic **wraps**, and the method name says so. A checked atomic add would need a retry loop, which costs more than it looks (principle 7). Build it from `compare_exchange` when needed.
 - `std::atomic_fence(order)` is a standalone fence.
 - **The memory model is C++'s** (as implemented by LLVM). A program without data races, which every safe Edax program is, behaves as if its threads were interleaved.

@@ -47,7 +47,7 @@ All of them work on immutable ends, because channels are synchronized types (see
 | `std::channel<T>::bounded(n)` | Allocates room for `n` values **once**, when created. No allocation per message | Waits until there is room (backpressure) |
 | `std::channel<T>::unbounded()` | Grows in blocks of values on the heap, and reuses freed blocks | Never waits, so memory grows instead |
 
-**Cost:** a bounded channel is a lock-free ring buffer. Each slot holds a value and a sequence number; senders and receivers claim slots with one atomic operation, and the send and receive positions sit on separate cache lines. A thread only sleeps in the OS when the queue is full (sender) or empty (receiver).
+**Cost:** a bounded channel is a lock-free ring buffer. Each slot holds a value and a sequence number; senders and receivers claim slots with one atomic operation, and the send and receive positions sit on separate cache lines. A thread only sleeps in the OS when the queue is full (sender) or empty (receiver), after a short spin; a send or receive touches the sleepers' futex word only when someone sleeps (the claiming compare-exchange pairs with the sleeper's count, so no fence is needed), so a busy channel does no shared writes beyond its positions.
 
 ## Examples
 

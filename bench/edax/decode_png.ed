@@ -1,0 +1,14 @@
+// std::image::decode_png: a 1920x1080 RGB picture with noise (3.6 MB, from bench/data/make_data.sh)
+// decoded to RGBA8, 10 times.
+import std;
+
+i32 main() {
+    std::darray<u8> file = std::filesystem::read_bytes(std::filesystem::path::from("bench/data/picture.png")).expect("run bench/data/make_data.sh");
+    mut u64 check = 0;
+    for (u32 round : 0..10) {
+        std::image::rgba8 img = std::image::decode_png(file.as_span()).expect("decodes");
+        check += cast<u64>(img.width) * cast<u64>(img.height) + cast<u64>(img.pixels[cast<usize>(img.width) * 4 * 500 + 4000]);
+    }
+    std::println(f"{check}");
+    return 0;
+}

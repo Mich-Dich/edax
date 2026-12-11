@@ -1,0 +1,21 @@
+// std::mutex: two threads each lock a shared counter 5M times (heavy contention).
+import std;
+
+i32 main() {
+    std::shared_ptr<std::mutex<u64>> counter = std::shared_ptr<std::mutex<u64>>::make(std::mutex<u64>::make(0));
+    std::shared_ptr<std::mutex<u64>> other = counter.clone();
+    std::thread::handle<void> t = std::thread::spawn([move other]() {
+        for (u32 i : 0..5000000) {
+            mut std::mutex_guard<u64> g = other->lock();
+            *g += 1;
+        }
+    });
+    for (u32 i : 0..5000000) {
+        mut std::mutex_guard<u64> g = counter->lock();
+        *g += 1;
+    }
+    t.join();
+    std::mutex_guard<u64> g = counter->lock();
+    std::println(f"{*g}");
+    return 0;
+}

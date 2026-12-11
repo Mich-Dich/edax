@@ -1181,10 +1181,13 @@ namespace std::audio {
         std::result<void, T> push(T value) mut {
             unsafe {
                 std::raw_ptr<mut ring_state<T>> s = this.state;
-                usize at = (*(*s).write_at).load(std::memory_order::relaxed);
-                usize read = (*(*s).read_at).load(std::memory_order::acquire);
-                if (at - read > (*s).mask) { return std::error(move value); }
+                usize at = this.written;
+                if (at - this.read_seen > (*s).mask) {   // looks full: see how far the reader got
+                    this.read_seen = (*(*s).read_at).load(std::memory_order::acquire);
+                    if (at - this.read_seen > (*s).mask) { return std::error(move value); }
+                }
                 std::raw::write((*s).values.offset(at & (*s).mask), move value);
+                this.written = at + 1;
                 (*(*s).write_at).store(at + 1, std::memory_order::release);
                 return std::ok();
             }
@@ -1193,9 +1196,8 @@ namespace std::audio {
         usize room() {
             unsafe {
                 std::raw_ptr<mut ring_state<T>> s = this.state;
-                usize at = (*(*s).write_at).load(std::memory_order::relaxed);
                 usize read = (*(*s).read_at).load(std::memory_order::acquire);
-                return (*s).mask + 1 - (at - read);
+                return (*s).mask + 1 - (this.written - read);
             }
         }
 
@@ -1205,6 +1207,11 @@ namespace std::audio {
 
     private:
         std::raw_ptr<mut ring_state<T>> state;
+        // This end's own count of pushes, and the reader's position as last seen: the shared
+        // positions are read only when the ring looks full, so the two threads don't pull one
+        // cache line back and forth on every push.
+        usize written = 0;
+        usize read_seen = 0;
     }
 
     template<type T>
@@ -1213,10 +1220,13 @@ namespace std::audio {
         std::option<T> pop() mut {
             unsafe {
                 std::raw_ptr<mut ring_state<T>> s = this.state;
-                usize at = (*(*s).read_at).load(std::memory_order::relaxed);
-                usize written = (*(*s).write_at).load(std::memory_order::acquire);
-                if (at == written) { return std::none; }
+                usize at = this.taken;
+                if (at == this.written_seen) {   // looks empty: see how far the writer got
+                    this.written_seen = (*(*s).write_at).load(std::memory_order::acquire);
+                    if (at == this.written_seen) { return std::none; }
+                }
                 T value = std::raw::read((*s).values.offset(at & (*s).mask));
+                this.taken = at + 1;
                 (*(*s).read_at).store(at + 1, std::memory_order::release);
                 return std::some(move value);
             }
@@ -1225,9 +1235,8 @@ namespace std::audio {
         usize length() {
             unsafe {
                 std::raw_ptr<mut ring_state<T>> s = this.state;
-                usize at = (*(*s).read_at).load(std::memory_order::relaxed);
                 usize written = (*(*s).write_at).load(std::memory_order::acquire);
-                return written - at;
+                return written - this.taken;
             }
         }
 
@@ -1237,5 +1246,8 @@ namespace std::audio {
 
     private:
         std::raw_ptr<mut ring_state<T>> state;
+        // This end's own count of pops, and the writer's position as last seen (see ring_writer).
+        usize taken = 0;
+        usize written_seen = 0;
     }
 }

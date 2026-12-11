@@ -770,7 +770,9 @@ private:
     static bool is_void(const Expr& e) { return !e.type || e.type->is(Kind::void_) || e.type->is(Kind::never); }
 
     // A path to a `compile_time` global that owns memory (a std::darray, a std::string, a struct
-    // holding one): its value is static data in the program, used in place and never destroyed.
+    // holding one), or that is an aggregate (a std::array, a struct, a tuple): its value is static
+    // data in the program, used in place and never destroyed. (An aggregate as a value would be
+    // built on the stack at every use: a table indexed in a loop was copied in on every lookup.)
     bool static_constant(const Expr& e) const {
         if (e.kind != ExprKind::path) return false;
         const Symbol* s = e.as<PathExpr>().symbol;
@@ -783,7 +785,10 @@ private:
             if (s->decl->as<ast::VariableDecl>().storage != Storage::compile_time) return false;
         }
         const types::Type* t = types::strip_ref(e.type);
-        return t && const_cast<Lowerer*>(this)->needs_drop(t);
+        if (!t) return false;
+        if (t->is(Kind::array) || t->is(Kind::tuple)) return true;
+        if (t->is(Kind::user) && t->symbol && (t->symbol->kind == SymbolKind::struct_ || t->symbol->kind == SymbolKind::class_)) return true;
+        return const_cast<Lowerer*>(this)->needs_drop(t);
     }
 
     // A value known when compiling: the checker's (a scalar), a literal, or a negated integer literal.

@@ -1,0 +1,32 @@
+// Errors as values: 20M calls through three levels of `?`, 1% of them failing.
+import std;
+
+enum parse_error : u8 { empty, too_big }
+
+std::result<u32, parse_error> leaf(u32 x) {
+    if (x % 100 == 7) { return std::error(parse_error::too_big); }
+    return std::ok(x & 1023);
+}
+
+std::result<u32, parse_error> middle(u32 x) {
+    u32 v = leaf(x)?;
+    return std::ok(v + 1);
+}
+
+std::result<u32, parse_error> top(u32 x) {
+    u32 v = middle(x)?;
+    return std::ok(v * 2);
+}
+
+i32 main() {
+    mut u64 sum = 0;
+    mut u64 failed = 0;
+    for (u32 i : 0..20000000) {
+        match (top(i)) {
+            std::ok(v) => { sum += cast<u64>(v); },
+            std::error(_) => { failed += 1; },
+        }
+    }
+    std::println(f"{sum} {failed}");
+    return 0;
+}

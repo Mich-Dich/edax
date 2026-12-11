@@ -100,9 +100,7 @@ namespace std::audio {
     }
 
     std::result<sound, decode_error> decode_flac(std::span<u8> file) {
-        mut std::darray<u8> copy = default;
-        copy.reserve(file.length());
-        for (u8 b : file) { copy.push(b); }
+        std::darray<u8> copy = std::darray<u8>::from(file);
         mut flac_stream stream = flac_stream::open(move copy)?;
         mut std::darray<f32> samples = default;
         match (stream.length()) {
@@ -114,9 +112,7 @@ namespace std::audio {
     }
 
     std::result<sound, decode_error> decode_vorbis(std::span<u8> file) {
-        mut std::darray<u8> copy = default;
-        copy.reserve(file.length());
-        for (u8 b : file) { copy.push(b); }
+        std::darray<u8> copy = std::darray<u8>::from(file);
         mut vorbis_stream stream = vorbis_stream::open(move copy)?;
         mut std::darray<f32> samples = default;
         match (stream.length()) {
@@ -128,9 +124,7 @@ namespace std::audio {
     }
 
     std::result<sound, decode_error> decode_mp3(std::span<u8> file) {
-        mut std::darray<u8> copy = default;
-        copy.reserve(file.length());
-        for (u8 b : file) { copy.push(b); }
+        std::darray<u8> copy = std::darray<u8>::from(file);
         mut mp3_stream stream = mp3_stream::open(move copy)?;
         mut std::darray<f32> samples = default;
         match (stream.length()) {

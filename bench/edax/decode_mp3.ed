@@ -1,0 +1,14 @@
+// std::audio::decode: 60 s of stereo 44.1 kHz MP3 (LAME V2) decoded to f32, 10 times. The file comes from
+// bench/data/make_data.sh; the program runs from the repository's root.
+import std;
+
+i32 main() {
+    std::darray<u8> file = std::filesystem::read_bytes(std::filesystem::path::from("bench/data/music.mp3")).expect("run bench/data/make_data.sh");
+    mut u64 frames = 0;
+    for (u32 round : 0..10) {
+        std::audio::sound s = std::audio::decode(file.as_span()).expect("decodes");
+        frames += cast<u64>(s.audio.frames());
+    }
+    std::println(f"{frames}");
+    return 0;
+}

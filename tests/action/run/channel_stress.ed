@@ -1,0 +1,39 @@
+// RUN: edaxc run %s
+// std::channel under contention: senders and receivers sleep and wake often (a channel of 1 and
+// of 4 places, and an unbounded one); every value arrives exactly once, nobody sleeps forever.
+import std;
+
+u64 run(std::channel<u64> ch, u32 senders, u32 receivers, u64 each) {
+    mut std::darray<std::thread::handle<void>> sending = default;
+    for (u32 k : 0..senders) {
+        std::channel_sender<u64> tx = ch.sender();
+        sending.push(std::thread::spawn([move tx, each]() { for (u64 i : 0..each) { _ = tx.send(i); } }));
+    }
+    mut std::darray<std::thread::handle<u64>> receiving = default;
+    for (u32 k : 0..receivers) {
+        std::channel_receiver<u64> rx = ch.receiver();
+        receiving.push(std::thread::spawn([move rx]() -> u64 {
+            mut u64 sum = 0;
+            for (u64 v : rx) { sum += v; }
+            return sum;
+        }));
+    }
+    for (std::thread::handle<void> t : move sending) { t.join(); }
+    ch.close();
+    mut u64 total = 0;
+    for (std::thread::handle<u64> r : move receiving) { total += r.join(); }
+    return total;
+}
+
+i32 main() {
+    u64 each = 5000;
+    u64 one = each * (each - 1) / 2;
+    mut bool all = true;
+    for (u32 round : 0..5) {
+        if (run(std::channel<u64>::bounded(1), 3, 2, each) != 3 * one) { all = false; }
+        if (run(std::channel<u64>::bounded(4), 4, 3, each) != 4 * one) { all = false; }
+        if (run(std::channel<u64>::unbounded(), 3, 3, each) != 3 * one) { all = false; }
+    }
+    std::println(f"every value once: {all}");
+    return 0;
+}

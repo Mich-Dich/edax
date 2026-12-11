@@ -1,0 +1,30 @@
+// std::audio::ring, the wait-free single-producer single-consumer queue: 20M numbers from one
+// thread to another through 4096 places, both sides spinning when full or empty.
+import std;
+
+i32 main() {
+    (std::audio::ring_writer<u64> w, std::audio::ring_reader<u64> reader) = std::audio::ring<u64>::make(4096);
+    mut std::audio::ring_reader<u64> r = move reader;
+    std::thread::handle<void> producer = std::thread::spawn([mut move w]() {
+        for (u64 i : 0..20000000) {
+            mut u64 v = i;
+            while (true) {
+                match (w.push(v)) {
+                    std::ok(_) => { break; },
+                    std::error(back) => { v = back; std::thread::spin_hint(); },
+                }
+            }
+        }
+    });
+    mut u64 sum = 0;
+    mut u64 n = 0;
+    while (n < 20000000) {
+        match (r.pop()) {
+            std::some(v) => { sum += v; n += 1; },
+            std::none => { std::thread::spin_hint(); },
+        }
+    }
+    producer.join();
+    std::println(f"{sum}");
+    return 0;
+}

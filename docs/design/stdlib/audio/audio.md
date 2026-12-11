@@ -46,7 +46,7 @@
 - What it needs from other threads comes through a ring; sounds are decoded, converted and resampled before (below), and the function only copies and mixes.
 
 ### Rings
-- `std::audio::ring<T>::make(capacity)` makes a wait-free queue between exactly two threads and returns its ends: `(ring_writer<T>, ring_reader<T>)`. Its room is `capacity` rounded up to a power of two, allocated once.
+- `std::audio::ring<T>::make(capacity)` makes a wait-free queue between exactly two threads and returns its ends: `(ring_writer<T>, ring_reader<T>)`. Its room is `capacity` rounded up to a power of two, allocated once. Each end keeps its own count and the other end's position as last seen, and reads the shared position only when the ring looks full (writer) or empty (reader), so the two threads rarely share a cache line.
 - `writer.push(value)`: `error(value)` when the ring is full (the value comes back); `writer.room()`.
 - `reader.pop()`: the oldest value or `none`; `reader.length()`.
 - Neither end ever waits or allocates. Each end is `std::sendable` (when `T` is) and moves to its thread; neither is shareable, and neither can be cloned: one writer, one reader. Values left in the ring are destroyed with the second end to go.

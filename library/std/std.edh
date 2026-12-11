@@ -298,6 +298,15 @@ namespace std {
         // Removes the last elements so that `n` remain.
         void truncate(usize n) mut;
 
+        // Sets the length without touching the elements: for code that wrote them through a raw
+        // pointer into reserved room (decoders), so the buffer isn't filled twice. The caller
+        // vouches that `n <= capacity()` and that the first `n` elements are initialized.
+        unsafe void set_length(usize n) mut;
+
+        // The address of the first element (null before the first allocation): for writing into
+        // reserved room before `set_length`.
+        unsafe std::raw_ptr<mut T> as_mut_ptr() mut;
+
         // Gives back unused room: the capacity becomes `length()` (freeing the buffer when empty).
         void shrink_to_fit() mut;
 
@@ -396,6 +405,10 @@ namespace std {
 
         // A read-only view of the same elements.
         span<T> as_span();
+
+        // The address of the first element, for C APIs and for unsafe code that writes the
+        // elements without bounds checks (decoders filling a buffer).
+        std::raw_ptr<mut T> as_mut_ptr();
 
         // Starts loading element `i` into the cache, so that a later access doesn't wait for memory;
         // nothing when `i >= length()` (spec 34). For loops that jump between elements (through an

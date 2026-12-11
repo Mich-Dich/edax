@@ -46,12 +46,65 @@ Requirements: a C++20 compiler; optionally `libabsl-dev`, `libboost-dev`, EnTT (
 | `random` | 50M `f32` in [0, 1) from `std::math::random` (PCG32); C++ uses Mersenne Twister (`std::mt19937`, Boost.Random), so only the mean is compared |
 | `geometry_bounds` | `std::geometry::bounds` of 10M points, 5 times (C++: a min/max loop; Boost.Geometry `envelope`) |
 | `reflection` | every numeric field of 1M records summed by generic code, 100 times: `for compile_time` over `std::meta::fields<T>()` (C++: Boost.Describe with `mp_for_each`; without Boost, the fields written by hand) |
+| `decode_flac`, `decode_mp3`, `decode_vorbis` | `std::audio::decode`: 60 s of stereo 44.1 kHz music-like sound to f32, 10 times (C: libFLAC, libmpg123 with float output, libvorbisfile). The files come from `data/make_data.sh` (ffmpeg, flac, lame, oggenc) |
+| `decode_png` | `std::image::decode_png`: a 1920x1080 noisy RGB picture to RGBA8, 10 times (C: libpng's simplified API, stb_image) |
+| `resample` | `std::audio::resampler` at `best` (32-tap sinc, below -100 dB): 60 s stereo from 44.1 to 48 kHz (C: libsamplerate at `SRC_SINC_MEDIUM_QUALITY`, about the same quality) |
+| `logging` | `std::log`: 1M records with two values to a file sink on `/dev/null`, plus 1M debug records below the sink's level (C++: Boost.Log, synchronous file sink; without a library, `std::format` and `fwrite`). Release builds remove those calls at compile time; the benchmark keeps them with a file `level_override` |
+| `arguments` | `std::args::parse`: 12 arguments into a struct, 200k times (C++: Boost.ProgramOptions, whose options description is built for each parse as in a program's `main`) |
+| `channels` | `std::channel`: 2 producer threads, 4M numbers through a bounded channel of 1024 (C++: a queue on `std::mutex` and condition variables; Boost.Lockfree `queue`, spinning) |
+| `spsc_ring` | `std::audio::ring`, wait-free single producer, single consumer: 20M numbers through 4096 places, both sides spinning (C++: Boost.Lockfree `spsc_queue`) |
+| `mutex_contention` | `std::mutex`: 2 threads lock a shared counter 5M times each (C++: `std::mutex`, `boost::mutex`) |
+| `frame_alloc` | 2000 frames of 10000 small objects from a `std::arena` reset every frame (C++: `std::pmr::monotonic_buffer_resource`; a Boost.Pool per frame) |
+| `errors` | `std::result` and `?` through three calls, 20M calls with 1% errors (C++: exceptions; Boost.Outcome with `BOOST_OUTCOME_TRY`) |
 | `math_scene` | `std::math`: 20k nodes in a tree, 300 frames of building local matrices from position, interpolated rotation and scale, multiplying them down the tree, moving every node's box to world space and culling it (C++: GLM 1.0.1, `cpp/math_scene.glm.cpp`; needs `glm/glm.hpp`: `libglm-dev`, or `EDAX_BENCH_INCLUDE=<folder>`). Measured: Edax 0.195 s, GLM 0.350 s (GCC 13), 0.377 s (Clang 18) |
 
 The `ecs` row's gap to g++ (loops over `vec3` columns) depends on the size of the data: with 4096
 entities, where the arrays stay in the cache, the same three loops take 3.8 s in LLVM's code (Edax,
 clang++) and 11.4 s in g++'s for 100 000 frames; only with a million entities, when memory is the
 limit, g++ is ahead (1.2 s against 1.65 s for 400 frames).
+
+## More areas (2026-12-10): media, logging, arguments, concurrency, memory, errors
+
+Same machine and flags as below, best of 5. Run `data/make_data.sh` first; the C++ side needs
+`libflac-dev libmpg123-dev libvorbis-dev libpng-dev libstb-dev libsamplerate0-dev
+libboost-log-dev libboost-program-options-dev libboost-thread-dev`.
+
+| Benchmark | Edax (s) | Boost (s) | Other C/C++ (s) | Edax / fastest |
+|---|---|---|---|---|
+| arguments | 0.383 | 2.930 (ProgramOptions) | | 0.13x |
+| mutex_contention | 0.171 | 0.391 | 0.408 (`std::mutex`) | 0.44x |
+| logging | 0.488 | 0.649 (Boost.Log) | 0.106 (format + fwrite, no queue) | 0.75x of Boost |
+| resample | 0.705 | | 0.728 (libsamplerate) | 0.97x |
+| errors | 0.020 | 0.018 (Outcome) | 0.214 (exceptions) | 1.10x |
+| frame_alloc | 0.055 | 0.051 (Pool) | 0.041 (`std::pmr`) | 1.36x |
+| decode_mp3 | 1.006 | | 0.593 (mpg123) | 1.70x |
+| decode_vorbis | 1.963 | | 1.030 (libvorbis) | 1.91x |
+| decode_flac | 1.477 | | 0.392 (libFLAC) | 3.76x |
+| decode_png | 1.761 | | 0.338 (libpng), 0.438 (stb) | 5.21x |
+| spsc_ring | 0.767 | 0.148 (Lockfree `spsc_queue`) | | 5.20x |
+| channels | 1.333 | 0.215 (Lockfree `queue`) | 0.872 (mutex + condvar) | 6.22x (1.53x of the mutex queue) |
+
+The decoders, PNG, the SPSC ring and the channel are where Edax's library is clearly behind.
+`logging` without a library is fastest because it writes on the calling thread, with no queue.
+
+## Build times (`compile_time.py`)
+
+`python3 bench/compile_time.py [--runs 3] [filter...]` builds every benchmark with empty caches:
+Edax in debug (cold, and warm: a rebuild with the caches of a first build) and release, C++ with
+`-O0` and `-O2`. Sums over the 27 benchmarks of the speed table (each C++ column only over the
+benchmarks that have that version):
+
+| | Edax debug cold | Edax debug warm | Edax release | C++ std -O0 / -O2 | C++ Boost -O0 / -O2 |
+|---|---|---|---|---|---|
+| Sum | 13.6 s | 6.0 s | 10.3 s | 8.3 / 10.3 s (25 programs) | 19.6 / 22.8 s (21 programs) |
+| Per program | 0.50 s | 0.22 s | 0.38 s | 0.33 / 0.41 s | 0.93 / 1.09 s |
+
+- Against C++ with Boost, an Edax release build takes about a third of the time; a warm debug
+  rebuild a fifth. `geometry_bounds` with Boost.Geometry takes 4.3 s in g++, 0.34 s in edaxc.
+- Against plain C++ the times are about even. Programs that use big parts of std are the slow
+  ones: the audio decoders take 3-4.5 s in edaxc (debug and release), because their whole
+  decoder is compiled with the program, while C++ links a library built before (0.5 s).
+  `ecs_world` 1.5-1.9 s, `logging` 1.5 s, `arguments` 0.8-1.1 s.
 
 ## Results against Boost (2026-12-10, after optimizing; Boost 1.83, GCC 13.3 `-O2` for C++)
 

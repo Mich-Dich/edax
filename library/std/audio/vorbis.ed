@@ -9,24 +9,28 @@ namespace std::audio {
         bool            ended = false;
 
         u32 bits(u32 n) mut {
-            mut u32 v = 0;
-            for (u32 i : 0..n) {
-                usize byte = this.at >> 3;
-                if (byte >= this.bytes.length()) {
-                    this.ended = true;
-                    return v;
-                }
-                u32 b = (cast<u32>(this.bytes[byte]) >> cast::truncate<u32>(this.at & 7)) & 1;
-                v |= b << i;
-                this.at += 1;
-            }
+            u32 v = this.peek(n);
+            this.skip(n);
             return v;
         }
 
         bool flag() mut { return this.bits(1) == 1; }
 
         // The next `n` bits (up to 32) without reading them; zeros past the end
+        @std::inline_always
         u32 peek(u32 n) {
+            usize first = this.at >> 3;
+            if (first + 8 <= this.bytes.length()) {   // one load: 32 bits from any bit offset fit in 8 bytes
+                mut u64 word = 0;
+                unsafe { std::raw::copy(cast::reinterpret<std::raw_ptr<mut u8>>(mut &word), this.bytes.as_ptr().offset(first), 8); }
+                u64 mask = (1u64 << cast<u64>(n & 63)) -% 1;
+                return cast::truncate<u32>((word >> cast<u64>(this.at & 7)) & mask);
+            }
+            return this.peek_slow(n);
+        }
+
+        // `peek` near the end of the packet, a byte at a time
+        u32 peek_slow(u32 n) {
             mut u32 v = 0;
             mut usize from = this.at;
             mut u32 i = 0;
@@ -50,6 +54,7 @@ namespace std::audio {
             return if (this.at >= total) { 0 } else { total - this.at };
         }
 
+        @std::inline_always
         void skip(u32 n) mut {
             this.at += cast<usize>(n);
             if (this.at > this.bytes.length() * 8) { this.ended = true; }
@@ -400,6 +405,8 @@ namespace std::audio {
         std::darray<f32>    root_re = default;          // the FFT's roots of unity
         std::darray<f32>    root_im = default;
         std::darray<usize>  reversed = default;         // the FFT's bit-reversed order
+        std::darray<f32>    pass_re = default;          // the roots each FFT pass uses, pass after pass,
+        std::darray<f32>    pass_im = default;          // in order (so its butterflies vectorize)
         std::darray<f32>    slope = default;            // the rising half of the window (size / 2)
     }
 
@@ -426,6 +433,14 @@ namespace std::audio {
             for (usize b : 0..bits) { if ((n & (cast<usize>(1) << b)) != 0) { r |= cast<usize>(1) << (bits - 1 - b); } }
             t.reversed.push(r);
         }
+        mut usize length = 2;
+        while (length <= quarter) {
+            for (usize k : 0..length / 2) {
+                t.pass_re.push(t.root_re[k * (quarter / length)]);
+                t.pass_im.push(t.root_im[k * (quarter / length)]);
+            }
+            length *= 2;
+        }
         for (usize i : 0..half) {
             f64 x = (cast::round<f64>(i) + 0.5) / cast::round<f64>(half) * pi * 0.5;
             f64 s = x.sin();
@@ -439,67 +454,124 @@ namespace std::audio {
         mut std::darray<f32>& re, mut std::darray<f32>& im) {
         usize half = t.size / 2;
         usize quarter = t.size / 4;
-        re.resize(quarter, 0.0);
+        run_time check (coefficients.length() >= half) else "a Vorbis spectrum shorter than its block";
+        re.resize(half.max(quarter), 0.0);
         im.resize(quarter, 0.0);
-        // the DCT-IV of the coefficients, through a complex FFT of a quarter of the size
-        for (usize n : 0..quarter) {
-            f32 a = coefficients[2 * n];
-            f32 b = coefficients[half - 1 - 2 * n];
-            usize to = t.reversed[n];
-            re[to] = a * t.pre_re[n] - b * t.pre_im[n];
-            im[to] = a * t.pre_im[n] + b * t.pre_re[n];
-        }
-        mut usize length = 2;
-        while (length <= quarter) {
-            usize stride = quarter / length;
-            for (usize group : 0..quarter / length) {
-                usize start = group * length;
-                for (usize k : 0..length / 2) {
-                    f32 wr = t.root_re[k * stride];
-                    f32 wi = t.root_im[k * stride];
-                    usize a = start + k;
-                    usize b = a + length / 2;
-                    f32 xr = re[b] * wr - im[b] * wi;
-                    f32 xi = re[b] * wi + im[b] * wr;
-                    re[b] = re[a] - xr;
-                    im[b] = im[a] - xi;
-                    re[a] = re[a] + xr;
-                    im[a] = im[a] + xi;
-                }
-            }
-            length *= 2;
-        }
         out.resize(t.size, 0.0);
-        // u[2k] = Re(c[k]), u[half - 1 - 2k] = -Im(c[k]); then the IMDCT unfolds u around it
-        for (usize k : 0..quarter) {
-            f32 cr = re[k] * t.post_re[k] - im[k] * t.post_im[k];
-            f32 ci = re[k] * t.post_im[k] + im[k] * t.post_re[k];
-            // u is kept in `out`'s second half for now
-            out[half + 2 * k] = cr;
-            out[half + half - 1 - 2 * k] = -ci;
+        // (raw pointers: every index below is inside the sizes just set, by construction)
+        unsafe {
+            std::raw_ptr<mut f32> pr = re.as_mut_ptr();
+            std::raw_ptr<mut f32> pi = im.as_mut_ptr();
+            std::raw_ptr<f32> x = coefficients.as_ptr();
+            std::raw_ptr<f32> pre_re = t.pre_re.as_span().as_ptr();
+            std::raw_ptr<f32> pre_im = t.pre_im.as_span().as_ptr();
+            std::raw_ptr<usize> reversed = t.reversed.as_span().as_ptr();
+            // the DCT-IV of the coefficients, through a complex FFT of a quarter of the size
+            for (usize n : 0..quarter) {
+                f32 a = *x.offset(2 * n);
+                f32 b = *x.offset(half - 1 - 2 * n);
+                usize to = *reversed.offset(n);
+                std::raw::write(pr.offset(to), a * *pre_re.offset(n) - b * *pre_im.offset(n));
+                std::raw::write(pi.offset(to), a * *pre_im.offset(n) + b * *pre_re.offset(n));
+            }
+            mut std::raw_ptr<f32> root_re = t.pass_re.as_span().as_ptr();
+            mut std::raw_ptr<f32> root_im = t.pass_im.as_span().as_ptr();
+            mut usize length = 2;
+            if (quarter >= 4) {
+                // The first two passes together, four values at a time in registers (the same
+                // arithmetic as the general loop, with the same roots)
+                f32 w0r = *root_re;
+                f32 w0i = *root_im;
+                f32 w1r = *root_re.offset(1);
+                f32 w1i = *root_im.offset(1);
+                f32 w2r = *root_re.offset(2);
+                f32 w2i = *root_im.offset(2);
+                for (usize g : 0..quarter / 4) {
+                    std::raw_ptr<mut f32> vr = pr.offset(g *% 4);
+                    std::raw_ptr<mut f32> vi = pi.offset(g *% 4);
+                    // length 2: (0, 1) and (2, 3)
+                    f32 x1r = *vr.offset(1) * w0r - *vi.offset(1) * w0i;
+                    f32 x1i = *vr.offset(1) * w0i + *vi.offset(1) * w0r;
+                    f32 x3r = *vr.offset(3) * w0r - *vi.offset(3) * w0i;
+                    f32 x3i = *vr.offset(3) * w0i + *vi.offset(3) * w0r;
+                    f32 a0r = *vr + x1r;
+                    f32 a0i = *vi + x1i;
+                    f32 a1r = *vr - x1r;
+                    f32 a1i = *vi - x1i;
+                    f32 a2r = *vr.offset(2) + x3r;
+                    f32 a2i = *vi.offset(2) + x3i;
+                    f32 a3r = *vr.offset(2) - x3r;
+                    f32 a3i = *vi.offset(2) - x3i;
+                    // length 4: (0, 2) and (1, 3)
+                    f32 y2r = a2r * w1r - a2i * w1i;
+                    f32 y2i = a2r * w1i + a2i * w1r;
+                    f32 y3r = a3r * w2r - a3i * w2i;
+                    f32 y3i = a3r * w2i + a3i * w2r;
+                    std::raw::write(vr, a0r + y2r);
+                    std::raw::write(vi, a0i + y2i);
+                    std::raw::write(vr.offset(2), a0r - y2r);
+                    std::raw::write(vi.offset(2), a0i - y2i);
+                    std::raw::write(vr.offset(1), a1r + y3r);
+                    std::raw::write(vi.offset(1), a1i + y3i);
+                    std::raw::write(vr.offset(3), a1r - y3r);
+                    std::raw::write(vi.offset(3), a1i - y3i);
+                }
+                root_re = root_re.offset(3);
+                root_im = root_im.offset(3);
+                length = 8;
+            }
+            while (length <= quarter) {
+                usize step = length / 2;
+                // (wrapping index math: everything stays below `quarter`)
+                for (usize group : 0..quarter / length) {
+                    std::raw_ptr<mut f32> ar = pr.offset(group *% length);
+                    std::raw_ptr<mut f32> ai = pi.offset(group *% length);
+                    std::raw_ptr<mut f32> br = ar.offset(step);
+                    std::raw_ptr<mut f32> bi = ai.offset(step);
+                    for (usize k : 0..step) {
+                        f32 wr = *root_re.offset(k);
+                        f32 wi = *root_im.offset(k);
+                        f32 xr = *br.offset(k) * wr - *bi.offset(k) * wi;
+                        f32 xi = *br.offset(k) * wi + *bi.offset(k) * wr;
+                        f32 a_re = *ar.offset(k);
+                        f32 a_im = *ai.offset(k);
+                        std::raw::write(br.offset(k), a_re - xr);
+                        std::raw::write(bi.offset(k), a_im - xi);
+                        std::raw::write(ar.offset(k), a_re + xr);
+                        std::raw::write(ai.offset(k), a_im + xi);
+                    }
+                }
+                root_re = root_re.offset(step);
+                root_im = root_im.offset(step);
+                length *= 2;
+            }
+            // u[2k] = Re(c[k]), u[half - 1 - 2k] = -Im(c[k]), into `re` (the FFT's values are read first)
+            std::raw_ptr<f32> post_re = t.post_re.as_span().as_ptr();
+            std::raw_ptr<f32> post_im = t.post_im.as_span().as_ptr();
+            std::raw_ptr<mut f32> u = out.as_mut_ptr().offset(half);   // out's second half for now
+            for (usize k : 0..quarter) {
+                f32 cr = *pr.offset(k) * *post_re.offset(k) - *pi.offset(k) * *post_im.offset(k);
+                f32 ci = *pr.offset(k) * *post_im.offset(k) + *pi.offset(k) * *post_re.offset(k);
+                std::raw::write(u.offset(2 * k), cr);
+                std::raw::write(u.offset(half - 1 - 2 * k), -ci);
+            }
+            std::raw::copy(pr, u, half);
+            // y[n] = u(n + half / 2): u(m) below half, -u(2 half - 1 - m) up to 2 half, -u(m - 2 half) after
+            std::raw_ptr<mut f32> y = out.as_mut_ptr();
+            std::raw_ptr<f32> saved = re.as_span().as_ptr();
+            usize q = half / 2;
+            for (usize n : 0..half - q) { std::raw::write(y.offset(n), *saved.offset(n + q)); }
+            for (usize n : half - q..2 * half - q) { std::raw::write(y.offset(n), -*saved.offset(2 * half - 1 - n - q)); }
+            for (usize n : 2 * half - q..t.size) { std::raw::write(y.offset(n), -*saved.offset(n + q - 2 * half)); }
         }
-        // y[n] = u(n + half / 2): u(m) for m < half, -u(2 half - 1 - m) up to 2 half, -u(m - 2 half) after
-        mut std::darray<f32>& y = out;
-        usize q = half / 2;
-        // first the samples that read u's second half before it is overwritten
-        for (usize n : 0..t.size) {
-            usize m = n + q;
-            f32 v = if (m < half) {
-                y[half + m]
-            } else if (m < 2 * half) {
-                -y[half + 2 * half - 1 - m]
-            } else {
-                -y[half + m - 2 * half]
-            };
-            re.push(v);
-        }
-        for (usize n : 0..t.size) { y[n] = re[quarter + n]; }
-        re.truncate(quarter);
     }
 
-    // The Vorbis floor curve's dB steps as amplitudes
+    // The Vorbis floor curve's dB steps as amplitudes: exp((i - 255) * 0.062961308689135) for
+    // i in 0..256, rounded to f32 (computed once, here, rather than an exp() per point)
+    private compile_time std::array<f32, 256> inverse_db_table = [1.0649863213529898e-07, 1.1341951022814101e-07, 1.2079014766186447e-07, 1.2863976905919117e-07, 1.3699951750822947e-07, 1.459025043004658e-07, 1.5538407183157688e-07, 1.654818078122844e-07, 1.7623574422032107e-07, 1.8768854204154195e-07, 1.998856049567621e-07, 2.1287529250457737e-07, 2.2670913324418507e-07, 2.4144196686393116e-07, 2.5713222839840455e-07, 2.738421187586937e-07, 2.9163791737119027e-07, 3.1059019534041e-07, 3.3077409966608684e-07, 3.5226966588197683e-07, 3.7516213069466176e-07, 3.995422730440623e-07, 4.2550678358566074e-07, 4.531586341727234e-07, 4.826074473385233e-07, 5.139699510436913e-07, 5.473706323755323e-07, 5.829418796565733e-07, 6.208247214090079e-07, 6.611693947888853e-07, 7.041359140202985e-07, 7.498946388295735e-07, 7.98627013409714e-07, 8.505263053848466e-07, 9.057982879312476e-07, 9.646621492720442e-07, 1.0273513453284977e-06, 1.0941143955278676e-06, 1.1652160765152075e-06, 1.2409384453349048e-06, 1.3215816352385445e-06, 1.4074654473006376e-06, 1.4989303736001602e-06, 1.5963394162099576e-06, 1.7000785419440945e-06, 1.8105591834682855e-06, 1.9282194898551097e-06, 2.0535260318865767e-06, 2.1869757347303675e-06, 2.3290976969292387e-06, 2.480455577824614e-06, 2.6416496439196635e-06, 2.8133188152423827e-06, 2.9961443033243995e-06, 3.190850520695676e-06, 3.3982100831053685e-06, 3.6190447190165287e-06, 3.854230726574315e-06, 4.1047005652217194e-06, 4.3714467210520525e-06, 4.655528300645528e-06, 4.958070803695591e-06, 5.280273853713879e-06, 5.623415745503735e-06, 5.98885708313901e-06, 6.3780466916796286e-06, 6.792528438381851e-06, 7.233944870677078e-06, 7.704047675360925e-06, 8.204699952329975e-06, 8.737887583265547e-06, 9.305724233854562e-06, 9.910462722473312e-06, 1.055450047715567e-05, 1.1240391359024215e-05, 1.197085566673195e-05, 1.2748789231409319e-05, 1.3577277059084736e-05, 1.4459605154115707e-05, 1.539927143312525e-05, 1.640000300540123e-05, 1.7465767086832784e-05, 1.860079100879375e-05, 1.9809576770057902e-05, 2.109691376972478e-05, 2.2467909730039537e-05, 2.3928001610329375e-05, 2.5482977434876375e-05, 2.713900539674796e-05, 2.8902650228701532e-05, 3.0780909582972527e-05, 3.278122312622145e-05, 3.491153256618418e-05, 3.7180281651671976e-05, 3.959646710427478e-05, 4.216966772219166e-05, 4.4910088035976514e-05, 4.782859832630493e-05, 5.093677100376226e-05, 5.424693154054694e-05, 5.777220212621614e-05, 6.152656715130433e-05, 6.552490958711132e-05, 6.978308374527842e-05, 7.431798439938575e-05, 7.914758316474035e-05, 8.429103763774037e-05, 8.976874232757837e-05, 9.560242324369028e-05, 0.00010181521065533161, 0.00010843173367902637, 0.0001154782366938889, 0.0001229826593771577, 0.00013097477494738996, 0.00013948624837212265, 0.00014855085464660078, 0.0001582045224495232, 0.00016848553786985576, 0.00017943468992598355, 0.00019109535787720233, 0.00020351381681393832, 0.00021673928131349385, 0.0002308242255821824, 0.00024582448531873524, 0.0002617995487526059, 0.0002788127458188683, 0.0002969315683003515, 0.00031622787355445325, 0.00033677814644761384, 0.0003586638777051121, 0.0003819718840532005, 0.00040679454104974866, 0.00043323036516085267, 0.0004613841010723263, 0.000491367420181632, 0.0005232992698438466, 0.0005573062226176262, 0.0005935230874456465, 0.0006320935790427029, 0.0006731705507263541, 0.0007169169839471579, 0.0007635062793269753, 0.0008131232461892068, 0.0008659645682200789, 0.0009222397929988801, 0.0009821722051128745, 0.001045999233610928, 0.0011139741400256753, 0.0011863664258271456, 0.001263463287614286, 0.0013455701991915703, 0.0014330128906294703, 0.0015261381631717086, 0.00162531528621912, 0.0017309373943135142, 0.0018434234661981463, 0.0019632193725556135, 0.002090800553560257, 0.002226672600954771, 0.002371374284848571, 0.002525479532778263, 0.0026895992923527956, 0.0028643847908824682, 0.0030505284667015076, 0.0032487690914422274, 0.0034598924685269594, 0.0036847356241196394, 0.003924190532416105, 0.0041792066767811775, 0.004450794775038958, 0.004740032833069563, 0.005048066843301058, 0.005376118700951338, 0.005725488997995853, 0.0060975635424256325, 0.006493817549198866, 0.006915822625160217, 0.007365251425653696, 0.00784388743340969, 0.008353627286851406, 0.008896492421627045, 0.009474636986851692, 0.010090352036058903, 0.010746080428361893, 0.01144442055374384, 0.012188144028186798, 0.012980198487639427, 0.01382372435182333, 0.0147220678627491, 0.01567879132926464, 0.016697688028216362, 0.017782796174287796, 0.018938424065709114, 0.020169148221611977, 0.021479854360222816, 0.02287573553621769, 0.02436232939362526, 0.025945531204342842, 0.027631618082523346, 0.02942727506160736, 0.031339626759290695, 0.03337625041604042, 0.0355452299118042, 0.037855155766010284, 0.04031519964337349, 0.04293510690331459, 0.045725271105766296, 0.04869676008820534, 0.05186134949326515, 0.05523158982396126, 0.058820851147174835, 0.06264336407184601, 0.06671427935361862, 0.0710497498512268, 0.07566696405410767, 0.08058422803878784, 0.08582103997468948, 0.09139817953109741, 0.0973377451300621, 0.10366330295801163, 0.11039992421865463, 0.11757433414459229, 0.12521497905254364, 0.1333521604537964, 0.142018124461174, 0.15124726295471191, 0.161076158285141, 0.17154380679130554, 0.18269167840480804, 0.19456401467323303, 0.20720788836479187, 0.22067342698574066, 0.23501402139663696, 0.2502865493297577, 0.26655158400535583, 0.28387361764907837, 0.30232131481170654, 0.32196786999702454, 0.3428911566734314, 0.36517414450645447, 0.38890522718429565, 0.4141784608364105, 0.4410941004753113, 0.46975889801979065, 0.5002864599227905, 0.5327979326248169, 0.567422091960907, 0.6042963862419128, 0.6435669660568237, 0.6853895783424377, 0.72993004322052, 0.7773650288581848, 0.8278825879096985, 0.8816830515861511, 0.9389798045158386, 1.0];
+
     private f32 inverse_db(i32 i) {
-        return cast::round<f32>((cast::round<f64>(i.clamp(0, 255) - 255) * 0.062961308689135).exp());
+        return inverse_db_table[cast::truncate<usize>(i.clamp(0, 255))];
     }
 
     // The point between (x0, y0) and (x1, y1) at x, rounded as Vorbis does
@@ -617,6 +689,8 @@ namespace std::audio {
                 .packet = default,
                 .spectra = default,
                 .curve = default,
+                .curves = default,
+                .mixed = default,
                 .block = default,
                 .fft_re = default,
                 .fft_im = default,
@@ -760,6 +834,8 @@ namespace std::audio {
         std::darray<u8>                 packet;             // the packet being decoded
         std::darray<std::darray<f32>>   spectra;            // each channel's residue, then its spectrum
         std::darray<f32>                curve;              // a floor curve
+        std::darray<std::darray<f32>>   curves;             // each channel's floor curve this packet (buffers reused)
+        std::darray<f32>                mixed;              // the overlapped frames, interleaved
         std::darray<f32>                block;              // a channel's inverse MDCT
         std::darray<f32>                fft_re;
         std::darray<f32>                fft_im;
@@ -1121,32 +1197,36 @@ namespace std::audio {
             vorbis_codebook& b = this.books[book];
             usize dims = cast<usize>(b.dimensions);
             if (b.values.length() == 0) { return false; }
-            if (kind == 0) {
-                usize step = psize / dims;
-                for (usize i : 0..step) {
-                    i32 e = this.books[book].decode(mut r);
-                    if (e < 0) { return false; }
-                    usize entry = cast::truncate<usize>(e);
-                    for (usize j : 0..dims) {
-                        f32 v = this.books[book].values[entry * dims + j];
-                        this.spectra[channel][offset + i + j * step] += v;
-                    }
-                }
-            } else {
-                mut usize i = 0;
-                while (i < psize) {
-                    i32 e = this.books[book].decode(mut r);
-                    if (e < 0) { return false; }
-                    usize entry = cast::truncate<usize>(e);
-                    for (usize j : 0..dims) {
-                        if (i >= psize) { break; }
-                        f32 v = this.books[book].values[entry * dims + j];
-                        if (interleaved) {
-                            this.block[offset + i] += v;
-                        } else {
-                            this.spectra[channel][offset + i] += v;
+            // The values are added through raw pointers: the target is checked once here, and an
+            // entry from `decode` is always below `entries` (values holds entries * dims).
+            usize room = if (interleaved) { this.block.length() } else { this.spectra[channel].length() };
+            if (offset + psize > room) { return false; }
+            unsafe {
+                std::raw_ptr<mut f32> to = if (interleaved) { this.block.as_mut_ptr() } else { this.spectra[channel].as_mut_ptr() };
+                std::raw_ptr<f32> values = this.books[book].values.as_span().as_ptr();
+                if (kind == 0) {
+                    usize step = psize / dims;
+                    for (usize i : 0..step) {
+                        i32 e = this.books[book].decode(mut r);
+                        if (e < 0) { return false; }
+                        std::raw_ptr<f32> v = values.offset(cast::truncate<usize>(e) * dims);
+                        for (usize j : 0..dims) {
+                            std::raw_ptr<mut f32> at = to.offset(offset + i + j * step);
+                            std::raw::write(at, *at + *v.offset(j));
                         }
-                        i += 1;
+                    }
+                } else {
+                    mut usize i = 0;
+                    while (i < psize) {
+                        i32 e = this.books[book].decode(mut r);
+                        if (e < 0) { return false; }
+                        std::raw_ptr<f32> v = values.offset(cast::truncate<usize>(e) * dims);
+                        usize take = dims.min(psize - i);
+                        for (usize j : 0..take) {
+                            std::raw_ptr<mut f32> at = to.offset(offset + i + j);
+                            std::raw::write(at, *at + *v.offset(j));
+                        }
+                        i += take;
                     }
                 }
             }
@@ -1185,16 +1265,15 @@ namespace std::audio {
                 this.spectra[ch].resize(half, 0.0);
                 for (usize i : 0..half) { this.spectra[ch][i] = 0.0; }
             }
-            mut std::darray<std::darray<f32>> curves = default;
+            while (this.curves.length() < c) { this.curves.push(default); }
             for (usize ch : 0..c) {
                 usize floor = cast<usize>(m.submap_floor[cast<usize>(m.mux[ch])]);
                 bool has = this.decode_floor(mut r, floor);
                 this.used[ch] = has;
                 if (has) {
+                    this.curve = std::take(mut this.curves[ch]);   // (its buffer, from the last packet)
                     this.floor_curve(floor, half);
-                    curves.push(this.curve.clone());
-                } else {
-                    curves.push(default);
+                    this.curves[ch] = std::take(mut this.curve);
                 }
             }
             // coupled channels are both decoded when either has a floor
@@ -1246,53 +1325,58 @@ namespace std::audio {
             usize transform = if (mode.long_block) { 1 } else { 0 };
             usize left_slope = if (left_size == short_size / 2) { 0 } else { 1 };
             usize right_slope = if (right_size == short_size / 2) { 0 } else { 1 };
+            usize p = this.previous_size;
+            usize shift = p / 4 + n / 4;   // the frames from the previous block's centre to this one's
+            if (p > 0) {
+                this.mixed.resize(shift * c, 0.0);
+            }
             for (usize ch : 0..c) {
                 if (floor_used[ch]) {
-                    for (usize i : 0..half) { this.spectra[ch][i] *= curves[ch][i]; }
+                    if (this.curves[ch].length() < half || this.spectra[ch].length() < half) { return std::error(decode_error::damaged); }
+                    unsafe {
+                        std::raw_ptr<mut f32> spectrum = this.spectra[ch].as_mut_ptr();
+                        std::raw_ptr<f32> amplitude = this.curves[ch].as_span().as_ptr();
+                        for (usize i : 0..half) { std::raw::write(spectrum.offset(i), *spectrum.offset(i) * *amplitude.offset(i)); }
+                    }
                 } else {
                     for (usize i : 0..half) { this.spectra[ch][i] = 0.0; }
                 }
                 inverse_mdct(this.transforms[transform], this.spectra[ch].as_span(), mut this.block, mut this.fft_re, mut this.fft_im);
-                for (usize i : 0..n) {
-                    f32 w = if (i < left_start) {
-                        0.0
-                    } else if (i < left_start + left_size) {
-                        this.transforms[left_slope].slope[i - left_start]
-                    } else if (i < right_start) {
-                        1.0
-                    } else if (i < right_start + right_size) {
-                        this.transforms[right_slope].slope[right_size - 1 - (i - right_start)]
-                    } else {
-                        0.0
-                    };
-                    this.block[i] *= w;
+                // the window: zeros, the left slope, ones, the right slope (backwards), zeros
+                unsafe {
+                    std::raw_ptr<mut f32> y = this.block.as_mut_ptr();
+                    std::raw_ptr<f32> rise = this.transforms[left_slope].slope.as_span().as_ptr();
+                    std::raw_ptr<f32> fall = this.transforms[right_slope].slope.as_span().as_ptr();
+                    for (usize i : 0..left_start) { std::raw::write(y.offset(i), 0.0); }
+                    for (usize i : 0..left_size) { std::raw::write(y.offset(left_start + i), *y.offset(left_start + i) * *rise.offset(i)); }
+                    for (usize i : 0..right_size) { std::raw::write(y.offset(right_start + i), *y.offset(right_start + i) * *fall.offset(right_size - 1 - i)); }
+                    for (usize i : right_start + right_size..n) { std::raw::write(y.offset(i), 0.0); }
                 }
-                // overlap: from the previous block's centre to this one's
-                if (this.previous_size > 0) {
-                    usize p = this.previous_size;
-                    usize shift = p / 4 + n / 4;
-                    // this block starts at p / 4 - n / 4 after the previous one's centre (may be negative)
-                    for (usize t : 0..shift) {
-                        mut f32 v = 0.0;
-                        if (t + p / 2 < p) { v += this.previous[ch][t + p / 2]; }
-                        // index into this block: t - (p / 4 - n / 4)
-                        if (t + n / 4 >= p / 4) {
-                            usize k = t + n / 4 - p / 4;
-                            if (k < n) { v += this.block[k]; }
+                // overlap: the previous block's second half plus this block's first, from the
+                // previous block's centre (this block starts p/4 - n/4 after it, maybe before)
+                if (p > 0) {
+                    usize column = wav_channel(c, ch);
+                    unsafe {
+                        std::raw_ptr<mut f32> to = this.mixed.as_mut_ptr().offset(column);
+                        std::raw_ptr<f32> before = this.previous[ch].as_span().as_ptr();
+                        std::raw_ptr<f32> now = this.block.as_span().as_ptr();
+                        usize from_previous = shift.min(p / 2);
+                        for (usize t : 0..from_previous) { std::raw::write(to.offset(t * c), *before.offset(t + p / 2)); }
+                        for (usize t : from_previous..shift) { std::raw::write(to.offset(t * c), 0.0); }
+                        // this block's samples: t + n/4 - p/4 in 0..n
+                        usize first = if (p / 4 > n / 4) { p / 4 - n / 4 } else { 0 };
+                        usize last = shift.min(n + p / 4 - n / 4);
+                        for (usize t : first..last) {
+                            std::raw::write(to.offset(t * c), *to.offset(t * c) + *now.offset(t + n / 4 - p / 4));
                         }
-                        // kept in `curve` until every channel is done
-                        if (ch == 0) {
-                            this.curve.resize(shift * c, 0.0);
-                        }
-                        this.curve[t * c + wav_channel(c, ch)] = v;
                     }
                 }
-                this.previous[ch].resize(n, 0.0);
-                for (usize i : 0..n) { this.previous[ch][i] = this.block[i]; }
+                this.previous[ch].clear();
+                this.previous[ch].append(this.block.as_span().slice(0, n));
             }
             mut usize frames = 0;
-            if (this.previous_size > 0) {
-                frames = this.previous_size / 4 + n / 4;
+            if (p > 0) {
+                frames = shift;
                 // the stream's end: not beyond its last granule position
                 match (this.total) {
                     std::some(t) => {
@@ -1304,7 +1388,7 @@ namespace std::audio {
                     },
                     std::none => {},
                 }
-                for (usize i : 0..frames * c) { out.push(this.curve[i]); }
+                out.append(this.mixed.as_span().slice(0, frames * c));
                 this.produced += cast<u64>(frames);
             }
             this.previous_size = n;

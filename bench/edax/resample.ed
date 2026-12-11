@@ -1,0 +1,22 @@
+// std::audio::resampler at `best` (windowed sinc, 32 taps a side, below -100 dB): 60 s of stereo
+// from 44.1 to 48 kHz, in blocks of 4096 frames.
+import std;
+
+i32 main() {
+    mut std::darray<f32> input = default;
+    for (u32 i : 0..2646000) {
+        f32 t = cast::round<f32>(i) / 44100.0;
+        input.push(std::math::sin(cast<std::math::radians>(t * 2765.0)) * 0.5);
+        input.push(std::math::sin(cast<std::math::radians>(t * 1382.0)) * 0.4);
+    }
+    mut std::audio::resampler r = std::audio::resampler::make(2, 44100, 48000, std::audio::resample_quality::best);
+    mut std::darray<f32> output = default;
+    mut usize at = 0;
+    while (at < input.length()) {
+        usize end = std::math::min(at + 8192, input.length());
+        r.process(input.as_span().slice(at, end), mut output);
+        at = end;
+    }
+    std::println(f"{output.length() / 2 / 1000}");
+    return 0;
+}

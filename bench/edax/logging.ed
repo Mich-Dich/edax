@@ -1,0 +1,21 @@
+// std::log: 1M records with two values written to a file sink (/dev/null) on the log thread, and
+// 1M debug records below the sink's level, which cost only their level test. Release builds
+// remove `info` and `debug` calls at compile time; the override keeps them, to measure them.
+import std;
+
+@std::log::level_override{ .level = std::log::level::trace };
+
+i32 main() {
+    {
+        mut std::log::session log = std::log::start(std::log::options{});
+        std::file out = std::file::create(std::filesystem::path::from("/dev/null")).expect("open /dev/null");
+        _ = log.add(std::log::writer_sink::make(move out, std::log::writer_options{ .banners = false }),
+                    std::log::sink_options{ .min_level = std::log::level::info, .pattern = std::log::pattern{ .text = "{level} {message}" } });
+        for (u32 i : 0..1000000) {
+            std::log::info(f"loaded {i} meshes in {i % 97} ms");
+            std::log::debug(f"skipped {i}");
+        }
+    }
+    std::println("2000000");
+    return 0;
+}

@@ -75,10 +75,15 @@ namespace std::image {
 
     // ---- inflate (RFC 1950, 1951) --------------------------------------------------------------------
 
-    // A canonical Huffman code: how many codes of each length, and the symbols in code order.
+    // A canonical Huffman code: how many codes of each length, the symbols in code order, and a
+    // table that decodes codes of up to `fast_bits` bits in one look-up. It is indexed by the next
+    // `fast_bits` input bits and holds `symbol << 4 | length` (0: a longer code, decoded slowly).
+    private compile_time u64 fast_bits = 11;
+
     private struct huffman {
         std::array<u16, 16> counts = default;
         std::darray<u16> symbols = default;
+        std::array<u16, 2048> fast = default;
     }
 
     // The code for symbols 0..lengths.length() with these code lengths (0: unused).
@@ -93,140 +98,358 @@ namespace std::image {
             offsets[len + 1] = offsets[len] + h.counts[len];
         }
         h.symbols.resize(lengths.length(), 0);
+        // The first code of each length (RFC 1951, 3.2.2).
+        mut std::array<u32, 16> next = default;
+        mut u32 code = 0;
+        for (usize len : 1..16) {
+            code = (code + cast<u32>(h.counts[len - 1])) << 1;
+            next[len] = code;
+        }
         for (usize symbol : 0..lengths.length()) {
             usize l = cast<usize>(lengths[symbol]);
-            if (l != 0) {
-                h.symbols[cast<usize>(offsets[l])] = cast::truncate<u16>(symbol);
-                offsets[l] += 1;
+            if (l == 0) {
+                continue;
+            }
+            h.symbols[cast<usize>(offsets[l])] = cast::truncate<u16>(symbol);
+            offsets[l] += 1;
+            u32 c = next[l];
+            next[l] = c + 1;
+            if (cast<u64>(l) > fast_bits || c >= (1u32 << cast::truncate<u32>(l))) {
+                continue;
+            }
+            // Deflate sends codes most significant bit first: the table is indexed by them reversed.
+            mut usize reversed = 0;
+            for (usize b : 0..l) {
+                reversed |= cast<usize>((c >> cast::truncate<u32>(b)) & 1) << (l - 1 - b);
+            }
+            u16 entry = cast::truncate<u16>((symbol << 4) | l);
+            mut usize i = reversed;
+            while (i < 2048) {
+                h.fast[i] = entry;
+                i += 1usize << l;
             }
         }
         return h;
     }
 
-    // Reads bits least significant first, as deflate stores them. Reading past the end sets
-    // `failed` and gives zeros.
-    private class bit_reader {
-    public:
-        u32 bits(u32 count) mut {
-            mut u32 value = 0;
-            for (u32 i : 0..count) {
-                if (this.at >= this.input.length()) {
-                    this.failed = true;
-                    return 0;
-                }
-                u32 next = cast<u32>((this.input[this.at] >> cast::truncate<u8>(this.bit_position)) & 1);
-                value |= next << i;
-                this.bit_position += 1;
-                if (this.bit_position == 8) {
-                    this.bit_position = 0;
-                    this.at += 1;
+    // The packed decode tables, indexed by the next 11 input bits like `huffman::fast`. A literal/
+    // length entry holds the code bits to drop (bits 0-7), the extra bits that follow (8-11), what
+    // it is (the flags below; none: an invalid symbol) and its value (16-31: a literal, two literals
+    // in 16-23 and 24-31, or a length's base). A distance entry holds the same, with
+    // `entry_literal` marking the invalid codes 30 and 31. 0: a code longer than the table.
+    private compile_time u32 entry_literal = 0x1000;
+    private compile_time u32 entry_two_literals = 0x2000;   // with entry_literal
+    private compile_time u32 entry_length = 0x4000;
+    private compile_time u32 entry_end = 0x8000;
+
+    // Lengths and distances (RFC 1951, 3.2.5): the base of each code and its extra bits.
+    private compile_time std::array<u16, 29> length_base = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+    private compile_time std::array<u8, 29> length_extra = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
+    private compile_time std::array<u16, 30> distance_base = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
+    private compile_time std::array<u8, 30> distance_extra = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
+
+    // The packed entry of a literal/length symbol whose code is `used` bits long.
+    @std::inline_always
+    private u32 literal_entry(u16 symbol, u32 used) {
+        if (symbol < 256) {
+            return entry_literal | (cast<u32>(symbol) << 16) | used;
+        }
+        if (symbol == 256) {
+            return entry_end | used;
+        }
+        if (symbol > 285) {
+            return used | 0x800;   // (nonzero even for a slow code)
+        }
+        usize li = cast<usize>(symbol - 257);
+        return entry_length | (cast<u32>(length_extra[li]) << 8) | (cast<u32>(length_base[li]) << 16) | used;
+    }
+
+    @std::inline_always
+    private u32 distance_entry(u16 symbol, u32 used) {
+        if (symbol >= 30) {
+            return entry_literal | used;
+        }
+        usize di = cast<usize>(symbol);
+        return (cast<u32>(distance_extra[di]) << 8) | (cast<u32>(distance_base[di]) << 16) | used;
+    }
+
+    // Literal entries take a second literal when both codes fit in the 11 bits.
+    private void make_literal_table(huffman& h, mut std::array<u32, 2048>& table) {
+        for (usize i : 0..2048) {
+            u16 f = h.fast[i];
+            if (f == 0) {
+                continue;
+            }
+            u32 used = cast<u32>(f & 15);
+            u16 symbol = f >> 4;
+            mut u32 e = literal_entry(symbol, used);
+            if (symbol < 256) {
+                u16 g = h.fast[i >> cast<usize>(used)];   // the bits after the first code (the rest are not known)
+                u32 more = cast<u32>(g & 15);
+                if (g != 0 && (g >> 4) < 256 && used + more <= 11) {
+                    e = entry_literal | entry_two_literals | (cast<u32>(symbol) << 16) | (cast<u32>(g >> 4) << 24) | (used + more);
                 }
             }
+            table[i] = e;
+        }
+    }
+
+    private void make_distance_table(huffman& h, mut std::array<u32, 2048>& table) {
+        for (usize i : 0..2048) {
+            u16 f = h.fast[i];
+            if (f != 0) {
+                table[i] = distance_entry(f >> 4, cast<u32>(f & 15));
+            }
+        }
+    }
+
+    // Reads deflate's bits (least significant first) through a 64-bit buffer, and writes the output
+    // into a buffer it grows itself. Past the end of the input it shifts in zero bytes and counts
+    // them in `padding`: decoding fails once any of them are used.
+    private class inflater {
+    public:
+        // At least 56 bits in the buffer.
+        @std::inline_always
+        void refill() mut {
+            if (this.count >= 56) {
+                return;
+            }
+            unsafe {
+                if (this.at + 8 <= this.length) {
+                    mut u64 word = 0;
+                    std::raw::copy(cast::reinterpret<std::raw_ptr<mut u8>>(mut &word), this.input.offset(this.at), 8);
+                    // (wrapping and masked: the count is below 56 here, so neither can overflow)
+                    this.buffer |= word << (this.count & 63);
+                    this.at = this.at +% cast::truncate<usize>((63 -% this.count) >> 3);
+                    this.count |= 56;
+                    return;
+                }
+                while (this.count <= 56) {
+                    if (this.at < this.length) {
+                        this.buffer |= cast<u64>(*this.input.offset(this.at)) << (this.count & 63);
+                        this.at += 1;
+                    } else {
+                        this.padding += 8;
+                    }
+                    this.count += 8;
+                }
+            }
+        }
+
+        @std::inline_always
+        u32 bits(u32 n) mut {
+            this.refill();
+            u64 wide = cast<u64>(n & 31);   // (callers ask for at most 16)
+            u32 value = cast::truncate<u32>(this.buffer & ((1u64 << wide) -% 1));
+            this.drop(wide);
             return value;
         }
 
-        // To the start of the next byte.
+        @std::inline_always
+        bool overrun() { return this.count < this.padding; }
+
+        // Drops the bits up to the next byte and gives the whole bytes still buffered back to the input.
+        @std::inline_always
         void align() mut {
-            if (this.bit_position != 0) {
-                this.bit_position = 0;
-                this.at += 1;
-            }
+            u64 whole = (this.count - this.padding) / 8;
+            this.at -= cast::truncate<usize>(whole);
+            this.buffer = 0;
+            this.count = 0;
+            this.padding = 0;
         }
 
+        // One symbol (0xffff and `failed` for an invalid code); the buffer must hold at least 15 bits.
+        @std::inline_always
         u16 decode(huffman& h) mut {
+            u16 entry = h.fast[cast::truncate<usize>(this.buffer & 2047)];
+            if (entry != 0) {
+                this.drop(cast<u64>(entry & 15));
+                return entry >> 4;
+            }
             mut i32 code = 0;
             mut i32 first = 0;
             mut i32 index = 0;
-            for (usize len : 1..16) {
-                code |= cast::saturate<i32>(this.bits(1));
-                i32 count = cast<i32>(h.counts[len]);
-                if (code - count < first) {
+            for (u64 len : 1..16) {
+                code |= cast::truncate<i32>((this.buffer >> (len - 1)) & 1);
+                i32 here = cast<i32>(h.counts[cast::truncate<usize>(len)]);
+                if (code - here < first) {
+                    this.buffer >>= len;
+                    this.count -= len;
                     return h.symbols[cast::saturate<usize>(index + (code - first))];
                 }
-                index += count;
-                first += count;
+                index += here;
+                first += here;
                 first <<= 1;
                 code <<= 1;
-                if (this.failed) {
-                    return 0;
-                }
             }
             this.failed = true;
-            return 0;
+            return 0xffff;   // no symbol: not a literal, so callers stop at their next check
         }
 
-        std::darray<u8> input = default;
-        usize at = 0;
-        u32   bit_position = 0;
-        bool  failed = false;
-    }
-
-    private bool inflate_block(mut bit_reader& r, mut std::darray<u8>& out, huffman& lengths, huffman& distances) {
-        std::array<u16, 29> length_base = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
-        std::array<u8, 29> length_extra = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
-        std::array<u16, 30> distance_base = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
-        std::array<u8, 30> distance_extra = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
-        while (true) {
-            u16 symbol = r.decode(lengths);
-            if (r.failed) {
-                return false;
+        // Room for `n` more bytes (plus 8 that a match copy may overwrite) in `out`.
+        @std::inline_always
+        void ensure_room(mut std::darray<u8>& out, usize n) mut {
+            if (this.written + n + 8 <= this.room) {
+                return;
             }
-            if (symbol < 256) {
-                out.push(cast::truncate<u8>(symbol));
-            } else if (symbol == 256) {
-                return true;
-            } else {
-                usize li = cast<usize>(symbol - 257);
-                if (li >= 29) {
-                    return false;
-                }
-                usize length = cast<usize>(length_base[li]) + cast<usize>(r.bits(cast<u32>(length_extra[li])));
-                usize di = cast<usize>(r.decode(distances));
-                if (di >= 30 || r.failed) {
-                    return false;
-                }
-                usize distance = cast<usize>(distance_base[di]) + cast<usize>(r.bits(cast<u32>(distance_extra[di])));
-                if (distance > out.length()) {
-                    return false;
-                }
-                usize from = out.length() - distance;
-                for (usize i : 0..length) {
-                    u8 b = out[from + i];
-                    out.push(b);
-                }
+            mut usize next = this.room * 2;
+            if (next < this.written + n + 8) {
+                next = this.written + n + 8;
             }
+            unsafe {
+                out.set_length(this.written);   // so that growing keeps what was written
+                out.reserve(next);
+                this.output = out.as_mut_ptr();
+            }
+            this.room = next;
         }
-        return false;
+
+        @std::inline_always
+        void drop(u64 n) mut {   // n is at most the count (callers refill first)
+            this.buffer >>= (n & 63);
+            this.count = this.count -% n;
+        }
+
+        // Writes the one or two literals of a literal entry and drops its code bits. Both bytes
+        // always (the room has slack), so there is no branch on one or two.
+        @std::inline_always
+        void put_literals(u32 e) mut {
+            this.drop(cast<u64>(e & 255));
+            unsafe {
+                std::raw::write(this.output.offset(this.written), cast::truncate<u8>(e >> 16));
+                std::raw::write(this.output.offset(this.written +% 1), cast::truncate<u8>(e >> 24));
+            }
+            this.written = this.written +% 1 +% cast<usize>((e >> 13) & 1);
+        }
+
+        // One block of Huffman codes, through the packed tables (see `literal_entry`).
+        @std::inline_always
+        bool block(mut std::darray<u8>& out, huffman& lengths, huffman& distances) mut {
+            mut std::array<u32, 2048> literal_table = default;
+            mut std::array<u32, 2048> distance_table = default;
+            make_literal_table(lengths, mut literal_table);
+            make_distance_table(distances, mut distance_table);
+            while (true) {
+                this.ensure_room(mut out, 258 + 6);
+                this.refill();
+                if (this.overrun()) {
+                    return false;
+                }
+                // Up to three literal entries (11 bits each at most) per refill.
+                mut u32 e = literal_table[cast::truncate<usize>(this.buffer & 2047)];
+                if ((e & entry_literal) != 0) {
+                    this.put_literals(e);
+                    e = literal_table[cast::truncate<usize>(this.buffer & 2047)];
+                    if ((e & entry_literal) != 0) {
+                        this.put_literals(e);
+                        e = literal_table[cast::truncate<usize>(this.buffer & 2047)];
+                        if ((e & entry_literal) != 0) {
+                            this.put_literals(e);
+                            continue;
+                        }
+                    }
+                }
+                if (e == 0) {   // a code longer than the table (at least 23 bits are left for it)
+                    u16 symbol = this.decode(lengths);
+                    if (this.failed) {
+                        return false;
+                    }
+                    e = literal_entry(symbol, 0);
+                    if ((e & entry_literal) != 0) {
+                        this.put_literals(e);
+                        continue;
+                    }
+                }
+                this.drop(cast<u64>(e & 255));
+                this.refill();   // a length's extra bits and a distance: up to 33 bits
+                if ((e & entry_length) == 0) {
+                    return (e & entry_end) != 0 && !this.overrun();
+                }
+                u64 extra = cast<u64>((e >> 8) & 15);
+                usize span = cast<usize>(e >> 16) +% cast::truncate<usize>(this.buffer & ((1u64 << extra) -% 1));
+                this.drop(extra);
+                mut u32 d = distance_table[cast::truncate<usize>(this.buffer & 2047)];
+                if (d == 0) {
+                    u16 symbol = this.decode(distances);
+                    if (this.failed) {
+                        return false;
+                    }
+                    d = distance_entry(symbol, 0);
+                }
+                if ((d & entry_literal) != 0) {   // distance codes 30 and 31
+                    return false;
+                }
+                this.drop(cast<u64>(d & 255));
+                u64 distance_extra = cast<u64>((d >> 8) & 15);
+                usize distance = cast<usize>(d >> 16) +% cast::truncate<usize>(this.buffer & ((1u64 << distance_extra) -% 1));
+                this.drop(distance_extra);
+                if (distance > this.written || this.overrun()) {
+                    return false;
+                }
+                unsafe {
+                    std::raw_ptr<mut u8> to = this.output.offset(this.written);
+                    std::raw_ptr<mut u8> from = this.output.offset(this.written -% distance);
+                    if (distance >= 8) {   // 8 bytes at a time: the chunks never overlap (may write 7 past the end)
+                        mut usize i = 0;
+                        while (i < span) {
+                            std::raw::copy(to.offset(i), from.offset(i), 8);
+                            i = i +% 8;
+                        }
+                    } else {
+                        for (usize i : 0..span) {
+                            std::raw::write(to.offset(i), *from.offset(i));
+                        }
+                    }
+                }
+                this.written = this.written +% span;
+            }
+            return false;
+        }
+
+        std::raw_ptr<u8>     input = nullptr;
+        usize                length = 0;
+        usize                at = 0;
+        u64                  buffer = 0;
+        u64                  count = 0;
+        u64                  padding = 0;
+        bool                 failed = false;
+        std::raw_ptr<mut u8> output = nullptr;
+        usize                written = 0;
+        usize                room = 0;
     }
 
     std::option<std::darray<u8>> inflate_zlib(std::span<u8> data) {
+        return inflate_zlib_sized(data, data.length() * 4);
+    }
+
+    // `inflate_zlib` with the output's likely size (exact for PNG), so the buffer rarely grows.
+    private std::option<std::darray<u8>> inflate_zlib_sized(std::span<u8> data, usize expected) {
         if (data.length() < 2 || (data[0] & 0x0f) != 8 || (data[1] & 0x20) != 0) {
             return std::none;
         }
-        mut bit_reader r = bit_reader{};
-        r.input = std::darray<u8>::with_capacity(data.length());
-        for (u8 b : data) {
-            r.input.push(b);
-        }
+        mut inflater r = inflater{};
+        unsafe { r.input = data.as_ptr(); }
+        r.length = data.length();
         r.at = 2;
-        mut std::darray<u8> out = std::darray<u8>::with_capacity(data.length() * 4);
+        mut std::darray<u8> out = default;
+        r.ensure_room(mut out, expected.max(64));
         mut bool last = false;
         while (!last) {
             last = r.bits(1) == 1;
             u32 kind = r.bits(2);
             if (kind == 0) {
                 r.align();
-                if (r.at + 4 > r.input.length()) {
+                if (r.at + 4 > r.length) {
                     return std::none;
                 }
-                usize length = cast<usize>(r.input[r.at]) | (cast<usize>(r.input[r.at + 1]) << 8);
+                usize length = cast<usize>(data[r.at]) | (cast<usize>(data[r.at + 1]) << 8);
                 r.at += 4;
-                if (r.at + length > r.input.length()) {
+                if (r.at + length > r.length) {
                     return std::none;
                 }
-                for (usize i : 0..length) {
-                    out.push(r.input[r.at + i]);
-                }
+                r.ensure_room(mut out, length);
+                unsafe { std::raw::copy(r.output.offset(r.written), data.as_ptr().offset(r.at), length); }
+                r.written += length;
                 r.at += length;
             } else if (kind == 1) {
                 mut std::array<u8, 288> fixed = default;
@@ -234,7 +457,7 @@ namespace std::image {
                     fixed[i] = if (i < 144) { 8 } else if (i < 256) { 9 } else if (i < 280) { 7 } else { 8 };
                 }
                 std::array<u8, 30> fives = [5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5];
-                if (!inflate_block(mut r, mut out, make_huffman(fixed.as_span()), make_huffman(fives.as_span()))) {
+                if (!r.block(mut out, make_huffman(fixed.as_span()), make_huffman(fives.as_span()))) {
                     return std::none;
                 }
             } else if (kind == 2) {
@@ -249,8 +472,9 @@ namespace std::image {
                 huffman length_code = make_huffman(lengths_of_lengths.as_span());
                 mut std::darray<u8> lengths = std::darray<u8>::with_capacity(literals + distance_codes);
                 while (lengths.length() < literals + distance_codes) {
+                    r.refill();
                     u16 symbol = r.decode(length_code);
-                    if (r.failed) {
+                    if (r.failed || r.overrun()) {
                         return std::none;
                     }
                     if (symbol < 16) {
@@ -280,16 +504,17 @@ namespace std::image {
                 std::span<u8> all = lengths.as_span();
                 huffman literal_code = make_huffman(all.slice(0, literals));
                 huffman distance_code = make_huffman(all.slice(literals, literals + distance_codes));
-                if (!inflate_block(mut r, mut out, literal_code, distance_code)) {
+                if (!r.block(mut out, literal_code, distance_code)) {
                     return std::none;
                 }
             } else {
                 return std::none;
             }
-            if (r.failed) {
+            if (r.failed || r.overrun()) {
                 return std::none;
             }
         }
+        unsafe { out.set_length(r.written); }
         return std::some(move out);
     }
 
@@ -330,17 +555,11 @@ namespace std::image {
     // ---- PNG ---------------------------------------------------------------------------------------
 
     private u8 paeth(u8 a, u8 b, u8 c) {
-        i32 p = cast<i32>(a) + cast<i32>(b) - cast<i32>(c);
-        i32 pa = (p - cast<i32>(a)).abs();
-        i32 pb = (p - cast<i32>(b)).abs();
-        i32 pc = (p - cast<i32>(c)).abs();
-        if (pa <= pb && pa <= pc) {
-            return a;
-        }
-        if (pb <= pc) {
-            return b;
-        }
-        return c;
+        i32 pa = (cast<i32>(b) - cast<i32>(c)).abs();   // |p - a| with p = a + b - c
+        i32 pb = (cast<i32>(a) - cast<i32>(c)).abs();
+        i32 pc = (cast<i32>(a) + cast<i32>(b) - 2 * cast<i32>(c)).abs();
+        u8 bc = if (pb <= pc) { b } else { c };
+        return if (pa <= pb && pa <= pc) { a } else { bc };
     }
 
     // Sample `index` of a row of `depth`-bit samples, scaled to 8 bits.
@@ -372,6 +591,48 @@ namespace std::image {
         u8 byte = row[row_start + first_bit / 8];
         u8 shift = cast::truncate<u8>(8 - bits - first_bit % 8);
         return (byte >> shift) & cast::truncate<u8>((1u32 << cast<u32>(depth)) - 1);
+    }
+
+    // Undoes one row's filter (PNG 9.2) in place; `up` is the row above (zeros for the first).
+    // False for an unknown filter.
+    private unsafe bool unfilter_row(u8 filter, std::raw_ptr<mut u8> row, std::raw_ptr<u8> up, usize stride, usize step) {
+        if (filter == 0) {
+            return true;
+        }
+        if (filter == 1) {
+            for (usize i : step..stride.max(step)) {
+                std::raw::write(row.offset(i), *row.offset(i) +% *row.offset(i - step));
+            }
+            return true;
+        }
+        if (filter == 2) {
+            for (usize i : 0..stride) {
+                std::raw::write(row.offset(i), *row.offset(i) +% *up.offset(i));
+            }
+            return true;
+        }
+        if (filter == 3) {
+            usize first = step.min(stride);
+            for (usize i : 0..first) {
+                std::raw::write(row.offset(i), *row.offset(i) +% (*up.offset(i) >> 1));
+            }
+            for (usize i : first..stride) {
+                u32 sum = cast<u32>(*row.offset(i - step)) + cast<u32>(*up.offset(i));
+                std::raw::write(row.offset(i), *row.offset(i) +% cast::truncate<u8>(sum >> 1));
+            }
+            return true;
+        }
+        if (filter == 4) {
+            usize first = step.min(stride);
+            for (usize i : 0..first) {   // no left neighbours: Paeth picks the byte above
+                std::raw::write(row.offset(i), *row.offset(i) +% *up.offset(i));
+            }
+            for (usize i : first..stride) {
+                std::raw::write(row.offset(i), *row.offset(i) +% paeth(*row.offset(i - step), *up.offset(i), *up.offset(i - step)));
+            }
+            return true;
+        }
+        return false;
     }
 
     std::result<rgba8, decode_error> decode_png(std::span<u8> file) {
@@ -431,9 +692,7 @@ namespace std::image {
                                      (cast<u16>(file[data + 4]) << 8) | cast<u16>(file[data + 5])));
                 }
             } else if (kind == 0x49444154) {   // IDAT
-                for (usize i : 0..length) {
-                    compressed.push(file[data + i]);
-                }
+                compressed.append(file.slice(data, data + length));
             } else if (kind == 0x49454e44) {   // IEND
                 break;
             }
@@ -451,33 +710,54 @@ namespace std::image {
         if (channels == 0 || !depth_ok || (color_type == 3 && depth == 16)) {
             return std::error(decode_error::damaged);
         }
-        std::darray<u8> raw = match (inflate_zlib(compressed.as_span())) {
-            std::some(bytes) => move bytes,
-            std::none        => return std::error(decode_error::damaged),
-        };
         usize bits_per_pixel = cast<usize>(channels) * cast<usize>(depth);
         usize stride = (cast<usize>(width) * bits_per_pixel + 7) / 8;
         usize step = if (bits_per_pixel >= 8) { bits_per_pixel / 8 } else { 1 };
+        std::darray<u8> raw = match (inflate_zlib_sized(compressed.as_span(), (stride + 1) * cast<usize>(height))) {
+            std::some(bytes) => move bytes,
+            std::none        => return std::error(decode_error::damaged),
+        };
         if (raw.length() < (stride + 1) * cast<usize>(height)) {
             return std::error(decode_error::damaged);
         }
         // Undo the filters in place: row y's bytes are at y * (stride + 1) + 1.
         mut std::darray<u8> rows = move raw;
-        for (usize y : 0..cast<usize>(height)) {
-            usize row = y * (stride + 1);
-            u8 filter = rows[row];
-            for (usize i : 0..stride) {
-                usize here = row + 1 + i;
-                u8 left = if (i >= step) { rows[here - step] } else { 0 };
-                u8 up = if (y > 0) { rows[here - stride - 1] } else { 0 };
-                u8 up_left = if (y > 0 && i >= step) { rows[here - stride - 1 - step] } else { 0 };
-                u8 v = rows[here];
-                rows[here] = if (filter == 1) { v +% left }
-                             else if (filter == 2) { v +% up }
-                             else if (filter == 3) { v +% cast::truncate<u8>((cast<u32>(left) + cast<u32>(up)) / 2) }
-                             else if (filter == 4) { v +% paeth(left, up, up_left) }
-                             else { v };
+        mut std::darray<u8> zeros = default;
+        zeros.resize(stride, 0);
+        unsafe {
+            std::raw_ptr<mut u8> base = rows.as_mut_span().as_mut_ptr();
+            for (usize y : 0..cast<usize>(height)) {
+                std::raw_ptr<mut u8> row = base.offset(y * (stride + 1) + 1);
+                std::raw_ptr<u8> up = if (y > 0) { base.offset((y - 1) * (stride + 1) + 1) } else { zeros.as_span().as_ptr() };
+                if (!unfilter_row(*base.offset(y * (stride + 1)), row, up, stride, step)) {
+                    return std::error(decode_error::damaged);
+                }
             }
+        }
+        if (depth == 8 && (color_type == 2 || color_type == 6) && key.is_none()) {   // the common case, without per-pixel calls
+            usize pixels = cast<usize>(width) * cast<usize>(height);
+            mut std::darray<u8> out = std::darray<u8>::with_capacity(pixels * 4);
+            unsafe {
+                std::raw_ptr<mut u8> to = out.as_mut_ptr();
+                std::raw_ptr<u8> from = rows.as_span().as_ptr();
+                usize w = cast<usize>(width);
+                for (usize y : 0..cast<usize>(height)) {
+                    std::raw_ptr<u8> line = from.offset(y * (stride + 1) + 1);
+                    std::raw_ptr<mut u8> dest = to.offset(y * w * 4);
+                    if (color_type == 6) {
+                        std::raw::copy(dest, line, w * 4);
+                    } else {
+                        for (usize x : 0..w) {
+                            std::raw::write(dest.offset(x * 4), *line.offset(x * 3));
+                            std::raw::write(dest.offset(x * 4 + 1), *line.offset(x * 3 + 1));
+                            std::raw::write(dest.offset(x * 4 + 2), *line.offset(x * 3 + 2));
+                            std::raw::write(dest.offset(x * 4 + 3), 255);
+                        }
+                    }
+                }
+                out.set_length(pixels * 4);
+            }
+            return std::ok(rgba8{ .width = width, .height = height, .pixels = move out });
         }
         mut std::darray<u8> out = std::darray<u8>::with_capacity(cast<usize>(width) * cast<usize>(height) * 4);
         for (usize y : 0..cast<usize>(height)) {

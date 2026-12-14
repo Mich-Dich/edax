@@ -1,0 +1,128 @@
+// A bounding volume hierarchy over 100k random triangles (median split on the longest axis, 4
+// triangles per leaf), built 3 times, then 200k rays traced to their nearest hit with
+// std::math::intersect_triangle. Edax's std has no BVH, so it is written here.
+import std;
+namespace m = std::math;
+
+struct node {
+    m::aabb bounds = m::aabb::empty();
+    u32 first = 0;       // leaf: the first triangle; inner: the left child (the right one follows it)
+    u32 count = 0;       // triangles in a leaf, 0 for an inner node
+}
+
+struct bvh {
+    std::darray<node> nodes = default;
+    std::darray<u32> order = default;
+
+    void build(std::darray<m::vec3>& corners, std::darray<m::vec3>& centers) mut {
+        this.nodes.clear();
+        this.order.clear();
+        for (u32 i : 0..cast::truncate<u32>(centers.length())) { this.order.push(i); }
+        this.nodes.push(node{});
+        this.split(corners, centers, 0, 0, cast::truncate<u32>(centers.length()));
+    }
+
+    void split(std::darray<m::vec3>& corners, std::darray<m::vec3>& centers, usize at, u32 from, u32 to) mut {
+        mut m::aabb b = m::aabb::empty();
+        for (u32 i : from..to) {
+            usize t = cast<usize>(this.order[cast<usize>(i)]) * 3;
+            b = m::merge(b, m::aabb{ .min = m::min(m::min(corners[t], corners[t + 1]), corners[t + 2]), .max = m::max(m::max(corners[t], corners[t + 1]), corners[t + 2]) });
+        }
+        this.nodes[at].bounds = b;
+        if (to - from <= 4) {
+            this.nodes[at].first = from;
+            this.nodes[at].count = to - from;
+            return;
+        }
+        m::vec3 size = b.max - b.min;
+        u32 axis = if (size.x >= size.y && size.x >= size.z) { 0 } else if (size.y >= size.z) { 1 } else { 2 };
+        std::span<m::vec3> c = centers.as_span();
+        this.order.as_mut_span().slice(cast<usize>(from), cast<usize>(to)).sort_by([c, axis](u32& p, u32& q) -> bool {
+            m::vec3 a = c[cast<usize>(p)];
+            m::vec3 d = c[cast<usize>(q)];
+            return if (axis == 0) { a.x < d.x } else if (axis == 1) { a.y < d.y } else { a.z < d.z };
+        });
+        u32 mid = from + (to - from) / 2;
+        usize left = this.nodes.length();
+        this.nodes.push(node{});
+        this.nodes.push(node{});
+        this.nodes[at].first = cast::truncate<u32>(left);
+        this.nodes[at].count = 0;
+        this.split(corners, centers, left, from, mid);
+        this.split(corners, centers, left + 1, mid, to);
+    }
+
+    std::option<f32> nearest(std::darray<m::vec3>& corners, m::ray r) {
+        mut f32 best = 1000000000.0;
+        mut bool any = false;
+        mut std::array<u32, 64> stack = default;
+        mut usize top = 1;
+        stack[0] = 0;
+        while (top > 0) {
+            top -= 1;
+            node n = this.nodes[cast<usize>(stack[top])];
+            match (m::intersect(r, n.bounds)) {
+                std::some(d) => { if (d > best) { continue; } },
+                std::none => { continue; },
+            }
+            if (n.count > 0) {
+                for (u32 i : n.first..n.first + n.count) {
+                    usize t = cast<usize>(this.order[cast<usize>(i)]) * 3;
+                    match (m::intersect_triangle(r, corners[t], corners[t + 1], corners[t + 2])) {
+                        std::some(d) => {
+                            if (d < best) { best = d; }
+                            any = true;
+                        },
+                        std::none => {},
+                    }
+                }
+            } else {
+                stack[top] = n.first;
+                stack[top + 1] = n.first + 1;
+                top += 2;
+            }
+        }
+        return if (any) { std::some(best) } else { std::none };
+    }
+}
+
+i32 main() {
+    mut u32 seed = 12345;
+    mut std::darray<m::vec3> corners = default;
+    mut std::darray<m::vec3> centers = default;
+    for (u32 i : 0..100000) {
+        mut std::array<f32, 3> c = default;
+        for (usize k : 0..3) {
+            seed = seed *% 1664525 +% 1013904223;
+            c[k] = cast::round<f32>(seed >> 8) / 16777216.0 * 100.0 - 50.0;
+        }
+        for (u32 k : 0..3) {
+            mut std::array<f32, 3> d = default;
+            for (usize j : 0..3) {
+                seed = seed *% 1664525 +% 1013904223;
+                d[j] = cast::round<f32>(seed >> 8) / 16777216.0 * 2.0 - 1.0;
+            }
+            corners.push(m::vec3::make(c[0] + d[0], c[1] + d[1], c[2] + d[2]));
+        }
+        centers.push(m::vec3::make(c[0], c[1], c[2]));
+    }
+    mut bvh tree = bvh{};
+    for (u32 round : 0..3) { tree.build(corners, centers); }
+    mut u64 hits = 0;
+    mut f64 total = 0.0;
+    for (u32 i : 0..200000) {
+        seed = seed *% 1664525 +% 1013904223;
+        f32 ox = cast::round<f32>(seed >> 8) / 16777216.0 * 100.0 - 50.0;
+        seed = seed *% 1664525 +% 1013904223;
+        f32 oy = cast::round<f32>(seed >> 8) / 16777216.0 * 100.0 - 50.0;
+        match (tree.nearest(corners, m::ray::make(m::vec3::make(ox, oy, -100.0), m::vec3::make(0.0, 0.0, 1.0)))) {
+            std::some(d) => {
+                hits += 1;
+                total += cast<f64>(d);
+            },
+            std::none => {},
+        }
+    }
+    std::println(f"{tree.nodes.length()} {hits} {cast::truncate<i64>(total * 10.0)}");
+    return 0;
+}

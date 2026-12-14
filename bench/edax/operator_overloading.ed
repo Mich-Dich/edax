@@ -1,0 +1,52 @@
+// User types with operators: a complex number (+, *, a method for the squared length) drawing a
+// 1200x800 Mandelbrot (up to 500 steps) set, and a 16.16 fixed-point number (+, -, *, <=>) summing a series.
+import std;
+
+struct complex {
+    f64 re = 0.0;
+    f64 im = 0.0;
+
+    complex operator+(complex& o) { return complex{ .re = this.re + o.re, .im = this.im + o.im }; }
+    complex operator*(complex& o) { return complex{ .re = this.re * o.re - this.im * o.im, .im = this.re * o.im + this.im * o.re }; }
+    f64 norm() { return this.re * this.re + this.im * this.im; }
+}
+
+struct fixed {
+    i64 raw = 0;
+
+    static fixed of(i64 whole) { return fixed{ .raw = whole << 16 }; }
+    fixed operator+(fixed& o) { return fixed{ .raw = this.raw + o.raw }; }
+    fixed operator-(fixed& o) { return fixed{ .raw = this.raw - o.raw }; }
+    fixed operator*(fixed& o) { return fixed{ .raw = (this.raw * o.raw) >> 16 }; }
+    std::ordering operator<=>(fixed& o) { return this.raw <=> o.raw; }
+}
+
+i32 main() {
+    mut u64 inside = 0;
+    mut u64 steps = 0;
+    for (u32 y : 0..800) {
+        for (u32 x : 0..1200) {
+            complex c = complex{ .re = cast::round<f64>(x) / 400.0 - 2.0, .im = cast::round<f64>(y) / 400.0 - 1.0 };
+            mut complex z = complex{};
+            mut u32 n = 0;
+            while (n < 500 && z.norm() <= 4.0) {
+                z = z * z + c;
+                n += 1;
+            }
+            steps += cast<u64>(n);
+            if (n == 500) { inside += 1; }
+        }
+    }
+    mut fixed sum = fixed{};
+    fixed step = fixed{ .raw = 3 };
+    fixed limit = fixed::of(300000);
+    mut fixed x = fixed{};
+    mut u64 rounds = 0;
+    while (x < limit) {
+        sum = sum + x * step - fixed{ .raw = 1 };
+        x = x + fixed{ .raw = 997 };
+        rounds += 1;
+    }
+    std::println(f"{inside} {steps} {sum.raw} {rounds}");
+    return 0;
+}

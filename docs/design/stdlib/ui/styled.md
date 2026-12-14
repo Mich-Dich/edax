@@ -20,6 +20,7 @@ The whole look is one value, `std::ui::styled::settings`:
 - `settings.theme()` turns it into a `std::ui::theme`: the colours go to their roles (`base` → `background`, `chrome` → `chrome`, `panel` → `surface`, `line_strong` → `border`, ...), the accent to `primary`, and `corners`, `glow` and `backdrop` to the theme's `shape` tokens.
 - `styled::apply(mut ctx, look)` makes it the context's look: the theme **fades** to it (`ctx.set_theme`) and the skin is set. `apply_now` does the same at once, for the start. Changing the look at run time is changing the value and calling `apply` again.
 - `look.with_shade(m)` is the same look in another shade with that shade's colours (`color_set::defaults(m)`).
+- `settings.caret` (`caret_style`) is how text cursors show: `blink`, `fade` or `steady`; saved as `caret = blink|fade|steady`.
 - `look.to_text()` writes it as `key = value` lines, `settings::parse(text)` reads them back; a missing or wrong value keeps its default, missing colours are the shade's. A program keeps it in a file of its own choosing and several programs can read the same file.
   ```
   accent = #19E01F

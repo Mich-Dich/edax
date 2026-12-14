@@ -9,7 +9,7 @@ std::string s = std::format(f"{count} items");      // allocates: visible throug
 ```
 - `{expr}` inserts any expression whose type implements `std::formattable`.
 - A hole may contain string and char literals: `f"[{"left":<8}] {join(parts, ", ")}"`.
-- `{expr:spec}` adds a format spec: alignment `<` `>` `^`, width, `.precision`, `x`/`b`/`o` for hex/binary/octal, `+` for the sign.
+- `{expr:spec}` adds a format spec: alignment `<` `>` `^`, width, `.precision`, `x`/`b`/`o` for hex/binary/octal, `+` for the sign, and `0` before the width (with no alignment) to pad with zeros after the sign: `{n:05}` is `-0042` for -42, `{h:08x}` is `000000ff`.
 - `{{` and `}}` produce a literal `{` and `}`.
 - The **spec and the types are checked at compile time**.
 - An `f"..."` produces a `std::format_args`, a view type that **doesn't allocate**. `std::println`, `std::eprintln`, `std::format` and `std::panic` take it. Only `std::format` allocates, and it returns `std::string`.

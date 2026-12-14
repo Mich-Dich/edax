@@ -69,6 +69,8 @@ namespace std::ui::styled {
         // 0 none, 0.35 subtle, 0.7 full: the light around active and selected things.
         f32                        glow = 0.35;
         std::ui::backdrop_style    backdrop = std::ui::backdrop_style::dots;
+        // How text carets show: blinking, fading in and out, or steady.
+        std::ui::caret_style       caret = std::ui::caret_style::blink;
         color_set                  colors = color_set::defaults(shade::dark);
 
         // The theme std::ui's widgets and the functions here draw with.
@@ -100,6 +102,7 @@ namespace std::ui::styled {
     std::static_str name_of(shade mode);
     std::static_str name_of(std::ui::corner_style corners);
     std::static_str name_of(std::ui::backdrop_style backdrop);
+    std::static_str name_of(std::ui::caret_style caret);
     // The shade of option `index` of a row in the order dark, OLED, light, and back.
     shade shade_at(usize index);
     usize index_of(shade mode);

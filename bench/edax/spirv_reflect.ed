@@ -1,0 +1,19 @@
+// std::graphics::spirv: std::ui's two Vulkan shaders read and reflected at run time 50k times
+// (module::read and its reflection: entry, stage, inputs, blocks).
+// There is no C++ version: it is here so that changes elsewhere show up in its time.
+import std;
+namespace spirv = std::graphics::spirv;
+
+i32 main() {
+    std::span<u8> vert = std::embed("../../library/std/ui/shader.vk.vert.spv");
+    std::span<u8> frag = std::embed("../../library/std/ui/shader.vk.frag.spv");
+    mut u64 total = 0;
+    for (u32 i : 0..50000) {
+        std::span<u8> code = if (i % 2 == 0) { vert } else { frag };
+        spirv::module m = spirv::module::read(code).expect("reads");
+        spirv::reflection& r = m.info();
+        total += cast<u64>(r.input_count) + cast<u64>(r.block_count) + cast<u64>(r.entry.length());
+    }
+    std::println(f"{total}");
+    return 0;
+}

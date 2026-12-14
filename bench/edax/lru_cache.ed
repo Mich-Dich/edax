@@ -1,0 +1,70 @@
+// An LRU cache of 100k entries: 10M accesses over 300k keys (skewed: most to a hot quarter); a hash
+// map to nodes of a doubly linked list kept in arrays (Edax's std has no linked list).
+import std;
+
+struct lru {
+    std::hash_map<u32, u32> where = default;     // key -> node
+    std::darray<u32> keys = default;
+    std::darray<u32> prev = default;
+    std::darray<u32> next = default;
+    u32 head = 0xffffffff;                       // most recent
+    u32 tail = 0xffffffff;                       // least recent
+
+    void unlink(u32 n) mut {
+        u32 p = this.prev[cast<usize>(n)];
+        u32 q = this.next[cast<usize>(n)];
+        if (p != 0xffffffff) { this.next[cast<usize>(p)] = q; } else { this.head = q; }
+        if (q != 0xffffffff) { this.prev[cast<usize>(q)] = p; } else { this.tail = p; }
+    }
+
+    void push_front(u32 n) mut {
+        this.prev[cast<usize>(n)] = 0xffffffff;
+        this.next[cast<usize>(n)] = this.head;
+        if (this.head != 0xffffffff) { this.prev[cast<usize>(this.head)] = n; }
+        this.head = n;
+        if (this.tail == 0xffffffff) { this.tail = n; }
+    }
+
+    // Whether `key` was cached; it is the most recent afterwards
+    bool access(u32 key, u32 capacity) mut {
+        match (this.where.get(key)) {
+            std::some(n) => {
+                u32 node = n;
+                this.unlink(node);
+                this.push_front(node);
+                return true;
+            },
+            std::none => {},
+        }
+        mut u32 node = 0;
+        if (cast::truncate<u32>(this.keys.length()) < capacity) {
+            node = cast::truncate<u32>(this.keys.length());
+            this.keys.push(key);
+            this.prev.push(0);
+            this.next.push(0);
+        } else {
+            node = this.tail;
+            this.unlink(node);
+            _ = this.where.remove(this.keys[cast<usize>(node)]);
+            this.keys[cast<usize>(node)] = key;
+        }
+        this.where.insert(key, node);
+        this.push_front(node);
+        return false;
+    }
+}
+
+i32 main() {
+    mut lru cache = lru{};
+    mut u32 x = 2463534242;
+    mut u64 hits = 0;
+    for (u32 i : 0..10000000) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        u32 key = if (x % 4 != 0) { (x >> 4) % 75000 } else { (x >> 4) % 300000 };
+        if (cache.access(key, 100000)) { hits += 1; }
+    }
+    std::println(f"{hits} {cache.keys[cast<usize>(cache.head)]} {cache.keys[cast<usize>(cache.tail)]}");
+    return 0;
+}

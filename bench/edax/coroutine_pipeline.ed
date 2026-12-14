@@ -1,0 +1,42 @@
+// Generators chained like a pipeline: numbers -> keep the even ones -> squared -> the first 10M,
+// summed. Each stage takes the one before by value (a template: every generator has its own type).
+import std;
+
+generator<u64> numbers() {
+    mut u64 x = 88172645463325252;
+    while (true) {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        yield x & 0xffff;
+    }
+}
+
+template<type S>
+generator<u64> evens(mut S source) {
+    for (u64 v : source) {
+        if ((v & 1) == 0) { yield v; }
+    }
+}
+
+template<type S>
+generator<u64> squared(mut S source) {
+    for (u64 v : source) { yield v * v; }
+}
+
+template<type S>
+generator<u64> take(mut S source, u64 count) {
+    mut u64 left = count;
+    for (u64 v : source) {
+        if (left == 0) { return; }
+        left -= 1;
+        yield v;
+    }
+}
+
+i32 main() {
+    mut u64 sum = 0;
+    for (u64 v : take(squared(evens(numbers())), 10000000)) { sum += v; }
+    std::println(f"{sum}");
+    return 0;
+}

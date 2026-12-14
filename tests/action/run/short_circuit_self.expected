@@ -1,0 +1,4 @@
+exit: 0
+--- stdout
+or keeps true: true, and keeps false: false, any after a loop: true, calls 2
+--- stderr

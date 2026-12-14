@@ -1,0 +1,33 @@
+// Raw pointers in `unsafe`: 50 passes over 4M u32 through std::raw_ptr (read with offset, write
+// through a second pointer), and a strided gather.
+import std;
+
+i32 main() {
+    usize n = 4000000;
+    mut std::darray<u32> a = default;
+    mut std::darray<u32> b = default;
+    mut u32 seed = 12345;
+    for (usize i : 0..n) {
+        seed = seed *% 1664525 +% 1013904223;
+        a.push(seed >> 8);
+        b.push(0);
+    }
+    mut u64 total = 0;
+    unsafe {
+        std::raw_ptr<u32> src = a.as_mut_ptr();
+        std::raw_ptr<mut u32> dst = b.as_mut_ptr();
+        for (u32 round : 0..50) {
+            for (usize i : 0..n) {
+                u32 v = *src.offset(i);
+                *dst.offset(i) = v ^ round;
+            }
+            mut usize at = cast<usize>(round);
+            while (at < n) {
+                total += cast<u64>(*dst.offset(at));
+                at += 17;
+            }
+        }
+    }
+    std::println(f"{total}");
+    return 0;
+}

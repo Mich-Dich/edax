@@ -1,0 +1,23 @@
+// std::audio::synth_voice rendered offline: 1600 notes of 0.25 s, cycling through sine, square, saw
+// and triangle, each with a detuned second oscillator, a resonant low pass and an envelope.
+import std;
+
+i32 main() {
+    std::array<std::audio::waveform, 4> shapes = [std::audio::waveform::sine, std::audio::waveform::square, std::audio::waveform::saw, std::audio::waveform::triangle];
+    mut f64 level = 0.0;
+    mut usize frames = 0;
+    for (u32 n : 0..1600) {
+        f32 hertz = 110.0 * (2.0f32).pow(cast::round<f32>(n % 36) / 12.0);
+        mut std::audio::synth_voice note = std::audio::synth_voice::make(shapes[cast<usize>(n % 4)], hertz);
+        note.length = 0.2;
+        note.loudness = std::audio::envelope::make(0.005, 0.05, 0.6, 0.04);
+        _ = note.set(std::audio::control_index<std::audio::synth_voice>("detune"), 7.0, 0);
+        _ = note.set(std::audio::control_index<std::audio::synth_voice>("cutoff"), 3000.0, 0);
+        _ = note.set(std::audio::control_index<std::audio::synth_voice>("resonance"), 2.0, 0);
+        std::audio::sound s = std::audio::render(move note, 48000, 0.25);
+        frames += s.audio.frames();
+        for (f32 x : s.audio.samples) { level += cast<f64>(x.abs()); }
+    }
+    std::println(f"{frames} {cast::truncate<i64>(level / 1000.0)}");
+    return 0;
+}

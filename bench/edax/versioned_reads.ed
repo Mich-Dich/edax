@@ -1,0 +1,32 @@
+// std::versioned: 2 reader threads taking the current version 5M times each and reading from it,
+// while the main thread publishes 20000 new versions of a 64-entry table.
+import std;
+
+struct table { std::darray<u64> values = default; u64 version = 0; }
+
+table make_table(u64 version) {
+    mut table t = table{ .version = version };
+    for (u64 k : 0..64) { t.values.push(version * 64 + k); }
+    return t;
+}
+
+i32 main() {
+    std::shared_ptr<std::versioned<table>> shared = std::shared_ptr<std::versioned<table>>::make(std::versioned<table>::make(make_table(0)));
+    mut std::darray<std::thread::handle<u64>> readers = default;
+    for (u64 r : 0..2) {
+        std::shared_ptr<std::versioned<table>> mine = shared.clone();
+        readers.push(std::thread::spawn([move mine, r]() -> u64 {
+            mut u64 reads = 0;
+            for (u64 i : 0..5000000) {
+                std::shared_ptr<table> t = mine->current();
+                if ((*t).values[cast::truncate<usize>((i + r) % 64)] >= (*t).version * 64) { reads += 1; }
+            }
+            return reads;
+        }));
+    }
+    for (u64 v : 1..20001) { shared->publish(make_table(v)); }
+    mut u64 reads = 0;
+    for (std::thread::handle<u64> h : move readers) { reads += h.join(); }
+    std::println(f"{reads} {shared->published()}");
+    return 0;
+}

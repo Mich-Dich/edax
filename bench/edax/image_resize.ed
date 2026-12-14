@@ -1,0 +1,51 @@
+// A 1920x1080 RGBA8 picture scaled to 1280x720 and to 2560x1440 with bilinear filtering (fixed
+// point, 8 bits of fraction), 5 times each. Edax's std has no resize yet, so it is written here.
+import std;
+
+void resize(std::darray<u8>& src, usize sw, usize sh, mut std::darray<u8>& dst, usize dw, usize dh) {
+    dst.resize(dw * dh * 4, 0);
+    for (usize y : 0..dh) {
+        usize fy = (y * (sh - 1) * 256) / (dh - 1);
+        usize y0 = fy / 256;
+        usize y1 = (y0 + 1).min(sh - 1);
+        u32 wy = cast::truncate<u32>(fy % 256);
+        for (usize x : 0..dw) {
+            usize fx = (x * (sw - 1) * 256) / (dw - 1);
+            usize x0 = fx / 256;
+            usize x1 = (x0 + 1).min(sw - 1);
+            u32 wx = cast::truncate<u32>(fx % 256);
+            for (usize c : 0..4) {
+                u32 a = cast<u32>(src[(y0 * sw + x0) * 4 + c]);
+                u32 b = cast<u32>(src[(y0 * sw + x1) * 4 + c]);
+                u32 d = cast<u32>(src[(y1 * sw + x0) * 4 + c]);
+                u32 e = cast<u32>(src[(y1 * sw + x1) * 4 + c]);
+                u32 top = a * (256 - wx) + b * wx;
+                u32 bottom = d * (256 - wx) + e * wx;
+                dst[(y * dw + x) * 4 + c] = cast::truncate<u8>((top * (256 - wy) + bottom * wy) >> 16);
+            }
+        }
+    }
+}
+
+i32 main() {
+    usize w = 1920;
+    usize h = 1080;
+    mut std::darray<u8> src = default;
+    mut u32 seed = 12345;
+    for (usize i : 0..w * h * 4) {
+        seed = seed *% 1664525 +% 1013904223;
+        src.push(cast::truncate<u8>(seed >> 24));
+    }
+    mut std::darray<u8> small = default;
+    mut std::darray<u8> large = default;
+    mut u64 sum = 0;
+    for (u32 round : 0..5) {
+        resize(src, w, h, mut small, 1280, 720);
+        resize(src, w, h, mut large, 2560, 1440);
+        sum += cast<u64>(small[cast<usize>(round) * 4099]) + cast<u64>(large[cast<usize>(round) * 8191]);
+    }
+    for (u8 b : small) { sum += cast<u64>(b); }
+    for (u8 b : large) { sum += cast<u64>(b); }
+    std::println(f"{sum}");
+    return 0;
+}

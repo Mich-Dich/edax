@@ -1,0 +1,2 @@
+// Nothing to do: what starting and ending a program costs.
+i32 main() { return 0; }

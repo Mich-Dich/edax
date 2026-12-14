@@ -1,0 +1,41 @@
+// A tree of 20 x 20 directories with 25 files each (10k files) made once, then walked whole with
+// std::filesystem::walk 30 times: files counted, name lengths summed.
+import std;
+
+i32 main() {
+    mut std::darray<u8> empty = default;
+    for (u32 a : 0..20) {
+        for (u32 b : 0..20) {
+            std::string dir = std::format(f"/tmp/edax_bench_walk.edax/d{a}/e{b}");
+            std::filesystem::create_directories(std::filesystem::path::from(dir.as_str())).expect("mkdir");
+            for (u32 f : 0..25) {
+                std::string name = std::format(f"/tmp/edax_bench_walk.edax/d{a}/e{b}/file{f}.txt");
+                std::filesystem::write_bytes(std::filesystem::path::from(name.as_str()), empty.as_span()).expect("write");
+            }
+        }
+    }
+    std::filesystem::path root = std::filesystem::path::from("/tmp/edax_bench_walk.edax");
+    mut u64 files = 0;
+    mut u64 names = 0;
+    for (u32 round : 0..30) {
+        for (std::filesystem::walk_entry<std::filesystem::path> e : std::filesystem::walk(root).expect("walk")) {
+            if (e.is_file()) {
+                files += 1;
+                names += cast<u64>(e.name().length());
+            }
+        }
+    }
+    // remove the tree: the files, then the directories from the bottom up
+    std::darray<std::filesystem::walk_entry<std::filesystem::path>> all = std::filesystem::walk_all(root, std::filesystem::walk_options{}).expect("walk");
+    for (std::filesystem::walk_entry<std::filesystem::path>& e : all) {
+        if (e.is_file()) { std::filesystem::remove(e.path).expect("remove"); }
+    }
+    mut usize i = all.length();
+    while (i > 0) {
+        i -= 1;
+        if (all[i].is_directory()) { std::filesystem::remove(all[i].path).expect("rmdir"); }
+    }
+    std::filesystem::remove(root).expect("rmdir");
+    std::println(f"{files} {names}");
+    return 0;
+}

@@ -1,0 +1,29 @@
+// std::image::encode_png of a 1920x1080 RGBA8 picture (smooth gradients with some noise), 5 times,
+// each decoded back to check it; prints the pixel checksum (encoders differ in their bytes).
+import std;
+
+i32 main() {
+    usize w = 1920;
+    usize h = 1080;
+    mut std::darray<u8> pixels = default;
+    mut u32 seed = 12345;
+    for (usize y : 0..h) {
+        for (usize x : 0..w) {
+            seed = seed *% 1664525 +% 1013904223;
+            u32 noise = (seed >> 28) & 7;
+            pixels.push(cast::truncate<u8>((x + cast<usize>(noise)) % 256));
+            pixels.push(cast::truncate<u8>(y % 256));
+            pixels.push(cast::truncate<u8>((x + y) / 16 % 256));
+            pixels.push(255);
+        }
+    }
+    std::image::rgba8 image = std::image::rgba8{ .width = cast::truncate<u32>(w), .height = cast::truncate<u32>(h), .pixels = move pixels };
+    mut u64 sum = 0;
+    for (u32 round : 0..5) {
+        std::darray<u8> file = std::image::encode_png(image);
+        std::image::rgba8 back = std::image::decode_png(file.as_span()).expect("decodes");
+        for (u8 b : back.pixels) { sum += cast<u64>(b); }
+    }
+    std::println(f"{sum}");
+    return 0;
+}

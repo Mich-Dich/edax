@@ -5,7 +5,7 @@ struct money {
     i64 cents;
     void format(mut std::formatter& out) {
         std::format_spec s = out.spec();
-        out.write(std::format(f"${this.cents / 100}.{this.cents % 100:>02}"));
+        out.write(std::format(f"${this.cents / 100}.{this.cents % 100:02}"));
         if (s.width > 0) { out.write("!"); }
     }
 }

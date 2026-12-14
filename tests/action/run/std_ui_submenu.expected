@@ -1,0 +1,7 @@
+exit: 0
+--- stdout
+popup open true, submenu opens on hover true, beside the row on the right true
+still open while pointing in it true, chosen prefab, both closed after true
+open true; another row hovered: submenu closed true, popup open true
+at the right edge: open true, to the left true
+--- stderr

@@ -1,0 +1,23 @@
+// Integer division: 40M signed divisions and remainders by changing divisors (Edax checks for a
+// zero divisor and i64::min / -1), and by the constants 7, 10 and 1000.
+import std;
+
+i32 main() {
+    mut u64 seed = 12345;
+    mut i64 q = 0;
+    mut i64 r = 0;
+    mut u64 k = 0;
+    for (u32 i : 0..40000000) {
+        seed = seed *% 6364136223846793005 +% 1442695040888963407;
+        i64 a = cast::truncate<i64>(seed >> 1) - 4611686018427387904;
+        i64 d = cast::truncate<i64>((seed >> 40) % 1000) - 500;
+        if (d != 0) {
+            q +%= a / d;
+            r += a % d;
+        }
+        u32 b = cast::truncate<u32>(seed >> 20);
+        k += cast<u64>(b / 7 + b % 10 + b / 1000);
+    }
+    std::println(f"{q} {r} {k}");
+    return 0;
+}

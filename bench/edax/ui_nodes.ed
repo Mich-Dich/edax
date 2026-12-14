@@ -1,0 +1,48 @@
+// std::ui::nodes without a window: 30 frames of a node editor with 300 nodes (an input, an output
+// and a slider each) linked in a chain, laid out and drawn into the draw list.
+// There is no C++ version: it is here so that changes elsewhere show up in its time.
+import std;
+namespace ui = std::ui;
+namespace im = std::ui::immediate;
+namespace nodes = std::ui::nodes;
+
+i32 main() {
+    mut im::context ctx = im::context::create(ui::theme::dark());
+    mut nodes::view_state view = default;
+    mut std::darray<ui::vec2> at = default;
+    mut std::darray<f32> values = default;
+    mut std::darray<std::darray<ui::vec2>> via = default;
+    for (u32 i : 0..300) {
+        at.push(ui::vec2{ .x = cast::round<f32>(i % 20) * 220.0, .y = cast::round<f32>(i / 20) * 160.0 });
+        values.push(cast::round<f32>(i % 10) / 10.0);
+        via.push(std::darray<ui::vec2>{});
+    }
+    mut u64 vertices = 0;
+    for (u32 frame : 0..30) {
+        {
+            mut im::frame f = ctx.begin_frame(ui::input{ .cursor = ui::vec2{ .x = 300.0, .y = 200.0 }, .dt = 0.016 }, ui::vec2{ .x = 1920.0, .y = 1080.0 });
+            {
+                mut im::scope w = f.panel(7, ui::rect{ .width = 1920.0, .height = 1080.0 }, 2, 0.0);
+                mut nodes::editor ed = w.node_editor("graph", mut view, 1000.0);
+                for (usize i : 0..300) {
+                    u64 id = cast<u64>(i) + 1;
+                    mut nodes::node_view n = ed.node(id, mut at[i], "Node", nodes::node_look{ .symbol = ui::icon::bolt });
+                    n.input(id * 10, "in", nodes::pin_style{});
+                    {
+                        mut im::scope body = n.body();
+                        _ = body.slider("v", mut values[i], 0.0, 1.0);
+                    }
+                    n.output(id * 10 + 1, "out", nodes::pin_style{});
+                }
+                for (usize k : 1..300) {
+                    ed.link_via(cast<u64>(k) + 10000, cast<u64>(k) * 10 + 1, (cast<u64>(k) + 1) * 10, mut via[k]);
+                }
+                _ = ed.finish();
+            }
+            f.finish();
+        }
+        vertices += cast<u64>(ctx.draw_data().vertices.length());
+    }
+    std::println(f"{vertices}");
+    return 0;
+}

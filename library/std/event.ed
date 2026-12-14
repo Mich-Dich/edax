@@ -257,15 +257,112 @@ namespace std::event {
         }
     }
 
+    // ---- inbox queues --------------------------------------------------------------------------
+
+    // The memory of one inbox's queue: the router's thread pushes, the inbox's owner pops, one
+    // each, so neither needs a lock or a compare-exchange. The two positions are on cache lines of
+    // their own; the queue holds at most `capacity` parcels in `mask + 1` slots.
+    private struct queue_state {
+        std::cache_aligned<std::atomic<usize>> written = std::cache_aligned<std::atomic<usize>>::make(default);   // parcels pushed so far
+        std::cache_aligned<std::atomic<usize>> taken = std::cache_aligned<std::atomic<usize>>::make(default);     // parcels popped so far
+        std::atomic<usize>                     ends = default;      // 2, 1, then freed
+        usize                                  capacity = 0;
+        usize                                  mask = 0;
+        std::raw_ptr<mut std::event::parcel>   slots = nullptr;
+    }
+
+    // One end let go of the queue: the second frees it, and drops the parcels nobody popped.
+    private unsafe void release_queue(std::raw_ptr<mut std::event::queue_state> s) {
+        if ((*s).ends.fetch_wrapping_sub(1, std::memory_order::acquire_release) != 1) { return; }
+        mut usize at = (*(*s).taken).load(std::memory_order::acquire);
+        usize end = (*(*s).written).load(std::memory_order::acquire);
+        while (at != end) {
+            std::event::discard(std::raw::read((*s).slots.offset(at & (*s).mask)));
+            at += 1;
+        }
+        std::raw::free((*s).slots);
+        std::raw::drop(s);
+        std::raw::free(s);
+    }
+
+    // The router's end of an inbox's queue.
+    private class queue_writer : unsafe std::sendable {
+    public:
+        // False when the queue is full (the parcel was not taken).
+        bool push(std::event::parcel p) mut {
+            unsafe {
+                std::raw_ptr<mut std::event::queue_state> s = this.state;
+                usize at = this.written;
+                if (at - this.taken_seen >= (*s).capacity) {   // looks full: see how far the inbox got
+                    this.taken_seen = (*(*s).taken).load(std::memory_order::acquire);
+                    if (at - this.taken_seen >= (*s).capacity) { return false; }
+                }
+                std::raw::write((*s).slots.offset(at & (*s).mask), p);
+                this.written = at + 1;
+                (*(*s).written).store(at + 1, std::memory_order::release);
+                return true;
+            }
+        }
+
+        ~queue_writer() {
+            unsafe { std::event::release_queue(this.state); }
+        }
+
+    private:
+        std::raw_ptr<mut std::event::queue_state> state;
+        usize                                     written = 0;      // this end's count, and the other's as last read
+        usize                                     taken_seen = 0;
+    }
+
+    // The inbox's end of its queue.
+    private class queue_reader : unsafe std::sendable {
+    public:
+        std::option<std::event::parcel> pop() mut {
+            unsafe {
+                std::raw_ptr<mut std::event::queue_state> s = this.state;
+                usize at = this.taken;
+                if (at == this.written_seen) {   // looks empty: see how far the router got
+                    this.written_seen = (*(*s).written).load(std::memory_order::acquire);
+                    if (at == this.written_seen) { return std::none; }
+                }
+                std::event::parcel p = std::raw::read((*s).slots.offset(at & (*s).mask));
+                this.taken = at + 1;
+                (*(*s).taken).store(at + 1, std::memory_order::release);
+                return std::some(p);
+            }
+        }
+
+        ~queue_reader() {
+            unsafe { std::event::release_queue(this.state); }
+        }
+
+    private:
+        std::raw_ptr<mut std::event::queue_state> state;
+        usize                                     taken = 0;        // this end's count, and the other's as last read
+        usize                                     written_seen = 0;
+    }
+
+    // A queue for `capacity` parcels and its two ends.
+    private (std::event::queue_writer, std::event::queue_reader) make_queue(usize capacity) {
+        mut usize size = 1;
+        while (size < capacity) { size *= 2; }
+        unsafe {
+            std::raw_ptr<mut std::event::queue_state> s = std::raw::allocate<std::event::queue_state>(1);
+            std::raw::write(s, std::event::queue_state{ .capacity = capacity, .mask = size - 1, .slots = std::raw::allocate<std::event::parcel>(size) });
+            (*s).ends.store(2, std::memory_order::release);
+            return (std::event::queue_writer{ .state = s }, std::event::queue_reader{ .state = s });
+        }
+    }
+
     // ---- inboxes, posters and the router -------------------------------------------------------
 
     template<type E>
     class inbox {
     public:
         std::option<E> next() mut {
-            match (this.input.try_receive()) {
-                std::ok(p) => { return std::some(std::event::unpack<E>(p)); },
-                std::error(_) => { return std::none; },
+            match (this.input.pop()) {
+                std::some(p) => { return std::some(std::event::unpack<E>(p)); },
+                std::none => { return std::none; },
             }
         }
 
@@ -275,13 +372,13 @@ namespace std::event {
 
         ~inbox() {
             this.alive->store(false, std::memory_order::release);
-            while (this.input.try_receive() is std::ok(p)) {
+            while (this.input.pop() is std::some(p)) {
                 E value = std::event::unpack<E>(p);     // dropped here, with this program's code for E
             }
         }
 
     private:
-        std::channel_receiver<std::event::parcel>   input;
+        std::event::queue_reader                    input;
         std::shared_ptr<std::atomic<bool>>          alive;      // cleared on destruction: the router removes its end
         std::shared_ptr<std::atomic<u64>>           drops;
         bool                                        connected = true;
@@ -310,7 +407,7 @@ namespace std::event {
 
     // One inbox's end in the router.
     private struct sink {
-        std::channel_sender<std::event::parcel> to;
+        std::event::queue_writer                to;
         std::shared_ptr<std::atomic<bool>>      alive;
         std::shared_ptr<std::atomic<u64>>       drops;
     }
@@ -366,19 +463,27 @@ namespace std::event {
                 else f"'{std::type_name<E>()}' goes through a router, maybe to another thread, so it must be std::sendable";
             compile_time check (std::implements<E, std::cloneable>())
                 else f"every inbox of '{std::type_name<E>()}' gets the event, so it must be a copy type or std::cloneable";
-            std::channel_sender<std::event::parcel> to = this.inbound.sender();
-            _ = to.send(std::event::pack<E>(move event));
+            this.local.push(std::event::pack<E>(move event));
         }
 
         std::event::poster poster() { return std::event::poster{ .to = this.inbound.sender() }; }
 
         usize deliver() mut {
-            std::channel_receiver<std::event::parcel> input = this.inbound.receiver();
             mut usize count = 0;
-            while (input.try_receive() is std::ok(p)) {
+            for (usize i : 0..this.local.length()) {
+                std::event::parcel p = this.local[i];
                 this.route_one(p);
                 count += 1;
             }
+            this.local.clear();
+            std::channel_receiver<std::event::parcel> input = this.inbound.receiver();
+            _ = input.receive_all(mut this.local);
+            for (usize i : 0..this.local.length()) {
+                std::event::parcel p = this.local[i];
+                this.route_one(p);
+                count += 1;
+            }
+            this.local.clear();
             return count;
         }
 
@@ -407,6 +512,7 @@ namespace std::event {
 
     private:
         std::channel<std::event::parcel>            inbound = std::channel<std::event::parcel>::unbounded();
+        std::darray<std::event::parcel>             local = default;       // posted on the router's own thread: no channel needed
         std::hash_map<u64, std::event::route>       routes = default;      // by type id
         u64                                         unclaimed_count = 0;
         u64                                         rejected_count = 0;
@@ -420,16 +526,16 @@ namespace std::event {
         // A new inbox on `r` (refused when the layouts differ).
         template<type E>
         std::event::inbox<E> open(mut std::event::route& r, std::event::inbox_options options) mut {
-            std::channel<std::event::parcel> queue = std::channel<std::event::parcel>::bounded(if (options.capacity == 0) { 1 } else { options.capacity });
+            (std::event::queue_writer to, std::event::queue_reader input) = std::event::make_queue(if (options.capacity == 0) { 1 } else { options.capacity });
             std::shared_ptr<std::atomic<bool>> alive = std::shared_ptr<std::atomic<bool>>::make(std::atomic<bool>::make(true));
             std::shared_ptr<std::atomic<u64>> drops = std::shared_ptr<std::atomic<u64>>::make(std::atomic<u64>::make(0));
             bool same = r.layout == std::meta::layout_hash<E>();
             if (same) {
-                r.sinks.push(std::event::sink{ .to = queue.sender(), .alive = alive.clone(), .drops = drops.clone() });
+                r.sinks.push(std::event::sink{ .to = move to, .alive = alive.clone(), .drops = drops.clone() });
             } else {
                 this.rejected_count += 1;
             }
-            return std::event::inbox<E>{ .input = queue.receiver(), .alive = move alive, .drops = move drops, .connected = same };
+            return std::event::inbox<E>{ .input = move input, .alive = move alive, .drops = move drops, .connected = same };
         }
 
         // Hands one posted event to every inbox of its type: copies for all but the last.
@@ -443,7 +549,11 @@ namespace std::event {
                         std::event::discard(p);
                         return;
                     }
-                    r.sinks.retain([](std::event::sink& s) -> bool { return s.alive->load(std::memory_order::acquire); });
+                    mut bool gone = false;
+                    for (std::event::sink& s : r.sinks) {
+                        if (!s.alive->load(std::memory_order::acquire)) { gone = true; }
+                    }
+                    if (gone) { r.sinks.retain([](std::event::sink& s) -> bool { return s.alive->load(std::memory_order::acquire); }); }
                     usize count = r.sinks.length();
                     if (count == 0) {
                         nobody = true;
@@ -452,15 +562,9 @@ namespace std::event {
                     for (usize i : 0..count) {
                         mut std::event::parcel one = p;
                         if (i + 1 < count) { one.data = p.copy(p.data); }   // the last inbox gets the original
-                        match (r.sinks[i].to.try_send(one)) {
-                            std::ok(_) => { },
-                            std::error(e) => {
-                                _ = r.sinks[i].drops->fetch_wrapping_add(1, std::memory_order::relaxed);
-                                match (e) {
-                                    std::send_error::full(back) => std::event::discard(back),
-                                    std::send_error::closed(back) => std::event::discard(back),
-                                }
-                            },
+                        if (!r.sinks[i].to.push(one)) {
+                            _ = r.sinks[i].drops->fetch_wrapping_add(1, std::memory_order::relaxed);
+                            std::event::discard(one);
                         }
                     }
                 },

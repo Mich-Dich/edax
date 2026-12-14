@@ -158,7 +158,7 @@ namespace std::ui {
             };
             t.space = spacing_scale{ .xs = 2.0, .s = 4.0, .m = 8.0, .l = 12.0, .xl = 16.0, .xxl = 24.0 };
             t.radius = radius_scale{ .small = 4.0, .medium = 8.0, .large = 10.0, .full = 9999.0 };
-            t.motion = motion_scale{ .fast = 0.06, .normal = 0.12, .slow = 0.2 };
+            t.motion = motion_scale{ .fast = 0.06, .normal = 0.12, .slow = 0.2, .caret = t.motion.caret };
             t.controls = controls_style{
                 .button = button_style{ .height = 24.0, .padding = 10.0, .raised = false, .gradient = false },
                 .slider = slider_style{ .track_height = 3.0, .knob_size = 12.0 },
@@ -221,7 +221,7 @@ namespace std::ui {
                     .level2 = mix_shadow(a.shadow.level2, b.shadow.level2, t),
                     .level3 = mix_shadow(a.shadow.level3, b.shadow.level3, t),
                 },
-                .motion = motion_scale{ .fast = mix_f32(a.motion.fast, b.motion.fast, t), .normal = mix_f32(a.motion.normal, b.motion.normal, t), .slow = mix_f32(a.motion.slow, b.motion.slow, t) },
+                .motion = motion_scale{ .fast = mix_f32(a.motion.fast, b.motion.fast, t), .normal = mix_f32(a.motion.normal, b.motion.normal, t), .slow = mix_f32(a.motion.slow, b.motion.slow, t), .caret = b.motion.caret },
                 .controls = if (t < 0.5) { a.controls } else { b.controls },
                 .shape = shape_style{
                     .corners = if (t < 0.5) { a.shape.corners } else { b.shape.corners },
@@ -473,6 +473,10 @@ namespace std::ui {
         void push_clip(rect r) mut {
             rect inner = this.current_clip().intersection(r);
             this.clip_stack.push(inner);
+        }
+
+        void push_clip_alone(rect r) mut {
+            this.clip_stack.push(this.screen.intersection(r));
         }
 
         void pop_clip() mut {
@@ -1390,6 +1394,24 @@ namespace std::ui {
             if (n == 1 && b >= 97 && b <= 122) {
                 usize k = cast<usize>(b - 97);
                 out.push_str(capitals.slice(k, k + 1));
+            } else {
+                out.push_str(text.slice(i, i + n));
+            }
+            i += n;
+        }
+        return out;
+    }
+
+    std::string lower(std::str text) {
+        std::str small = "abcdefghijklmnopqrstuvwxyz";
+        mut std::string out = std::string::with_capacity(text.length());
+        mut usize i = 0;
+        while (i < text.length()) {
+            (_, usize n) = char_at(text, i);
+            u8 b = text.byte(i);
+            if (n == 1 && b >= 65 && b <= 90) {
+                usize k = cast<usize>(b - 65);
+                out.push_str(small.slice(k, k + 1));
             } else {
                 out.push_str(text.slice(i, i + n));
             }

@@ -1,0 +1,17 @@
+// f128 (quad precision, done in software): 3M terms of the sum of 1/k^2 and of a sqrt, and the
+// difference from pi^2/6.
+import std;
+
+i32 main() {
+    mut f128 sum = 0.0f128;
+    mut f128 roots = 0.0f128;
+    for (u32 k : 1..3000001) {
+        f128 x = cast<f128>(k);
+        sum += 1.0f128 / (x * x);
+        if (k % 64 == 0) { roots += x.sqrt(); }
+    }
+    f128 pi = 3.14159265358979323846264338327950288f128;
+    f128 gap = pi * pi / 6.0f128 - sum;
+    std::println(f"{cast::truncate<i64>(cast::round<f64>(gap * 1.0e12f128))} {cast::truncate<i64>(cast::round<f64>(roots))}");
+    return 0;
+}

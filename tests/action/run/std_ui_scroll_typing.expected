@@ -1,0 +1,8 @@
+exit: 0
+--- stdout
+wheel over an area with nothing to scroll moves the one around it: true
+compact rows touch: true
+caret 0: a comma typed as the decimal point gives 0.5
+caret 1: a comma typed as the decimal point gives 0.5
+caret 2: a comma typed as the decimal point gives 0.5
+--- stderr

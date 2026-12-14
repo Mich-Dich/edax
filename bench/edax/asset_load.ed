@@ -1,0 +1,95 @@
+// std::asset: 300 meshes (3000 vertex floats and 3000 indices each), 300 materials and 300 props
+// that reference one of each are written by one registry, then a fresh registry loads every prop
+// and resolves its mesh and material 5 times. The checksum is computed from the loaded values.
+import std;
+
+@std::asset::kind{ .name = "bench.mesh", .extension = "bmesh", .version = 1 }
+struct mesh {
+    std::darray<f32> vertices = default;
+    std::darray<u32> indices = default;
+}
+
+@std::asset::kind{ .name = "bench.material", .extension = "bmat", .version = 1 }
+struct material {
+    std::string name = default;
+    f32 r = 0.0;
+    f32 g = 0.0;
+    f32 b = 0.0;
+    f32 roughness = 0.5;
+}
+
+@std::asset::kind{ .name = "bench.prop", .extension = "bprop", .version = 1 }
+struct prop {
+    std::asset::ref<mesh> shape = default;
+    std::asset::ref<material> look = default;
+    f32 scale = 1.0;
+}
+
+void remove_tree(std::filesystem::path& dir) {
+    std::filesystem::walk_options o = std::filesystem::walk_options{ .order = std::filesystem::walk_order::breadth_first };
+    match (std::filesystem::walk_all(dir, o)) {
+        std::ok(all) => {
+            mut usize i = all.length();
+            while (i > 0) {
+                i -= 1;
+                _ = std::filesystem::remove(all[i].path);
+            }
+        },
+        std::error(_) => {},
+    }
+    _ = std::filesystem::remove(dir);
+}
+
+i32 main() {
+    i64 stamp = std::time::wall_time::now().unix_nanoseconds();
+    std::filesystem::path root = std::filesystem::temp_dir() / std::format(f"edax-bench-assets-{stamp}").as_str();
+    {
+        mut std::asset::registry assets = std::asset::registry::make(root.clone(), false).expect("made");
+        assets.register_kind<mesh>();
+        assets.register_kind<material>();
+        assets.register_kind<prop>();
+        mut u32 seed = 12345;
+        for (u32 i : 0..300) {
+            mut mesh m = mesh{};
+            for (u32 k : 0..3000) {
+                seed = seed *% 1664525 +% 1013904223;
+                m.vertices.push(cast::round<f32>(seed >> 8) / 16777216.0);
+                m.indices.push((seed >> 8) % 1000);
+            }
+            std::asset::ref<mesh> shape = assets.add(move m, std::format(f"meshes/m{i}.bmesh").as_str(), "").expect("mesh");
+            f32 k = cast::round<f32>(i);
+            std::asset::ref<material> look = assets.add(material{ .name = std::string::from(std::format(f"material {i}").as_str()),
+                .r = k / 300.0, .g = 1.0 - k / 300.0, .b = 0.5, .roughness = (k % 10.0) / 10.0 },
+                std::format(f"materials/c{i}.bmat").as_str(), "").expect("material");
+            _ = assets.add(prop{ .shape = move shape, .look = move look, .scale = 1.0 + k * 0.01 },
+                std::format(f"props/p{i}.bprop").as_str(), "").expect("prop");
+        }
+        std::darray<std::asset::failure> failed = assets.save_edited();
+        run_time check (failed.is_empty()) else "saved";
+    }
+    mut f64 sum = 0.0;
+    mut u64 indices = 0;
+    for (u32 round : 0..5) {
+        mut std::asset::registry assets = std::asset::registry::make(root.clone(), false).expect("made");
+        assets.register_kind<mesh>();
+        assets.register_kind<material>();
+        assets.register_kind<prop>();
+        for (u32 i : 0..300) {
+            std::asset::ref<prop> p = assets.load<prop>(std::format(f"props/p{i}.bprop").as_str()).expect("prop");
+            mut std::asset::ref<mesh> shape = assets.get(p).expect("loaded").shape.clone();
+            mut std::asset::ref<material> look = assets.get(p).expect("loaded").look.clone();
+            f32 scale = assets.get(p).expect("loaded").scale;
+            assets.resolve(mut shape).expect("mesh");
+            assets.resolve(mut look).expect("material");
+            mesh& m = assets.get(shape).expect("mesh loaded");
+            material& c = assets.get(look).expect("material loaded");
+            mut f32 total = 0.0;
+            for (f32 v : m.vertices) { total += v; }
+            for (u32 x : m.indices) { indices += cast<u64>(x); }
+            sum += cast<f64>(total * scale + c.r + c.g + c.roughness) + cast::round<f64>(c.name.length());
+        }
+    }
+    remove_tree(root);
+    std::println(f"{cast::truncate<i64>(sum * 1000.0)} {indices}");
+    return 0;
+}

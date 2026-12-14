@@ -1,0 +1,26 @@
+// 1M strings of 8 to 64 bytes copied into a std::arena (std::string_with<std::arena_allocator>) per
+// round, summed, then the arena reset: 20 rounds.
+import std;
+
+i32 main() {
+    mut std::arena arena = std::arena::make(1 << 27);
+    std::static_str letters = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklm";
+    mut u32 x = 2463534242;
+    mut u64 total = 0;
+    for (u32 round : 0..20) {
+        {
+            mut std::darray<std::string_with<std::arena_allocator>, std::arena_allocator> words = std::darray<std::string_with<std::arena_allocator>, std::arena_allocator>::with_capacity_in(1000000, arena.allocator());
+            for (u32 i : 0..1000000) {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                usize n = cast<usize>(8 + x % 57);
+                words.push(std::string_with<std::arena_allocator>::from_in(letters.slice(0, n), arena.allocator()));
+            }
+            for (std::string_with<std::arena_allocator>& w : words) { total += cast<u64>(w.length()); }
+        }
+        arena.reset();
+    }
+    std::println(f"{total}");
+    return 0;
+}

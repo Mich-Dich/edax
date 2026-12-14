@@ -1,0 +1,35 @@
+// std::thread_pool::reduce_chunks over 100M i64: sum, minimum and maximum together, 10 times.
+import std;
+
+struct stats {
+    i64 sum = 0;
+    i64 low = 9223372036854775807;
+    i64 high = -9223372036854775807;
+}
+
+i32 main() {
+    mut std::darray<i64> data = std::darray<i64>::with_capacity(100000000);
+    mut u32 x = 2463534242;
+    for (u32 i : 0..100000000) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        data.push(cast<i64>(x % 2000001) - 1000000);
+    }
+    std::thread_pool pool = std::thread_pool::make(std::thread_pool::options{ .threads = std::thread::available_parallelism() });
+    mut i64 check = 0;
+    for (u32 round : 0..10) {
+        stats s = pool.reduce_chunks(data.as_span(), 1 << 20, stats{}, [](std::span<i64> chunk) -> stats {
+            mut stats r = stats{};
+            for (i64 v : chunk) {
+                r.sum += v;
+                r.low = r.low.min(v);
+                r.high = r.high.max(v);
+            }
+            return r;
+        }, [](stats a, stats b) -> stats { return stats{ .sum = a.sum + b.sum, .low = a.low.min(b.low), .high = a.high.max(b.high) }; });
+        check += s.sum + s.low + s.high;
+    }
+    std::println(f"{check}");
+    return 0;
+}

@@ -1,0 +1,13 @@
+// std::math::ease: the polynomial and back/bounce curves at 10M points each, summed.
+import std;
+namespace e = std::math::ease;
+
+i32 main() {
+    mut f64 sum = 0.0;
+    for (u32 i : 0..10000000) {
+        f32 t = cast::round<f32>(i % 100001) / 100000.0;
+        sum += cast<f64>(e::in_out_quad(t) + e::in_out_cubic(t) + e::out_quart(t) + e::in_quint(t) + e::out_back(t) + e::out_bounce(t));
+    }
+    std::println(f"{cast::truncate<i64>(sum)}");
+    return 0;
+}

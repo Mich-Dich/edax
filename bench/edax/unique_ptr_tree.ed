@@ -1,0 +1,41 @@
+// A complete binary tree of 2^20 nodes owned through std::unique_ptr: built recursively, summed,
+// destroyed; 5 times.
+import std;
+
+struct node {
+    u64 value = 0;
+    std::option<std::unique_ptr<node>> left = std::none;
+    std::option<std::unique_ptr<node>> right = std::none;
+}
+
+std::unique_ptr<node> build(u32 depth, u64 value) {
+    if (depth == 0) { return std::unique_ptr<node>::make(node{ .value = value }); }
+    return std::unique_ptr<node>::make(node{
+        .value = value,
+        .left = std::some(build(depth - 1, value * 2)),
+        .right = std::some(build(depth - 1, value * 2 + 1)),
+    });
+}
+
+u64 sum(node& n) {
+    mut u64 total = n.value;
+    match (n.left) {
+        std::some(l) => { total += sum(*l); },
+        std::none => {},
+    }
+    match (n.right) {
+        std::some(r) => { total += sum(*r); },
+        std::none => {},
+    }
+    return total;
+}
+
+i32 main() {
+    mut u64 total = 0;
+    for (u32 round : 0..5) {
+        std::unique_ptr<node> root = build(19, 1);
+        total += sum(*root);
+    }
+    std::println(f"{total}");
+    return 0;
+}

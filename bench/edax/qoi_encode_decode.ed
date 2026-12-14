@@ -1,0 +1,31 @@
+// std::image::encode_qoi and decode_qoi of a 1920x1080 RGBA8 picture, 10 times; QOI's bytes are
+// fixed by the format, so both the file and the pixels are checked.
+import std;
+
+i32 main() {
+    usize w = 1920;
+    usize h = 1080;
+    mut std::darray<u8> pixels = default;
+    mut u32 seed = 12345;
+    for (usize y : 0..h) {
+        for (usize x : 0..w) {
+            seed = seed *% 1664525 +% 1013904223;
+            u32 noise = (seed >> 28) & 3;
+            pixels.push(cast::truncate<u8>((x / 4 + cast<usize>(noise)) % 256));
+            pixels.push(cast::truncate<u8>(y / 4 % 256));
+            pixels.push(cast::truncate<u8>((x + y) / 64 % 256));
+            pixels.push(255);
+        }
+    }
+    std::image::rgba8 image = std::image::rgba8{ .width = cast::truncate<u32>(w), .height = cast::truncate<u32>(h), .pixels = move pixels };
+    mut u64 file_sum = 0;
+    mut u64 pixel_sum = 0;
+    for (u32 round : 0..10) {
+        std::darray<u8> file = std::image::encode_qoi(image);
+        for (u8 b : file) { file_sum += cast<u64>(b); }
+        std::image::rgba8 back = std::image::decode_qoi(file.as_span()).expect("decodes");
+        for (u8 b : back.pixels) { pixel_sum += cast<u64>(b); }
+    }
+    std::println(f"{file_sum} {pixel_sum}");
+    return 0;
+}

@@ -19,8 +19,8 @@
 // The editor never changes the program's data except the positions it is given (dragging moves
 // nodes and reroute points, arranging lines nodes up, Alt-clicks add and remove reroute points); links made, links and nodes deleted, and drops on the canvas are reported in `edits`.
 //
-// Mouse: drag a node to move it (with the selection; widgets in its body keep their own drags), its
-// header's chevron collapses it, drag from a pin to another to link them,
+// Mouse: drag a node to move it (with the selection; widgets in its body keep their own drags),
+// drag from a pin to another to link them,
 // drag on the canvas to select with a box (nodes and links it touches; they are highlighted while
 // it is dragged), the middle button (or Alt and the left) pans, the wheel
 // zooms at the cursor, a right click asks for the add-node menu, a click on a link selects it (with Shift or Ctrl: adds or removes it),
@@ -30,7 +30,8 @@
 // F fits the view to the selection (or to everything), Ctrl+D asks to duplicate the selection.
 //
 // The look is the style in `view_state.look`: sizes, how links run (curves, subway lines in 8
-// directions with rounded or sharp corners, straight), the grid, an optional theme for the whole
+// directions with rounded or sharp corners, straight), the grid (also in levels of 5 that follow
+// the zoom, with lines through the origin), snapping dragged nodes to it, an optional theme for the whole
 // canvas, and one painter function per part (canvas, node, pin, pin label, link, frame, selection
 // box). `style::studio()` is the default; `metro()`, `blueprint()`, `neon()` and `paper()` are
 // others, and any painter can be replaced:
@@ -54,11 +55,13 @@ namespace std::ui::nodes {
         pin_shape shape = pin_shape::circle;
     }
 
-    // How a node looks: its header's colour and icon, and its width on the canvas (at zoom 1).
+    // How a node looks: its header's colour and icon, its width on the canvas (at zoom 1), and whether it is compact (a
+    // header seven tenths as high, its rows packed: small data nodes).
     struct node_look {
         std::ui::color color = std::ui::color::hex(0x7c8aa0);
         std::ui::icon symbol = std::ui::icon::none;
         f32 width = 180.0;
+        bool compact = false;
         // Free for the program's painters: which drawing of theirs to use for this node.
         u32 variant = 0;
     }
@@ -74,8 +77,9 @@ namespace std::ui::nodes {
         straight,
     }
 
-    // The canvas's grid.
-    enum grid_kind : u8 { none, lines, dots, crosses }
+    // The canvas's grid. `levels`: lines in powers of `major_every` from `grid_step` up: close faint lines near,
+    // every `major_every`th thicker; zooming out fades the smallest away and the next level takes their place.
+    enum grid_kind : u8 { none, lines, dots, crosses, levels }
 
     // How links are routed and how wide they are (at zoom 1).
     struct link_look {
@@ -101,11 +105,12 @@ namespace std::ui::nodes {
         grid_kind grid = grid_kind::lines;
         f32 step = 24.0;
         u32 major_every = 4;
+        // Lines through the canvas point (0, 0): green across, blue down.
+        bool origin_lines = false;
     }
 
     // A node's card, before its pins and body: `header` is its top `header_height`. `preview`:
     // inside the selection box being dragged (it will be selected when the button is let go).
-    // `chevron` is the button that collapses the node (only the header is shown while collapsed).
     view struct node_part {
         std::ui::rect bounds;
         std::ui::rect header;
@@ -115,9 +120,6 @@ namespace std::ui::nodes {
         bool preview;
         f32 hover;
         f32 zoom;
-        bool collapsed;
-        std::ui::rect chevron;
-        f32 chevron_hover;
     }
 
     // A pin on a node's edge; `radius` is already zoomed.
@@ -162,6 +164,15 @@ namespace std::ui::nodes {
         f32 hover;
         f32 grip_hover;
         f32 zoom;
+        // A note (editor.note): `tint` is the fill as given, its alpha included, and every style paints it so.
+        bool filled;
+    }
+
+    // What a frame or a note did this frame: its title bar on the screen (a program can put a text field over it)
+    // and whether that bar was clicked.
+    struct frame_view {
+        std::ui::rect header = default;
+        bool clicked = false;
     }
 
     // A reroute point of a link.
@@ -188,6 +199,8 @@ namespace std::ui::nodes {
         std::function<void(mut std::ui::painter&, frame_part&)> frame = [](mut std::ui::painter& p, frame_part& f) { std::ui::nodes::painters::frame(mut p, f); };
         std::function<void(mut std::ui::painter&, box_part&)> selection_box = [](mut std::ui::painter& p, box_part& b) { std::ui::nodes::painters::selection_box(mut p, b); };
         std::function<void(mut std::ui::painter&, reroute_part&)> reroute = [](mut std::ui::painter& p, reroute_part& r) { std::ui::nodes::painters::reroute(mut p, r); };
+        // Where a dragged node will land when the button is let go (snapping on), drawn over the nodes.
+        std::function<void(mut std::ui::painter&, box_part&)> snap_shadow = [](mut std::ui::painter& p, box_part& b) { std::ui::nodes::painters::snap_shadow(mut p, b); };
     }
 
     // How a node editor looks: sizes (at zoom 1), links, the grid, an optional theme for the
@@ -201,6 +214,11 @@ namespace std::ui::nodes {
         grid_kind grid = grid_kind::lines;
         f32 grid_step = 24.0;
         u32 major_every = 4;
+        // Lines through the canvas origin (green across, blue down).
+        bool origin_lines = false;
+        // Dragged nodes snap their top-left corner to multiples of this (canvas units; 0: off) when the button is
+        // let go, a shadow showing where while they are dragged.
+        f32 snap = 0.0;
         link_look link = default;
         bool minimap = true;
         // The theme inside the editor; none: the scope's.
@@ -230,8 +248,9 @@ namespace std::ui::nodes {
         void frame(mut std::ui::painter& p, frame_part& f);
         void selection_box(mut std::ui::painter& p, box_part& b);
         void reroute(mut std::ui::painter& p, reroute_part& r);
-        // The chevron of a node's header: down while open, right while collapsed.
-        void chevron(mut std::ui::painter& p, node_part& n, std::ui::color c);
+        // A note's box (frame_part.filled): its fill, a lighter title bar and text that reads on it.
+        void note(mut std::ui::painter& p, frame_part& f);
+        void snap_shadow(mut std::ui::painter& p, box_part& b);
         // A pin's shape at `at`, hollow (in `back`) unless `filled`.
         void pin_shape_at(mut std::ui::draw_list& l, std::ui::vec2 at, pin_style style, bool filled, f32 radius, std::ui::color back);
 
@@ -264,13 +283,15 @@ namespace std::ui::nodes {
         }
     }
 
-    // A pin as the editor saw it this frame (screen coordinates).
+    // A pin as the editor saw it this frame (screen coordinates); `reach` covers the pin and its label (a link let go
+    // anywhere on it connects there).
     struct pin_place {
         u64 id = 0;
         u64 node = 0;
         std::ui::vec2 at = default;
         bool output = false;
         pin_style style = default;
+        std::ui::rect reach = default;
     }
 
     // A node as the editor saw it this frame (screen coordinates).
@@ -331,8 +352,6 @@ namespace std::ui::nodes {
         std::darray<u64> selected = default;
         std::darray<u64> selected_links = default;
         style look = default;
-        // Collapsed nodes (only their header shows).
-        std::hash_map<u64, bool> collapsed = default;
         // Set to line up the selection in the next frame (needs two nodes or more).
         std::option<arrangement> arrange_next = std::none;
         // Where the editor was drawn in the last frame (screen coordinates).
@@ -379,6 +398,9 @@ namespace std::ui::nodes {
         // How far the selection moves this frame (canvas units).
         std::ui::vec2 move_by = default;
         bool fit_next = false;
+        // A node drag ended this frame (the selection snaps), and where the dragged nodes would snap to (screen).
+        bool snap_now = false;
+        std::darray<std::ui::rect> shadows = default;
     }
 
     // A link the user drew: from an output pin to an input pin.
@@ -396,6 +418,12 @@ namespace std::ui::nodes {
     }
 
     // What the user did in a frame. The program decides what to accept.
+    // A right click on a node: which, and where on the screen (a program opens its menu for the node there).
+    struct node_click {
+        u64 node = 0;
+        std::ui::vec2 at = default;
+    }
+
     struct edits {
         std::darray<link_request> created = default;
         std::darray<u64> deleted_links = default;
@@ -405,6 +433,8 @@ namespace std::ui::nodes {
         std::option<canvas_drop> dropped = std::none;
         // A right click on the canvas or Space: where to open the add-node menu (canvas units).
         std::option<std::ui::vec2> menu_at = std::none;
+        // A right click on a node (it is selected then, alone unless it was already); no add-node menu then.
+        std::option<node_click> node_menu = std::none;
         // Ctrl+D with a selection.
         bool duplicate = false;
         // Links whose reroute points were added, moved or removed.
@@ -421,12 +451,15 @@ namespace std::ui::nodes {
         void input(u64 pin, std::str label, pin_style style) mut;
         // An output pin on the right edge, its label right-aligned.
         void output(u64 pin, std::str label, pin_style style) mut;
+        // One row with an input pin on the left and an output pin on the right (a pin of 0: none on that side): the
+        // step pins of a visual script's node, or a compact node's first setting beside its result.
+        void pair(u64 in_pin, std::str in_label, pin_style in_style, u64 out_pin, std::str out_label, pin_style out_style) mut;
         // An input pin with a widget after its label while it has no link (the value used when
         // nothing is connected): the scope holds the widget, and does nothing while linked.
         @std::must_use
         std::ui::immediate::scope input_widget(u64 pin, std::str label, pin_style style) mut;
         // The node's body below the pins so far: an ordinary scope (any widget works), drawn at the
-        // editor's zoom; it does nothing while the node is collapsed.
+        // editor's zoom.
         @std::must_use
         std::ui::immediate::scope body() mut;
 
@@ -436,7 +469,8 @@ namespace std::ui::nodes {
         u64 id = 0;
         std::ui::rect bounds = default;
         f32 cursor_y = 0.0;
-        bool collapsed = false;
+        // The editor's first pin of this node (its pins are drawn with it, so nodes above cover them)
+        usize first_pin = 0;
     }
 
     // A node editor in a scope's window. Declare frames first, then nodes (with their pins), then
@@ -445,7 +479,9 @@ namespace std::ui::nodes {
     public:
         // A comment frame: a coloured box with a title over the nodes declared after it; dragging
         // its title moves it and the nodes inside, its corner resizes it. `area` is in canvas units.
-        void frame(u64 id, mut std::ui::rect& area, std::str title, std::ui::color tint) mut;
+        frame_view frame(u64 id, mut std::ui::rect& area, std::str title, std::ui::color tint) mut;
+        // A frame filled with `fill` as given (its alpha too): a comment over nodes, the same in every style.
+        frame_view note(u64 id, mut std::ui::rect& area, std::str title, std::ui::color fill) mut;
         // A node at `position` (canvas units, moved by dragging) with a header titled `title`.
         @std::must_use
         node_view node(u64 id, mut std::ui::vec2& position, std::str title, node_look look) mut;

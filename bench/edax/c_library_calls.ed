@@ -1,0 +1,18 @@
+// std::c_library: libm loaded at run time, 30M calls each of cos and hypot through the function
+// pointers it hands out.
+import std;
+
+i32 main() {
+    mut std::c_library libm = std::c_library::load("libm.so.6").expect("libm");
+    std::c_library::function<f64(f64)> cosine = libm.function<f64(f64)>(c"cos").expect("cos");
+    std::c_library::function<f64(f64, f64)> hypot = libm.function<f64(f64, f64)>(c"hypot").expect("hypot");
+    mut f64 total = 0.0;
+    unsafe {
+        for (u32 i : 0..30000000) {
+            f64 x = cast::round<f64>(i % 10000) * 0.001;
+            total += cosine(x) + hypot(x, 1.5);
+        }
+    }
+    std::println(f"{cast::truncate<i64>(total * 1000.0)}");
+    return 0;
+}

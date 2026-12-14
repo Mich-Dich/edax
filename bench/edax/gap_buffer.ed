@@ -1,0 +1,84 @@
+// A text editor's gap buffer: 5M single-character inserts and 1M deletes at a cursor that wanders a
+// few characters at a time (moving the gap with it). Edax's std has no gap buffer, so it is written
+// here on a darray.
+import std;
+
+struct gap_buffer {
+    std::darray<u8> bytes = default;
+    usize gap_start = 0;
+    usize gap_end = 0;
+
+    usize length() { return this.bytes.length() - (this.gap_end - this.gap_start); }
+
+    // Moves the gap so that it starts at `at`
+    void move_to(usize at) mut {
+        while (this.gap_start > at) {
+            this.gap_start -= 1;
+            this.gap_end -= 1;
+            this.bytes[this.gap_end] = this.bytes[this.gap_start];
+        }
+        while (this.gap_start < at) {
+            this.bytes[this.gap_start] = this.bytes[this.gap_end];
+            this.gap_start += 1;
+            this.gap_end += 1;
+        }
+    }
+
+    void insert(usize at, u8 c) mut {
+        if (this.gap_start == this.gap_end) { this.grow(); }
+        this.move_to(at);
+        this.bytes[this.gap_start] = c;
+        this.gap_start += 1;
+    }
+
+    void erase_before(usize at) mut {
+        this.move_to(at);
+        this.gap_start -= 1;
+    }
+
+    // Doubles the room, the gap taking the new space
+    void grow() mut {
+        usize old = this.bytes.length();
+        usize more = if (old < 64) { 64 } else { old };
+        usize tail = old - this.gap_end;
+        this.bytes.resize(old + more, 0);
+        mut usize i = tail;
+        while (i > 0) {
+            i -= 1;
+            this.bytes[this.gap_end + more + i] = this.bytes[this.gap_end + i];
+        }
+        this.gap_end += more;
+    }
+
+    u8 byte(usize i) {
+        return if (i < this.gap_start) { this.bytes[i] } else { this.bytes[i + (this.gap_end - this.gap_start)] };
+    }
+}
+
+i32 main() {
+    mut gap_buffer text = gap_buffer{};
+    mut u32 x = 2463534242;
+    mut usize cursor = 0;
+    for (u32 i : 0..6000000) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        usize step = cast<usize>(x % 17);
+        if (step < 8) {
+            cursor = if (cursor > step) { cursor - step } else { 0 };
+        } else {
+            cursor = (cursor + step - 8).min(text.length());
+        }
+        if (x % 6 == 0 && cursor > 0) {
+            text.erase_before(cursor);
+            cursor -= 1;
+        } else {
+            text.insert(cursor, 97 + cast::truncate<u8>((x >> 8) % 26));
+            cursor += 1;
+        }
+    }
+    mut u64 hash = 1469598103934665603;
+    for (usize i : 0..text.length()) { hash = (hash ^ cast<u64>(text.byte(i))) *% 1099511628211; }
+    std::println(f"{text.length()} {hash}");
+    return 0;
+}

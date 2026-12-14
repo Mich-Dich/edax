@@ -1,0 +1,76 @@
+// A bytecode interpreter: a match over 12 instructions (an enum with payloads) running a loop of
+// 100k iterations 30 times (about 57M instructions).
+import std;
+
+enum op : u8 {
+    push(i64),
+    load(u8),
+    store(u8),
+    add,
+    sub,
+    mul,
+    less,
+    jump(u32),
+    jump_if_zero(u32),
+    dup,
+    drop,
+    halt,
+}
+
+i64 run(std::darray<op>& code, i64 n) {
+    mut std::array<i64, 8> vars = default;
+    mut std::array<i64, 16> stack = default;
+    mut usize sp = 0;
+    mut usize pc = 0;
+    vars[0] = n;
+    while (true) {
+        match (code[pc]) {
+            op::push(v) => { stack[sp] = v; sp += 1; pc += 1; },
+            op::load(i) => { stack[sp] = vars[cast<usize>(i)]; sp += 1; pc += 1; },
+            op::store(i) => { sp -= 1; vars[cast<usize>(i)] = stack[sp]; pc += 1; },
+            op::add => { sp -= 1; stack[sp - 1] = stack[sp - 1] +% stack[sp]; pc += 1; },
+            op::sub => { sp -= 1; stack[sp - 1] = stack[sp - 1] -% stack[sp]; pc += 1; },
+            op::mul => { sp -= 1; stack[sp - 1] = stack[sp - 1] *% stack[sp]; pc += 1; },
+            op::less => { sp -= 1; stack[sp - 1] = if (stack[sp - 1] < stack[sp]) { 1 } else { 0 }; pc += 1; },
+            op::jump(t) => { pc = cast<usize>(t); },
+            op::jump_if_zero(t) => { sp -= 1; pc = if (stack[sp] == 0) { cast<usize>(t) } else { pc + 1 }; },
+            op::dup => { stack[sp] = stack[sp - 1]; sp += 1; pc += 1; },
+            op::drop => { sp -= 1; pc += 1; },
+            op::halt => { return vars[1]; },
+        }
+    }
+    return 0;
+}
+
+i32 main() {
+    // vars: 0 = n, 1 = sum, 2 = i. while (i < n) { sum += i * 3 - 1; i += 1 }
+    mut std::darray<op> code = default;
+    code.push(op::push(0));
+    code.push(op::store(1));
+    code.push(op::push(0));
+    code.push(op::store(2));
+    code.push(op::load(2));                 // 4: the loop
+    code.push(op::load(0));
+    code.push(op::less);
+    code.push(op::jump_if_zero(23));
+    code.push(op::load(1));
+    code.push(op::load(2));
+    code.push(op::push(3));
+    code.push(op::mul);
+    code.push(op::push(1));
+    code.push(op::sub);
+    code.push(op::add);
+    code.push(op::store(1));
+    code.push(op::load(2));
+    code.push(op::push(1));
+    code.push(op::add);
+    code.push(op::dup);
+    code.push(op::store(2));
+    code.push(op::drop);
+    code.push(op::jump(4));
+    code.push(op::halt);                    // 23
+    mut i64 total = 0;
+    for (i64 r : 0..30) { total = total +% run(code, 100000 + r); }
+    std::println(f"{total}");
+    return 0;
+}

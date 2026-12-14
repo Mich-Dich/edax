@@ -1,0 +1,23 @@
+// std::time: 2M instants from 2000 to 2030 turned into civil time in Europe/Oslo (from the
+// system's tz database), in America/New_York and in UTC, and whether Oslo has daylight saving
+// time then.
+import std;
+
+i32 main() {
+    std::time::zone oslo = std::time::zone::load("Europe/Oslo").expect("Oslo");
+    std::time::zone ny = std::time::zone::load("America/New_York").expect("New York");
+    mut u64 sum = 0;
+    mut u64 dst = 0;
+    mut i64 t = 946684800;
+    for (u32 i : 0..2000000) {
+        t += 431 + cast<i64>(i % 100);
+        std::time::wall_time w = std::time::wall_time{ .seconds = t };
+        std::time::civil_time a = w.in_zone(oslo);
+        std::time::civil_time b = w.in_zone(ny);
+        std::time::civil_time c = w.utc();
+        sum += cast<u64>(a.hour) + cast<u64>(a.day) * 3 + cast<u64>(b.hour) * 5 + cast<u64>(b.month) + cast<u64>(c.minute) + cast::truncate<u64>(c.year) % 100;
+        if (oslo.is_dst_at(w)) { dst += 1; }
+    }
+    std::println(f"{sum} {dst} {t}");
+    return 0;
+}

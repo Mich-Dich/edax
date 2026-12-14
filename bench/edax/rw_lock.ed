@@ -1,0 +1,38 @@
+// std::rw_mutex around a hash_map: 3 reader threads doing 2M lookups each while one writer inserts
+// 200k entries (read-heavy). Prints only what doesn't depend on timing.
+import std;
+
+i32 main() {
+    mut std::hash_map<u32, u32> initial = default;
+    for (u32 k : 0..100000) { initial.insert(k, k); }
+    std::shared_ptr<std::rw_mutex<std::hash_map<u32, u32>>> table = std::shared_ptr<std::rw_mutex<std::hash_map<u32, u32>>>::make(std::rw_mutex<std::hash_map<u32, u32>>::make(move initial));
+    mut std::darray<std::thread::handle<u64>> readers = default;
+    for (u32 r : 0..3) {
+        std::shared_ptr<std::rw_mutex<std::hash_map<u32, u32>>> t = table.clone();
+        readers.push(std::thread::spawn([move t, r]() -> u64 {
+            mut u32 x = 2463534242 + r;
+            mut u64 found = 0;
+            for (u32 i : 0..2000000) {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                std::read_guard<std::hash_map<u32, u32>> g = t->read();
+                if ((*g).contains(x % 100000)) { found += 1; }
+            }
+            return found;
+        }));
+    }
+    std::shared_ptr<std::rw_mutex<std::hash_map<u32, u32>>> w = table.clone();
+    std::thread::handle<void> writer = std::thread::spawn([move w]() {
+        for (u32 k : 100000..300000) {
+            mut std::write_guard<std::hash_map<u32, u32>> g = w->write();
+            (*g).insert(k, k);
+        }
+    });
+    mut u64 found = 0;
+    for (std::thread::handle<u64> r : move readers) { found += r.join(); }
+    writer.join();
+    std::read_guard<std::hash_map<u32, u32>> g = table->read();
+    std::println(f"{(*g).length()} {found}");
+    return 0;
+}

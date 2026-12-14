@@ -1,0 +1,63 @@
+// A small generic vector library (one template for any element type and size) used for 2M
+// normalize, dot and cross products on 3-vectors of f32 and f64, 20 rounds.
+import std;
+
+template<type T, usize N>
+struct vec {
+    std::array<T, N> v = default;
+
+    T dot(vec<T, N>& o) {
+        mut T s = v[0] * o.v[0];
+        for (usize i : 1..N) { s += v[i] * o.v[i]; }
+        return s;
+    }
+
+    vec<T, N> scaled(T k) {
+        mut vec<T, N> r = vec<T, N>{};
+        for (usize i : 0..N) { r.v[i] = v[i] * k; }
+        return r;
+    }
+
+    vec<T, N> plus(vec<T, N>& o) {
+        mut vec<T, N> r = vec<T, N>{};
+        for (usize i : 0..N) { r.v[i] = v[i] + o.v[i]; }
+        return r;
+    }
+}
+
+template<type T>
+vec<T, 3> cross(vec<T, 3>& a, vec<T, 3>& b) {
+    return vec<T, 3>{ .v = [a.v[1] * b.v[2] - a.v[2] * b.v[1], a.v[2] * b.v[0] - a.v[0] * b.v[2], a.v[0] * b.v[1] - a.v[1] * b.v[0]] };
+}
+
+template<type T>
+T run(u32 rounds) {
+    mut std::darray<vec<T, 3>> ps = default;
+    mut u32 x = 2463534242;
+    for (u32 i : 0..2000000) {
+        mut vec<T, 3> p = vec<T, 3>{};
+        for (usize k : 0..3) {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            p.v[k] = cast::round<T>(x % 1000) - cast::round<T>(500);
+        }
+        ps.push(p);
+    }
+    mut T acc = cast::round<T>(0);
+    for (u32 r : 0..rounds) {
+        for (usize i : 1..ps.length()) {
+            vec<T, 3> c = cross(ps[i - 1], ps[i]);
+            vec<T, 3> d = c.plus(ps[i].scaled(cast::round<T>(0.5)));
+            acc += d.dot(ps[i - 1]) * cast::round<T>(0.001);
+        }
+    }
+    return acc;
+}
+
+i32 main() {
+    f32 a = run<f32>(10);
+    f64 b = run<f64>(10);
+    std::println(f"{cast::truncate<i64>(a)} {cast::truncate<i64>(b)}");
+    return 0;
+}

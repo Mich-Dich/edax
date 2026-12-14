@@ -1,0 +1,15 @@
+// Imports most of the standard library and uses nothing: `edaxc check` of it is what reading and
+// checking std costs.
+import std;
+import std::ecs;
+import std::fsm;
+import std::asset;
+import std::event;
+import std::audio;
+import std::image;
+import std::ui;
+import std::archive;
+import std::process;
+import std::parallel;
+
+i32 main() { return 0; }

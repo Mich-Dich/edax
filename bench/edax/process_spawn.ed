@@ -1,0 +1,12 @@
+// /bin/true started and waited for 1000 times with std::process::command.
+import std;
+
+i32 main() {
+    mut u64 ok = 0;
+    for (u32 i : 0..1000) {
+        mut std::process::child c = std::process::command::make("/bin/true").spawn().expect("spawn");
+        if (c.wait().success()) { ok += 1; }
+    }
+    std::println(f"{ok}");
+    return 0;
+}

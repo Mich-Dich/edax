@@ -1,0 +1,22 @@
+// The bit builtins on 50M values: count_ones, leading_zeros, trailing_zeros, rotate_left and
+// rotate_right, as a hash would use them.
+import std;
+
+i32 main() {
+    mut u64 x = 0x9E3779B97F4A7C15;
+    mut u64 ones = 0;
+    mut u64 lead = 0;
+    mut u64 trail = 0;
+    mut u64 mix = 0;
+    for (u32 i : 0..50000000) {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        ones += cast<u64>(std::count_ones(x));
+        lead += cast<u64>(std::leading_zeros(x >> (i & 31)));
+        trail += cast<u64>(std::trailing_zeros(x | 0x8000000000000000));
+        mix = std::rotate_left(mix ^ x, 23) +% std::rotate_right(x, i & 63);
+    }
+    std::println(f"{ones} {lead} {trail} {mix}");
+    return 0;
+}

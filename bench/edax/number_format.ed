@@ -1,0 +1,20 @@
+// 300k doubles formatted in their shortest round-trip form and 300k integers in decimal and hex, into
+// one string; the checksum is its length and a hash of its bytes.
+import std;
+
+i32 main() {
+    mut std::string out = default;
+    mut u64 x = 88172645463325252;
+    for (u32 i : 0..300000) {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        f64 v = cast::round<f64>(x >> 11) / 9007199254740992.0 * 1000000.0;
+        out.push_str(std::format(f"{v} {x % 1000000007} {x >> 40:x}\n").as_str());
+    }
+    mut u64 hash = 1469598103934665603;
+    std::str s = out.as_str();
+    for (usize i : 0..s.length()) { hash = (hash ^ cast<u64>(s.byte(i))) *% 1099511628211; }
+    std::println(f"{out.length()} {hash}");
+    return 0;
+}

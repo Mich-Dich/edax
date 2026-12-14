@@ -1,0 +1,29 @@
+// std::parallel on a thread pool of every core: transform of 10M i64, find, any and all, and a
+// sort_by_key, 5 rounds.
+import std;
+
+i32 main() {
+    std::thread_pool pool = std::thread_pool::make(std::thread_pool::options{ .threads = std::thread::available_parallelism() });
+    mut std::darray<i64> items = default;
+    mut u64 x = 12345;
+    for (usize i : 0..10000000) {
+        x = x *% 6364136223846793005 +% 1442695040888963407;
+        items.push(cast::truncate<i64>(x >> 40));
+    }
+    mut std::darray<i64> out = default;
+    out.resize(items.length(), 0);
+    mut u64 check = 0;
+    for (i64 round : 0..5) {
+        std::parallel::transform(pool, items.as_span(), out.as_mut_span(), [round](i64& v) { return v * 3 + round; });
+        match (std::parallel::find(pool, out.as_span(), [round](i64& v) { return v == 3 * 4000 + round; })) {
+            std::some(at) => { check += cast<u64>(at); },
+            std::none => { check += 1; },
+        }
+        if (std::parallel::any(pool, out.as_span(), [](i64& v) { return v < 0; })) { check += 10; }
+        if (std::parallel::all(pool, out.as_span(), [](i64& v) { return v >= 0; })) { check += 100; }
+    }
+    std::parallel::sort_by_key(pool, items.as_mut_span(), std::sort_order::ascending, [](i64& v) { return v % 100000; });
+    check += cast::truncate<u64>(items[0] % 100000) + cast::truncate<u64>(items[9999999] % 100000);
+    std::println(f"{check}");
+    return 0;
+}

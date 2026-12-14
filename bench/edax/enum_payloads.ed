@@ -1,0 +1,68 @@
+// Enums with payloads: a program of 4M instructions (a number, a pair, a name, or one of three
+// operators) for a little stack machine, built once and matched by alternative 10 times.
+import std;
+
+struct pair { i64 a = 0; i64 b = 0; }
+
+enum op : u8 {
+    number(i64),
+    both(pair),
+    load(u32),
+    add,
+    mul,
+    drop,
+}
+
+i32 main() {
+    mut std::darray<op> program = std::darray<op>::with_capacity(4000000);
+    mut u64 seed = 12345;
+    for (u32 i : 0..4000000) {
+        seed = seed *% 6364136223846793005 +% 1442695040888963407;
+        u64 r = seed >> 33;
+        u32 kind = cast::truncate<u32>(r % 8);
+        if (i < 2 || kind < 2) { program.push(op::number(cast::truncate<i64>(r % 1000))); }
+        else if (kind == 2) { program.push(op::both(pair{ .a = cast::truncate<i64>(r % 7), .b = cast::truncate<i64>(r % 11) })); }
+        else if (kind == 3) { program.push(op::load(cast::truncate<u32>(r % 16))); }
+        else if (kind < 6) { program.push(op::add); }
+        else if (kind == 6) { program.push(op::mul); }
+        else { program.push(op::drop); }
+    }
+    mut std::array<i64, 16> registers = default;
+    for (usize k : 0..16) { registers[k] = cast::truncate<i64>(k) * 3 + 1; }
+    mut std::darray<i64> stack = std::darray<i64>::with_capacity(4000000);
+    mut i64 total = 0;
+    for (u32 round : 0..10) {
+        stack.clear();
+        for (op o : program) {
+            match (o) {
+                op::number(n) => stack.push(n),
+                op::both(p) => {
+                    stack.push(p.a);
+                    stack.push(p.b);
+                },
+                op::load(r) => stack.push(registers[cast<usize>(r)]),
+                op::add => {
+                    if (stack.length() >= 2) {
+                        i64 x = stack.pop().expect("x");
+                        i64 y = stack.pop().expect("y");
+                        stack.push((x + y) % 1000003);
+                    }
+                },
+                op::mul => {
+                    if (stack.length() >= 2) {
+                        i64 x = stack.pop().expect("x");
+                        i64 y = stack.pop().expect("y");
+                        stack.push((x * y) % 1000003);
+                    }
+                },
+                op::drop => {
+                    if (stack.length() > 1) { _ = stack.pop(); }
+                },
+            }
+        }
+        for (i64 v : stack) { total = (total + v) % 1000000007; }
+        total += cast::truncate<i64>(stack.length());
+    }
+    std::println(f"{total}");
+    return 0;
+}

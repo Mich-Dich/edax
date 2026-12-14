@@ -195,7 +195,8 @@ namespace std::windowing::x11 {
     std::windowing::key key_of_keysym(u64 keysym);
 
     // The character of a keysym that types one: Latin-1 keysyms are their code point, and
-    // keysyms 0x1000000 + U are the code point U. Others (function keys, dead keys) type nothing.
+    // keysyms 0x1000000 + U are the code point U, keypad keys their character (the separator, a comma on many
+    // layouts, types ','). Others (function keys, dead keys) type nothing.
     std::option<char> char_of_keysym(u64 keysym);
 
     // ---- XRandR -------------------------------------------------------------------------------------

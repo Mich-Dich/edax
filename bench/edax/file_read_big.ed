@@ -1,0 +1,21 @@
+// A 64 MB file written once, then read whole with std::filesystem::read_bytes 8 times (from the
+// page cache) and summed.
+import std;
+
+i32 main() {
+    std::filesystem::path p = std::filesystem::path::from("/tmp/edax_bench_read_big.edax.bin");
+    mut std::darray<u8> data = default;
+    data.resize(67108864, 0);
+    for (usize i : 0..data.length()) { data[i] = cast::truncate<u8>(i *% 2654435761 >> 13); }
+    std::filesystem::write_bytes(p, data.as_span()).expect("write");
+    mut u64 total = 0;
+    for (u32 round : 0..8) {
+        std::darray<u8> back = std::filesystem::read_bytes(p).expect("read");
+        mut u64 s = 0;
+        for (u8 b : back) { s += cast<u64>(b); }
+        total += s;
+    }
+    std::filesystem::remove(p).expect("remove");
+    std::println(f"{total}");
+    return 0;
+}

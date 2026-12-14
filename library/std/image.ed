@@ -1034,6 +1034,9 @@ namespace std::image {
         std::array<i32, 17> min_code = default;
         std::darray<u8> values = default;
         bool defined = false;
+        // The codes of up to 9 bits, by their next 9 bits: the length in the high byte and the
+        // value in the low one; 0 for a longer code (decoded bit by bit).
+        std::array<u16, 512> fast = default;
     }
 
     private struct jpeg_component {
@@ -1079,6 +1082,17 @@ namespace std::image {
         }
     }
 
+    // The next `n` bits (1 to 16) as a number, most significant first.
+    private u32 jpeg_bits_of(std::span<u8> file, mut jpeg_bits& b, u32 n) {
+        if (b.count < n) {
+            jpeg_fill(file, mut b);
+        }
+        u32 top = b.acc >> (32 - n);
+        b.acc = b.acc << n;
+        b.count -= n;
+        return top;
+    }
+
     private u32 jpeg_bit(std::span<u8> file, mut jpeg_bits& b) {
         if (b.count == 0) {
             jpeg_fill(file, mut b);
@@ -1090,11 +1104,8 @@ namespace std::image {
     }
 
     private i32 jpeg_receive(std::span<u8> file, mut jpeg_bits& b, u32 n) {
-        mut i32 v = 0;
-        for (u32 i : 0..n) {
-            v = (v << 1) | cast::truncate<i32>(jpeg_bit(file, mut b));
-        }
-        return v;
+        if (n == 0) { return 0; }
+        return cast::truncate<i32>(jpeg_bits_of(file, mut b, n));
     }
 
     // `v`, `n` bits long, as the signed value it codes (T.81 F.2.2.1).
@@ -1105,6 +1116,16 @@ namespace std::image {
     }
 
     private std::option<u8> jpeg_decode(std::span<u8> file, mut jpeg_bits& b, jpeg_table& t) {
+        if (b.count < 9) {
+            jpeg_fill(file, mut b);
+        }
+        u16 hit = t.fast[cast<usize>(b.acc >> 23)];
+        if (hit != 0) {
+            u32 length = cast<u32>(hit >> 8);
+            b.acc = b.acc << length;
+            b.count -= length;
+            return std::some(cast::truncate<u8>(hit));
+        }
         mut i32 code = cast::truncate<i32>(jpeg_bit(file, mut b));
         for (usize len : 1..17) {
             if (code <= t.max_code[len]) {
@@ -1136,30 +1157,57 @@ namespace std::image {
         }
         t.max_code[17] = 0x7fffffff;
         for (u8 v : values) { t.values.push(v); }
+        // the lookup of short codes: every 9-bit pattern that starts with a code of up to 9 bits
+        mut i32 first = 0;
+        mut usize k2 = 0;
+        for (usize len : 1..10) {
+            usize n = cast<usize>(counts[len - 1]);
+            for (usize i : 0..n) {
+                if (k2 < t.values.length()) {
+                    usize code9 = cast::saturate<usize>(first + cast::truncate<i32>(i)) << (9 - len);
+                    for (usize fill : 0..(1 << (9 - len))) {
+                        if (code9 + fill < 512) { t.fast[code9 + fill] = cast::truncate<u16>((len << 8) | cast<usize>(t.values[k2])); }
+                    }
+                }
+                k2 += 1;
+            }
+            first = (first + cast::truncate<i32>(n)) << 1;
+        }
         t.defined = true;
         return t;
     }
 
     // An 8x8 block of dequantized coefficients (natural order) to samples, written at `at` with `stride`.
-    private void jpeg_idct(std::array<f32, 64>& coef, mut std::darray<u8>& out, usize at, usize stride, std::array<f32, 64>& cosines) {
+    private void jpeg_idct(std::array<f32, 64>& coef, mut std::darray<u8>& out, usize at, usize stride, std::array<f32, 64>& cos_t) {
+        // `cos_t` is the basis transposed (`cos_t[u * 8 + x]`), so the innermost loops run over
+        // eight neighbouring values; every sum still adds its terms in the order u (v) = 0..7.
         mut std::array<f32, 64> rows = default;
+        mut std::array<bool, 8> live = default;       // rows with a coefficient that isn't zero
         for (usize y : 0..8) {
-            for (usize x : 0..8) {
-                mut f32 sum = 0.0;
-                for (usize u : 0..8) {
-                    sum += cosines[x * 8 + u] * coef[y * 8 + u];
-                }
-                rows[y * 8 + x] = sum;
+            mut bool flat = true;
+            for (usize u : 1..8) {
+                if (coef[y * 8 + u] != 0.0) { flat = false; }
+            }
+            f32 c0 = coef[y * 8];
+            live[y] = !flat || c0 != 0.0;
+            for (usize x : 0..8) { rows[y * 8 + x] = cos_t[x] * c0; }
+            if (flat) { continue; }
+            for (usize u : 1..8) {
+                f32 c = coef[y * 8 + u];
+                for (usize x : 0..8) { rows[y * 8 + x] += cos_t[u * 8 + x] * c; }
             }
         }
-        for (usize x : 0..8) {
-            for (usize y : 0..8) {
-                mut f32 sum = 0.0;
-                for (usize v : 0..8) {
-                    sum += cosines[y * 8 + v] * rows[v * 8 + x];
-                }
-                f32 value = (sum + 128.5).max(0.0).min(255.0);
-                out[at + y * stride + x] = cast::truncate<u8>(cast::truncate<u32>(value));
+        for (usize y : 0..8) {
+            mut std::array<f32, 8> sum = default;
+            for (usize v : 0..8) {
+                if (!live[v]) { continue; }   // its terms are exact zeros
+                f32 c = cos_t[v * 8 + y];
+                for (usize x : 0..8) { sum[x] += c * rows[v * 8 + x]; }
+            }
+            std::span<mut u8> line = out.as_mut_span().slice(at + y * stride, at + y * stride + 8);
+            for (usize x : 0..8) {
+                f32 value = (sum[x] + 128.5).max(0.0).min(255.0);
+                line[x] = cast::truncate<u8>(cast::truncate<u32>(value));
             }
         }
     }
@@ -1193,6 +1241,10 @@ namespace std::image {
                 f32 angle = cast::round<f32>(2 * x + 1) * cast::round<f32>(u) * 3.14159265 / 16.0;
                 cosines[x * 8 + u] = 0.5 * c * angle.cos();
             }
+        }
+        mut std::array<f32, 64> cos_t = default;
+        for (usize x : 0..8) {
+            for (usize u : 0..8) { cos_t[u * 8 + x] = cosines[x * 8 + u]; }
         }
 
         while (!scanned) {
@@ -1347,7 +1399,7 @@ namespace std::image {
                             }
                             usize x0 = cast<usize>((mx * c.h + bx) * 8);
                             usize y0 = cast<usize>((my * c.v + by) * 8);
-                            jpeg_idct(coef, mut c.samples, y0 * c.stride + x0, c.stride, cosines);
+                            jpeg_idct(coef, mut c.samples, y0 * c.stride + x0, c.stride, cos_t);
                         }
                     }
                 }
@@ -1356,31 +1408,44 @@ namespace std::image {
 
         // Colours: each component sampled where the pixel is (no smoothing), YCbCr to RGB.
         usize count = cast<usize>(width) * cast<usize>(height);
-        mut std::darray<u8> out = std::darray<u8>::with_capacity(count * 4);
+        mut std::darray<u8> out = default;
+        out.resize(count * 4, 255);
+        if (comps.length() == 1) {
+            for (u32 y : 0..height) {
+                usize row = cast<usize>(y) * comps[0].stride;
+                usize to = cast<usize>(y) * cast<usize>(width) * 4;
+                for (usize x : 0..cast<usize>(width)) {
+                    u8 g = comps[0].samples[row + x];
+                    out[to + x * 4] = g;
+                    out[to + x * 4 + 1] = g;
+                    out[to + x * 4 + 2] = g;
+                }
+            }
+            return std::ok(rgba8{ .width = width, .height = height, .pixels = move out });
+        }
+        // each component's column for every x, worked out once
+        mut std::darray<usize> columns = std::darray<usize>::with_capacity(cast<usize>(width) * 3);
+        for (usize i : 0..3) {
+            for (u32 x : 0..width) { columns.push(cast<usize>(x * comps[i].h / hmax)); }
+        }
+        usize w = cast<usize>(width);
         for (u32 y : 0..height) {
-            for (u32 x : 0..width) {
-                if (comps.length() == 1) {
-                    u8 g = comps[0].samples[cast<usize>(y) * comps[0].stride + cast<usize>(x)];
-                    out.push(g);
-                    out.push(g);
-                    out.push(g);
-                    out.push(255);
-                    continue;
-                }
-                mut std::array<f32, 3> ycc = default;
-                for (usize i : 0..3) {
-                    jpeg_component& c = comps[i];
-                    usize sx = cast<usize>(x * c.h / hmax);
-                    usize sy = cast<usize>(y * c.v / vmax);
-                    ycc[i] = cast<f32>(c.samples[sy * c.stride + sx]);
-                }
-                f32 cb = ycc[1] - 128.0;
-                f32 cr = ycc[2] - 128.0;
-                std::array<f32, 3> rgb = [ycc[0] + 1.402 * cr, ycc[0] - 0.344136 * cb - 0.714136 * cr, ycc[0] + 1.772 * cb];
-                for (f32 v : rgb) {
-                    out.push(cast::truncate<u8>(cast::truncate<u32>((v + 0.5).max(0.0).min(255.0))));
-                }
-                out.push(255);
+            // every index below is inside: rows and columns come from the sampling factors, and
+            // each component's samples cover whole MCUs
+            std::span<u8> s0 = comps[0].samples.as_span().slice(cast<usize>(y * comps[0].v / vmax) * comps[0].stride, comps[0].samples.length());
+            std::span<u8> s1 = comps[1].samples.as_span().slice(cast<usize>(y * comps[1].v / vmax) * comps[1].stride, comps[1].samples.length());
+            std::span<u8> s2 = comps[2].samples.as_span().slice(cast<usize>(y * comps[2].v / vmax) * comps[2].stride, comps[2].samples.length());
+            std::span<mut u8> line = out.as_mut_span().slice(cast<usize>(y) * w * 4, (cast<usize>(y) + 1) * w * 4);
+            for (usize x : 0..w) {
+                f32 luma = cast<f32>(s0[columns[x]]);
+                f32 cb = cast<f32>(s1[columns[w + x]]) - 128.0;
+                f32 cr = cast<f32>(s2[columns[2 * w + x]]) - 128.0;
+                f32 r = luma + 1.402 * cr;
+                f32 g = luma - 0.344136 * cb - 0.714136 * cr;
+                f32 b = luma + 1.772 * cb;
+                line[x * 4] = cast::truncate<u8>(cast::truncate<u32>((r + 0.5).max(0.0).min(255.0)));
+                line[x * 4 + 1] = cast::truncate<u8>(cast::truncate<u32>((g + 0.5).max(0.0).min(255.0)));
+                line[x * 4 + 2] = cast::truncate<u8>(cast::truncate<u32>((b + 0.5).max(0.0).min(255.0)));
             }
         }
         return std::ok(rgba8{ .width = width, .height = height, .pixels = move out });

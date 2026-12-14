@@ -1,0 +1,29 @@
+// Parameter packs: a variadic template that mixes a hash from values of different types, expanded
+// with `for compile_time` over the pack, called 20M times with 4 and with 6 values.
+import std;
+
+u64 mix_one(u64 h, u64 v) { return (h ^ v) *% 1099511628211; }
+
+template<type... A>
+u64 mix(u64 seed, A&... values) {
+    mut u64 h = seed;
+    for compile_time (A& v : values) {
+        if compile_time (std::is_same<A, f64>()) { h = mix_one(h, std::bit_cast<u64>(v)); }
+        else if compile_time (std::is_same<A, bool>()) { h = mix_one(h, if (v) { 1 } else { 0 }); }
+        else { h = mix_one(h, cast<u64>(v)); }
+    }
+    return h;
+}
+
+i32 main() {
+    mut u64 h = 14695981039346656037;
+    for (u32 i : 0..20000000) {
+        u8 small = cast::truncate<u8>(i);
+        f64 x = cast::round<f64>(i) * 0.5;
+        bool odd = i % 2 == 1;
+        h = mix(h, i, small, x, odd);
+        h = mix(h, small, i, odd, x, h, i);
+    }
+    std::println(f"{h}");
+    return 0;
+}

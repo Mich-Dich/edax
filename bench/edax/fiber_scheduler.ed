@@ -1,0 +1,25 @@
+// 10k std::fibers, each suspending 100 times, resumed round-robin by a simple scheduler (1M
+// switches each way).
+import std;
+
+i32 main() {
+    mut std::darray<std::fiber> fibers = default;
+    for (u32 k : 0..10000) {
+        fibers.push(std::fiber::with_stack([]() {
+            for (u32 i : 0..100) { std::fiber::suspend(); }
+        }, 16384));
+    }
+    mut u64 switches = 0;
+    mut bool any = true;
+    while (any) {
+        any = false;
+        for (usize k : 0..fibers.length()) {
+            if (fibers[k].resume()) {
+                switches += 1;
+                any = true;
+            }
+        }
+    }
+    std::println(f"{switches}");
+    return 0;
+}

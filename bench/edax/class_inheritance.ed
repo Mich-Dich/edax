@@ -1,0 +1,57 @@
+// Classes with inheritance: 1M objects of three classes, two levels deep (shape, then circle and
+// polygon, then square under polygon), behind unique_ptr<shape>. 40 passes of a virtual call, a
+// base method that calls a virtual one, an override that calls its base, and cast::dynamic.
+import std;
+
+open class shape {
+public:
+    f64 scale = 1.0;
+    virtual f64 area() abstract;
+    virtual f64 weight() { return this.area() * this.scale; }
+    f64 scaled_area() { return this.area() * this.scale + 1.0; }
+}
+
+class circle : shape {
+public:
+    f64 radius = 0.0;
+    f64 area() override { return 3.0 * this.radius * this.radius; }
+}
+
+open class polygon : shape {
+public:
+    f64 side = 0.0;
+    u32 sides = 3;
+    f64 area() override { return this.side * this.side * cast::round<f64>(this.sides) * 0.25; }
+    f64 weight() override { return this.shape::weight() + 0.5; }
+}
+
+class square : polygon {
+public:
+    f64 area() override { return this.side * this.side; }
+}
+
+i32 main() {
+    mut std::darray<std::unique_ptr<shape>> all = std::darray<std::unique_ptr<shape>>::with_capacity(1000000);
+    mut u32 seed = 12345;
+    for (u32 i : 0..1000000) {
+        seed = seed *% 1664525 +% 1013904223;
+        f64 v = cast::round<f64>(seed >> 8) / 16777216.0 + 0.5;
+        u32 kind = (seed >> 28) % 3;
+        if (kind == 0) { all.push(std::unique_ptr<circle>::make(circle{ .radius = v, .scale = 2.0 })); }
+        else if (kind == 1) { all.push(std::unique_ptr<polygon>::make(polygon{ .side = v, .sides = 5 + i % 4 })); }
+        else { all.push(std::unique_ptr<square>::make(square{ .side = v, .scale = 0.5 })); }
+    }
+    mut f64 total = 0.0;
+    mut u64 polygons = 0;
+    for (u32 round : 0..40) {
+        for (std::unique_ptr<shape>& s : all) {
+            total += s->area() + s->weight() + s->scaled_area();
+            match (cast::dynamic<polygon&>(*s)) {
+                std::some(p) => { polygons += cast<u64>(p.sides); },
+                std::none => {},
+            }
+        }
+    }
+    std::println(f"{cast::truncate<i64>(total)} {polygons}");
+    return 0;
+}

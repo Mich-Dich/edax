@@ -1,0 +1,37 @@
+// Distinct types (`distinct type meters = f32` with derived arithmetic): 20k falling bodies with
+// heights in meters and speeds in meters per second, 20000 steps of one millisecond each. They
+// should cost nothing over plain f32.
+import std;
+
+@std::derive::arithmetic
+distinct type meters = f32;
+@std::derive::arithmetic
+distinct type speed = f32;
+
+i32 main() {
+    f32 dt = 0.001;
+    mut std::darray<meters> height = default;
+    mut std::darray<speed> v = default;
+    mut u32 seed = 12345;
+    for (u32 i : 0..20000) {
+        seed = seed *% 1664525 +% 1013904223;
+        height.push(cast<meters>(cast::round<f32>(seed >> 8) / 16777216.0 * 100.0 + 1.0));
+        v.push(cast<speed>(0.0));
+    }
+    mut u64 bounces = 0;
+    for (u32 step : 0..20000) {
+        for (usize i : 0..height.length()) {
+            v[i] = v[i] - cast<speed>(9.81 * dt);
+            height[i] = height[i] + cast<meters>(cast<f32>(v[i]) * dt);
+            if (height[i] < cast<meters>(0.0)) {
+                height[i] = -height[i];
+                v[i] = -v[i] * 0.9;
+                bounces += 1;
+            }
+        }
+    }
+    mut f64 total = 0.0;
+    for (meters h : height) { total += cast<f64>(cast<f32>(h)); }
+    std::println(f"{bounces} {cast::truncate<i64>(total * 1000.0)}");
+    return 0;
+}

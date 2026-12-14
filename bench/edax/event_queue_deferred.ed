@@ -1,0 +1,54 @@
+// std::event::router: 200 frames of 10k events of two types posted on the main thread and
+// delivered once a frame to three inboxes (two for damage, one for heals); then 2 threads posting
+// 500k events each through posters into a second router while the main thread delivers and drains
+// (its inbox holds all 1M, so none is ever dropped).
+import std;
+
+struct damage { u32 target = 0; u32 amount = 0; }
+struct heal { u32 target = 0; u32 amount = 0; }
+
+i32 main() {
+    mut std::event::router r = std::event::router::make();
+    std::event::inbox_options frame_sized = std::event::inbox_options{ .capacity = 1 << 14 };
+    mut std::event::inbox<damage> hits = r.subscribe<damage>(frame_sized);
+    mut std::event::inbox<damage> log = r.subscribe<damage>(frame_sized);
+    mut std::event::inbox<heal> heals = r.subscribe<heal>(frame_sized);
+    mut u64 hit_sum = 0;
+    mut u64 log_count = 0;
+    mut u64 heal_sum = 0;
+    mut u32 seed = 12345;
+    for (u32 frame : 0..200) {
+        for (u32 k : 0..10000) {
+            seed = seed *% 1664525 +% 1013904223;
+            if ((seed >> 30) == 0) { r.post(heal{ .target = k, .amount = (seed >> 8) & 255 }); }
+            else { r.post(damage{ .target = k, .amount = (seed >> 8) & 255 }); }
+        }
+        _ = r.deliver();
+        for (damage d : hits) { hit_sum += cast<u64>(d.amount); }
+        for (damage d : log) { log_count += 1; }
+        for (heal h : heals) { heal_sum += cast<u64>(h.amount + h.target % 3); }
+    }
+
+    mut std::event::router r2 = std::event::router::make();
+    mut std::event::inbox<damage> arrivals = r2.subscribe<damage>(std::event::inbox_options{ .capacity = 1 << 20 });
+    std::shared_ptr<std::atomic<u32>> done = std::shared_ptr<std::atomic<u32>>::make(std::atomic<u32>::make(0));
+    mut std::darray<std::thread::handle<void>> ts = default;
+    for (u32 t : 0..2) {
+        std::event::poster p = r2.poster();
+        std::shared_ptr<std::atomic<u32>> finished = done.clone();
+        ts.push(std::thread::spawn([move p, move finished, t]() {
+            for (u32 k : 0..500000) { _ = p.post(damage{ .target = t, .amount = k & 255 }); }
+            _ = finished->fetch_wrapping_add(1, std::memory_order::release);
+        }));
+    }
+    mut u64 cross = 0;
+    mut bool last = false;
+    while (!last) {
+        last = done->load(std::memory_order::acquire) == 2;   // after both finished, one more round
+        _ = r2.deliver();
+        for (damage d : arrivals) { cross += cast<u64>(d.amount); }
+    }
+    for (std::thread::handle<void> t : move ts) { t.join(); }
+    std::println(f"{hit_sum} {log_count} {heal_sum} {cross}");
+    return 0;
+}

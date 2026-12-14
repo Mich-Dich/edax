@@ -1,0 +1,32 @@
+// std::audio's WAV (16-bit, dithered) and QOA encoders and decoders, 3 times on 30 seconds of 48 kHz
+// stereo: a triangle wave with noise.
+import std;
+
+i32 main() {
+    usize frames = 48000 * 30;
+    mut std::audio::buffer b = std::audio::buffer::silent(48000, 2, frames);
+    mut u32 seed = 12345;
+    for (usize i : 0..frames * 2) {
+        seed = seed *% 1664525 +% 1013904223;
+        f32 noise = cast::round<f32>(seed >> 8) / 16777216.0 - 0.5;
+        f32 phase = cast::round<f32>(cast::truncate<u32>((i / 2) % 200)) / 100.0;
+        f32 wave = if (phase < 1.0) { phase - 0.5 } else { 1.5 - phase };
+        b.samples[i] = wave * 0.8 + noise * 0.1;
+    }
+    std::audio::sound s = std::audio::sound{ .audio = move b };
+    mut u64 bytes = 0;
+    mut i64 wav_sum = 0;
+    mut i64 qoa_sum = 0;
+    for (u32 round : 0..3) {
+        std::darray<u8> wav = std::audio::encode_wav(s, std::audio::wav_encoding::int16);
+        std::audio::sound back = std::audio::decode_wav(wav.as_span()).expect("wav");
+        for (f32 x : back.audio.samples) { wav_sum += cast::truncate<i64>(x * 32768.0); }
+        std::darray<u8> qoa = std::audio::encode_qoa(s);
+        std::audio::sound again = std::audio::decode_qoa(qoa.as_span()).expect("qoa");
+        for (f32 x : again.audio.samples) { qoa_sum += cast::truncate<i64>(x * 32768.0); }
+        bytes += cast<u64>(wav.length() + qoa.length());
+        for (u8 x : qoa) { bytes += cast<u64>(x); }
+    }
+    std::println(f"{bytes} {wav_sum} {qoa_sum}");
+    return 0;
+}

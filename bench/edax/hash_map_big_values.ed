@@ -1,0 +1,35 @@
+// A hash map with 128-byte values: 500k inserts, 4M lookups (half hits) reading one field each.
+import std;
+
+struct record {
+    std::array<u64, 16> fields = default;
+}
+
+i32 main() {
+    mut std::hash_map<u64, record> m = default;
+    mut u64 x = 88172645463325252;
+    for (u64 i : 0..500000) {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        mut record r = record{};
+        for (usize f : 0..16) { r.fields[f] = i * 16 + cast<u64>(f); }
+        m.insert(x % 1000000, r);
+    }
+    mut u64 sum = 0;
+    mut u64 hits = 0;
+    for (u64 i : 0..4000000) {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        match (m.get(x % 2000000)) {
+            std::some(r) => {
+                hits += 1;
+                sum += r.fields[cast::truncate<usize>(i & 15)];
+            },
+            std::none => {},
+        }
+    }
+    std::println(f"{m.length()} {hits} {sum}");
+    return 0;
+}

@@ -1,0 +1,37 @@
+// A cache of std::weak_ptr to 100k std::shared_ptr values: 10M lookups through lock(), while one
+// value in 50 is replaced every 1000 lookups (so some lookups find it gone).
+import std;
+
+i32 main() {
+    mut std::darray<std::shared_ptr<u64>> owners = default;
+    mut std::darray<std::weak_ptr<u64>> cache = default;
+    for (u64 i : 0..100000) {
+        std::shared_ptr<u64> p = std::shared_ptr<u64>::make(i);
+        cache.push(p.weak());
+        owners.push(move p);
+    }
+    mut u32 x = 2463534242;
+    mut u64 sum = 0;
+    mut u64 gone = 0;
+    for (u64 i : 0..10000000) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        usize slot = cast<usize>(x % 100000);
+        match (cache[slot].lock()) {
+            std::some(p) => { sum += *p; },
+            std::none => {
+                gone += 1;
+                cache[slot] = owners[slot].weak();
+            },
+        }
+        if (i % 1000 == 0) {
+            for (usize k : 0..2000) {
+                usize at = (slot + k * 50) % 100000;
+                owners[at] = std::shared_ptr<u64>::make(i + cast<u64>(k));
+            }
+        }
+    }
+    std::println(f"{sum} {gone}");
+    return 0;
+}

@@ -1316,7 +1316,9 @@ private:
         case ExprKind::member: {   // a field of a temporary: `make().x`, `make_pointer()->x`
             auto& m = e.as<MemberExpr>();
             if (m.object->constant) fail(e.span, "reflection");
-            return use_of(copy_of(project(local_place(value_in_temp(*m.object)), m)), t);
+            LocalId object = value_in_temp(*m.object);
+            if (owned(t) && fn_.locals[object].owned) return field_taken(object, m, t);
+            return use_of(copy_of(project(local_place(object), m)), t);
         }
         case ExprKind::unary: return unary(e.as<UnaryExpr>(), t);
         case ExprKind::binary: {
@@ -1725,20 +1727,27 @@ private:
             auto& bx = e.as<BinaryExpr>();
             if (bx.op != TokenKind::amp_amp && bx.op != TokenKind::pipe_pipe) break;
             if (e.conversion != Expr::Conversion::none) fail(e.span, "implicit conversions");
-            // dest = lhs; if it decides the result, done; else dest = rhs.
+            // t = lhs; if it decides the result, done; else t = rhs; dest = t. The result goes through a
+            // temporary when the right side could read `dest` itself (`changed = edit() || changed`):
+            // storing the left side into it first would lose what it held. An unnamed temporary as
+            // `dest` can't be read by any expression, so it takes the result directly.
             bool    and_op = bx.op == TokenKind::amp_amp;
-            assign(dest, condition_value(*bx.lhs));
+            bool    direct = !dest.global && dest.projections.empty() && !fn_.locals[dest.local].symbol &&
+                             fn_.locals[dest.local].name.empty();
+            Place   result = direct ? dest : local_place(temp(dest.type ? dest.type : e.type));
+            assign(result, condition_value(*bx.lhs));
             BlockId rhs = new_block();
             BlockId end = new_block();
-            if (and_op) branch(copy_of(dest), rhs, end);
-            else branch(copy_of(dest), end, rhs);
+            if (and_op) branch(copy_of(result), rhs, end);
+            else branch(copy_of(result), end, rhs);
             start(rhs);
             {
                 Region only = conditional();
-                assign(dest, condition_value(*bx.rhs));
+                assign(result, condition_value(*bx.rhs));
             }
             go_to(end);
             start(end);
+            if (!direct) assign(dest, use_of(copy_of(result), result.type));
             return;
         }
         default: break;
@@ -2482,6 +2491,37 @@ private:
         BlockId cont = new_block();
         branch(copy_of(local_place(t)), cont, fail);
         start(cont);
+    }
+
+    // The field `m` of the temporary `object`, moved out of it: its other fields are dropped and the temporary is
+    // not (`make().values`, `make().values[3]`: the field is the only owner of what it holds from here on).
+    Rvalue field_taken(LocalId object, MemberExpr& m, const types::Type* t) {
+        const types::Type* ot = fn_.locals[object].type;
+        if (m.arrow || m.deref_symbol || !ot->is(Kind::user) || !ot->symbol) fail(m.span, "taking a field out of this value");
+        for (const Symbol* c = ot->symbol; c; c = c->base_class()) {
+            for (const auto& [name, overloads] : c->members) {
+                for (const Symbol* f : overloads) {
+                    if (f->function() && f->function()->is_destructor) {
+                        fail(m.span, "taking a field out of a temporary whose type has a destructor (bind the value to a name first)");
+                    }
+                }
+            }
+        }
+        LocalId out = temp(t);
+        Operand taken = copy_of(project(local_place(object), m));
+        taken.kind    = Operand::Kind::move;
+        assign(local_place(out), use_of(std::move(taken), t));
+        for (const Symbol* f : all_fields_of(ot->symbol)) {
+            if (f == m.symbol) continue;
+            const types::Type* ft = field_type(f);
+            if (ft->is(Kind::reference) || !needs_drop(ft)) continue;
+            Place rest = local_place(object);
+            rest.projections.push_back(Projection{Projection::Kind::field, f, ft});
+            rest.type = ft;
+            drop(std::move(rest));
+        }
+        forget(object);
+        return use_of(read(local_place(out)), t);
     }
 
     // `l` gave its parts away (a binding took the payload): nothing of it is dropped.

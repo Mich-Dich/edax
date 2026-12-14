@@ -11,10 +11,27 @@ python3 bench/run.py [--edaxc build/compiler/edaxc] [--runs 3] [filter...]
 - `edax/<name>.ed` is built with `edaxc build --mode=release`.
 - `cpp/<name>.cpp` or `cpp/<name>.<impl>.cpp` (`impl` = `std`, `absl`, `boost`) is built with
   `c++ -O2 -std=c++20 -DNDEBUG` (Abseil via `pkg-config`). Missing libraries skip that row.
-- Every program prints a checksum; the runner fails if Edax and C++ disagree.
-- The table shows the best wall-clock time over `--runs` and Edax relative to the fastest C++.
+- Every program prints a checksum; the runner fails if Edax and C++ disagree. A C++ file whose first
+  line says `output: not compared` does the same kind of work by other means (the audio DSP), so
+  only its time counts.
+- A benchmark that says `needs: release_with_debug_info` (`trace_zones`, since plain release
+  compiles tracing out) is built in that mode.
+- A benchmark without a C++ file (`ui_layout`, `ui_nodes`, `render_graph`, `spirv_reflect`) has no ratio; it is there so `--compare` shows what a
+  change elsewhere did to it.
+- `compile/` holds the compiler's own benchmarks (Compiler-side): cold builds, an incremental
+  rebuild, the size of a program and its start time. They run in the same table; their unit is
+  seconds, binary_size's MB.
+- `unchecked` and `switch` C++ versions do less than the Edax program (no overflow checks; a state
+  machine written as code instead of read from data): shown, never counted as the fastest.
+- The table is grouped by the sections of [BACKLOG.md](BACKLOG.md), each with its geometric mean.
+  `--section <area>` runs one section; `--save` stores the times as a baseline (`baseline.json`) and
+  `--compare` shows every benchmark against it and lists what got slower, so a fix aimed at one
+  section shows what it did to the others.
+- The table shows the best wall-clock time over `--runs`, Edax relative to the fastest C++, and a bar like a git diff: one green `+` per 15 % Edax is faster, one red `-` per 15 % slower (`--color auto|always|never`).
+- [BACKLOG.md](BACKLOG.md) lists every benchmark with its status, and its Coverage section maps each
+  language feature and std module to the benchmarks that time it.
 
-Requirements: a C++20 compiler; optionally `libabsl-dev`, `libboost-dev`, EnTT (`libentt-dev`) and GLM
+Requirements: a C++20 compiler; optionally `libabsl-dev`, `libboost-dev`, `libjpeg-dev`, `zlib1g-dev`, EnTT (`libentt-dev`) and GLM
 (`libglm-dev`); for the last two, `EDAX_BENCH_INCLUDE` can name folders that have `entt/entt.hpp` and
 `glm/glm.hpp` instead.
 
@@ -22,6 +39,21 @@ Requirements: a C++20 compiler; optionally `libabsl-dev`, `libboost-dev`, EnTT (
 |---|---|
 | `hash_int` | `hash_map<u64, u64>`: 2M inserts, 4M lookups (half hits), 1M removes |
 | `hash_words` | `hash_map<string, u32>`: count 2M words drawn from 50k distinct ones |
+| `small_vector` | 200k lists of 0–12 `u32` (most within 8), built and summed, 20 rounds; Edax: an inline-storage list written in the benchmark (C++: `std::vector`, `boost::container::small_vector<_, 8>`, `absl::InlinedVector<_, 8>`) |
+| `deque_queue` | 30M pushes at the back, 2 of 3 followed by a pop at the front; Edax: a growable ring on a `darray` (C++: `std::deque`, `boost::circular_buffer_space_optimized`) |
+| `priority_queue` | Dijkstra on a 1000x1000 grid, weights 1–9, lazy deletion; Edax: a binary heap on a `darray` (C++: `std::priority_queue`, `boost::heap::d_ary_heap` with 4 children) |
+| `flat_map` | a sorted-array map: 30k random inserts, 10M lookups (half hits); Edax: two `darray`s with binary search (C++: the same on `std::vector` with `std::lower_bound`; `boost::container::flat_map`) |
+| `hash_set_strings` | 2M words from 100k distinct ones deduplicated (Edax: `hash_map<string, u8>`; C++: `std::unordered_set`, `absl::flat_hash_set`, `boost::unordered_flat_set`) |
+| `hash_map_erase` | `hash_map<u64, u64>`: 5M inserts, each erasing the key from 100k steps before, plus a lookup per step (C++: `std::unordered_map`, Abseil, Boost) |
+| `hash_map_big_values` | `hash_map<u64, 128-byte record>`: 500k inserts, 4M lookups (half hits) (C++: `std::unordered_map`, Abseil, Boost) |
+| `bitset_sieve` | `std::bitset<1 << 22>`: the sieve of Eratosthenes 30 times, 10M random tests (C++: `std::bitset`, `boost::dynamic_bitset`) |
+| `stable_sort_records` | `darray::sort_by_key` of 2M 32-byte records by a key with 1000 values, 3 times (C++: `std::stable_sort`, `boost::sort::spinsort`) |
+| `top_k` | the 100 largest of 10M, 5 times; Edax: `darray::partial_sort_by` (C++: `std::nth_element`; `partial`: `std::partial_sort`) |
+| `binary_search` | 5M lower-bound searches in 1M sorted `u32`; Edax: branch-free search written in the benchmark (C++: `std::lower_bound`) |
+| `set_operations` | union and intersection of two sorted arrays of 5M, 4 times; Edax: merges written in the benchmark (C++: `std::set_union`, `std::set_intersection`) |
+| `handles` | `std::handle_pool`: 1M inserts, half removed, 500k more, 10M lookups (a third stale) (C++: a slot map written by hand) |
+| `lru_cache` | an LRU cache of 100k over 300k keys, 10M accesses; Edax: `hash_map` plus a list in arrays (C++: `std::list` + `std::unordered_map`; `boost::intrusive::list` + `boost::unordered_flat_map`) |
+| `gap_buffer` | 5M inserts and 1M deletes at a wandering cursor, the same gap buffer in both languages |
 | `sort` | sort 2M pseudo-random `u32` |
 | `sort_by_key` | stable sort of 500k records by a key |
 | `string_build` | 5M appends, plus many short strings |
@@ -57,6 +89,120 @@ Requirements: a C++20 compiler; optionally `libabsl-dev`, `libboost-dev`, EnTT (
 | `frame_alloc` | 2000 frames of 10000 small objects from a `std::arena` reset every frame (C++: `std::pmr::monotonic_buffer_resource`; a Boost.Pool per frame) |
 | `errors` | `std::result` and `?` through three calls, 20M calls with 1% errors (C++: exceptions; Boost.Outcome with `BOOST_OUTCOME_TRY`) |
 | `math_scene` | `std::math`: 20k nodes in a tree, 300 frames of building local matrices from position, interpolated rotation and scale, multiplying them down the tree, moving every node's box to world space and culling it (C++: GLM 1.0.1, `cpp/math_scene.glm.cpp`; needs `glm/glm.hpp`: `libglm-dev`, or `EDAX_BENCH_INCLUDE=<folder>`). Measured: Edax 0.195 s, GLM 0.350 s (GCC 13), 0.377 s (Clang 18) |
+| `arena_alloc` | 1M strings of 8 to 64 bytes copied into a std::arena (std::string_with<std::arena_allocator>) per round, summed, then the arena reset: 20 rounds. (C++: `cpp/arena_alloc.cpp`) |
+| `asset_load` | std::asset: 300 meshes (3000 vertex floats and 3000 indices each), 300 materials and 300 props that reference one of each are written by one registry, then a fresh registry loads every prop and resolves its mesh and material 5 times. The checksum is computed from the loaded values. (C++: `cpp/asset_load.cpp`) |
+| `atomic_counter` | 4 threads adding 5M each to one shared std::atomic (contended), then to one counter each on its own cache line (std::cache_aligned), summed. (C++: `cpp/atomic_counter.cpp`) |
+| `auto_vectorize` | Plain loops a compiler should vectorize: scale-and-add, clamp, min/max and a sum of squares over 4M i32, 50 passes, written as ordinary indexed loops. (C++: `cpp/auto_vectorize.cpp`, `cpp/auto_vectorize.unchecked.cpp`) |
+| `bounds_checks_cost` | Indexing in hot loops with Edax's bounds checks on (the default): a 3-tap filter and a gather through an index array over 4M floats, 50 passes. C++: operator[] (no checks) and vector::at. (C++: `cpp/bounds_checks_cost.at.cpp`, `cpp/bounds_checks_cost.cpp`) |
+| `bvh_build_and_query` | A bounding volume hierarchy over 100k random triangles (median split on the longest axis, 4 triangles per leaf), built 3 times, then 200k rays traced to their nearest hit with std::math::intersect_triangle. Edax's std has no BVH, so it is written here. (C++: `cpp/bvh_build_and_query.cpp`) |
+| `case_convert` | ASCII to-lower of 64 MB of mixed-case text, 10 times. Edax's std has no case conversion yet, so it is a loop written here. (C++: `cpp/case_convert.cpp`, `cpp/case_convert.tolower.cpp`) |
+| `closures_capture` | 1000 lambdas each capturing 64 bytes (a std::array of 8 u64) stored as std::function and called 20k times each; the call reads the whole capture. (C++: `cpp/closures_capture.cpp`, `cpp/closures_capture.move_only.cpp`) |
+| `collision_broadphase` | Sweep and prune on x: 100k boxes sorted by their left edge, overlapping pairs counted, 20 frames with every box moving a little. (C++: `cpp/collision_broadphase.cpp`) |
+| `color_convert` | Colour space conversion of 8M RGBA8 pixels with a gamma-2 curve (linear = c², back with a square root, so every step is exactly rounded in both languages), and the same through 256- and 4096-entry tables; 5 times. (C++: `cpp/color_convert.cpp`) |
+| `compile_time_tables` | A CRC-32 table built at compile time (a compile_time function) used to checksum 256 MB; C++ builds its table with constexpr. Measures the table's use, and that building it costs nothing at run time. (C++: `cpp/compile_time_tables.cpp`) |
+| `condition_variable_pingpong` | Wake-up latency: two threads hand a turn back and forth 100k times through a std::mutex and a std::condition. (C++: `cpp/condition_variable_pingpong.cpp`) |
+| `coroutine_pipeline` | Generators chained like a pipeline: numbers -> keep the even ones -> squared -> the first 10M, summed. Each stage takes the one before by value (a template: every generator has its own type). (C++: `cpp/coroutine_pipeline.cpp`) |
+| `directory_walk` | A tree of 20 x 20 directories with 25 files each (10k files) made once, then walked whole with std::filesystem::walk 30 times: files counted, name lengths summed. (C++: `cpp/directory_walk.cpp`) |
+| `easing_curves` | std::math::ease: the polynomial and back/bounce curves at 10M points each, summed. (C++: `cpp/easing_curves.cpp`) |
+| `ecs_queries_mixed` | std::ecs queries over 2 to 5 components with sparse matches: 1M entities spread over 12 archetypes (combinations of 6 component types), 100 frames of four systems, one of them with a `without` filter. The checksum sums integers, so it doesn't depend on the order entities are visited. (C++: `cpp/ecs_queries_mixed.cpp`, `cpp/ecs_queries_mixed.entt.cpp`) |
+| `ecs_structural_changes` | std::ecs structural changes every frame: 100k entities; each of 100 frames gives a burning component to 10k of them and takes it from 10k others, destroys 2k and spawns 2k new ones, then runs one system over the burning entities and one over everything that moves. (C++: `cpp/ecs_structural_changes.cpp`, `cpp/ecs_structural_changes.entt.cpp`) |
+| `effects_chain` | std::audio effects in a chain on 120 seconds of 48 kHz stereo noise, 256 frames at a time: a low pass, a compressor, a delay, a reverb and a limiter. (C++: `cpp/effects_chain.cpp`) |
+| `env_and_time` | The monotonic clock: std::time::instant::now() 20M times; prints how many readings went forward or stayed (all of them), not the times. (C++: `cpp/env_and_time.cpp`) |
+| `event_queue_deferred` | std::event::router: 200 frames of 10k events of two types posted on the main thread and delivered once a frame to three inboxes (two for damage, one for heals); then 2 threads posting 500k events each through posters into a second router while the main thread delivers and drains (its inbox holds all 1M, so none is ever dropped). (C++: `cpp/event_queue_deferred.cpp`, `cpp/event_queue_deferred.entt.cpp`) |
+| `fft` | An iterative radix-2 complex FFT of 4096 points (f64), forward then inverse, 2000 times on the same signal. std has no FFT, so it is written here, as in the C++ version. (C++: `cpp/fft.cpp`) |
+| `fiber_scheduler` | 10k std::fibers, each suspending 100 times, resumed round-robin by a simple scheduler (1M switches each way). (C++: `cpp/fiber_scheduler.boost.cpp`, `cpp/fiber_scheduler.cpp`) |
+| `file_read_big` | A 64 MB file written once, then read whole with std::filesystem::read_bytes 8 times (from the page cache) and summed. (C++: `cpp/file_read_big.cpp`, `cpp/file_read_big.ifstream.cpp`) |
+| `file_write_many` | 10k files of 1 KB written into a new directory, read back and removed, 3 times. (C++: `cpp/file_write_many.cpp`) |
+| `frame_simulation` | A game frame, 60 times: std::ecs moves 200k objects, a turning camera's std::math frustum culls them, the visible ones are sorted by material and then id, and draw commands are recorded with a state change whenever the material changes. (C++: `cpp/frame_simulation.cpp`) |
+| `frustum_culling` | std::math::intersects(frustum, aabb): 1M boxes against a camera's frustum, 50 frames with the camera turning. (C++: `cpp/frustum_culling.cpp`) |
+| `fsm_dispatch` | std::fsm::machine: one data machine of 6 states (idle, walk, run, attack, hurt, dead) and 11 transitions over 4 values, run by 10k creatures for 500 steps; each step sets a creature's values and takes the transition the machine chooses. (C++: `cpp/fsm_dispatch.cpp`, `cpp/fsm_dispatch.switch.cpp`) |
+| `generic_math` | A small generic vector library (one template for any element type and size) used for 2M normalize, dot and cross products on 3-vectors of f32 and f64, 20 rounds. (C++: `cpp/generic_math.cpp`) |
+| `image_encode_png` | std::image::encode_png of a 1920x1080 RGBA8 picture (smooth gradients with some noise), 5 times, each decoded back to check it; prints the pixel checksum (encoders differ in their bytes). (C++: `cpp/image_encode_png.libpng.cpp`, `cpp/image_encode_png.stb.cpp`) |
+| `image_resize` | A 1920x1080 RGBA8 picture scaled to 1280x720 and to 2560x1440 with bilinear filtering (fixed point, 8 bits of fraction), 5 times each. Edax's std has no resize yet, so it is written here. (C++: `cpp/image_resize.cpp`) |
+| `interface_static_dispatch` | Generic code over an interface, resolved at compile time: a template taking any `shape` sums areas of 1M values of each concrete type (no table lookups), 50 passes. (C++: `cpp/interface_static_dispatch.cpp`) |
+| `matrix_multiply` | std::math::mat4: 500k pairs of 4x4 matrices multiplied, 20 passes; then a 256x256 f32 matrix product written as loops, 4 times. The checksum is from the diagonals. (C++: `cpp/matrix_multiply.cpp`, `cpp/matrix_multiply.glm.cpp`) |
+| `mesh_processing` | Smooth vertex normals of a 1000x1000 height-field grid (2M triangles): face normals with std::math::cross added to their corners, then normalized; 5 times. (C++: `cpp/mesh_processing.cpp`) |
+| `mixer_voices` | std::audio::mixer, offline: 64 looping mono voices at different pitches (so each is resampled), volumes and pans, mixed to stereo for 60 seconds of 48 kHz audio. (C++: `cpp/mixer_voices.cpp`) |
+| `mmap_read` | A 64 MB file mapped into memory with std::filesystem::map (no copy) and summed 8 times. (C++: `cpp/mmap_read.cpp`) |
+| `move_heavy` | 1M heap strings (40 bytes) moved from one std::darray to another 20 times, reversed every other time: moves must cost a few words, not a copy. (C++: `cpp/move_heavy.cpp`) |
+| `mpmc_queue` | std::channel with 3 producers and 3 consumers: 6M numbers through a bounded channel of 1024. (C++: `cpp/mpmc_queue.boost.cpp`, `cpp/mpmc_queue.cpp`) |
+| `noise_generation` | std::math::noise::perlin over a 1024x1024 grid of 2D points, 8 frames (seeds); summed. (C++: `cpp/noise_generation.cpp`) |
+| `number_format` | 300k doubles formatted in their shortest round-trip form and 300k integers in decimal and hex, into one string; the checksum is its length and a hash of its bytes. (C++: `cpp/number_format.cpp`) |
+| `number_parse` | 4M integers and 4M decimals (3 places) parsed from text with std::str::parse. (C++: `cpp/number_parse.cpp`, `cpp/number_parse.strtod.cpp`) |
+| `optional_chains` | Lookups that may fail, chained through std::option: 10M chains of three steps (an index, a table entry, a parse of its value), each step able to give none. (C++: `cpp/optional_chains.and_then.cpp`, `cpp/optional_chains.cpp`) |
+| `overflow_checks_cost` | Integer-heavy code with Edax's overflow checks (the default): Collatz chain lengths for 1 to 3M and a polynomial hash of the results. C++: plain arithmetic (unchecked) and __builtin_*_overflow. (C++: `cpp/overflow_checks_cost.cpp`, `cpp/overflow_checks_cost.unchecked.cpp`) |
+| `pack_unpack` | std::math::pack: 10M colours to unorm8 and back, and 10M 2D values to snorm16 and back. (C++: `cpp/pack_unpack.cpp`) |
+| `parallel_for` | std::thread_pool::for_chunks over 64M floats (one worker per CPU): an update x = x * 0.999 + 0.001 in place, 30 passes, then a sequential sum. (C++: `cpp/parallel_for.cpp`, `cpp/parallel_for.openmp.cpp`) |
+| `parallel_reduce` | std::thread_pool::reduce_chunks over 100M i64: sum, minimum and maximum together, 10 times. (C++: `cpp/parallel_reduce.cpp`, `cpp/parallel_reduce.openmp.cpp`) |
+| `parallel_sort` | std::parallel::sort of 20M u32 on a pool with one worker per CPU, 3 times on fresh data. (C++: `cpp/parallel_sort.cpp`, `cpp/parallel_sort.sequential.cpp`) |
+| `pattern_match_dense` | A bytecode interpreter: a match over 12 instructions (an enum with payloads) running a loop of 100k iterations 30 times (about 57M instructions). (C++: `cpp/pattern_match_dense.cpp`) |
+| `pool_alloc` | Fixed-size 64-byte objects: 10k live, 10M times one freed and a new one made in its place, in random order. Edax's std has no pool allocator, so these are std::unique_ptr on the global heap. (C++: `cpp/pool_alloc.boost.cpp`, `cpp/pool_alloc.cpp`) |
+| `process_spawn` | /bin/true started and waited for 1000 times with std::process::command. (C++: `cpp/process_spawn.cpp`) |
+| `qoi_encode_decode` | std::image::encode_qoi and decode_qoi of a 1920x1080 RGBA8 picture, 10 times; QOI's bytes are fixed by the format, so both the file and the pixels are checked. (C++: `cpp/qoi_encode_decode.cpp`) |
+| `quaternion_slerp` | std::math::slerp and nlerp between 1M pairs of unit quaternions at 4 times each, and rotating a vector by the result. (C++: `cpp/quaternion_slerp.cpp`) |
+| `ray_triangle` | std::math::intersect_triangle: 2000 rays against a mesh of 20k triangles (every pair tested), the nearest hit per ray summed. (C++: `cpp/ray_triangle.cpp`) |
+| `recursion` | Call overhead: naive Fibonacci of 32, Ackermann(2, n) for n below 300 and (3, 8), and a recursive walk of a perfect binary tree described by its depth. (C++: `cpp/recursion.cpp`) |
+| `rw_lock` | std::rw_mutex around a hash_map: 3 reader threads doing 2M lookups each while one writer inserts 200k entries (read-heavy). Prints only what doesn't depend on timing. (C++: `cpp/rw_lock.boost.cpp`, `cpp/rw_lock.cpp`) |
+| `scene_graph_update` | A transform hierarchy of 100k nodes (each node's parent comes before it; a new root every 1000): 100 frames of turning 1000 nodes a little and then computing every node's world position, rotation and scale from its parent's, with std::math quaternions. (C++: `cpp/scene_graph_update.cpp`) |
+| `simd_explicit` | Explicit SIMD with f32x4: saxpy and a dot product over 4M floats, 200 passes. C++: GCC vector extensions (the same 4-wide code) and a plain loop at -O2. (C++: `cpp/simd_explicit.cpp`, `cpp/simd_explicit.vector.cpp`) |
+| `spatial_audio` | std::audio::mixer in 3-D, offline: 48 looping voices on emitters circling the listener (distance falloff, panning, Doppler, air), moved 50 times a second for 30 seconds of 48 kHz stereo. (C++: `cpp/spatial_audio.cpp`) |
+| `string_find` | Substring search: every occurrence of three needles (4, 9 and 17 bytes, cut from the text) in 64 MB of text from a small alphabet, with std::str::find from the last match on. (C++: `cpp/string_find.bmh.cpp`, `cpp/string_find.cpp`) |
+| `string_split_join` | 1M CSV lines of 8 fields split at ',' (std::str::split) and joined again with ';' into one string, 3 times. (C++: `cpp/string_split_join.boost.cpp`, `cpp/string_split_join.cpp`) |
+| `synth_oscillators` | std::audio::synth_voice rendered offline: 1600 notes of 0.25 s, cycling through sine, square, saw and triangle, each with a detuned second oscillator, a resonant low pass and an envelope. (C++: `cpp/synth_oscillators.cpp`) |
+| `task_graph` | A frame's job graph on std::thread_pool: 16 independent jobs, then 4 jobs that each wait for 4 of those, then one that joins them; 5000 frames. Each job sums a slice of a shared table. (C++: `cpp/task_graph.cpp`) |
+| `thread_spawn` | Starting and joining 20k threads, each returning a number. (C++: `cpp/thread_spawn.cpp`) |
+| `ui_layout` | std::ui::immediate without a window: 30 frames of 4 windows holding 2500 widgets in rows (text, buttons, checkboxes, sliders: 10k widgets a frame), laid out and drawn into the draw list. There is no C++ version: it is here so that changes elsewhere show up in std::ui's time. |
+| `unique_ptr_tree` | A complete binary tree of 2^20 nodes owned through std::unique_ptr: built recursively, summed, destroyed; 5 times. (C++: `cpp/unique_ptr_tree.cpp`) |
+| `utf8_decode` | UTF-8: 16 MB of mixed text (ASCII, 2-, 3- and 4-byte characters) decoded to code points and validated, 10 times. Edax's std has no UTF-8 decoder over bytes yet, so it is written here. (C++: `cpp/utf8_decode.cpp`) |
+| `variant_calls` | 1M shapes of three kinds stored by value as an enum with payloads, in random order: 100 passes summing their area with a match (the by-value counterpart of virtual_calls). (C++: `cpp/variant_calls.boost.cpp`, `cpp/variant_calls.std.cpp`) |
+| `wav_qoa_codecs` | std::audio's WAV (16-bit, dithered) and QOA encoders and decoders, 3 times on 30 seconds of 48 kHz stereo: a triangle wave with noise. (C++: `cpp/wav_qoa_codecs.cpp`) |
+| `weak_pointers` | A cache of std::weak_ptr to 100k std::shared_ptr values: 10M lookups through lock(), while one value in 50 is replaced every 1000 lookups (so some lookups find it gone). (C++: `cpp/weak_pointers.cpp`) |
+| `compile_hello` | cold debug build of `compile/hello.ed` (empty caches) against `g++ -O0` of `compile/hello.cpp` |
+| `compile_template_heavy` | cold debug build of `compile/template_heavy.ed`: 40 struct types through a generic holder, `darray`, `hash_map`, `sort_by` and a generic function (C++: the same with `std::vector`, `std::unordered_map`, `std::stable_sort`, `g++ -O0`) |
+| `compile_std_only` | `edaxc check compile/std_only.ed`, which imports most of std and uses nothing (Edax only) |
+| `incremental_rebuild` | a generated program of 100 modules built once, one module changed, built again with the same caches (C++: 100 translation units; the changed one compiled again and everything linked, as make does) |
+| `binary_size` | the size in MB of `compile/hello` built in release mode (C++: `g++ -O2`) |
+| `startup_time` | 200 starts of `compile/empty` (C++: `compile/empty.cpp`) |
+| `bit_builtins` | The bit builtins on 50M values: count_ones, leading_zeros, trailing_zeros, rotate_left and rotate_right, as a hash would use them. (C++: `cpp/bit_builtins.cpp`) |
+| `c_library_calls` | std::c_library: libm loaded at run time, 30M calls each of cos and hypot through the function pointers it hands out. (C++: `cpp/c_library_calls.cpp`) |
+| `class_inheritance` | Classes with inheritance: 1M objects of three classes, two levels deep (shape, then circle and polygon, then square under polygon), behind unique_ptr<shape>. 40 passes of a virtual call, a base method that calls a virtual one, an override that calls its base, and cast::dynamic. (C++: `cpp/class_inheritance.cpp`) |
+| `darray_ops` | std::darray beyond push and index: retain, insert and remove in the middle, swap_remove, append, contains, truncate and resize, and drain, on arrays of 100k to 2M u32. (C++: `cpp/darray_ops.cpp`) |
+| `decode_jpeg` | std::image::decode: a 1920x1080 JPEG (4:2:0, from bench/data/make_data.sh) decoded to RGBA8, 20 times. Decoders differ in their inverse DCT and upsampling, so only the time is compared. (C++: `cpp/decode_jpeg.libjpeg.cpp`, `cpp/decode_jpeg.stb.cpp`) |
+| `depth_pyramid` | std::geometry::depth_pyramid: the farthest-depth mip chain of a 1920x1080 depth buffer (for occlusion culling), built 30 times. (C++: `cpp/depth_pyramid.cpp`) |
+| `derive_hash` | @std::derive::hashable: a struct key (two u32 and a short string) hashed from its fields, as a hash_map key: 500k inserts and 2M lookups (half of them misses). (C++: `cpp/derive_hash.boost.cpp`, `cpp/derive_hash.cpp`) |
+| `destructors_raii` | Destructors: 100M objects made and dropped in a loop, each destructor adding to a global, and a darray of 1M of them filled and cleared 30 times. (C++: `cpp/destructors_raii.cpp`) |
+| `distinct_types` | Distinct types (`distinct type meters = f32` with derived arithmetic): 20k falling bodies with heights in meters and speeds in meters per second, 20000 steps of one millisecond each. They should cost nothing over plain f32. (C++: `cpp/distinct_types.cpp`) |
+| `enum_payloads` | Enums with payloads: a program of 4M instructions (a number, a pair, a name, or one of three operators) for a little stack machine, built once and matched by alternative 10 times. (C++: `cpp/enum_payloads.cpp`) |
+| `extern_c_calls` | Calling C: 5M atol calls on numbers in one buffer, 10M memcmp calls on 24-byte records and 10M strlen calls, all through `extern(c)` declarations of libc's functions. (C++: `cpp/extern_c_calls.cpp`) |
+| `float128` | f128 (quad precision, done in software): 3M terms of the sum of 1/k^2 and of a sqrt, and the difference from pi^2/6. (C++: `cpp/float128.cpp`) |
+| `font_raster` | std::text::font: the 62 letters and digits of DM Sans rendered as signed distance fields at 16, 24, 32 and 48 pixels, 5 times, plus the advance and kerning of every pair of them. The two distance field algorithms differ, so only the time is compared. (C++: `cpp/font_raster.stb.cpp`) |
+| `format_custom` | Formatting user types: 300k f-strings with a type that formats itself (std::formattable), a struct formatted by @std::derive::formattable, and numbers with width, precision and hex. (C++: `cpp/format_custom.cpp`) |
+| `function_pointers` | std::fn_ptr: a table of 8 functions (lambdas without captures), 100M calls through it, the entry picked by the running value. (C++: `cpp/function_pointers.cpp`) |
+| `hash_map_iterate` | hash_map<u64, u64> of 1M entries: 20 walks over entries(), 3 clones, and clear and refill. (C++: `cpp/hash_map_iterate.absl.cpp`, `cpp/hash_map_iterate.boost.cpp`, `cpp/hash_map_iterate.std.cpp`) |
+| `integer_division` | Integer division: 40M signed divisions and remainders by changing divisors (Edax checks for a zero divisor and i64::min / -1), and by the constants 7, 10 and 1000. (C++: `cpp/integer_division.cpp`) |
+| `operator_overloading` | User types with operators: a complex number (+, *, a method for the squared length) drawing a 1200x800 Mandelbrot (up to 500 steps) set, and a 16.16 fixed-point number (+, -, *, <=>) summing a series. (C++: `cpp/operator_overloading.cpp`) |
+| `option_niches` | Options that fit in their value's niche: 2M option<unique_ptr<node>> (8 bytes, null is none), half of them empty, and 4M option<nonzero<u32>> (4 bytes), filled, emptied and summed 20 times. (C++: `cpp/option_niches.cpp`, `cpp/option_niches.unique_ptr.cpp`) |
+| `parallel_algorithms` | std::parallel on a thread pool of every core: transform of 10M i64, find, any and all, and a sort_by_key, 5 rounds. (C++: `cpp/parallel_algorithms.cpp`) |
+| `parameter_packs` | Parameter packs: a variadic template that mixes a hash from values of different types, expanded with `for compile_time` over the pack, called 20M times with 4 and with 6 values. (C++: `cpp/parameter_packs.cpp`) |
+| `path_ops` | std::filesystem::path: 300k paths joined from parts with `/` (some with `.` and `..`), then their parent, file name, stem and extension, a changed extension and the normalized form. (C++: `cpp/path_ops.cpp`) |
+| `raw_pointers` | Raw pointers in `unsafe`: 50 passes over 4M u32 through std::raw_ptr (read with offset, write through a second pointer), and a strided gather. (C++: `cpp/raw_pointers.cpp`) |
+| `render_graph` | std::graphics::graph: 30000 frames of a render graph of 30 to 36 passes (a shadow pass, chains of compute passes on mip levels, a history texture, a tonemap to the swapchain), compiled into barriers and memory aliasing and then run. The shape changes every frame, so nothing is reused. There is no C++ version: it is here so that changes elsewhere show up in its time. |
+| `resumable_await` | Resumable functions: 1000 workers, each awaiting 20000 countdowns (0 to 2 polls of waiting each) and summing their values, polled round-robin until all are done. They are kept as std::boxed_awaitable (on the heap, like a C++ coroutine frame). (C++: `cpp/resumable_await.cpp`) |
+| `small_floats` | Small floats: dot products of 1M f16 pairs (each product rounded to f16, summed in f32) 20 times, and 20M f8e4m3 and f8e5m2 round trips from f32. (C++: `cpp/small_floats.cpp`) |
+| `small_strings` | Short strings (std::string keeps up to 23 bytes inline): 5M strings of 1 to 22 letters built a character at a time, compared with the previous one, cloned and dropped. (C++: `cpp/small_strings.cpp`) |
+| `sort_strings` | Sorting 1M std::string of 3 to 14 letters (all kept inline: std::string holds up to 23 bytes in place), 3 times, then a sort_by on their lengths. (C++: `cpp/sort_strings.cpp`) |
+| `span_slicing` | Spans: a divide-and-conquer sum over 4M u32 that halves its span with split_at down to 16 elements, and sums of 8-element windows taken with slice, 50 rounds each. (C++: `cpp/span_slicing.cpp`) |
+| `spirv_reflect` | std::graphics::spirv: std::ui's two Vulkan shaders read and reflected at run time 50k times (module::read and its reflection: entry, stage, inputs, blocks). There is no C++ version: it is here so that changes elsewhere show up in its time. |
+| `string_ops` | std::str methods on 200k CSV-like lines: split into lines and fields, trim, starts_with, ends_with, contains, find, slice, parse<i64>, comparison, and the lines rebuilt with push_str. (C++: `cpp/string_ops.cpp`) |
+| `thread_locals_globals` | Thread-local and global variables: 4 threads, each making 60M calls of a function that changes two thread_local variables and reads a static one, plus a relaxed atomic add every 1000 calls. (C++: `cpp/thread_locals_globals.cpp`) |
+| `time_zones_civil` | std::time: 2M instants turned into civil time in Europe/Oslo (from the system's tz database), in America/New_York and in UTC, and whether Oslo has daylight saving time then. (C++: `cpp/time_zones_civil.cpp`) |
+| `trace_zones` | std::trace: 5M zones (a named zone around a small function, two levels deep) recorded while tracing is on, collected into a capture every 8192 steps (the default ring holds 65536 records); then 5M more while it is off. Plain release builds compile tracing out, so this one needs: release_with_debug_info (the profiling mode). (C++: `cpp/trace_zones.cpp`) |
+| `tuples_destructure` | Tuples: 30M calls of a function returning a (u64, u64, u32) tuple, taken apart at the call; then 2M (u32, u32) pairs in a darray, destructured in a loop 20 times. (C++: `cpp/tuples_destructure.cpp`) |
+| `ui_nodes` | std::ui::nodes without a window: 30 frames of a node editor with 300 nodes (an input, an output and a slider each) linked in a chain, laid out and drawn into the draw list. There is no C++ version: it is here so that changes elsewhere show up in its time. |
+| `uuid_ops` | std::uuid: 500k name-based (SHA-1, version 5) UUIDs, each written as text and parsed back, plus 500k random ones (only their version is counted). (C++: `cpp/uuid_ops.boost.cpp`) |
+| `versioned_reads` | std::versioned: 2 reader threads taking the current version 5M times each and reading from it, while the main thread publishes 20000 new versions of a 64-entry table. (C++: `cpp/versioned_reads.cpp`, `cpp/versioned_reads.mutex.cpp`) |
+| `zlib_inflate` | std::image::inflate_zlib: 24 MB of word-like text compressed with zlib (10 MB, from bench/data/make_data.sh) inflated 5 times, with an FNV-1a hash of the output. (C++: `cpp/zlib_inflate.zlib.cpp`) |
+| `compile_time_eval` | cold debug build of `compile/time_eval.ed`, which computes a prime sieve, 4096 xorshift values and a CRC table at compile time (C++: the same with constexpr, `g++ -O0`) |
 
 The `ecs` row's gap to g++ (loops over `vec3` columns) depends on the size of the data: with 4096
 entities, where the arrays stay in the cache, the same three loops take 3.8 s in LLVM's code (Edax,

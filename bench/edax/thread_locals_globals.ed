@@ -1,0 +1,32 @@
+// Thread-local and global variables: 4 threads, each making 60M calls of a function that changes
+// two thread_local variables and reads a static one, plus a relaxed atomic add every 1000 calls.
+import std;
+
+struct counts { u64 a = 0; u64 b = 1; }
+
+thread_local mut counts mine = default;
+thread_local mut u64 calls = 0;
+static u64 step = 3;
+static std::atomic<u64> total = default;
+
+@std::inline_never
+void bump(u64 k) {
+    calls += 1;
+    mine.a += k * step;
+    mine.b = mine.b *% 31 +% k;
+    if (calls % 1000 == 0) { _ = total.fetch_wrapping_add(1, std::memory_order::relaxed); }
+}
+
+i32 main() {
+    mut std::darray<std::thread::handle<u64>> threads = default;
+    for (u64 t : 0..4) {
+        threads.push(std::thread::spawn([t]() -> u64 {
+            for (u64 i : 0..60000000) { bump(i ^ t); }
+            return mine.a ^ mine.b ^ calls;
+        }));
+    }
+    mut u64 mixed = 0;
+    for (std::thread::handle<u64> h : move threads) { mixed ^= h.join(); }
+    std::println(f"{mixed} {total.load(std::memory_order::acquire)}");
+    return 0;
+}

@@ -1,0 +1,17 @@
+// std::filesystem::path: 300k paths joined from parts with `/` (some with `.` and `..`), then their
+// parent, file name, stem and extension, a changed extension and the normalized form.
+import std;
+
+i32 main() {
+    mut u64 lengths = 0;
+    mut u64 with_ext = 0;
+    for (u32 i : 0..300000) {
+        std::filesystem::path base = std::filesystem::path::from("projects/game");
+        std::filesystem::path p = base / std::format(f"level{i % 40}").as_str() / (if (i % 3 == 0) { "../shared" } else { "./assets" }) / std::format(f"mesh_{i}.{if (i % 2 == 0) { "obj" } else { "glb" }}").as_str();
+        lengths += cast<u64>(p.as_str().length() + p.parent().as_str().length() + p.file_name().length() + p.stem().length() + p.extension().length());
+        if (p.has_extension("obj")) { with_ext += 1; }
+        lengths += cast<u64>(p.with_extension("bin").as_str().length() + p.normalized().as_str().length());
+    }
+    std::println(f"{lengths} {with_ext}");
+    return 0;
+}

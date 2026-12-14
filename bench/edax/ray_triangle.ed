@@ -1,0 +1,45 @@
+// std::math::intersect_triangle: 2000 rays against a mesh of 20k triangles (every pair tested), the
+// nearest hit per ray summed.
+import std;
+namespace m = std::math;
+
+i32 main() {
+    mut u32 seed = 12345;
+    mut std::darray<m::vec3> corners = default;
+    for (u32 i : 0..60000) {
+        mut std::array<f32, 3> v = default;
+        for (usize k : 0..3) {
+            seed = seed *% 1664525 +% 1013904223;
+            v[k] = cast::round<f32>(seed >> 8) / 16777216.0 * 20.0 - 10.0;
+        }
+        corners.push(m::vec3::make(v[0], v[1], v[2]));
+    }
+    mut u64 hits = 0;
+    mut f64 nearest_sum = 0.0;
+    for (u32 r : 0..2000) {
+        seed = seed *% 1664525 +% 1013904223;
+        f32 ox = cast::round<f32>(seed >> 8) / 16777216.0 * 10.0 - 5.0;
+        seed = seed *% 1664525 +% 1013904223;
+        f32 oy = cast::round<f32>(seed >> 8) / 16777216.0 * 10.0 - 5.0;
+        m::ray ray = m::ray::make(m::vec3::make(ox, oy, -20.0), m::vec3::make(0.0, 0.0, 1.0));
+        mut f32 best = 1000000.0;
+        mut bool any = false;
+        mut usize t = 0;
+        while (t < corners.length()) {
+            match (m::intersect_triangle(ray, corners[t], corners[t + 1], corners[t + 2])) {
+                std::some(d) => {
+                    if (d < best) { best = d; }
+                    any = true;
+                },
+                std::none => {},
+            }
+            t += 3;
+        }
+        if (any) {
+            hits += 1;
+            nearest_sum += cast<f64>(best);
+        }
+    }
+    std::println(f"{hits} {cast::truncate<i64>(nearest_sum * 100.0)}");
+    return 0;
+}

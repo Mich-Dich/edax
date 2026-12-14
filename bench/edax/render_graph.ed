@@ -1,0 +1,82 @@
+// std::graphics::graph: 30000 frames of a render graph of 30 to 36 passes (a shadow pass, chains of
+// compute passes on mip levels, a history texture, a tonemap to the swapchain), compiled into
+// barriers and memory aliasing and then run. The shape changes every frame, so nothing is reused.
+// There is no C++ version: it is here so that changes elsewhere show up in its time.
+import std;
+namespace rg = std::graphics::graph;
+
+struct ctx { u64 ran = 0; }
+
+class sizer : rg::memory_sizer {
+public:
+    rg::memory_need need(rg::texture_desc& d, u32 uses) mut override {
+        return rg::memory_need{ .size = cast<u64>(d.width * d.height * 4), .alignment = 256 };
+    }
+}
+
+compile_time type fn = std::inline_function<void(mut ctx&), 16>;
+
+i32 main() {
+    mut rg::frame_graph<fn> g = rg::frame_graph<fn>::make();
+    mut sizer s = sizer{};
+    mut ctx c = ctx{};
+    mut u64 transitions = 0;
+    for (u32 frame : 0..30000) {
+        g.begin_frame();
+        rg::texture back = g.import_texture(rg::imported_texture{ .desc = rg::texture_desc{ .name = "swapchain", .width = 1920, .height = 1080 }, .native = 1 });
+        rg::texture depth = g.create_texture(rg::texture_desc{ .name = "depth", .format = rg::pixel_format::d32_float, .width = 1920, .height = 1080 });
+        rg::texture hdr = g.create_texture(rg::texture_desc{ .name = "hdr", .format = rg::pixel_format::rgba16_float, .width = 1920, .height = 1080 });
+        rg::history taa = g.history_of(rg::texture_desc{ .name = "taa", .width = 1920, .height = 1080 });
+        {
+            mut auto p = g.pass("opaque");
+            p.color(hdr, rg::load_op::clear, rg::clear_value::rgba(0.0, 0.0, 0.0, 1.0));
+            p.depth(depth, rg::load_op::clear, rg::clear_value::depth_of(1.0));
+            p.run([](mut ctx& x) { x.ran += 1; });
+        }
+        u32 chains = 7 + frame % 3;
+        for (u32 k : 0..chains) {
+            rg::texture work = g.create_texture(rg::texture_desc{ .name = "work", .width = 960 >> (k % 3), .height = 540 >> (k % 3), .mips = 3 });
+            {
+                mut auto p = g.compute_pass("down");
+                p.sample(hdr);
+                p.use_texture(work.mip(0), rg::access_kind::storage_write);
+                p.run([](mut ctx& x) { x.ran += 1; });
+            }
+            {
+                mut auto p = g.compute_pass("chain");
+                p.use_texture(work.mip(0), rg::access_kind::sampled);
+                p.use_texture(work.mips(1, 2), rg::access_kind::storage_write);
+                p.run([](mut ctx& x) { x.ran += 1; });
+            }
+            {
+                mut auto p = g.compute_pass("apply");
+                p.sample(work);
+                p.storage(hdr, rg::access_kind::storage_write);
+                p.run([](mut ctx& x) { x.ran += 1; });
+            }
+        }
+        {
+            mut auto p = g.compute_pass("taa");
+            p.sample(hdr);
+            p.sample(taa.previous);
+            p.storage(taa.current, rg::access_kind::storage_write);
+            p.run([](mut ctx& x) { x.ran += 1; });
+        }
+        {
+            mut auto p = g.pass("tonemap");
+            p.sample(taa.current);
+            p.color(back, rg::load_op::dont_care, rg::clear_value{});
+            p.run([](mut ctx& x) { x.ran += 1; });
+        }
+        g.present(back);
+        match (g.compile(mut s)) {
+            std::ok(_) => {},
+            std::error(e) => { std::print(f"errors:\n{e}"); },
+        }
+        rg::plan& pl = g.compiled();
+        transitions += cast<u64>(pl.transitions.length());
+        for (rg::planned_pass pp : pl.passes) { g.function_of(pp.pass)(mut c); }
+    }
+    std::println(f"{c.ran} {transitions}");
+    return 0;
+}

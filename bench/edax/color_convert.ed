@@ -1,0 +1,36 @@
+// Colour space conversion of 8M RGBA8 pixels with a gamma-2 curve (linear = c², back with a square
+// root, so every step is exactly rounded in both languages), and the same through 256- and
+// 4096-entry tables; 5 times.
+import std;
+
+i32 main() {
+    mut std::darray<u8> pixels = default;
+    mut u32 seed = 12345;
+    for (u32 i : 0..8000000 * 4) {
+        seed = seed *% 1664525 +% 1013904223;
+        pixels.push(cast::truncate<u8>(seed >> 24));
+    }
+    mut std::array<f32, 256> to_linear = default;
+    for (usize i : 0..256) {
+        f32 c = cast::round<f32>(cast::truncate<u32>(i)) / 255.0;
+        to_linear[i] = c * c;
+    }
+    mut std::array<u8, 4096> to_srgb = default;
+    for (usize i : 0..4096) {
+        f32 l = cast::round<f32>(cast::truncate<u32>(i)) / 4095.0;
+        to_srgb[i] = cast::truncate<u8>(std::math::sqrt(l) * 255.0 + 0.5);
+    }
+    mut u64 sum = 0;
+    for (u32 round : 0..5) {
+        for (usize i : 0..pixels.length()) {
+            f32 c = cast::round<f32>(pixels[i]) / 255.0;
+            f32 lin = c * c * 0.9;
+            u8 direct = cast::truncate<u8>(std::math::sqrt(lin) * 255.0 + 0.5);
+            f32 l2 = to_linear[cast<usize>(pixels[i])] * 0.9;
+            u8 table = to_srgb[cast::truncate<usize>(l2 * 4095.0 + 0.5)];
+            sum += cast<u64>(direct) + cast<u64>(table);
+        }
+    }
+    std::println(f"{sum}");
+    return 0;
+}

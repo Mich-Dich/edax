@@ -1,0 +1,24 @@
+// Integer-heavy code with Edax's overflow checks (the default): Collatz chain lengths for 1 to 3M
+// and a polynomial hash of the results. C++: plain arithmetic (unchecked) and __builtin_*_overflow.
+import std;
+
+i32 main() {
+    mut u64 longest = 0;
+    mut u64 at = 0;
+    mut u64 hash = 0;
+    for (u64 start : 1..3000001) {
+        mut u64 n = start;
+        mut u64 steps = 0;
+        while (n != 1) {
+            n = if ((n & 1) == 0) { n / 2 } else { 3 * n + 1 };
+            steps += 1;
+        }
+        if (steps > longest) {
+            longest = steps;
+            at = start;
+        }
+        hash = (hash * 31 + steps) % 1000000007;
+    }
+    std::println(f"{at} {longest} {hash}");
+    return 0;
+}

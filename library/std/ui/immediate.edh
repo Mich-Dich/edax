@@ -107,6 +107,14 @@ namespace std::ui::immediate {
         std::ui::draw_list list = default;
     }
 
+    // A part of a text field's text drawn in a colour of its own (byte offsets into the text): a word that is an
+    // error, a name that is known.
+    struct text_mark {
+        usize from = 0;
+        usize to = 0;
+        std::ui::color color = default;
+    }
+
     // A form kept by the context for one type (`ctx.set_form`, `scope.with_form`): what it changes.
     struct stored_form {
         u64 type_id = 0;
@@ -241,12 +249,21 @@ namespace std::ui::immediate {
         // button then opens that one).
         u64             open_popup = 0;
         bool            popup_is_menu = false;
+        // The submenu open beside the open popup or menu (0: none) and where it was drawn last.
+        u64             open_submenu = 0;
+        std::ui::rect   submenu_box = default;
         // The placeholder of the next text field (scope.placeholder), whether the next text field starts typing
         // (scope.edit_next_field), and how the last text field ended (scope.text_done, scope.text_editing).
         std::string     next_hint = default;
         bool            edit_next = false;
         bool            last_text_done = false;
         bool            last_text_editing = false;
+        // The next text field's coloured parts (scope.mark_next_field), where its caret starts (scope.edit_next_field_at),
+        // and the last text field's caret (a byte offset) and box (scope.text_caret, scope.text_box).
+        std::darray<text_mark> next_marks = default;
+        std::option<usize> edit_next_caret = std::none;
+        usize           last_text_caret = 0;
+        std::ui::rect   last_text_box = default;
         // The open menu's size record while its items are laid out (0: none).
         u64             open_menu = 0;
         // The overlay (popups, tooltips): drawn over every window; an index into `layers`.
@@ -405,9 +422,18 @@ namespace std::ui::immediate {
         void placeholder(std::str hint) mut;
         // The next text field takes the keyboard at once, its text selected (renaming in place).
         void edit_next_field() mut;
+        // The next text field takes the keyboard at once with its caret at byte `offset` and nothing selected: typing
+        // goes on where it was (after a word was put in from a list).
+        void edit_next_field_at(usize offset) mut;
+        // The next text field draws these parts of its text in their own colours.
+        void mark_next_field(std::span<text_mark> marks) mut;
         // About the last text field: Enter was pressed in it this frame, and whether it still has the caret.
         bool text_done();
         bool text_editing();
+        // About the last text field: where its caret is (a byte offset; the text's length while it has none) and its
+        // box on the screen (a list of words can open under it).
+        usize text_caret();
+        std::ui::rect text_box();
         // In a row: takes the room the row's other widgets leave, so what follows sits at its end.
         void spacer() mut;
         // In a row: a thin vertical line between groups of buttons.
@@ -424,6 +450,23 @@ namespace std::ui::immediate {
         // be empty) at the right. True when clicked; the menu closes.
         @std::must_use
         bool menu_item(std::ui::icon symbol, std::str label, std::str shortcut, implicit compile_time std::call_site where) mut;
+        // An item with a bar of `mark` along its left edge: kinds told apart by colour in a long list.
+        @std::must_use
+        bool menu_item_marked(std::ui::icon symbol, std::str label, std::str shortcut, std::ui::color mark,
+                              implicit compile_time std::call_site where) mut;
+        // A compact menu item in two columns: `label` from the left, `detail` (fainter, cut off at the end) from
+        // `label_width` pixels on, a bar of `mark` on the left (transparent: none); rows of them touch, for long
+        // lists such as a node menu.
+        @std::must_use
+        bool menu_item_columns(std::str label, std::str detail, f32 label_width, std::ui::color mark,
+                               implicit compile_time std::call_site where) mut;
+        // An item of a menu or popup with an arrow: while it is hovered, more items open beside it, `wide`
+        // pixels wide, to the right (to the left where the frame has no room). The scope holds them and is open
+        // while they show; hovering another item of the menu closes them. One level deep.
+        //
+        //     { mut im::scope add = menu.submenu(ui::icon::plus, "New asset", 280.0); if (add.menu_item(...)) { ... } }
+        @std::must_use
+        scope submenu(std::ui::icon symbol, std::str label, f32 wide, implicit compile_time std::call_site where) mut;
         // An item with a check mark while `on`; a click flips `on` (the menu stays open).
         bool menu_check(std::str label, mut bool& on, implicit compile_time std::call_site where) mut;
         // A popup `wide` pixels wide under `anchor` (a button the program drew), its right edge at the
@@ -579,6 +622,10 @@ namespace std::ui::immediate {
         // content.
         @std::must_use
         scope region(u64 region_id, std::ui::rect area, f32 space) mut;
+        // A region laid out at `area` but shown (and clicked) only inside `clip` too: a part cut off by a canvas's edge
+        // keeps its place.
+        @std::must_use
+        scope region_within(u64 region_id, std::ui::rect area, std::ui::rect clip, f32 space) mut;
         // A part `height` pixels high whose content scrolls: the wheel over it, or the bar on its
         // right.
         @std::must_use
@@ -606,7 +653,8 @@ namespace std::ui::immediate {
         bool visible = true;
         // 0: shares the parent's flow; 1: a section or tree node; 2: a window; 3: a card; 4: a
         // row; 5: a styled scope (shares the flow, restores the theme); 6: a scroll area; 7: a grid;
-        // 8: a with_form scope; 9: a with_widgets scope (restores the theme too).
+        // 8: a with_form scope; 9: a with_widgets scope (restores the theme too); 10: a popup or menu; 11: a
+        // submenu.
         u8   kind = 0;
         // The window the scope draws into (an index into ctx.layers) and its id.
         usize layer_index = 0;
@@ -618,5 +666,7 @@ namespace std::ui::immediate {
         std::option<std::ui::length> own_width = std::none;
         // Regions and panels: the space around their content (scrolling counts it).
         f32 inset = 0.0;
+        // Submenus: the open menu's size record before them (restored at their end).
+        u64 outer_menu = 0;
     }
 }

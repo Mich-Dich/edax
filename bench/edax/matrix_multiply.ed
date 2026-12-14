@@ -1,0 +1,50 @@
+// std::math::mat4: 500k pairs of 4x4 matrices multiplied, 20 passes; then a 256x256 f32 matrix
+// product written as loops, 4 times. The checksum is from the diagonals.
+import std;
+namespace m = std::math;
+
+i32 main() {
+    mut u32 seed = 12345;
+    mut std::darray<m::mat4> a = default;
+    mut std::darray<m::mat4> b = default;
+    for (u32 i : 0..1000000) {
+        mut std::array<f32, 16> v = default;
+        for (usize k : 0..16) {
+            seed = seed *% 1664525 +% 1013904223;
+            v[k] = cast::round<f32>(seed >> 8) / 16777216.0 - 0.5;
+        }
+        m::mat4 x = m::mat4::from_columns(m::vec4::make(v[0], v[1], v[2], v[3]), m::vec4::make(v[4], v[5], v[6], v[7]), m::vec4::make(v[8], v[9], v[10], v[11]), m::vec4::make(v[12], v[13], v[14], v[15]));
+        if (i % 2 == 0) { a.push(x); } else { b.push(x); }
+    }
+    mut f64 trace = 0.0;
+    for (u32 pass : 0..20) {
+        for (usize i : 0..a.length()) {
+            m::mat4 p = a[i] * b[i];
+            trace += cast<f64>(p.c0.x + p.c1.y + p.c2.z + p.c3.w);
+        }
+    }
+    usize n = 256;
+    mut std::darray<f32> x = default;
+    mut std::darray<f32> y = default;
+    mut std::darray<f32> z = default;
+    for (usize i : 0..n * n) {
+        seed = seed *% 1664525 +% 1013904223;
+        x.push(cast::round<f32>(seed >> 8) / 16777216.0 - 0.5);
+        seed = seed *% 1664525 +% 1013904223;
+        y.push(cast::round<f32>(seed >> 8) / 16777216.0 - 0.5);
+        z.push(0.0);
+    }
+    mut f64 big = 0.0;
+    for (u32 round : 0..4) {
+        for (usize i : 0..n * n) { z[i] = 0.0; }
+        for (usize i : 0..n) {
+            for (usize k : 0..n) {
+                f32 xik = x[i * n + k];
+                for (usize j : 0..n) { z[i * n + j] = z[i * n + j] + xik * y[k * n + j]; }
+            }
+        }
+        for (usize i : 0..n) { big += cast<f64>(z[i * n + i]); }
+    }
+    std::println(f"{cast::truncate<i64>(trace * 1000.0)} {cast::truncate<i64>(big * 1000.0)}");
+    return 0;
+}

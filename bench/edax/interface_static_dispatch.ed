@@ -1,0 +1,42 @@
+// Generic code over an interface, resolved at compile time: a template taking any `shape` sums
+// areas of 1M values of each concrete type (no table lookups), 50 passes.
+import std;
+
+interface shape {
+    f64 area();
+}
+
+struct circle : shape {
+    f64 r = 0.0;
+    f64 area() override { return 3.0 * this.r * this.r; }
+}
+
+struct rect : shape {
+    f64 w = 0.0;
+    f64 h = 0.0;
+    f64 area() override { return this.w * this.h; }
+}
+
+template<type S>
+f64 total_area(std::darray<S>& items) {
+    mut f64 t = 0.0;
+    for (S& s : items) { t += s.area(); }
+    return t;
+}
+
+i32 main() {
+    mut std::darray<circle> circles = default;
+    mut std::darray<rect> rects = default;
+    mut u32 x = 2463534242;
+    for (u32 i : 0..1000000) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        circles.push(circle{ .r = cast<f64>(x % 100) });
+        rects.push(rect{ .w = cast<f64>(x % 37), .h = cast<f64>(x % 53) });
+    }
+    mut f64 total = 0.0;
+    for (u32 pass : 0..50) { total += total_area(circles) + total_area(rects); }
+    std::println(f"{cast::truncate<u64>(total)}");
+    return 0;
+}

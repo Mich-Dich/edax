@@ -1,0 +1,78 @@
+// Dijkstra on a 1000x1000 grid with edge weights 1 to 9, through a binary min-heap of
+// (distance << 20 | node) with lazy deletion. Edax's std has no heap, so it is written here.
+import std;
+
+struct min_heap {
+    std::darray<u64> items = default;
+
+    void push(u64 v) mut {
+        this.items.push(v);
+        mut usize i = this.items.length() - 1;
+        while (i > 0) {
+            usize parent = (i - 1) / 2;
+            if (this.items[parent] <= v) { break; }
+            this.items[i] = this.items[parent];
+            i = parent;
+        }
+        this.items[i] = v;
+    }
+
+    u64 pop() mut {
+        u64 top = this.items[0];
+        u64 last = this.items.pop().expect("not empty");
+        usize n = this.items.length();
+        if (n > 0) {
+            mut usize i = 0;
+            while (true) {
+                usize left = 2 * i + 1;
+                if (left >= n) { break; }
+                usize right = left + 1;
+                usize child = if (right < n && this.items[right] < this.items[left]) { right } else { left };
+                if (this.items[child] >= last) { break; }
+                this.items[i] = this.items[child];
+                i = child;
+            }
+            this.items[i] = last;
+        }
+        return top;
+    }
+}
+
+i32 main() {
+    usize side = 1000;
+    usize nodes = side * side;
+    mut std::darray<u8> weight = std::darray<u8>::with_capacity(nodes);
+    mut u32 x = 2463534242;
+    for (usize i : 0..nodes) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        weight.push(cast::truncate<u8>(x % 9) + 1);
+    }
+    mut std::darray<u64> dist = default;
+    dist.resize(nodes, 0xffffffffffff);
+    mut min_heap heap = min_heap{};
+    dist[0] = 0;
+    heap.push(0);
+    while (!heap.items.is_empty()) {
+        u64 top = heap.pop();
+        u64 d = top >> 20;
+        usize at = cast::truncate<usize>(top & 0xfffff);
+        if (d > dist[at]) { continue; }
+        usize r = at / side;
+        usize c = at % side;
+        for (u32 k : 0..4) {
+            if ((k == 0 && r == 0) || (k == 1 && r + 1 == side) || (k == 2 && c == 0) || (k == 3 && c + 1 == side)) { continue; }
+            usize next = if (k == 0) { at - side } else if (k == 1) { at + side } else if (k == 2) { at - 1 } else { at + 1 };
+            u64 nd = d + cast<u64>(weight[next]);
+            if (nd < dist[next]) {
+                dist[next] = nd;
+                heap.push((nd << 20) | cast<u64>(next));
+            }
+        }
+    }
+    mut u64 sum = 0;
+    for (u64 d : dist) { sum += d; }
+    std::println(f"{dist[nodes - 1]} {sum}");
+    return 0;
+}

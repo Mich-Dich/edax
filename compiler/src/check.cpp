@@ -7783,10 +7783,9 @@ private:
             why = std::format("{} has no 'operator=='", quoted(t));
             return false;
         }
-        if (name == "std::cloneable") {
-            if (!t->is(Kind::user) || t->symbol->kind != SymbolKind::class_ || t->symbol->members.count("clone")) return true;
-            why = std::format("class {} has no 'clone()'", quoted(t));
-            return false;
+        if (name == "std::cloneable") {   // all the way down: a container clones its elements
+            why = clone_blocker(t, 0);
+            return why.empty();
         }
         if (name == "std::formattable") {
             if (formattable(t)) return true;
@@ -7794,6 +7793,55 @@ private:
             return false;
         }
         return true;
+    }
+
+    // Why a value of `t` can't be cloned, or "" when it can: a callable, a class without clone(),
+    // a std::unique_ptr, file, mutex or atomic, or anything holding one (a container's elements, a
+    // struct's fields, an enum's payloads). Shared and weak pointers clone the pointer.
+    std::string clone_blocker(const Type* t, int depth) {
+        t = types::strip_ref(t);
+        if (!t || depth > 8 || t->is_unknown() || t->is(Kind::type_param)) return "";
+        if (t->is(Kind::function)) return std::format("{} cannot be cloned (it owns a callable)", quoted(t));
+        if (t->is(Kind::array)) return clone_blocker(t->inner, depth + 1);
+        if (t->is(Kind::tuple)) {
+            for (const Type* e : t->args) {
+                if (std::string b = clone_blocker(e, depth + 1); !b.empty()) return b;
+            }
+            return "";
+        }
+        if (t->is(Kind::external)) {
+            std::string_view base = t->external_base();
+            if (base == "std::unique_ptr" || base == "std::file" || base == "std::mutex" || base == "std::atomic") return std::format("{} cannot be cloned", quoted(t));
+            return "";
+        }
+        if (!t->is(Kind::user)) return "";
+        const Symbol* s = t->symbol;
+        if (s->kind == SymbolKind::class_) {
+            if (!s->members.count("clone")) return std::format("class {} has no 'clone()'", quoted(t));
+            if (std::string k = s->key(); k == "std::shared_ptr" || k == "std::weak_ptr") return "";
+            for (const Type* a : s->template_args) {
+                if (std::string b = clone_blocker(a, depth + 1); !b.empty()) return b;
+            }
+            return "";
+        }
+        if (s->kind == SymbolKind::struct_) {
+            for (const Symbol* m : s->member_order) {
+                if (m->kind != SymbolKind::field || m->is_static || !m->decl || !m->decl->as<VariableDecl>().type) continue;
+                if (std::string b = clone_blocker(lower_owned(m, *m->decl->as<VariableDecl>().type), depth + 1); !b.empty()) {
+                    return std::format("field '{}': {}", m->name, b);
+                }
+            }
+            return "";
+        }
+        if (s->kind == SymbolKind::enum_) {
+            for (const Symbol* a : s->member_order) {
+                if (!a->alternative || !a->alternative->payload) continue;
+                if (std::string b = clone_blocker(lower_owned(a, *a->alternative->payload), depth + 1); !b.empty()) {
+                    return std::format("alternative '{}': {}", a->name, b);
+                }
+            }
+        }
+        return "";
     }
 
     // What an f-string can print (spec 19): numbers, bools, chars, strings, simple enums, types

@@ -1,0 +1,28 @@
+// std::channel with 3 producers and 3 consumers: 6M numbers through a bounded channel of 1024.
+import std;
+
+i32 main() {
+    std::channel<u64> ch = std::channel<u64>::bounded(1024);
+    mut std::darray<std::thread::handle<void>> producers = default;
+    for (u64 p : 0..3) {
+        std::channel_sender<u64> tx = ch.sender();
+        producers.push(std::thread::spawn([move tx, p]() {
+            for (u64 i : 0..2000000) { _ = tx.send(i * 3 + p); }
+        }));
+    }
+    mut std::darray<std::thread::handle<u64>> consumers = default;
+    for (u32 c : 0..3) {
+        std::channel_receiver<u64> rx = ch.receiver();
+        consumers.push(std::thread::spawn([move rx]() -> u64 {
+            mut u64 sum = 0;
+            for (u64 v : rx) { sum += v; }
+            return sum;
+        }));
+    }
+    for (std::thread::handle<void> t : move producers) { t.join(); }
+    ch.close();
+    mut u64 total = 0;
+    for (std::thread::handle<u64> t : move consumers) { total += t.join(); }
+    std::println(f"{total}");
+    return 0;
+}

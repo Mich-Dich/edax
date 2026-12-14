@@ -1,0 +1,22 @@
+// 1000 lambdas each capturing 64 bytes (a std::array of 8 u64) stored as std::function and called
+// 20k times each; the call reads the whole capture.
+import std;
+
+i32 main() {
+    mut std::darray<std::function<u64(u64)>> fs = default;
+    for (u64 k : 0..1000) {
+        mut std::array<u64, 8> data = default;
+        for (usize i : 0..8) { data[i] = k * 8 + cast<u64>(i); }
+        fs.push([data](u64 v) -> u64 {
+            mut u64 s = v;
+            for (usize i : 0..8) { s += data[i] ^ v; }
+            return s;
+        });
+    }
+    mut u64 total = 0;
+    for (u64 round : 0..20000) {
+        for (std::function<u64(u64)>& f : fs) { total += f(round); }
+    }
+    std::println(f"{total}");
+    return 0;
+}

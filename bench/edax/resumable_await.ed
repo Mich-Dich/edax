@@ -1,0 +1,52 @@
+// Resumable functions: 1000 workers, each awaiting 20000 countdowns (0 to 2 polls of waiting each)
+// and summing their values, polled round-robin until all are done. They are kept as std::boxed_awaitable
+// (on the heap, like a C++ coroutine frame).
+import std;
+
+struct countdown {
+    u32 left = 0;
+    u64 value = 0;
+
+    std::option<u64> poll(mut std::waker& w) mut {
+        if (this.left == 0) { return std::some(this.value); }
+        this.left -= 1;
+        w.wake();
+        return std::none;
+    }
+}
+
+resumable<u64> worker(u64 id) {
+    mut u64 sum = 0;
+    for (u64 k : 0..20000) {
+        u64 v = await countdown{ .left = cast::truncate<u32>((id + k) % 3), .value = id * 7 + k };
+        sum += v;
+    }
+    return sum;
+}
+
+i32 main() {
+    mut std::waker w = std::waker{};
+    mut std::darray<std::boxed_awaitable<u64>> all = default;
+    for (u64 id : 0..1000) { all.push(std::boxed_awaitable<u64>::make(worker(id))); }
+    mut std::darray<bool> done = default;
+    done.resize(1000, false);
+    mut usize left = 1000;
+    mut u64 total = 0;
+    mut u64 polls = 0;
+    while (left > 0) {
+        for (usize i : 0..1000) {
+            if (done[i]) { continue; }
+            polls += 1;
+            match (all[i].poll(mut w)) {
+                std::some(v) => {
+                    total += v;
+                    done[i] = true;
+                    left -= 1;
+                },
+                std::none => {},
+            }
+        }
+    }
+    std::println(f"{total} {polls}");
+    return 0;
+}

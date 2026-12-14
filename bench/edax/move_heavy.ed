@@ -1,0 +1,25 @@
+// 1M heap strings (40 bytes) moved from one std::darray to another 20 times, reversed every other
+// time: moves must cost a few words, not a copy.
+import std;
+
+i32 main() {
+    mut std::darray<std::string> a = default;
+    for (u32 i : 0..1000000) {
+        mut std::string s = std::string::with_capacity(40);
+        for (u32 k : 0..40) { s.push(if (k == 0) { cast::checked<char>(97 + i % 26).expect("a letter") } else { 'x' }); }
+        a.push(move s);
+    }
+    for (u32 round : 0..20) {
+        mut std::darray<std::string> b = std::darray<std::string>::with_capacity(a.length());
+        if (round % 2 == 0) {
+            for (std::string s : a.drain()) { b.push(move s); }
+        } else {
+            while (!a.is_empty()) { b.push(a.pop().expect("not empty")); }
+        }
+        a = move b;
+    }
+    mut u64 check = 0;
+    for (usize i : 0..a.length()) { check += cast<u64>(a[i].as_str().byte(0)) * cast<u64>(i % 7 + 1); }
+    std::println(f"{a.length()} {check}");
+    return 0;
+}

@@ -20,7 +20,7 @@ A `ui::theme` is a plain struct of **design tokens**; widgets ask it for a role 
 | `space` | `spacing_scale` | `xs` 4, `s` 8, `m` 12, `l` 16, `xl` 24, `xxl` 32 |
 | `radius` | `radius_scale` | `small` 4, `medium` 8, `large` 12, `full`; presets `rounded()`, `subtle()` (2/3/4/5), `sharp()` (all 0) |
 | `shadow` | `elevation_scale` | `level1` (cards), `level2` (popups), `level3` (dialogs): offset, blur, opacity |
-| `motion` | `motion_scale` | `fast`, `normal`, `slow` in seconds |
+| `motion` | `motion_scale` | `fast`, `normal`, `slow` in seconds; `caret` (`caret_style`: `blink`, `fade` or `steady`) for every text cursor |
 | `controls` | `controls_style` | The component tokens: sizes and shapes of controls (below); `controls.window.tab_height` and `dock_gap` size docked stacks |
 | `shape` | `shape_style` | `corners` (`rounded`, `square`, `cut`: chamfered), `glow` (0-1: the light around active things), `backdrop` (`none`, `dots`, `grid`); the default skins ignore them, `std::ui::styled` draws with them ([Styled](styled.md)) |
 | `density` | `f32` | 1 comfortable, 0.8 compact, 1.2 touch; scales text sizes |

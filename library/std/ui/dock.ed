@@ -1149,6 +1149,21 @@ namespace std::ui::dock {
             _ = this.icons.insert(std::hash(name), symbol);
         }
 
+        void set_title(std::str name, std::str title) mut {
+            if (title.is_empty()) {
+                _ = this.titles.remove(std::hash(name));
+            } else {
+                _ = this.titles.insert(std::hash(name), std::string::from(title));
+            }
+        }
+
+        std::string title_of(std::str name) {
+            return match (this.titles.get(std::hash(name))) {
+                std::some(found) => found.clone(),
+                std::none => std::string::from(name),
+            };
+        }
+
         void set_tab_inset(f32 left) mut {
             this.tab_inset = left.max(0.0);
         }
@@ -1496,7 +1511,8 @@ namespace std::ui::dock {
             std::str name = names[i].as_str();
             std::ui::icon symbol = ws.icon_of(name);
             f32 icon_room = if (symbol == std::ui::icon::none) { 0.0 } else { (14.0 * t.density).round() + 6.0 };
-            f32 text_width = ctx.faces.measure(name, style).x;
+            std::string title = ws.title_of(name);
+            f32 text_width = ctx.faces.measure(title.as_str(), style).x;
             f32 width = (text_width + icon_room + 2.0 * pad + close_size).round();
             std::ui::rect tab = std::ui::rect{ .x = x, .y = s.bar.y + 3.0, .width = width, .height = s.bar.height - 3.0 };
             x += width + 2.0;
@@ -1550,7 +1566,7 @@ namespace std::ui::dock {
             if (!dragged_away) {
                 mut std::ui::painter p = std::ui::painter{ .list = ctx.layers[layer_index].list, .faces = ctx.faces, .tokens = ctx.look };
                 ctx.painters.dock_tab(mut p, std::ui::dock_tab_part{
-                    .bounds = tab, .title = name, .symbol = symbol, .active = is_active, .stack_focused = focused, .state = resp.state,
+                    .bounds = tab, .title = title.as_str(), .symbol = symbol, .active = is_active, .stack_focused = focused, .state = resp.state,
                     .close = close, .closable = is_active || resp.state.hovered || on_close, .close_hover = close_resp.state.hover,
                     .inset = inset > 0.0,
                 });
@@ -1726,13 +1742,14 @@ namespace std::ui::dock {
         std::ui::text_style style = t.style(std::ui::text_role::label, t.colors.text);
         std::ui::icon symbol = ws.icon_of(ws.dragging.as_str());
         f32 icon_room = if (symbol == std::ui::icon::none) { 0.0 } else { 20.0 };
-        f32 width = ctx.faces.measure(ws.dragging.as_str(), style).x + icon_room + 24.0 * t.density;
+        std::string dragged_title = ws.title_of(ws.dragging.as_str());
+        f32 width = ctx.faces.measure(dragged_title.as_str(), style).x + icon_room + 24.0 * t.density;
         std::ui::rect ghost = std::ui::rect{ .x = cursor.x + 14.0, .y = cursor.y + 16.0, .width = width.round(), .height = (28.0 * t.density).round() };
         p.list.shadow(ghost, t.radius.small, t.elevation(2), t.colors.shadow);
         p.list.fill(ghost, t.colors.surface_raised, t.radius.small);
         p.list.stroke(ghost, t.colors.border, t.radius.small, 1.0);
         ctx.painters.dock_tab(mut p, std::ui::dock_tab_part{
-            .bounds = ghost, .title = ws.dragging.as_str(), .symbol = symbol, .active = true, .stack_focused = true, .state = std::ui::interaction{},
+            .bounds = ghost, .title = dragged_title.as_str(), .symbol = symbol, .active = true, .stack_focused = true, .state = std::ui::interaction{},
             .close = std::ui::rect{}, .closable = false, .close_hover = 0.0,
         });
         return found;

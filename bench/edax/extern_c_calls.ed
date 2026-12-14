@@ -1,0 +1,46 @@
+// Calling C: 5M atol calls on numbers in one buffer, 10M memcmp calls on 24-byte records and 10M
+// strlen calls, all through `extern(c)` declarations of libc's functions.
+import std;
+
+extern(std::build::language::c) {
+    i64 atol(std::raw_ptr<u8> text);
+    i32 memcmp(std::raw_ptr<u8> a, std::raw_ptr<u8> b, usize n);
+    usize strlen(std::raw_ptr<u8> text);
+}
+
+i32 main() {
+    mut std::darray<u8> text = default;
+    mut std::darray<usize> starts = default;
+    mut u32 seed = 12345;
+    for (u32 i : 0..100000) {
+        seed = seed *% 1664525 +% 1013904223;
+        starts.push(text.length());
+        std::string number = std::format(f"{seed >> 4}");
+        for (usize k : 0..number.length()) { text.push(number.as_str().byte(k)); }
+        text.push(0);
+    }
+    mut std::darray<u8> records = default;
+    for (u32 i : 0..4096 * 24) {
+        seed = seed *% 1664525 +% 1013904223;
+        records.push(cast::truncate<u8>((seed >> 24) % 4));
+    }
+    mut i64 sum = 0;
+    mut i64 order = 0;
+    mut u64 lengths = 0;
+    unsafe {
+        std::raw_ptr<u8> base = text.as_mut_ptr();
+        std::raw_ptr<u8> rec = records.as_mut_ptr();
+        for (u32 round : 0..50) {
+            for (usize s : starts) { sum += atol(base.offset(s)); }
+        }
+        for (u32 i : 0..10000000) {
+            usize a = cast<usize>(i % 4096) * 24;
+            usize b = cast<usize>((i *% 2654435761) % 4096) * 24;
+            i32 c = memcmp(rec.offset(a), rec.offset(b), 24);
+            if (c > 0) { order += 1; } else if (c < 0) { order -= 1; }
+            lengths += cast<u64>(strlen(base.offset(starts[cast<usize>(i % 100000)])));
+        }
+    }
+    std::println(f"{sum} {order} {lengths}");
+    return 0;
+}

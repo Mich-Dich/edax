@@ -1,0 +1,35 @@
+// 1M CSV lines of 8 fields split at ',' (std::str::split) and joined again with ';' into one
+// string, 3 times.
+import std;
+
+i32 main() {
+    mut std::darray<std::string> lines = default;
+    mut u32 x = 2463534242;
+    for (u32 i : 0..1000000) {
+        mut std::string line = default;
+        for (u32 f : 0..8) {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            if (f > 0) { line.push(','); }
+            line.push_str(std::format(f"{x % 100000}").as_str());
+        }
+        lines.push(move line);
+    }
+    mut u64 check = 0;
+    for (u32 round : 0..3) {
+        mut std::string joined = default;
+        for (std::string& line : lines) {
+            std::darray<std::str> fields = line.as_str().split(',');
+            for (usize f : 0..fields.length()) {
+                if (f > 0) { joined.push(';'); }
+                joined.push_str(fields[f]);
+            }
+            joined.push('\n');
+            check += cast<u64>(fields.length());
+        }
+        check += cast<u64>(joined.length());
+    }
+    std::println(f"{check}");
+    return 0;
+}

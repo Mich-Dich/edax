@@ -71,7 +71,7 @@ f32 sum = w.to_f32() + g.to_f32();             // accumulate in f32
 | Interface | Implemented by |
 |---|---|
 | `std::comparable` | Numbers, `char`, strings, and types with `operator<=>` |
-| `std::cloneable` | Everything except classes without `clone()` |
+| `std::cloneable` | Everything that can be cloned all the way down: not callables, classes without `clone()`, `std::unique_ptr`, files, mutexes and atomics, nor what holds one (a struct's fields, an enum's payloads, a container's elements; a `std::shared_ptr` clones the pointer, so it always is) |
 | `std::formattable` | What an f-string can print: numbers, `bool`, `char`, strings, simple enums, and types with a `format` method (or `@std::derive::formattable`) |
 | `std::hashable` | See above |
 | `std::equatable` | What `==` works on: numbers, `bool`, `char`, raw pointers, strings, simple enums, and types with `operator==` (written or `= default`) |

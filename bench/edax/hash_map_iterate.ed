@@ -1,0 +1,24 @@
+// hash_map<u64, u64> of 1M entries: 20 walks over entries(), 3 clones, and clear and refill.
+import std;
+
+i32 main() {
+    mut std::hash_map<u64, u64> m = default;
+    mut u64 x = 12345;
+    for (u64 i : 0..1000000) {
+        x = x *% 6364136223846793005 +% 1442695040888963407;
+        _ = m.insert(x >> 20, i);
+    }
+    mut u64 sum = 0;
+    for (u32 round : 0..20) {
+        for (std::map_entry<u64, u64> e : m.entries()) { sum +%= e.key ^ e.value; }
+    }
+    for (u32 round : 0..3) {
+        std::hash_map<u64, u64> copy = m.clone();
+        sum += cast<u64>(copy.length());
+    }
+    m.clear();
+    for (u64 i : 0..1000000) { _ = m.insert(i, i); }
+    sum += cast<u64>(m.length());
+    std::println(f"{sum}");
+    return 0;
+}

@@ -1,0 +1,7 @@
+// A tiny program: the cold build time of the smallest useful program, and its size.
+import std;
+
+i32 main() {
+    std::println(f"hello {6u32 * 7}");
+    return 0;
+}

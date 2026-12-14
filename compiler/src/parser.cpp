@@ -3140,7 +3140,8 @@ private:
         return e;
     }
 
-    // `[<>^][+][width][.precision][x|X|b|o]`
+    // `[<>^][+][0][width][.precision][x|X|b|o]`; the `0` (with no alignment) pads with zeros after
+    // the sign, kept as the alignment '0'.
     FormatSpec parse_format_spec(std::string_view src, std::size_t begin, std::size_t end) {
         FormatSpec  spec;
         spec.present = true;
@@ -3156,6 +3157,10 @@ private:
             spec.plus = true;
             ++i;
         }
+        if (spec.align == 0 && i + 1 < end && src[i] == '0' && src[i + 1] >= '0' && src[i + 1] <= '9') {
+            spec.align = '0';
+            ++i;
+        }
         if (i < end && src[i] >= '0' && src[i] <= '9') spec.width = number();
         if (i < end && src[i] == '.') {
             ++i;
@@ -3169,7 +3174,7 @@ private:
         if (i != end) {
             report(DiagCode::E2030, spec.span, std::format("invalid format spec '{}'", src.substr(begin, end - begin)),
                    "not a format spec")
-                .notes.push_back(Note{"a spec is [<>^][+][width][.precision][x|X|b|o], e.g. '>8.2'", std::nullopt});
+                .notes.push_back(Note{"a spec is [<>^][+][0][width][.precision][x|X|b|o], e.g. '>8.2' or '08'", std::nullopt});
         }
         return spec;
     }

@@ -1,0 +1,24 @@
+// std::parallel::sort of 20M u32 on a pool with one worker per CPU, 3 times on fresh data.
+import std;
+
+i32 main() {
+    std::thread_pool pool = std::thread_pool::make(std::thread_pool::options{ .threads = std::thread::available_parallelism() });
+    mut u32 x = 2463534242;
+    mut u64 check = 0;
+    for (u32 round : 0..3) {
+        mut std::darray<u32> v = std::darray<u32>::with_capacity(20000000);
+        for (u32 i : 0..20000000) {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            v.push(x);
+        }
+        std::parallel::sort(pool, v.as_mut_span());
+        for (usize i : 1..v.length()) {
+            if (v[i - 1] > v[i]) { std::println("not sorted"); return 1; }
+        }
+        check += cast<u64>(v[0]) + cast<u64>(v[v.length() / 2]) + cast<u64>(v[v.length() - 1]);
+    }
+    std::println(f"{check}");
+    return 0;
+}

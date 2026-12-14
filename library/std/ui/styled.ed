@@ -136,6 +136,7 @@ namespace std::ui::styled {
             out.radius = if (this.corners == std::ui::corner_style::rounded) { std::ui::radius_scale::rounded() } else { std::ui::radius_scale::sharp() };
             out.shape = std::ui::shape_style{ .corners = this.corners, .glow = this.glow, .backdrop = this.backdrop };
             out.density = this.density;
+            out.motion.caret = this.caret;
             out.controls.row_height = 34.0;
             return out;
         }
@@ -155,6 +156,7 @@ namespace std::ui::styled {
             add_line(mut out, "density", std::format(f"{this.density:.2}").as_str());
             add_line(mut out, "glow", std::format(f"{this.glow:.2}").as_str());
             add_line(mut out, "backdrop", name_of(this.backdrop));
+            add_line(mut out, "caret", name_of(this.caret));
             add_line(mut out, "color.base", hex_text(this.colors.base).as_str());
             add_line(mut out, "color.chrome", hex_text(this.colors.chrome).as_str());
             add_line(mut out, "color.panel", hex_text(this.colors.panel).as_str());
@@ -182,6 +184,10 @@ namespace std::ui::styled {
             std::ui::backdrop_style backdrop = if (backdrop_text == "none") { std::ui::backdrop_style::none }
                                                else if (backdrop_text == "grid") { std::ui::backdrop_style::grid }
                                                else { std::ui::backdrop_style::dots };
+            std::str caret_text = value_of(entries, "caret");
+            std::ui::caret_style caret = if (caret_text == "fade") { std::ui::caret_style::fade }
+                                         else if (caret_text == "steady") { std::ui::caret_style::steady }
+                                         else { std::ui::caret_style::blink };
             color_set base = color_set::defaults(mode);
             return settings{
                 .accent = color_of(entries, "accent", fallback.accent),
@@ -190,6 +196,7 @@ namespace std::ui::styled {
                 .density = number_of(entries, "density", 1.0, 0.7, 1.4),
                 .glow = number_of(entries, "glow", 0.35, 0.0, 1.0),
                 .backdrop = backdrop,
+                .caret = caret,
                 .colors = color_set{
                     .base = color_of(entries, "color.base", base.base),
                     .chrome = color_of(entries, "color.chrome", base.chrome),
@@ -220,6 +227,14 @@ namespace std::ui::styled {
             std::ui::corner_style::cut => "cut",
             std::ui::corner_style::square => "square",
             std::ui::corner_style::rounded => "rounded",
+        };
+    }
+
+    std::static_str name_of(std::ui::caret_style caret) {
+        return match (caret) {
+            std::ui::caret_style::blink => "blink",
+            std::ui::caret_style::fade => "fade",
+            std::ui::caret_style::steady => "steady",
         };
     }
 

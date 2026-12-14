@@ -290,6 +290,10 @@ namespace std::ui::dock {
         // The icon shown in the tab of `name` (not saved with the layout).
         void set_icon(std::str name, std::ui::icon symbol) mut;
         std::ui::icon icon_of(std::str name);
+        // What the tab of `name` reads (not saved): windows named apart ("Mesh rock · View") can show a short title
+        // ("View"); "" goes back to the name.
+        void set_title(std::str name, std::str title) mut;
+        std::string title_of(std::str name);
         // Room kept free at the left of the tab bars that start at the main dockspace's top-left
         // corner (a logo the program draws over it). Not saved.
         void set_tab_inset(f32 left) mut;
@@ -372,8 +376,9 @@ namespace std::ui::dock {
         // This frame's stacks: where their content goes (filled by the dockspace), and their tabs.
         std::darray<stack_area> areas = default;
         std::darray<tab_place> tabs = default;
-        // The tabs' icons, by the hash of the window's name.
+        // The tabs' icons and titles, by the hash of the window's name.
         std::hash_map<u64, std::ui::icon> icons = default;
+        std::hash_map<u64, std::string> titles = default;
     }
 
     // Where a tab was drawn.

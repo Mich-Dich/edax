@@ -9,7 +9,7 @@ namespace std::ui::nodes {
     struct edits {
         bool changed() {
             return !this.created.is_empty() || !this.deleted_links.is_empty() || !this.deleted_nodes.is_empty() ||
-                   !this.moved.is_empty() || this.dropped.is_some() || this.menu_at.is_some() || this.duplicate;
+                   !this.moved.is_empty() || this.dropped.is_some() || this.menu_at.is_some() || this.node_menu.is_some() || this.duplicate;
         }
     }
 
@@ -128,33 +128,43 @@ namespace std::ui::nodes {
     }
 
     // The corners of a subway line from `a` to `b`: out of `a` to the right and into `b` from the
-    // left (after `stub_a` and `stub_b`), every run horizontal, vertical or at 45°.
-    private void metro_corners(mut std::darray<std::ui::vec2>& out, std::ui::vec2 a, std::ui::vec2 b, f32 stub_a, f32 stub_b) {
+    // left (after `stub_a` and `stub_b`, shorter when the pins are closer than both), every run
+    // horizontal, vertical or at 45°. `lane` moves where it turns (screen units), so lines from
+    // different pins of a node don't run on top of each other.
+    private void metro_corners(mut std::darray<std::ui::vec2>& out, std::ui::vec2 a, std::ui::vec2 b, f32 stub_a, f32 stub_b, f32 lane) {
+        mut f32 sa = stub_a;
+        mut f32 sb = stub_b;
+        // Pins closer than both stubs but in order: the stubs shrink, the line still goes straight on.
+        if (b.x > a.x && a.x + sa > b.x - sb) {
+            f32 room = (b.x - a.x) * 0.5;
+            sa = sa.min(room);
+            sb = sb.min(room);
+        }
         f32 stub = stub_a.max(stub_b).max(1.0);
-        std::ui::vec2 p = a + std::ui::vec2{ .x = stub_a };
-        std::ui::vec2 q = b - std::ui::vec2{ .x = stub_b };
+        std::ui::vec2 p = a + std::ui::vec2{ .x = sa };
+        std::ui::vec2 q = b - std::ui::vec2{ .x = sb };
         out.push(a);
-        if (q.x >= p.x) {
-            f32 dx = q.x - p.x;
+        if (q.x >= p.x - 0.01) {
+            f32 dx = (q.x - p.x).max(0.0);
             f32 dy = q.y - p.y;
             f32 rise = dy.abs();
             f32 sign = if (dy < 0.0) { -1.0 } else { 1.0 };
             if (dx >= rise) {
                 // Across, down (or up) at 45°, across.
-                f32 run = (dx - rise) * 0.5;
+                f32 run = ((dx - rise) * 0.5 + lane).clamp(0.0, dx - rise);
                 out.push(std::ui::vec2{ .x = p.x + run, .y = a.y });
                 out.push(std::ui::vec2{ .x = p.x + run + rise, .y = b.y });
             } else {
-                // Steeper than 45°: half the width at 45°, straight down (or up), the other half.
-                f32 half = dx * 0.5;
+                // Steeper than 45°: part of the width at 45°, straight down (or up), the rest at 45°.
+                f32 first = (dx * 0.5 + lane).clamp(0.0, dx);
                 out.push(p);
-                out.push(std::ui::vec2{ .x = p.x + half, .y = p.y + sign * half });
-                out.push(std::ui::vec2{ .x = p.x + half, .y = q.y - sign * half });
+                out.push(std::ui::vec2{ .x = p.x + first, .y = p.y + sign * first });
+                out.push(std::ui::vec2{ .x = p.x + first, .y = q.y - sign * (dx - first) });
                 out.push(q);
             }
         } else {
             // Backwards: out, down (or up) to between the pins (or below both), across, and in.
-            f32 middle = if ((b.y - a.y).abs() > 4.0 * stub) { (a.y + b.y) * 0.5 } else { a.y.max(b.y) + 3.0 * stub };
+            f32 middle = lane + if ((b.y - a.y).abs() > 4.0 * stub) { (a.y + b.y) * 0.5 } else { a.y.max(b.y) + 3.0 * stub };
             out.push(p);
             out.push(std::ui::vec2{ .x = p.x, .y = middle });
             out.push(std::ui::vec2{ .x = q.x, .y = middle });
@@ -227,7 +237,7 @@ namespace std::ui::nodes {
 
     // A run of a link from `a` to `b` as a polyline appended to `out` (`corners` is room for its
     // corners); `pin_a` and `pin_b`: whether the ends are pins (or reroute points).
-    private void route(mut std::darray<std::ui::vec2>& out, mut std::darray<std::ui::vec2>& corners, std::ui::vec2 a, std::ui::vec2 b, link_look look, f32 zoom, bool pin_a, bool pin_b) {
+    private void route(mut std::darray<std::ui::vec2>& out, mut std::darray<std::ui::vec2>& corners, std::ui::vec2 a, std::ui::vec2 b, link_look look, f32 zoom, bool pin_a, bool pin_b, f32 lane) {
         f32 stub_a = if (pin_a) { look.stub * zoom } else { 0.0 };
         f32 stub_b = if (pin_b) { look.stub * zoom } else { 0.0 };
         match (look.shape) {
@@ -244,7 +254,7 @@ namespace std::ui::nodes {
             },
             link_shape::metro => {
                 corners.clear();
-                metro_corners(mut corners, a, b, stub_a, stub_b);
+                metro_corners(mut corners, a, b, stub_a, stub_b, lane);
             },
             link_shape::straight => {
                 corners.clear();
@@ -396,11 +406,14 @@ namespace std::ui::nodes {
                     view.drag = drag_kind::none;
                 }
             }
+            view.snap_now = false;
+            view.shadows.clear();
             if (view.drag == drag_kind::nodes) {
                 if (this.ctx.in.mouse_down) {
                     view.move_by = view.step * (1.0 / view.zoom);
                 } else {
                     view.drag = drag_kind::none;
+                    view.snap_now = view.look.snap > 0.0;
                 }
             }
             bool background = resp.state.pressed && this.ctx.in.mouse_pressed && !this.ctx.in.alt;
@@ -414,7 +427,7 @@ namespace std::ui::nodes {
             // Everything inside draws with the style's theme.
             this.ctx.look = t;
             {
-                canvas_part c = canvas_part{ .bounds = r, .origin = r.origin() + view.pan, .zoom = view.zoom, .grid = view.look.grid, .step = view.look.grid_step * view.zoom, .major_every = view.look.major_every };
+                canvas_part c = canvas_part{ .bounds = r, .origin = r.origin() + view.pan, .zoom = view.zoom, .grid = view.look.grid, .step = view.look.grid_step * view.zoom, .major_every = view.look.major_every, .origin_lines = view.look.origin_lines };
                 mut std::ui::painter p = this.painter();
                 p.list.push_clip(r);
                 view.look.draw.canvas(mut p, c);
@@ -435,6 +448,48 @@ namespace std::ui::nodes {
         }
     }
 
+    // A frame or a note of `ed` (filled: a note, `tint` its fill)
+    private frame_view place_frame(mut editor& ed, u64 frame_id, mut std::ui::rect& box, std::str title, std::ui::color tint, bool filled) {
+        f32 z = ed.state.zoom;
+        std::ui::vec2 top_left = ed.to_screen(box.origin());
+        std::ui::rect r = std::ui::rect{ .x = top_left.x, .y = top_left.y, .width = box.width * z, .height = box.height * z };
+        std::ui::rect head = std::ui::rect{ .x = r.x, .y = r.y, .width = r.width, .height = (26.0 * z).max(12.0) };
+        std::ui::rect grip = std::ui::rect{ .x = r.right() - 14.0, .y = r.bottom() - 14.0, .width = 14.0, .height = 14.0 };
+        std::ui::rect clip = ed.area;
+        u64 head_id = std::hash_combine(ed.id, std::hash_combine(frame_id, 0x667261));
+        im::response head_resp = ed.parent.ctx.respond(head_id, head, ed.parent.window, clip, false);
+        im::response grip_resp = ed.parent.ctx.respond(std::hash_combine(head_id, 1), grip, ed.parent.window, clip, false);
+        if (ed.parent.ctx.in.mouse_pressed && head_resp.state.pressed) {
+            ed.state.pressed_frame = std::some(frame_id);
+            ed.state.pressed_frame_widget = head_id;
+        }
+        if (ed.parent.ctx.in.mouse_pressed && grip_resp.state.pressed) {
+            ed.state.pressed_frame = std::some(std::hash_combine(frame_id, 1));
+            ed.state.pressed_frame_widget = std::hash_combine(head_id, 1);
+        }
+        if (ed.state.drag == drag_kind::frame && !ed.parent.ctx.in.mouse_down) {
+            ed.state.drag = drag_kind::none;
+        }
+        std::ui::vec2 moved = ed.state.step * (1.0 / z);
+        if (ed.state.drag == drag_kind::frame && ed.state.moving_frame == frame_id) {
+            // The nodes inside move with it (they are declared after it).
+            ed.state.frame_before = box;
+            ed.state.frame_delta = moved;
+            box = std::ui::rect{ .x = box.x + moved.x, .y = box.y + moved.y, .width = box.width, .height = box.height };
+        }
+        if (ed.state.drag == drag_kind::frame && ed.state.moving_frame == std::hash_combine(frame_id, 1)) {
+            box = std::ui::rect{ .x = box.x, .y = box.y, .width = (box.width + moved.x).max(80.0), .height = (box.height + moved.y).max(60.0) };
+        }
+        frame_part part = frame_part{ .bounds = r, .header = head, .grip = grip, .title = title, .tint = tint, .hover = head_resp.state.hover, .grip_hover = grip_resp.state.hover, .zoom = z, .filled = filled };
+        mut std::ui::painter p = ed.parent.painter();
+        p.list.push_clip(ed.area);
+        if (filled) { std::ui::nodes::painters::note(mut p, part); } else { ed.state.look.draw.frame(mut p, part); }
+        p.list.pop_clip();
+        // the links go over the frames (and under the nodes)
+        ed.mark = cast::truncate<u32>(ed.parent.ctx.layers[ed.parent.layer_index].list.indices.length());
+        return frame_view{ .header = head, .clicked = head_resp.clicked };
+    }
+
     view class editor {
     public:
         std::ui::vec2 to_screen(std::ui::vec2 p) {
@@ -445,54 +500,20 @@ namespace std::ui::nodes {
             return (p - this.area.origin() - this.state.pan) * (1.0 / this.state.zoom);
         }
 
-        void frame(u64 frame_id, mut std::ui::rect& box, std::str title, std::ui::color tint) mut {
-            f32 z = this.state.zoom;
-            std::ui::vec2 top_left = this.to_screen(box.origin());
-            std::ui::rect r = std::ui::rect{ .x = top_left.x, .y = top_left.y, .width = box.width * z, .height = box.height * z };
-            std::ui::rect head = std::ui::rect{ .x = r.x, .y = r.y, .width = r.width, .height = (26.0 * z).max(12.0) };
-            std::ui::rect grip = std::ui::rect{ .x = r.right() - 14.0, .y = r.bottom() - 14.0, .width = 14.0, .height = 14.0 };
-            std::ui::rect clip = this.area;
-            u64 head_id = std::hash_combine(this.id, std::hash_combine(frame_id, 0x667261));
-            im::response head_resp = this.parent.ctx.respond(head_id, head, this.parent.window, clip, false);
-            im::response grip_resp = this.parent.ctx.respond(std::hash_combine(head_id, 1), grip, this.parent.window, clip, false);
-            if (this.parent.ctx.in.mouse_pressed && head_resp.state.pressed) {
-                this.state.pressed_frame = std::some(frame_id);
-                this.state.pressed_frame_widget = head_id;
-            }
-            if (this.parent.ctx.in.mouse_pressed && grip_resp.state.pressed) {
-                this.state.pressed_frame = std::some(std::hash_combine(frame_id, 1));
-                this.state.pressed_frame_widget = std::hash_combine(head_id, 1);
-            }
-            if (this.state.drag == drag_kind::frame && !this.parent.ctx.in.mouse_down) {
-                this.state.drag = drag_kind::none;
-            }
-            std::ui::vec2 moved = this.state.step * (1.0 / z);
-            if (this.state.drag == drag_kind::frame && this.state.moving_frame == frame_id) {
-                // The nodes inside move with it (they are declared after it).
-                this.state.frame_before = box;
-                this.state.frame_delta = moved;
-                box = std::ui::rect{ .x = box.x + moved.x, .y = box.y + moved.y, .width = box.width, .height = box.height };
-            }
-            if (this.state.drag == drag_kind::frame && this.state.moving_frame == std::hash_combine(frame_id, 1)) {
-                box = std::ui::rect{ .x = box.x, .y = box.y, .width = (box.width + moved.x).max(80.0), .height = (box.height + moved.y).max(60.0) };
-            }
-            frame_part part = frame_part{ .bounds = r, .header = head, .grip = grip, .title = title, .tint = tint, .hover = head_resp.state.hover, .grip_hover = grip_resp.state.hover, .zoom = z };
-            mut std::ui::painter p = this.parent.painter();
-            p.list.push_clip(this.area);
-            this.state.look.draw.frame(mut p, part);
-            p.list.pop_clip();
+        frame_view frame(u64 frame_id, mut std::ui::rect& box, std::str title, std::ui::color tint) mut {
+            return place_frame(mut this, frame_id, mut box, title, tint, false);
+        }
+
+        frame_view note(u64 frame_id, mut std::ui::rect& box, std::str title, std::ui::color fill) mut {
+            return place_frame(mut this, frame_id, mut box, title, fill, true);
         }
 
         node_view node(u64 node_id, mut std::ui::vec2& position, std::str title, node_look appearance) mut {
             f32 z = this.state.zoom;
-            f32 header = this.state.look.header_height;
+            f32 header = if (appearance.compact) { (this.state.look.header_height * 0.7).round() } else { this.state.look.header_height };
             f32 last_height = match (this.state.heights.get(node_id)) {
                 std::some(h) => h,
                 std::none => header + 8.0,
-            };
-            bool collapsed = match (this.state.collapsed.get(node_id)) {
-                std::some(c) => c,
-                std::none => false,
             };
             match (this.state.arranged.remove(node_id)) {
                 std::some(goal) => {
@@ -518,32 +539,47 @@ namespace std::ui::nodes {
                 position = position + this.state.move_by;
                 this.out.moved.push(node_id);
             }
+            // Snapping: a shadow where it lands while dragged, the place itself when let go.
+            f32 snap = this.state.look.snap;
+            if (chosen && snap > 0.0) {
+                std::ui::vec2 landing = std::ui::vec2{ .x = (position.x / snap).round() * snap, .y = (position.y / snap).round() * snap };
+                if (this.state.drag == drag_kind::nodes) {
+                    std::ui::vec2 seen = this.to_screen(landing);
+                    this.state.shadows.push(std::ui::rect{ .x = seen.x.round(), .y = seen.y.round(), .width = (appearance.width * z).round(),
+                        .height = (last_height * z).round() });
+                } else if (this.state.snap_now && (landing.x != position.x || landing.y != position.y)) {
+                    position = landing;
+                    this.out.moved.push(node_id);
+                }
+            }
             std::ui::vec2 at = this.to_screen(position);
             f32 head = (header * z).round();
-            std::ui::rect r = std::ui::rect{ .x = at.x.round(), .y = at.y.round(), .width = (appearance.width * z).round(), .height = if (collapsed) { head } else { (last_height * z).round() } };
+            std::ui::rect r = std::ui::rect{ .x = at.x.round(), .y = at.y.round(), .width = (appearance.width * z).round(), .height = (last_height * z).round() };
             this.state.boxes.push(node_place{ .id = node_id, .bounds = r });
             u64 widget = std::hash_combine(this.id, node_id);
             im::response resp = this.parent.ctx.respond(widget, r, this.parent.window, this.area, false);
             // Whether the press moves the node is known at finish(): a widget declared later (in its
-            // body, its chevron, a pin's inline widget) takes it instead.
+            // body, a pin's inline widget) takes it instead.
             if (resp.state.pressed && this.parent.ctx.in.mouse_pressed) {
                 this.state.pressed_node = std::some(node_id);
             }
-            f32 knob = (16.0 * z).round();
-            std::ui::rect chevron = std::ui::rect{ .x = (r.right() - 8.0 * z - knob).round(), .y = (r.y + (head - knob) * 0.5).round(), .width = knob, .height = knob };
-            im::response fold = this.parent.ctx.respond(std::hash_combine(widget, 0x63686576), chevron, this.parent.window, this.area, false);
-            if (fold.clicked) {
-                _ = this.state.collapsed.insert(node_id, !collapsed);
+            if (resp.state.hovered && this.parent.ctx.in.right_pressed) {
+                this.out.node_menu = std::some(node_click{ .node = node_id, .at = this.parent.ctx.in.cursor });
+                if (!contains_id(this.state.selected.as_span(), node_id)) {
+                    this.state.selected.clear();
+                    this.state.selected.push(node_id);
+                }
             }
             bool selected_now = contains_id(this.state.selected.as_span(), node_id);
             // Inside the selection box being dragged: shown as what the box will select.
             bool preview = !selected_now && this.state.drag == drag_kind::box && boxes_touch(r, box_between(this.state.press_at, this.parent.ctx.in.cursor));
-            node_part part = node_part{ .bounds = r, .header = std::ui::rect{ .x = r.x, .y = r.y, .width = r.width, .height = head }, .title = title, .look = appearance, .selected = selected_now, .preview = preview, .hover = resp.state.hover, .zoom = z, .collapsed = collapsed, .chevron = chevron, .chevron_hover = fold.state.hover };
+            node_part part = node_part{ .bounds = r, .header = std::ui::rect{ .x = r.x, .y = r.y, .width = r.width, .height = head }, .title = title, .look = appearance, .selected = selected_now, .preview = preview, .hover = resp.state.hover, .zoom = z };
             mut std::ui::painter p = this.parent.painter();
             p.list.push_clip(this.area);
             this.state.look.draw.node(mut p, part);
             p.list.pop_clip();
-            return node_view{ .ed = this, .id = node_id, .bounds = r, .cursor_y = r.y + head + 4.0 * z, .collapsed = collapsed };
+            f32 gap = if (appearance.compact) { 1.0 * z } else { 4.0 * z };
+            return node_view{ .ed = this, .id = node_id, .bounds = r, .cursor_y = r.y + head + gap, .first_pin = this.state.pins.length() };
         }
 
         void link(u64 link_id, u64 from, u64 to) mut {
@@ -637,6 +673,8 @@ namespace std::ui::nodes {
             bool delete_key = keys && (this.parent.ctx.in.pressed(std::ui::key::delete) || this.parent.ctx.in.pressed(std::ui::key::backspace));
             bool all_key = keys && this.parent.ctx.in.pressed_with_control(std::ui::key::a);
             bool duplicate_key = keys && this.parent.ctx.in.pressed_with_control(std::ui::key::d);
+            // a right click on a node is the node's, not the canvas's
+            if (this.out.node_menu.is_some()) { this.out.menu_at = std::none; }
             bool fit_key = keys && this.parent.ctx.in.pressed(std::ui::key::f) && !this.parent.ctx.in.control;
             f32 pin_reach = (this.state.look.pin_radius + 4.0) * z.max(0.8);
             bool alt = this.parent.ctx.in.alt;
@@ -747,7 +785,7 @@ namespace std::ui::nodes {
                 for (pin_place& pp : this.state.pins) {
                     if (pp.id == this.state.link_from && pp.output == this.state.link_from_output) {
                         start = std::some(pp);
-                    } else if (pp.output != this.state.link_from_output && std::math::length(pp.at - cursor) <= 14.0 * z.max(0.8)) {
+                    } else if (pp.output != this.state.link_from_output && (std::math::length(pp.at - cursor) <= 14.0 * z.max(0.8) || pp.reach.contains(cursor))) {
                         target = std::some(pp);
                     }
                 }
@@ -846,6 +884,15 @@ namespace std::ui::nodes {
                 under.pop_clip();
                 this.parent.ctx.layers[this.parent.layer_index].list.insert(this.mark, under);
             }
+            // where dragged nodes land, over everything: the nodes are opaque
+            if (!this.state.shadows.is_empty()) {
+                mut std::ui::painter sp = this.parent.painter();
+                sp.list.push_clip(r);
+                for (std::ui::rect s : this.state.shadows) {
+                    this.state.look.draw.snap_shadow(mut sp, box_part{ .bounds = s });
+                }
+                sp.list.pop_clip();
+            }
             // The link being dragged, routed like the others.
             u32 dragged_first = cast::truncate<u32>(this.state.path.length());
             mut std::ui::color dragged_color = std::ui::color::transparent();
@@ -857,7 +904,7 @@ namespace std::ui::nodes {
                     };
                     std::ui::vec2 from = if (s.output) { s.at } else { end };
                     std::ui::vec2 to = if (s.output) { end } else { s.at };
-                    route(mut this.state.path, mut this.state.corners, from, to, this.state.look.link, z, true, true);
+                    route(mut this.state.path, mut this.state.corners, from, to, this.state.look.link, z, true, true, 0.0);
                     dragged_color = s.style.color;
                 },
                 std::none => {},
@@ -877,20 +924,6 @@ namespace std::ui::nodes {
                     .zoom = z,
                 };
                 this.state.look.draw.link(mut p, part);
-            }
-            // The pins, over the nodes' edges.
-            for (pin_place& pp : this.state.pins) {
-                bool hovered = std::math::length(pp.at - cursor) <= pin_reach;
-                pin_part part = pin_part{
-                    .at = pp.at,
-                    .style = pp.style,
-                    .output = pp.output,
-                    .linked = contains_id(this.state.linked_now.as_span(), pp.id),
-                    .hovered = hovered,
-                    .radius = (this.state.look.pin_radius + if (hovered) { 1.5 } else { 0.0 }) * z.max(0.6),
-                    .zoom = z,
-                };
-                this.state.look.draw.pin(mut p, part);
             }
             if (previewing) {
                 this.state.look.draw.selection_box(mut p, box_part{ .bounds = box });
@@ -969,10 +1002,24 @@ namespace std::ui::nodes {
             add_pin(mut this, pin, label, style, true);
         }
 
+        void pair(u64 in_pin, std::str in_label, pin_style in_style, u64 out_pin, std::str out_label, pin_style out_style) mut {
+            f32 row = (this.ed.state.look.pin_row * this.ed.state.zoom).round();
+            f32 top = this.cursor_y;
+            if (in_pin != 0) {
+                add_pin_row(mut this, in_pin, in_label, in_style, false, row);
+                this.cursor_y = top;
+            }
+            if (out_pin != 0) {
+                add_pin_row(mut this, out_pin, out_label, out_style, true, row);
+                this.cursor_y = top;
+            }
+            this.cursor_y = top + row;
+        }
+
         std::ui::immediate::scope input_widget(u64 pin, std::str label, pin_style style) mut {
             f32 z = this.ed.state.zoom;
             u64 field_id = std::hash_combine(this.ed.id, std::hash_combine(this.id, std::hash_combine(pin, 0x696e6c)));
-            if (this.collapsed || this.ed.state.linked.contains(pin)) {
+            if (this.ed.state.linked.contains(pin)) {
                 add_pin(mut this, pin, label, style, false);
                 return this.ed.parent.hidden_region(field_id);
             }
@@ -987,25 +1034,43 @@ namespace std::ui::nodes {
             add_pin_row(mut this, pin, label, style, false, row);
             f32 left = this.bounds.x + 12.0 * z + label_width + 8.0 * z;
             std::ui::rect field = std::ui::rect{ .x = left.round(), .y = top + ((row - content) * 0.5).max(0.0).round(), .width = (this.bounds.right() - 10.0 * z - left).max(8.0), .height = content.max(4.0) + 2.0 };
-            return this.ed.parent.region(field_id, field.intersection(this.ed.area), 0.0);
+            return this.ed.parent.region_within(field_id, field, this.ed.area, 0.0);
         }
 
         std::ui::immediate::scope body() mut {
             f32 z = this.ed.state.zoom;
-            if (this.collapsed) {
-                return this.ed.parent.hidden_region(std::hash_combine(this.ed.id, std::hash_combine(this.id, 0x626f6479)));
-            }
             f32 pad = this.ed.state.look.padding * z;
             u64 body_id = std::hash_combine(this.ed.id, std::hash_combine(this.id, 0x626f6479));
             f32 content = this.ed.parent.state(body_id).content;
             std::ui::rect r = std::ui::rect{ .x = this.bounds.x + pad, .y = this.cursor_y, .width = this.bounds.width - 2.0 * pad, .height = content.max(4.0) + 2.0 };
             this.cursor_y = r.bottom();
-            return this.ed.parent.region(body_id, r.intersection(this.ed.area), 0.0);
+            // placed where the node is (cut off by the canvas's edge, not moved by it)
+            return this.ed.parent.region_within(body_id, r, this.ed.area, 0.0);
         }
 
         ~node_view() {
-            if (this.collapsed) {
-                return;
+            // this node's pins, over its edges and under the nodes declared after it
+            {
+                f32 pz = this.ed.state.zoom;
+                std::ui::vec2 cursor = this.ed.parent.ctx.in.cursor;
+                f32 reach = (this.ed.state.look.pin_radius + 4.0) * pz.max(0.8);
+                mut std::ui::painter p = this.ed.parent.painter();
+                p.list.push_clip(this.ed.area);
+                for (usize i : this.first_pin..this.ed.state.pins.length()) {
+                    pin_place pp = this.ed.state.pins[i];
+                    bool hovered = std::math::length(pp.at - cursor) <= reach;
+                    pin_part part = pin_part{
+                        .at = pp.at,
+                        .style = pp.style,
+                        .output = pp.output,
+                        .linked = this.ed.state.linked.contains(pp.id),
+                        .hovered = hovered,
+                        .radius = (this.ed.state.look.pin_radius + if (hovered) { 1.5 } else { 0.0 }) * pz.max(0.6),
+                        .zoom = pz,
+                    };
+                    this.ed.state.look.draw.pin(mut p, part);
+                }
+                p.list.pop_clip();
             }
             f32 z = this.ed.state.zoom;
             f32 height = (this.cursor_y + this.ed.state.look.padding * z - this.bounds.y) / z;
@@ -1014,13 +1079,7 @@ namespace std::ui::nodes {
     }
 
     // A pin's row: the label, and the pin on the node's edge (drawn at the end, over the edge).
-    // While the node is collapsed, its pins sit on the header's edges and have no rows.
     private void add_pin(mut node_view& n, u64 pin, std::str label, pin_style style, bool output) {
-        if (n.collapsed) {
-            std::ui::vec2 at = std::ui::vec2{ .x = if (output) { n.bounds.right() } else { n.bounds.x }, .y = (n.bounds.y + n.bounds.height * 0.5).round() };
-            n.ed.state.pins.push(pin_place{ .id = pin, .node = n.id, .at = at, .output = output, .style = style });
-            return;
-        }
         f32 row = (n.ed.state.look.pin_row * n.ed.state.zoom).round();
         add_pin_row(mut n, pin, label, style, output, row);
     }
@@ -1029,7 +1088,16 @@ namespace std::ui::nodes {
         f32 z = n.ed.state.zoom;
         f32 y = n.cursor_y + row * 0.5;
         std::ui::vec2 at = std::ui::vec2{ .x = if (output) { n.bounds.right() } else { n.bounds.x }, .y = y.round() };
-        n.ed.state.pins.push(pin_place{ .id = pin, .node = n.id, .at = at, .output = output, .style = style });
+        // the pin and its label: a link let go on either connects
+        f32 label_width = {
+            mut std::ui::painter lp = n.ed.parent.painter();
+            lp.measure(label, lp.tokens.style(std::ui::text_role::caption, lp.tokens.colors.text_muted)).x
+        };
+        f32 out_of_edge = (n.ed.state.look.pin_radius + 6.0) * z.max(0.8);
+        f32 span = out_of_edge + 12.0 * z + label_width + 4.0 * z;
+        std::ui::rect reach = if (output) { std::ui::rect{ .x = at.x + out_of_edge - span, .y = n.cursor_y, .width = span, .height = row } }
+            else { std::ui::rect{ .x = at.x - out_of_edge, .y = n.cursor_y, .width = span, .height = row } };
+        n.ed.state.pins.push(pin_place{ .id = pin, .node = n.id, .at = at, .output = output, .style = style, .reach = reach });
         pin_label_part part = pin_label_part{ .row = std::ui::rect{ .x = n.bounds.x, .y = n.cursor_y, .width = n.bounds.width, .height = row }, .label = label, .style = style, .output = output, .zoom = z };
         std::ui::rect clip = n.ed.area;
         usize layer = n.ed.parent.layer_index;
@@ -1060,16 +1128,27 @@ namespace std::ui::nodes {
                         u32 mark_first = cast::truncate<u32>(ed.state.marks.length());
                         f32 z = ed.state.zoom;
                         link_look look = ed.state.look.link;
+                        // its lane: the source pin's place among its node's outputs (the top one turns
+                        // furthest out, so lines going the same way don't cross or lie on each other)
+                        mut f32 index = 0.0;
+                        mut f32 outputs = 0.0;
+                        for (pin_place& pp : ed.state.pins) {
+                            if (pp.node != pa.node || !pp.output) { continue; }
+                            if (pp.id == pa.id) { index = outputs; }
+                            outputs += 1.0;
+                        }
+                        f32 toward = if (pb.at.y < pa.at.y) { -1.0 } else { 1.0 };
+                        f32 lane = ((outputs - 1.0) * 0.5 - index) * 7.0 * z * toward;
                         mut std::ui::vec2 last = pa.at;
                         mut bool from_pin = true;
                         for (std::ui::vec2 p : via) {
                             ed.state.marks.push(cast::truncate<u32>(ed.state.path.length()));
-                            route(mut ed.state.path, mut ed.state.corners, last, p, look, z, from_pin, false);
+                            route(mut ed.state.path, mut ed.state.corners, last, p, look, z, from_pin, false, if (from_pin) { lane } else { 0.0 });
                             last = p;
                             from_pin = false;
                         }
                         ed.state.marks.push(cast::truncate<u32>(ed.state.path.length()));
-                        route(mut ed.state.path, mut ed.state.corners, last, pb.at, look, z, from_pin, true);
+                        route(mut ed.state.path, mut ed.state.corners, last, pb.at, look, z, from_pin, true, if (from_pin) { lane } else { 0.0 });
                         u32 count = cast::truncate<u32>(ed.state.path.length()) - first;
                         u32 mark_count = cast::truncate<u32>(ed.state.marks.length()) - mark_first;
                         ed.state.links.push(link_place{ .id = link_id, .from = pa.at, .to = pb.at, .color = pa.style.color, .first = first, .count = count, .mark_first = mark_first, .mark_count = mark_count });
@@ -1220,7 +1299,92 @@ namespace std::ui::nodes {
     }
 
     // The grid of a canvas: lines, dots or crosses every `step`, every `major_every`th stronger.
+    // How strongly a grid line shows whose spacing on the screen is `pixels` (levels grids): nothing under 6 pixels,
+    // fading in to `minor` by 30, growing to `major` by 150; past that, `extra` (0 to 1) thickens it
+    private (f32, f32) level_strength(f32 pixels) {
+        if (pixels < 6.0) {
+            return (0.0, 0.0);
+        }
+        f32 u = cast::round<f32>(std::math::log(cast<f64>(pixels / 6.0)) / std::math::log(5.0f64));
+        return (u.min(2.0), (u - 2.0).clamp(0.0, 1.0));
+    }
+
+
+    // A levels grid (grid_kind::levels): lines from the smallest level still 6 pixels apart, each as strong as the
+    // highest level it belongs to
+    private void level_grid(mut std::ui::draw_list& l, canvas_part& c, std::ui::color minor, std::ui::color major) {
+        std::ui::rect r = c.bounds;
+        f32 every = cast::round<f32>(c.major_every.max(2));
+        mut f32 spacing = c.step;
+        if (spacing <= 0.0) {
+            return;
+        }
+        mut i32 level = 0;
+        while (spacing < 6.0 && level < 12) {
+            spacing *= every;
+            level += 1;
+        }
+        u64 base = cast::saturate<u64>(c.major_every.max(2));
+        for (u32 axis : 0..2) {
+            f32 start = if (axis == 0) { r.x } else { r.y };
+            f32 end = if (axis == 0) { r.right() } else { r.bottom() };
+            f32 zero = if (axis == 0) { c.origin.x } else { c.origin.y };
+            mut i64 index = cast::saturate<i64>(((start - zero) / spacing).ceil());
+            mut f32 at = zero + cast::round<f32>(index) * spacing;
+            while (at < end) {
+                // the level of this line: how many times `every` divides its index (capped)
+                mut u64 rest = cast::saturate<u64>(index.abs());
+                mut f32 own = spacing;
+                mut u32 up = 0;
+                while (rest != 0 && rest % base == 0 && up < 6) {
+                    rest /= base;
+                    own *= every;
+                    up += 1;
+                }
+                if (index == 0) {
+                    own = spacing * every * every * every * every * every * every;
+                }
+                (f32 u, f32 extra) = level_strength(own);
+                if (u > 0.0) {
+                    std::ui::color tone = if (u <= 1.0) { minor.with_alpha(minor.a * u) } else { minor.mix(major, u - 1.0) };
+                    f32 width = if (extra > 0.0) { 2.0 } else { 1.0 };
+                    std::ui::color shown = if (extra > 0.0) { tone.with_alpha(tone.a * (0.5 + 0.5 * extra)) } else { tone };
+                    if (axis == 0) {
+                        l.fill(std::ui::rect{ .x = at.round(), .y = r.y, .width = width, .height = r.height }, shown, 0.0);
+                    } else {
+                        l.fill(std::ui::rect{ .x = r.x, .y = at.round(), .width = r.width, .height = width }, shown, 0.0);
+                    }
+                }
+                at += spacing;
+                index += 1;
+            }
+        }
+    }
+
+
+    // The lines through the canvas origin: green across, blue down
+    private void origin_marks(mut std::ui::draw_list& l, canvas_part& c) {
+        std::ui::rect r = c.bounds;
+        if (c.origin.y >= r.y && c.origin.y < r.bottom()) {
+            l.fill(std::ui::rect{ .x = r.x, .y = c.origin.y.round() - 1.0, .width = r.width, .height = 2.0 }, std::ui::color::hex(0x5fbf5f).with_alpha(0.7), 0.0);
+        }
+        if (c.origin.x >= r.x && c.origin.x < r.right()) {
+            l.fill(std::ui::rect{ .x = c.origin.x.round() - 1.0, .y = r.y, .width = 2.0, .height = r.height }, std::ui::color::hex(0x5f8fdf).with_alpha(0.7), 0.0);
+        }
+    }
+
+
     private void grid_marks(mut std::ui::draw_list& l, canvas_part& c, std::ui::color minor, std::ui::color major) {
+        if (c.grid == grid_kind::levels) {
+            level_grid(mut l, c, minor, major);
+            if (c.origin_lines) {
+                origin_marks(mut l, c);
+            }
+            return;
+        }
+        if (c.origin_lines) {
+            origin_marks(mut l, c);
+        }
         if (c.grid == grid_kind::none || c.step < 3.0) {
             return;
         }
@@ -1336,6 +1500,12 @@ namespace std::ui::nodes {
             grid_marks(mut p.list, c, line.with_alpha(0.22), line.with_alpha(0.55));
         }
 
+        void snap_shadow(mut std::ui::painter& p, box_part& b) {
+            std::ui::color accent = p.tokens.colors.primary;
+            p.list.fill(b.bounds, accent.with_alpha(0.08), p.tokens.radius.large);
+            p.list.stroke(b.bounds, accent.with_alpha(0.85), p.tokens.radius.large, 1.5);
+        }
+
         void node(mut std::ui::painter& p, node_part& n) {
             std::ui::rect r = n.bounds;
             f32 z = n.zoom;
@@ -1366,8 +1536,6 @@ namespace std::ui::nodes {
             }
             std::ui::text_style style = p.tokens.style(std::ui::text_role::label, p.tokens.colors.text);
             _ = p.text(std::ui::vec2{ .x = x.round(), .y = middle_for(mut p, n.header, style) }, n.title, style);
-            std::ui::color muted = p.tokens.colors.text_muted;
-            chevron(mut p, n, muted);
         }
 
         void pin(mut std::ui::painter& p, pin_part& n) {
@@ -1408,6 +1576,21 @@ namespace std::ui::nodes {
             p.list.draw_icon(std::ui::icon::maximize, f.grip.shrunk(2.0), f.tint.with_alpha(0.4 + 0.5 * f.grip_hover));
         }
 
+        void note(mut std::ui::painter& p, frame_part& f) {
+            f32 radius = p.tokens.radius.large;
+            f32 light = f.tint.r * 0.299 + f.tint.g * 0.587 + f.tint.b * 0.114;
+            // dark or see-through fills take light text, light ones dark text
+            bool dark = light < 0.55 || f.tint.a < 0.45;
+            std::ui::color ink = if (dark) { std::ui::color::white() } else { std::ui::color::hex(0x101014) };
+            std::ui::color bar = if (dark) { f.tint.mix(std::ui::color::white(), 0.12) } else { f.tint.mix(std::ui::color::black(), 0.1) };
+            p.list.fill(f.bounds, f.tint, radius);
+            p.list.fill(f.header, bar.with_alpha((f.tint.a + 0.15).min(1.0)), radius);
+            p.list.stroke(f.bounds, ink.with_alpha(0.12 + 0.25 * f.hover), radius, 1.0);
+            std::ui::text_style style = p.tokens.style(std::ui::text_role::label, ink.with_alpha(0.92));
+            _ = p.text(std::ui::vec2{ .x = f.header.x + 10.0 * f.zoom, .y = middle_for(mut p, f.header, style) }, f.title, style);
+            p.list.draw_icon(std::ui::icon::maximize, f.grip.shrunk(2.0), ink.with_alpha(0.3 + 0.5 * f.grip_hover));
+        }
+
         void selection_box(mut std::ui::painter& p, box_part& b) {
             std::ui::color accent = p.tokens.colors.primary;
             p.list.fill(b.bounds, accent.with_alpha(0.1), 2.0);
@@ -1422,13 +1605,6 @@ namespace std::ui::nodes {
             if (r.dragging) {
                 p.list.circle_stroke(r.at, size + 3.0, p.tokens.colors.primary, 1.5);
             }
-        }
-
-        void chevron(mut std::ui::painter& p, node_part& n, std::ui::color c) {
-            if (n.chevron_hover > 0.0) {
-                p.list.fill(n.chevron, c.with_alpha(0.15 * n.chevron_hover), 3.0);
-            }
-            p.list.draw_icon(if (n.collapsed) { std::ui::icon::chevron_right } else { std::ui::icon::chevron_down }, n.chevron.shrunk(n.chevron.width * 0.15), c.with_alpha(0.55 + 0.45 * n.chevron_hover));
         }
 
         namespace metro {
@@ -1463,7 +1639,6 @@ namespace std::ui::nodes {
                 style.face = std::ui::font_face::semibold;
                 std::ui::rect title_row = std::ui::rect{ .x = r.x, .y = n.header.y + bar * 0.5, .width = r.width, .height = n.header.height };
                 _ = p.text(std::ui::vec2{ .x = (centre.x + badge + 8.0 * z).round(), .y = middle_for(mut p, title_row, style) }, n.title, style);
-                painters::chevron(mut p, n, std::ui::color::white());
                 if (n.selected) {
                     p.list.stroke(r.expanded(3.0), std::ui::color::white(), radius + 3.0, 2.0);
                 } else if (n.preview) {
@@ -1534,7 +1709,6 @@ namespace std::ui::nodes {
                 style.tracking = 0.08;
                 std::string title = std::ui::upper(n.title);
                 _ = p.text(std::ui::vec2{ .x = x.round(), .y = middle_for(mut p, n.header, style) }, title.as_str(), style);
-                painters::chevron(mut p, n, ink);
                 if (n.selected) {
                     p.list.stroke(r.expanded(4.0), amber, 0.0, 1.5);
                 } else if (n.preview) {
@@ -1615,7 +1789,6 @@ namespace std::ui::nodes {
                 style.face = std::ui::font_face::semibold;
                 style.tracking = 0.04;
                 _ = p.text(std::ui::vec2{ .x = x.round(), .y = middle_for(mut p, n.header, style) }, n.title, style);
-                painters::chevron(mut p, n, tone);
             }
 
             void pin(mut std::ui::painter& p, pin_part& n) {
@@ -1674,7 +1847,6 @@ namespace std::ui::nodes {
                 mut std::ui::text_style style = p.tokens.style(std::ui::text_role::label, black);
                 style.face = std::ui::font_face::semibold;
                 _ = p.text(std::ui::vec2{ .x = x.round(), .y = middle_for(mut p, n.header, style) }, n.title, style);
-                painters::chevron(mut p, n, black);
                 if (n.preview) {
                     dashed_box(mut p.list, r.expanded(5.0 * z), line, 6.0 * z, accent);
                 } else if (n.hover > 0.0 && !n.selected) {
@@ -2037,14 +2209,15 @@ namespace std::ui::nodes {
     private bool fuzzy(std::str text, std::str query) {
         mut usize at = 0;
         for (usize i : 0..text.length()) {
-            if (at < query.length() && lower(text.byte(i)) == lower(query.byte(at))) {
+            if (at < query.length() && lower_byte(text.byte(i)) == lower_byte(query.byte(at))) {
                 at += 1;
             }
         }
         return at == query.length();
     }
 
-    private u8 lower(u8 b) {
+    // `b` as a small letter when it is a big ASCII one
+    private u8 lower_byte(u8 b) {
         return if (b >= 65 && b <= 90) { b + 32 } else { b };
     }
 

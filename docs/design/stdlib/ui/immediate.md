@@ -25,7 +25,7 @@ The immediate-mode front-end of [`std::ui`](core.md) ([draft 35](../../drafts/35
 - `f.window(title, start)` is a window that is dragged by its title bar, brought to the front by a press anywhere on it and **resized by the grip** in its bottom-right corner; `start` places it the first time. With height 0 it is as high as its content; with a height given (or once resized) it keeps its height and its content **scrolls** (wheel, or the bar on its right). Each window draws into its own list; `finish` stacks them, front window last.
 - A container returns an `im::scope`, a view that borrows its parent mutably; widgets are its methods and it ends at its `}`. `section(label, open_at_first)` (collapsible, animated chevron), `tree(label, open_at_first)` (a smaller node with a guide line along its children), `card()` (a raised box), `row()` (side by side), `id(key)` (ids include `key`, for loops).
 - `grid(columns)` places its widgets in equal columns, left to right, then down; `available_width()` in it is a cell.
-- `scroll(height)` is a part `height` pixels high whose content scrolls: the wheel over it (the innermost area under the cursor takes it), or dragging the bar's thumb. The offset stays in range when the content shrinks. Content less than a pixel taller than the part (rounding) doesn't make a bar. `scroll_by(pixels)` on the area's scope scrolls it from the next frame (kept in range): lists that scroll while something is dragged near their edge.
+- `scroll(height)` is a part `height` pixels high whose content scrolls: the wheel over it (the innermost area under the cursor that can still move that way takes it; one at its end, or with nothing to scroll, passes the wheel to the area around it), or dragging the bar's thumb. The offset stays in range when the content shrinks. Content less than a pixel taller than the part (rounding) doesn't make a bar. `scroll_by(pixels)` on the area's scope scrolls it from the next frame (kept in range): lists that scroll while something is dragged near their edge.
 - **`styled(theme)`** draws its widgets with another theme (denser, other colours, square corners, checkboxes for bools) and gives the parent's theme back at its `}`: a style change can't be left pushed (draft 35 §3.3).
   ```edax
   {
@@ -61,9 +61,11 @@ The immediate-mode front-end of [`std::ui`](core.md) ([draft 35](../../drafts/35
 | `checkbox(label, mut b)`, `toggle(label, mut b)` | True in the frame `b` changed |
 | `boolean(label, mut b)` | A toggle or a checkbox, as `theme.controls.boolean` says |
 | `slider(label, mut v, min, max)` | Any number type; the value is shown with two decimals (floats) or whole |
-| `number(label, mut v, min, max)`, `drag(label, mut v, speed)` | A number field: dragged sideways, typed after a click (Enter takes it, Escape drops it), arrows step; `number` stays in its range and shows how far it is |
-| `input_text(label, mut text)` | A one-line text field (`ui::text_edit`): caret, selection with the mouse or Shift, Ctrl+arrows by word, Home/End, Ctrl+A/C/X/V, Ctrl+Z/Y; it scrolls to keep the caret in |
+| `number(label, mut v, min, max)`, `drag(label, mut v, speed)` | A number field: dragged sideways, typed after a click (Enter takes it, Escape drops it; a comma counts as the decimal point, so `,5` is 0.5), arrows step; `number` stays in its range and shows how far it is |
+| `input_text(label, mut text)` | A one-line text field (`ui::text_edit`): caret (it blinks, fades or stays, as `theme.motion.caret` says: `ui::caret_style`), selection with the mouse or Shift, Ctrl+arrows by word, Home/End, Ctrl+A/C/X/V, Ctrl+Z/Y; it scrolls to keep the caret in |
 | `edit_next_field()`, `text_done()`, `text_editing()` | The next text field starts typing at once with its text selected (renaming in place); whether Enter was pressed in the last text field this frame, and whether it still has the caret (a click elsewhere ends typing) |
+| `edit_next_field_at(offset)`, `text_caret()`, `text_box()` | The next text field types on with its caret at byte `offset` and nothing selected (a field typed in already moves its caret there): after a word was put in from a list. The last text field's caret (a byte offset; its text's length when it has none) and its box on the screen, for a list of words under it |
+| `mark_next_field(marks)` | The next text field draws parts of its text (`text_mark`: byte range and colour) in their own colours: unknown names in red, keywords |
 | `combo(label, mut index, items)` | One of `items` from a list below the field (above it when there is no room); up and down change it while focused |
 | `choice(label, mut e)` | An enum's alternatives without payloads, by name (`std::meta::alternatives`) |
 | `tooltip(text)` | Shows `text` next to the cursor when the widget before it has been hovered for 0.45 s |
@@ -73,7 +75,10 @@ The immediate-mode front-end of [`std::ui`](core.md) ([draft 35](../../drafts/35
 | `placeholder(text)` | A faint text in the next text field while it is empty |
 | `spacer()`, `bar_separator()` | In a row: take the room left (push what follows to the end), a thin line between groups |
 | `menu(label)` → scope with `menu_item(icon, label, shortcut)`, `menu_check(label, mut on)` | A flat button that opens a popup; hovering another menu while one is open switches |
-| `popup_at(name, anchor, wide, flip)` → scope | A popup `wide` pixels wide under a button the program drew at `anchor`, its right edge at the anchor's (above the anchor when it fits there and not under it); `flip` (the button's click) opens and closes it, a press elsewhere or Escape closes it. Any widgets go in the scope (a view-settings popup with a slider) |
+| `menu_item_marked(icon, label, shortcut, mark)` | A menu item with a bar of `mark` along its left edge: kinds told apart by colour in a long list |
+| `submenu(icon, label, wide)` → scope | An item with an arrow, in a menu or popup: while it is hovered more items open beside it, `wide` pixels wide, to the right (to the left without room); a press in them keeps the popup open, choosing one closes both, hovering another row closes them. One level deep |
+| `menu_item_columns(label, detail, label_width, mark)` | A compact row (no gap between rows) with a bar of `mark`, the label in a column `label_width` wide and `detail` after it in muted caption text, cut at the row's end: a list of names with their help that reads like a table |
+| `popup_at(name, anchor, wide, flip)` → scope | A popup `wide` pixels wide under a button the program drew at `anchor`, its right edge at the anchor's (above the anchor when it fits there and not under it; kept inside the frame sideways, and as low as it can be while still seen when it fits neither way); `flip` (the button's click) opens and closes it, a press elsewhere or Escape closes it. Any widgets go in the scope (a view-settings popup with a slider) |
 | `close_popup()` | Closes the open popup, menu or combo list: after a choice made in a `popup_at` scope |
 | `available_height()` | The height left below the next widget in a panel or region (tables and log panels given 0 fill it) |
 
@@ -93,6 +98,7 @@ Own widgets are methods of the program's own interface, implemented for `im::sco
 | `s.storage(id)` | The widget's `widget_storage` (numbers, text, points) between frames; its buffers are reused |
 | `s.scroll_unused()`, `s.take_scroll()` | Whether the wheel is still free this frame; taking it (inner widgets first) |
 | `s.region(id, rect, space)` | A part of the window at `rect` (not in the flow), clipped and scrolled: panes of splits |
+| `s.region_within(id, area, clip, space)` | The same, laid out in `area` but clipped to `clip`: a box partly outside the view keeps its content where it is instead of pushing it into the part that shows |
 | `f.panel(id, rect, order)` | A window without a title bar at `rect`, its own layer at `order` (below 16: under every window): docked windows |
 | `s.painter()` | A `ui::painter` drawing into the scope's window with the current theme |
 | `s.theme()` | The tokens in use |

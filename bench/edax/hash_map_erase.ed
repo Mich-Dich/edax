@@ -1,0 +1,26 @@
+// Churn: 5M inserts of random keys, each erasing the key inserted 100k steps before (a window of
+// live keys, so the table fills with deleted slots), plus a lookup of a recent key per step.
+import std;
+
+i32 main() {
+    usize window = 100000;
+    mut std::hash_map<u64, u64> m = default;
+    mut std::darray<u64> recent = default;
+    recent.resize(window, 0);
+    mut u64 x = 88172645463325252;
+    mut u64 hits = 0;
+    for (usize i : 0..5000000) {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        usize slot = i % window;
+        if (i >= window) { _ = m.remove(recent[slot]); }
+        m.insert(x, cast<u64>(i));
+        recent[slot] = x;
+        if (m.contains(recent[(i * 7) % window])) { hits += 1; }
+    }
+    mut u64 sum = 0;
+    for (std::map_entry<u64, u64> e : m.entries()) { sum += e.value; }
+    std::println(f"{m.length()} {hits} {sum}");
+    return 0;
+}

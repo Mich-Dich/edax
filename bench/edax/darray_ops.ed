@@ -1,0 +1,36 @@
+// std::darray beyond push and index: retain, insert and remove in the middle, swap_remove,
+// append, contains, truncate and resize, and drain, on arrays of 100k to 2M u32.
+import std;
+
+i32 main() {
+    mut u64 check = 0;
+    mut u32 seed = 12345;
+    for (u32 round : 0..10) {
+        mut std::darray<u32> a = default;
+        for (u32 i : 0..2000000) {
+            seed = seed *% 1664525 +% 1013904223;
+            a.push(seed >> 8);
+        }
+        a.retain([](u32& v) { return v % 3 != 0; });
+        check += cast<u64>(a.length());
+        mut std::darray<u32> b = default;
+        for (u32 i : 0..100000) { b.push(i); }
+        for (u32 k : 0..2000) {
+            seed = seed *% 1664525 +% 1013904223;
+            usize at = cast<usize>(seed >> 8) % b.length();
+            b.insert(at, k);
+            seed = seed *% 1664525 +% 1013904223;
+            check += cast<u64>(b.remove(cast<usize>(seed >> 8) % b.length()));
+        }
+        for (u32 k : 0..50000) { check += cast<u64>(b.swap_remove(cast<usize>(k) % b.length())); }
+        a.append(b.as_span());
+        for (u32 k : 0..200) {
+            if (b.contains(k * 7919)) { check += 1; }
+        }
+        a.truncate(1000000);
+        a.resize(1200000, 7);
+        for (u32 v : a.drain()) { check +%= cast<u64>(v); }
+    }
+    std::println(f"{check}");
+    return 0;
+}

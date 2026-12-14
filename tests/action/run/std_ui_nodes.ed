@@ -4,7 +4,7 @@
 // by the box, box selection, Delete, the add-node request, zoom at the cursor, subway links in 8
 // directions (sharp and rounded), topological order with a cycle, draw_list::insert and polyline;
 // then widgets in nodes (a slider drags its value, not the node), inline pin widgets hidden while
-// linked, collapsing, reroute points (added, moved, removed) and arranging the selection.
+// linked, reroute points (added, moved, removed) and arranging the selection.
 import std;
 namespace ui = std::ui;
 namespace im = std::ui::immediate;
@@ -228,7 +228,7 @@ void main() {
         std::error(n) => std::println(f"cycle at node {n}"),
     }
 
-    // ---- a second graph: widgets in nodes, collapsing, reroute points, arranging ----
+    // ---- a second graph: widgets in nodes, reroute points, arranging ----
     mut im::context c2 = im::context::create(ui::theme::studio(ui::color::hex(0x3b82f6), ui::brightness::dark));
     c2.skin() = ui::skin::studio();
     mut nodes::view_state v = default;
@@ -252,16 +252,6 @@ void main() {
     _ = frame_of(mut c2, mut v, mut h, at(corner));
     _ = drag(mut c2, mut v, mut h, field, field - ui::vec2{ .x = 60.0 });
     std::println(f"inline widget: moved while unlinked {level_unlinked != 0.25}, the node stayed {h.at[2].x == 280.0 || h.at[2].x < 280.0}; once linked it is gone: value kept {h.level == level_unlinked}, the press moved the node to {h.at[2].x}");
-
-    // The chevron collapses Time to its header; its pin moves to the header's edge.
-    ui::rect time_box = v.boxes[0].bounds;
-    ui::vec2 chevron = ui::vec2{ .x = time_box.right() - 16.0, .y = time_box.y + 15.0 };
-    _ = drag(mut c2, mut v, mut h, chevron, chevron);
-    _ = frame_of(mut c2, mut v, mut h, at(corner));
-    std::println(f"collapsed: height {time_box.height} -> {v.boxes[0].bounds.height}, pin at the header's middle {pin_at(v, 11).y == v.boxes[0].bounds.y + 15.0}");
-    _ = drag(mut c2, mut v, mut h, chevron, chevron);
-    _ = frame_of(mut c2, mut v, mut h, at(corner));
-    std::println(f"open again: height {v.boxes[0].bounds.height}");
 
     // Alt and a click on a link adds a reroute point; dragging it moves it; Alt and a click on it
     // removes it.
@@ -294,4 +284,22 @@ void main() {
     f32 gap1 = v.boxes[1].bounds.y - v.boxes[0].bounds.bottom();
     f32 gap2 = v.boxes[2].bounds.y - v.boxes[1].bounds.bottom();
     std::println(f"spread down: equal gaps {(gap1 - gap2).abs() < 1.5}");
+
+    // Snapping: while dragged a shadow shows where the node lands; let go, its corner is on the grid.
+    v.look.snap = 20.0;
+    v.look.grid = nodes::grid_kind::levels;
+    v.look.major_every = 5;
+    v.look.origin_lines = true;
+    v.selected.clear();
+    _ = frame_of(mut c2, mut v, mut h, at(corner));
+    ui::rect first = v.boxes[0].bounds;
+    ui::vec2 grab = ui::vec2{ .x = first.x + 30.0, .y = first.y + 10.0 };
+    _ = frame_of(mut c2, mut v, mut h, ui::input{ .cursor = grab, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
+    _ = frame_of(mut c2, mut v, mut h, ui::input{ .cursor = grab + ui::vec2{ .x = 33.0, .y = 17.0 }, .mouse_down = true, .dt = 0.016 });
+    usize shadows = v.shadows.length();
+    f32 free_x = h.at[0].x;
+    _ = frame_of(mut c2, mut v, mut h, ui::input{ .cursor = grab + ui::vec2{ .x = 33.0, .y = 17.0 }, .mouse_released = true, .dt = 0.016 });
+    _ = frame_of(mut c2, mut v, mut h, at(corner));
+    bool on_grid = (h.at[0].x / 20.0).round() * 20.0 == h.at[0].x && (h.at[0].y / 20.0).round() * 20.0 == h.at[0].y;
+    std::println(f"snap: {shadows} shadow while dragged, moved freely {free_x != (free_x / 20.0).round() * 20.0}, on the grid when let go {on_grid}, no shadow after {v.shadows.is_empty()}");
 }

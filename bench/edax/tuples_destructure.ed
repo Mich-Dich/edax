@@ -1,0 +1,35 @@
+// Tuples: 30M calls of a function returning a (u64, u64, u32) tuple, taken apart at the call;
+// then 2M (u32, u32) pairs in a darray, destructured in a loop 20 times.
+import std;
+
+(u64, u64, u32) split(u64 x, u64 d) {
+    return (x / d, x % d, cast::truncate<u32>(x & 255));
+}
+
+i32 main() {
+    mut u64 seed = 12345;
+    mut u64 a = 0;
+    mut u64 b = 0;
+    mut u64 c = 0;
+    for (u32 i : 0..30000000) {
+        seed = seed *% 6364136223846793005 +% 1442695040888963407;
+        (u64 q, u64 r, u32 low) = split(seed >> 20, cast<u64>(i % 97 + 3));
+        a +%= q;
+        b += r;
+        c += cast<u64>(low);
+    }
+    mut std::darray<(u32, u32)> pairs = std::darray<(u32, u32)>::with_capacity(2000000);
+    for (u32 i : 0..2000000) {
+        seed = seed *% 6364136223846793005 +% 1442695040888963407;
+        pairs.push((cast::truncate<u32>(seed >> 40), i));
+    }
+    mut u64 d = 0;
+    for (u32 round : 0..20) {
+        for ((u32, u32) p : pairs) {
+            auto (key, index) = p;
+            d +%= cast<u64>(key ^ index) + cast<u64>(round);
+        }
+    }
+    std::println(f"{a} {b} {c} {d}");
+    return 0;
+}

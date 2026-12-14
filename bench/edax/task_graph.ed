@@ -1,0 +1,43 @@
+// A frame's job graph on std::thread_pool: 16 independent jobs, then 4 jobs that each wait for 4 of
+// those, then one that joins them; 5000 frames. Each job sums a slice of a shared table.
+import std;
+
+u64 work(std::shared_ptr<std::darray<u32>>& table, usize part, u64 seed) {
+    mut u64 s = seed;
+    for (usize i : part * 2048..part * 2048 + 2048) { s = s +% cast<u64>((*table)[i]) *% 31; }
+    return s;
+}
+
+i32 main() {
+    mut std::darray<u32> values = default;
+    mut u32 x = 2463534242;
+    for (u32 i : 0..32768) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        values.push(x);
+    }
+    std::shared_ptr<std::darray<u32>> table = std::shared_ptr<std::darray<u32>>::make(move values);
+    std::thread_pool pool = std::thread_pool::make(std::thread_pool::options{ .threads = std::thread::available_parallelism() });
+    mut u64 total = 0;
+    for (u64 frame : 0..5000) {
+        mut std::darray<std::thread_pool::task<u64>> first = default;
+        for (usize j : 0..16) {
+            std::shared_ptr<std::darray<u32>> t = table.clone();
+            first.push(pool.spawn([move t, j, frame]() -> u64 { return work(t, j, frame); }));
+        }
+        mut std::darray<u64> firsts = default;
+        for (std::thread_pool::task<u64> task : move first) { firsts.push(task.join()); }
+        mut std::darray<std::thread_pool::task<u64>> second = default;
+        for (usize g : 0..4) {
+            std::shared_ptr<std::darray<u32>> t = table.clone();
+            u64 seed = firsts[g * 4] ^ firsts[g * 4 + 1] ^ firsts[g * 4 + 2] ^ firsts[g * 4 + 3];
+            second.push(pool.spawn([move t, g, seed]() -> u64 { return work(t, 4 + g, seed); }));
+        }
+        mut u64 last = 0;
+        for (std::thread_pool::task<u64> task : move second) { last = last +% task.join(); }
+        total = total +% work(table, 15, last);
+    }
+    std::println(f"{total}");
+    return 0;
+}

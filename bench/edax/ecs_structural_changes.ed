@@ -1,0 +1,51 @@
+// std::ecs structural changes every frame: 100k entities; each of 100 frames gives a burning
+// component to 10k of them and takes it from 10k others, destroys 2k and spawns 2k new ones, then
+// runs one system over the burning entities and one over everything that moves.
+import std;
+import std::ecs;
+
+namespace ecs = std::ecs;
+
+struct position { f32 x = 0.0; f32 y = 0.0; }
+struct velocity { f32 x = 0.0; f32 y = 0.0; }
+struct burning { f32 heat = 0.0; }
+struct health { f32 value = 100.0; }
+
+i32 main() {
+    mut ecs::world w = ecs::world::make();
+    mut std::darray<ecs::entity> all = default;
+    mut u32 seed = 12345;
+    for (u32 i : 0..100000) {
+        seed = seed *% 1664525 +% 1013904223;
+        f32 r = cast::round<f32>(seed >> 8) / 16777216.0;
+        all.push(w.spawn(position{ .x = r * 100.0, .y = 0.0 }, velocity{ .x = r - 0.5, .y = 1.0 }, health{}));
+    }
+    mut u64 spawned = 0;
+    for (u32 frame : 0..100) {
+        for (u32 k : 0..10000) {
+            seed = seed *% 1664525 +% 1013904223;
+            usize a = cast<usize>(seed >> 8) % all.length();
+            w.add(all[a], burning{ .heat = cast::round<f32>(k % 10) });
+            seed = seed *% 1664525 +% 1013904223;
+            usize b = cast<usize>(seed >> 8) % all.length();
+            w.remove<burning>(all[b]);
+        }
+        for (u32 k : 0..2000) {
+            seed = seed *% 1664525 +% 1013904223;
+            usize d = cast<usize>(seed >> 8) % all.length();
+            w.destroy(all[d]);
+            f32 r = cast::round<f32>(seed >> 8) / 16777216.0;
+            all[d] = w.spawn(position{ .x = r * 100.0, .y = 0.0 }, velocity{ .x = 0.5 - r, .y = 1.0 }, health{});
+            spawned += 1;
+        }
+        w.each([](mut health& h, burning& b) { h.value -= b.heat * 0.01; });
+        w.each([](mut position& p, velocity& v) {
+            p.x += v.x * 0.016;
+            p.y += v.y * 0.016;
+        });
+    }
+    mut i64 sum = 0;
+    w.each([mut &sum](position& p, health& h) { sum += cast::truncate<i64>(p.x * 100.0) + cast::truncate<i64>(p.y * 100.0) + cast::truncate<i64>(h.value * 100.0); });
+    std::println(f"{sum} {w.count_with<burning>()} {spawned} {w.count()}");
+    return 0;
+}

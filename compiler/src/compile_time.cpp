@@ -1675,7 +1675,10 @@ struct Evaluator::Impl {
             if (len < w) {
                 std::size_t pad   = w - len;
                 bool        right = spec.align == '>' || (spec.align == 0 && (v.kind == Value::Kind::integer || v.kind == Value::Kind::floating));
-                if (spec.align == '^') text = std::string(pad / 2, ' ') + text + std::string(pad - pad / 2, ' ');
+                if (spec.align == '0') {   // zeros after the sign
+                    std::size_t sign = !text.empty() && (text[0] == '-' || text[0] == '+') ? 1 : 0;
+                    text.insert(sign, std::string(pad, '0'));
+                } else if (spec.align == '^') text = std::string(pad / 2, ' ') + text + std::string(pad - pad / 2, ' ');
                 else if (right) text = std::string(pad, ' ') + text;
                 else text += std::string(pad, ' ');
             }

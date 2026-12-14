@@ -1,0 +1,30 @@
+// 4 threads adding 5M each to one shared std::atomic (contended), then to one counter each on its
+// own cache line (std::cache_aligned), summed.
+import std;
+
+i32 main() {
+    std::shared_ptr<std::atomic<u64>> shared = std::shared_ptr<std::atomic<u64>>::make(std::atomic<u64>::make(0));
+    mut std::darray<std::thread::handle<void>> ts = default;
+    for (u32 t : 0..4) {
+        std::shared_ptr<std::atomic<u64>> c = shared.clone();
+        ts.push(std::thread::spawn([move c]() {
+            for (u32 i : 0..5000000) { _ = c->fetch_wrapping_add(1, std::memory_order::relaxed); }
+        }));
+    }
+    for (std::thread::handle<void> t : move ts) { t.join(); }
+    mut std::darray<std::cache_aligned<std::atomic<u64>>> own = default;
+    for (u32 t : 0..4) { own.push(std::cache_aligned<std::atomic<u64>>::make(std::atomic<u64>::make(0))); }
+    std::shared_ptr<std::darray<std::cache_aligned<std::atomic<u64>>>> counters = std::shared_ptr<std::darray<std::cache_aligned<std::atomic<u64>>>>::make(move own);
+    mut std::darray<std::thread::handle<void>> us = default;
+    for (usize t : 0..4) {
+        std::shared_ptr<std::darray<std::cache_aligned<std::atomic<u64>>>> c = counters.clone();
+        us.push(std::thread::spawn([move c, t]() {
+            for (u32 i : 0..5000000) { _ = (*c)[t]->fetch_wrapping_add(1, std::memory_order::relaxed); }
+        }));
+    }
+    for (std::thread::handle<void> t : move us) { t.join(); }
+    mut u64 sum = 0;
+    for (usize t : 0..4) { sum += (*counters)[t]->load(std::memory_order::relaxed); }
+    std::println(f"{shared->load(std::memory_order::relaxed)} {sum}");
+    return 0;
+}

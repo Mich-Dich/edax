@@ -839,6 +839,26 @@ namespace std::ui::immediate {
             return this.ctx.last_text_editing;
         }
 
+        void edit_next_field_at(usize offset) mut {
+            if (this.visible) {
+                this.ctx.edit_next = true;
+                this.ctx.edit_next_caret = std::some(offset);
+            }
+        }
+
+        void mark_next_field(std::span<text_mark> marks) mut {
+            this.ctx.next_marks.clear();
+            for (text_mark& m : marks) { this.ctx.next_marks.push(m); }
+        }
+
+        usize text_caret() {
+            return this.ctx.last_text_caret;
+        }
+
+        std::ui::rect text_box() {
+            return this.ctx.last_text_box;
+        }
+
         void spacer() mut {
             if (!this.visible) {
                 return;
@@ -879,7 +899,8 @@ namespace std::ui::immediate {
             widget_state last = this.ctx.state_of(body);
             ui::rect box = ui::rect{ .x = r.x, .y = r.bottom() + 2.0, .width = last.size.x.max(180.0 * t.density), .height = last.size.y };
             if (this.ctx.open_popup == wid && !resp.clicked) {
-                bool elsewhere = this.ctx.in.mouse_pressed && !box.contains(this.ctx.in.cursor) && !r.contains(this.ctx.in.cursor);
+                bool in_submenu = this.ctx.open_submenu != 0 && this.ctx.submenu_box.contains(this.ctx.in.cursor);
+                bool elsewhere = this.ctx.in.mouse_pressed && !box.contains(this.ctx.in.cursor) && !r.contains(this.ctx.in.cursor) && !in_submenu;
                 if (elsewhere || this.ctx.in.pressed(ui::key::escape)) {
                     this.ctx.open_popup = 0;
                 }
@@ -925,6 +946,7 @@ namespace std::ui::immediate {
             if (flip) {
                 this.ctx.open_popup = if (this.ctx.open_popup == wid) { 0 } else { wid };
                 this.ctx.popup_is_menu = false;
+                this.ctx.open_submenu = 0;
             }
             u64 body = std::hash_combine(wid, 0x706f7075);
             widget_state last = this.ctx.state_of(body);
@@ -933,14 +955,28 @@ namespace std::ui::immediate {
             bool below_fits = box.bottom() <= this.ctx.frame_size.y;
             if (!below_fits && anchor.y - 4.0 - box.height >= 0.0) {
                 box.y = (anchor.y - 4.0 - box.height).round();
+            } else if (!below_fits) {
+                // fits neither under nor above: as low as it can be and still be seen
+                box.y = (this.ctx.frame_size.y - box.height).max(0.0).round();
+            }
+            // inside the frame from side to side
+            if (box.right() > this.ctx.frame_size.x) {
+                box.x = (this.ctx.frame_size.x - box.width).round();
+            }
+            if (box.x < 0.0) {
+                box.x = 0.0;
             }
             if (this.ctx.open_popup == wid && !flip) {
-                bool elsewhere = this.ctx.in.mouse_pressed && !box.contains(this.ctx.in.cursor) && !anchor.contains(this.ctx.in.cursor);
+                bool in_submenu = this.ctx.open_submenu != 0 && this.ctx.submenu_box.contains(this.ctx.in.cursor);
+                bool elsewhere = this.ctx.in.mouse_pressed && !box.contains(this.ctx.in.cursor) && !anchor.contains(this.ctx.in.cursor) && !in_submenu;
                 if (elsewhere || this.ctx.in.pressed(ui::key::escape)) {
                     this.ctx.open_popup = 0;
                 }
             }
             if (this.ctx.open_popup != wid) {
+                if (this.ctx.open_popup == 0) {
+                    this.ctx.open_submenu = 0;
+                }
                 return scope{ .ctx = this.ctx, .id_base = wid, .visible = false, .kind = 0, .layer_index = this.layer_index, .window = this.window };
             }
             usize oi = this.ctx.overlay_layer();
@@ -963,6 +999,7 @@ namespace std::ui::immediate {
 
         void close_popup() mut {
             this.ctx.open_popup = 0;
+            this.ctx.open_submenu = 0;
         }
 
         bool color_picker(std::str name, std::ui::rect swatch, mut std::ui::color& value, bool alpha, bool linear,
@@ -1119,8 +1156,112 @@ namespace std::ui::immediate {
             response resp = menu_entry(mut this, this.make_id(label, where), symbol, label, shortcut, false);
             if (resp.clicked) {
                 this.ctx.open_popup = 0;
+                this.ctx.open_submenu = 0;
             }
             return resp.clicked;
+        }
+
+        bool menu_item_marked(std::ui::icon symbol, std::str label, std::str shortcut, std::ui::color mark,
+                              implicit compile_time std::call_site where) mut {
+            if (!this.visible) {
+                return false;
+            }
+            (response resp, ui::rect r) = menu_row(mut this, this.make_id(label, where), symbol, label, shortcut, false, mark, false);
+            if (resp.clicked) {
+                this.ctx.open_popup = 0;
+                this.ctx.open_submenu = 0;
+            }
+            return resp.clicked;
+        }
+
+        bool menu_item_columns(std::str label, std::str detail, f32 label_width, std::ui::color mark,
+                               implicit compile_time std::call_site where) mut {
+            if (!this.visible) {
+                return false;
+            }
+            u64 wid = this.make_id(label, where);
+            ui::theme t = this.ctx.look;
+            ui::text_style style = t.style(ui::text_role::body, t.colors.text);
+            ui::text_style faint = t.style(ui::text_role::caption, t.colors.text_muted);
+            f32 line = this.ctx.faces.line_height(style);
+            f32 height = (line + 2.0 * t.space.xs).round();
+            ui::rect r = this.ctx.place(this.ctx.room(), height);
+            // rows of these touch
+            mut flow& l = this.ctx.top();
+            if (!l.row && l.columns == 0) {
+                l.cursor_y -= l.gap;
+            }
+            ui::rect clip = this.ctx.layers[this.layer_index].list.current_clip();
+            response resp = this.ctx.respond(wid, r, this.window, clip, false);
+            mut ui::painter p = ui::painter{ .list = this.ctx.layers[this.layer_index].list, .faces = this.ctx.faces, .tokens = this.ctx.look };
+            this.ctx.painters.list_item(mut p, ui::item_part{ .bounds = r, .label = "", .selected = false, .state = resp.state });
+            f32 bar = (3.0 * t.density).max(2.0).round();
+            if (mark.a > 0.0) {
+                p.list.fill(ui::rect{ .x = r.x + 1.0, .y = r.y + 2.0, .width = bar, .height = r.height - 4.0 }, mark, bar * 0.5);
+            }
+            f32 left = r.x + bar + t.space.s;
+            f32 y = (r.y + (height - line) * 0.5).round();
+            p.list.push_clip(ui::rect{ .x = r.x, .y = r.y, .width = (label_width - t.space.s).max(0.0), .height = r.height });
+            _ = p.text(ui::vec2{ .x = left, .y = y }, label, style);
+            p.list.pop_clip();
+            if (!detail.is_empty() && label_width < r.width) {
+                f32 small = p.faces.line_height(faint);
+                p.list.push_clip(ui::rect{ .x = r.x + label_width, .y = r.y, .width = r.width - label_width - t.space.s, .height = r.height });
+                _ = p.text(ui::vec2{ .x = r.x + label_width, .y = (r.y + (height - small) * 0.5).round() }, detail, faint);
+                p.list.pop_clip();
+            }
+            if (resp.clicked) {
+                this.ctx.open_popup = 0;
+                this.ctx.open_submenu = 0;
+            }
+            return resp.clicked;
+        }
+
+        scope submenu(std::ui::icon symbol, std::str label, f32 wide, implicit compile_time std::call_site where) mut {
+            u64 wid = this.make_id(label, where);
+            if (!this.visible) {
+                return scope{ .ctx = this.ctx, .id_base = wid, .visible = false, .kind = 0, .layer_index = this.layer_index, .window = this.window };
+            }
+            ui::theme t = this.ctx.look;
+            (response resp, ui::rect r) = menu_row(mut this, wid, symbol, label, "", false, ui::color::transparent(), true);
+            if (resp.state.hovered || resp.clicked) {
+                this.ctx.open_submenu = wid;
+            }
+            if (this.ctx.open_submenu != wid) {
+                return scope{ .ctx = this.ctx, .id_base = wid, .visible = false, .kind = 0, .layer_index = this.layer_index, .window = this.window };
+            }
+            u64 body = std::hash_combine(wid, 0x7375626d);
+            widget_state last = this.ctx.state_of(body);
+            f32 pad = 2.0 * t.space.xs;
+            f32 span = wide.round();
+            mut ui::rect box = ui::rect{ .x = r.right() + pad + 2.0, .y = (r.y - pad).round(), .width = span, .height = last.size.y };
+            if (box.right() > this.ctx.frame_size.x && r.x - pad - 2.0 - span >= 0.0) {
+                box.x = (r.x - pad - 2.0 - span).round();
+            }
+            if (box.bottom() > this.ctx.frame_size.y) {
+                box.y = (this.ctx.frame_size.y - box.height).max(0.0).round();
+            }
+            this.ctx.submenu_box = box;
+            usize oi = this.ctx.overlay_layer();
+            ui::rect seen = this.ctx.layers[oi].bounds;
+            this.ctx.layers[oi].bounds = if (seen.width <= 0.0) { box } else { seen.united(box) };
+            // its own clip first: the menu it opens from clips to its own box
+            this.ctx.layers[oi].list.push_clip_alone(box.expanded(24.0));
+            if (box.height > 0.0) {
+                mut ui::painter p = ui::painter{ .list = this.ctx.layers[oi].list, .faces = this.ctx.faces, .tokens = this.ctx.look };
+                this.ctx.painters.popup(mut p, ui::popup_part{ .bounds = box });
+            }
+            this.ctx.layers[oi].list.pop_clip();
+            this.ctx.layers[oi].list.push_clip_alone(box);
+            this.ctx.state_of(body).natural_width = 0.0;
+            u64 outer = this.ctx.open_menu;
+            this.ctx.open_menu = 0;
+            f32 top = box.y + pad;
+            this.ctx.layouts.push(flow{
+                .left = box.x + pad, .top = top, .width = (box.width - 2.0 * pad).max(0.0),
+                .cursor_x = box.x + pad, .cursor_y = top, .bottom = top, .right = box.x + pad, .gap = 0.0,
+            });
+            return scope{ .ctx = this.ctx, .id_base = wid, .visible = true, .kind = 11, .layer_index = oi, .window = overlay_window, .owner = body, .inset = pad, .outer_menu = outer };
         }
 
         bool menu_check(std::str label, mut bool& on, implicit compile_time std::call_site where) mut {
@@ -1348,9 +1489,11 @@ namespace std::ui::immediate {
             (ui::rect area, f32 height) = labelled_row(mut this, label);
             response resp = this.interact(wid, area);
             bool asked = std::take(mut this.ctx.edit_next);
+            std::option<usize> caret_at = std::take(mut this.ctx.edit_next_caret);
+            std::darray<text_mark> marks = std::take(mut this.ctx.next_marks);
             bool start = asked || (resp.state.pressed && this.ctx.in.mouse_pressed) || (resp.has_focus && (this.ctx.focus_visible || resp.clicked) && this.ctx.editing != wid);
             std::string hint = std::take(mut this.ctx.next_hint);
-            (bool changed, bool done) = text_field(mut this, wid, mut content, area, resp, start, hint.as_str());
+            (bool changed, bool done) = text_field(mut this, wid, mut content, area, resp, start, hint.as_str(), marks.as_span(), caret_at);
             this.ctx.last_text_done = done;
             this.ctx.last_text_editing = this.ctx.editing == wid;
             return changed;
@@ -1554,8 +1697,8 @@ namespace std::ui::immediate {
         scope scroll(f32 height, implicit compile_time std::call_site where) mut {
             u64 wid = this.make_id("scroll", where);
             if (!this.visible) {
-                this.ctx.layouts.push(this.ctx.top());
-                return scope{ .ctx = this.ctx, .id_base = wid, .visible = false, .kind = 4, .layer_index = this.layer_index, .window = this.window, .owner = wid };
+                // nothing placed: a hidden scope (a closed submenu's) takes no room in the flow around it
+                return scope{ .ctx = this.ctx, .id_base = wid, .visible = false, .kind = 0, .layer_index = this.layer_index, .window = this.window };
             }
             this.ctx.touch(wid);
             ui::rect area = this.ctx.place(this.ctx.room(), height);
@@ -1590,6 +1733,15 @@ namespace std::ui::immediate {
             }
             this.ctx.touch(region_id);
             return open_region(mut this.ctx, region_id, area, space, this.layer_index, this.window);
+        }
+
+        scope region_within(u64 region_id, std::ui::rect area, std::ui::rect clip, f32 space) mut {
+            if (!this.visible) {
+                this.ctx.layouts.push(this.ctx.top());
+                return scope{ .ctx = this.ctx, .id_base = region_id, .visible = false, .kind = 4, .layer_index = this.layer_index, .window = this.window, .owner = region_id };
+            }
+            this.ctx.touch(region_id);
+            return open_region_clipped(mut this.ctx, region_id, area, area.intersection(clip), space, this.layer_index, this.window);
         }
 
         scope hidden_region(u64 region_id) mut {
@@ -1953,6 +2105,12 @@ namespace std::ui::immediate {
                 _ = this.ctx.place(span, height);
                 return;
             }
+            if (this.kind == 11) {
+                this.ctx.state_of(this.owner).size = ui::vec2{ .x = 0.0, .y = (inner.bottom - inner.top + 2.0 * this.inset).round() };
+                this.ctx.open_menu = this.outer_menu;
+                this.ctx.layers[this.layer_index].list.pop_clip();
+                return;
+            }
             if (this.kind == 10) {
                 {
                     mut widget_state& s = this.ctx.state_of(this.owner);
@@ -2036,6 +2194,14 @@ namespace std::ui::immediate {
 
     // A row of an open menu: icon, label, shortcut (or a check mark while `checked`).
     private response menu_entry(mut scope& s, u64 wid, std::ui::icon symbol, std::str label, std::str shortcut, bool checked) {
+        (response resp, std::ui::rect r) = menu_row(mut s, wid, symbol, label, shortcut, checked, std::ui::color::transparent(), false);
+        return resp;
+    }
+
+    // A menu's row: menu_entry with a bar of `mark` on its left (when it isn't transparent) and an arrow on its right
+    // (a submenu); its response and where it is. Hovering a row that isn't the open submenu's closes that submenu.
+    private (response, std::ui::rect) menu_row(mut scope& s, u64 wid, std::ui::icon symbol, std::str label, std::str shortcut, bool checked,
+                                               std::ui::color mark, bool arrow) {
         std::ui::theme t = s.ctx.look;
         f32 height = (t.controls.row_height * t.density).round();
         std::ui::rect r = s.ctx.place(s.ctx.room(), height);
@@ -2069,7 +2235,19 @@ namespace std::ui::immediate {
             f32 w = p.faces.measure(shortcut, faint).x;
             _ = p.text(std::ui::vec2{ .x = (r.right() - pad - w).round(), .y = y }, shortcut, faint);
         }
-        return resp;
+        if (mark.a > 0.0) {
+            f32 bar = (3.0 * t.density).max(2.0).round();
+            p.list.fill(std::ui::rect{ .x = r.x + 1.0, .y = r.y + 3.0, .width = bar, .height = r.height - 6.0 }, mark, bar * 0.5);
+        }
+        if (arrow) {
+            f32 a = (height * 0.5).round();
+            p.list.draw_icon(std::ui::icon::chevron_right, std::ui::rect{ .x = (r.right() - pad - a).round(), .y = (r.y + (height - a) * 0.5).round(), .width = a, .height = a },
+                t.colors.text_muted.mix(t.colors.text, resp.state.hover));
+        }
+        if (resp.state.hovered && s.ctx.open_submenu != 0 && s.ctx.open_submenu != wid && !s.ctx.submenu_box.contains(s.ctx.in.cursor)) {
+            s.ctx.open_submenu = 0;
+        }
+        return (resp, r);
     }
 
     // A button of `look` with the id `wid`; true when clicked.
@@ -2108,9 +2286,10 @@ namespace std::ui::immediate {
             response typing = s.interact(typed_id, typed_area);
             f64 before = value;
             mut std::string typed = std::take(mut s.ctx.number_text);
-            (bool edited, bool done) = text_field(mut s, typed_id, mut typed, typed_area, typing, false, "");
+            std::darray<text_mark> no_marks = default;
+            (bool edited, bool done) = text_field(mut s, typed_id, mut typed, typed_area, typing, false, "", no_marks.as_span(), std::none);
             if (done) {
-                match (typed.as_str().trim().parse<f64>()) {
+                match (typed_number(typed.as_str())) {
                     std::some(v) => { value = if (is_float) { v.clamp(low, high) } else { v.round().clamp(low, high) }; },
                     std::none => {},
                 }
@@ -2301,7 +2480,8 @@ namespace std::ui::immediate {
     // A one-line text field in `field`: starts typing when `start`, edits `text` with the frame's
     // keys while typing, and draws the field, the selection, the text and the caret. Returns
     // (changed, Enter pressed).
-    private (bool, bool) text_field(mut scope& s, u64 wid, mut std::string& text, std::ui::rect field, response resp, bool start, std::str hint) {
+    private (bool, bool) text_field(mut scope& s, u64 wid, mut std::string& text, std::ui::rect field, response resp, bool start, std::str hint,
+        std::span<text_mark> marks, std::option<usize> caret_at) {
         std::ui::theme t = s.ctx.look;
         std::ui::text_style style = t.style(std::ui::text_role::body, t.colors.text);
         f32 pad = t.space.s;
@@ -2313,8 +2493,18 @@ namespace std::ui::immediate {
             s.ctx.focused = wid;
             s.ctx.caret_phase = 0.0;
             mut std::ui::text_edit& e = s.ctx.edits.get_or_insert(wid, std::ui::text_edit{});
-            if (!resp.state.pressed) {
-                e.select_all(text.as_str());
+            match (caret_at) {
+                std::some(at) => e.place(text.as_str(), at.min(text.length()), false),
+                std::none => { if (!resp.state.pressed) { e.select_all(text.as_str()); } },
+            }
+        } else if (s.ctx.editing == wid) {
+            // typed in already: the caret moves where it was asked to
+            match (caret_at) {
+                std::some(at) => {
+                    s.ctx.edits.get_or_insert(wid, std::ui::text_edit{}).place(text.as_str(), at.min(text.length()), false);
+                    s.ctx.caret_phase = 0.0;
+                },
+                std::none => {},
             }
         }
         bool typing = s.ctx.editing == wid;
@@ -2365,6 +2555,8 @@ namespace std::ui::immediate {
         } else {
             s.ctx.edits.get_or_insert(wid, std::ui::text_edit{}).scroll = scroll;
         }
+        s.ctx.last_text_caret = if (caret_shown) { cursor } else { text.length() };
+        s.ctx.last_text_box = field;
         f32 line = s.ctx.faces.line_height(style);
         f32 text_y = field.y + ((field.height - line) * 0.5).round();
         f32 phase = s.ctx.caret_phase;
@@ -2380,15 +2572,61 @@ namespace std::ui::immediate {
             if (text.is_empty() && !hint.is_empty()) {
                 _ = p.text(std::ui::vec2{ .x = inner.x, .y = text_y }, hint, t.style(std::ui::text_role::body, t.colors.text_faint));
             }
-            _ = p.text(std::ui::vec2{ .x = inner.x - scroll, .y = text_y }, text.as_str(), style);
-            if (caret_shown && phase < 0.6) {
+            if (marks.is_empty()) {
+                _ = p.text(std::ui::vec2{ .x = inner.x - scroll, .y = text_y }, text.as_str(), style);
+            } else {
+                // the text in runs: the marked parts in their colours, the rest as usual
+                mut usize at = 0;
+                while (at < text.length()) {
+                    mut usize end = text.length();
+                    mut std::ui::color tone = style.color;
+                    for (text_mark& m : marks) {
+                        if (m.from <= at && at < m.to) {
+                            end = end.min(m.to);
+                            tone = m.color;
+                        } else if (m.from > at && m.from < end) {
+                            end = m.from;
+                        }
+                    }
+                    end = end.min(text.length()).max(at + 1);
+                    // runs end on character boundaries
+                    while (end < text.length() && (text.as_str().byte(end) & 0xc0) == 0x80) { end = end + 1; }
+                    f32 x = s.ctx.faces.measure(text.as_str().slice(0, at), style).x;
+                    mut std::ui::text_style run = style;
+                    run.color = tone;
+                    _ = p.text(std::ui::vec2{ .x = inner.x - scroll + x, .y = text_y }, text.as_str().slice(at, end), run);
+                    at = end;
+                }
+            }
+            // the caret: blinking, fading or steady as the theme says
+            f32 shown = match (t.motion.caret) {
+                std::ui::caret_style::blink => if (phase < 0.6) { 1.0 } else { 0.0 },
+                std::ui::caret_style::fade => 0.5 + 0.5 * std::math::cos(cast<std::math::radians>(phase * std::math::tau)),
+                std::ui::caret_style::steady => 1.0,
+            };
+            if (caret_shown && shown > 0.0) {
                 f32 x = (inner.x + caret_x - scroll).round() + 0.5;
-                p.list.line(std::ui::vec2{ .x = x, .y = text_y + 1.0 }, std::ui::vec2{ .x = x, .y = text_y + line - 1.0 }, 1.5, t.colors.primary);
+                p.list.line(std::ui::vec2{ .x = x, .y = text_y + 1.0 }, std::ui::vec2{ .x = x, .y = text_y + line - 1.0 }, 1.5, t.colors.primary.with_alpha(t.colors.primary.a * shown));
             }
             p.list.pop_clip();
         }
         return (changed, done);
     }
+
+    // A typed number: a comma counts as the decimal point too (",5" is 0.5)
+    private std::option<f64> typed_number(std::str text) {
+        mut std::string plain = default;
+        mut bool first = true;
+        for (std::str part : text.trim().split(',')) {
+            if (!first) {
+                plain.push_str(".");
+            }
+            plain.push_str(part);
+            first = false;
+        }
+        return plain.as_str().parse<f64>();
+    }
+
 
     // A number in a field (drag, number): dragged sideways at `speed` per pixel, typed after a click
     // without moving, changed by arrows while focused; kept in [low, high] when `bounded`.
@@ -2407,9 +2645,10 @@ namespace std::ui::immediate {
         if (s.ctx.editing == wid) {
             // Typing a number: Enter takes it, Escape (in the context) drops it.
             mut std::string typed = std::take(mut s.ctx.number_text);
-            (bool edited, bool done) = text_field(mut s, wid, mut typed, field, resp, false, "");
+            std::darray<text_mark> no_marks = default;
+            (bool edited, bool done) = text_field(mut s, wid, mut typed, field, resp, false, "", no_marks.as_span(), std::none);
             if (done) {
-                match (typed.as_str().trim().parse<f64>()) {
+                match (typed_number(typed.as_str())) {
                     std::some(v) => { value = if (bounded) { v.clamp(low, high) } else { v }; },
                     std::none => {},
                 }
@@ -2421,7 +2660,7 @@ namespace std::ui::immediate {
         // left with Tab while typed: the typed number counts
         if (s.ctx.tab_from == wid) {
             s.ctx.tab_from = 0;
-            match (s.ctx.tab_text.as_str().trim().parse<f64>()) {
+            match (typed_number(s.ctx.tab_text.as_str())) {
                 std::some(v) => { value = if (bounded) { v.clamp(low, high) } else { v }; },
                 std::none => {},
             }
@@ -2493,17 +2732,22 @@ namespace std::ui::immediate {
     }
 
     // The end of a scroll area (or of a window of a fixed height) showing `area` of content
-    // `content` pixels high: the wheel over it (if no inner area used it), the bar on its right
+    // `content` pixels high: the wheel over it (if no inner area used it, and it can move), the bar on its right
     // (dragging its thumb), the offset kept in range.
     // A scroll area (kind 6) at `area` in layer `index`: clipped, its content `padding` inside.
     private scope open_region(mut context& c, u64 id, std::ui::rect area, f32 padding, usize index, u64 window) {
+        return open_region_clipped(mut c, id, area, area, padding, index, window);
+    }
+
+    // open_region shown only inside `clip`
+    private scope open_region_clipped(mut context& c, u64 id, std::ui::rect area, std::ui::rect clip, f32 padding, usize index, u64 window) {
         f32 offset = {
             mut widget_state& s = c.state_of(id);
             s.position = area.origin();
             s.size = area.size();
             s.scroll
         };
-        c.layers[index].list.push_clip(area);
+        c.layers[index].list.push_clip(clip);
         ui::theme t = c.look;
         f32 top = area.y + padding - offset;
         c.layouts.push(flow{
@@ -2518,9 +2762,14 @@ namespace std::ui::immediate {
         mut f32 offset = c.state_of(owner).scroll;
         // Less than a pixel over (rounding) doesn't make a scroll bar.
         f32 most = if (content - area.height < 1.0) { 0.0 } else { content - area.height };
+        // The wheel moves the innermost area under the cursor that can still move that way; one at its end
+        // (or with nothing to scroll) leaves it to the area around it.
         if (!c.scroll_used && c.in.scroll != 0.0 && c.hover_window == window && area.contains(c.in.cursor)) {
-            offset -= c.in.scroll * 48.0;
-            c.scroll_used = true;
+            f32 moved = (offset - c.in.scroll * 48.0).clamp(0.0, most);
+            if (moved != offset.clamp(0.0, most)) {
+                offset = moved;
+                c.scroll_used = true;
+            }
         }
         if (most > 0.0) {
             std::ui::rect track = std::ui::rect{ .x = area.right() - 9.0, .y = area.y + 4.0, .width = 6.0, .height = (area.height - 8.0).max(8.0) };

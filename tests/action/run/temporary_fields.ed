@@ -1,0 +1,28 @@
+// RUN: edaxc run %s
+// A field of a temporary used in place: `make().values[3]`, `make().values.length()`, `make().values.clone()`. The
+// field is taken out of the temporary and owns what it holds from then on; the temporary's other fields are dropped
+// once, the temporary itself not again (it used to be dropped whole after the field was copied: a double free).
+import std;
+
+struct holder {
+    u32 side = 0;
+    std::string label = default;
+    std::darray<f32> values = default;
+}
+
+holder make(u32 n) {
+    mut holder h = holder{ .side = n, .label = std::string::from("a label long enough to live on the heap") };
+    for (u32 i : 0..n) { h.values.push(cast::round<f32>(i)); }
+    return h;
+}
+
+i32 main() {
+    f32 third = make(100).values[3];
+    usize count = make(100).values.length();
+    std::darray<f32> copied = make(10).values.clone();
+    usize label = make(1).label.length();
+    bool same = make(1000).values[777] == make(1000).values[777];
+    u32 side = make(5).side;
+    std::println(f"{third} {count} {copied.length()} {label} {same} {side}");
+    return 0;
+}

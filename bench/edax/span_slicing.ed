@@ -1,0 +1,36 @@
+// Spans: a divide-and-conquer sum over 4M u32 that halves its span with split_at down to 16
+// elements, and sums of 8-element windows taken with slice, 50 rounds each.
+import std;
+
+u64 total(std::span<u32> part) {
+    if (part.length() <= 16) {
+        mut u64 s = 0;
+        for (u32 v : part) { s += cast<u64>(v); }
+        return s;
+    }
+    auto (left, right) = part.split_at(part.length() / 2);
+    return total(left) + total(right);
+}
+
+i32 main() {
+    mut std::darray<u32> data = default;
+    mut u32 seed = 12345;
+    for (u32 i : 0..4000000) {
+        seed = seed *% 1664525 +% 1013904223;
+        data.push(seed >> 16);
+    }
+    std::span<u32> all = data.as_span();
+    mut u64 a = 0;
+    mut u64 b = 0;
+    for (u32 round : 0..50) {
+        a += total(all.slice(cast<usize>(round), all.length()));
+        mut usize at = cast<usize>(round);
+        while (at + 8 <= all.length()) {
+            std::span<u32> w = all.slice(at, at + 8);
+            b += cast<u64>(w[0]) + cast<u64>(w[7]) + cast<u64>(w.length());
+            at += 3;
+        }
+    }
+    std::println(f"{a} {b}");
+    return 0;
+}

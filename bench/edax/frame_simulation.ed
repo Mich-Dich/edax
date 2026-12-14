@@ -1,0 +1,61 @@
+// A game frame, 60 times: std::ecs moves 200k objects, a turning camera's std::math frustum culls
+// them, the visible ones are sorted by material and then id, and draw commands are recorded with
+// a state change whenever the material changes.
+import std;
+import std::ecs;
+namespace ecs = std::ecs;
+namespace m = std::math;
+
+struct transform { m::vec3 position = default; }
+struct velocity { m::vec3 value = default; }
+struct bounds { f32 extent = 1.0; }
+struct renderable { u32 material = 0; u32 id = 0; }
+
+struct draw { u32 material = 0; u32 id = 0; }
+
+i32 main() {
+    mut ecs::world w = ecs::world::make();
+    mut u32 seed = 12345;
+    for (u32 i : 0..200000) {
+        mut std::array<f32, 6> r = default;
+        for (usize k : 0..6) {
+            seed = seed *% 1664525 +% 1013904223;
+            r[k] = cast::round<f32>(seed >> 8) / 16777216.0;
+        }
+        _ = w.spawn(transform{ .position = m::vec3::make(r[0] * 200.0 - 100.0, r[1] * 20.0 - 10.0, r[2] * 200.0 - 100.0) },
+            velocity{ .value = m::vec3::make(r[3] - 0.5, 0.0, r[4] - 0.5) }, bounds{ .extent = 0.5 + r[5] },
+            renderable{ .material = (seed >> 8) % 64, .id = i });
+    }
+    mut std::darray<u64> keys = default;
+    mut std::darray<draw> commands = default;
+    mut u64 hash = 0;
+    mut u64 changes = 0;
+    for (u32 frame : 0..60) {
+        w.each([](mut transform& t, velocity& v) { t.position = t.position + v.value * 0.016; });
+        f32 a = cast::round<f32>(frame) * 0.1;
+        m::vec3 eye = m::vec3::make(0.0, 2.0, 0.0);
+        m::vec3 target = m::vec3::make(m::sin(m::rad(a)) * 10.0, 2.0, m::cos(m::rad(a)) * 10.0);
+        m::mat4 view_projection = m::perspective(m::deg(70.0), 1.6, 0.5, 120.0) * m::look_at(eye, target, m::vec3::make(0.0, 1.0, 0.0));
+        m::frustum f = m::frustum::from_view_projection(view_projection);
+        keys.clear();
+        w.each([f, mut &keys](transform& t, bounds& b, renderable& r) {
+            if (m::intersects(f, m::aabb::from_center_extents(t.position, m::vec3::make(b.extent, b.extent, b.extent)))) {
+                keys.push((cast<u64>(r.material) << 32) | cast<u64>(r.id));
+            }
+        });
+        keys.as_mut_span().sort();
+        commands.clear();
+        mut u32 bound = 0xffffffff;
+        for (u64 k : keys) {
+            u32 material = cast::truncate<u32>(k >> 32);
+            if (material != bound) {
+                bound = material;
+                changes += 1;
+            }
+            commands.push(draw{ .material = material, .id = cast::truncate<u32>(k) });
+        }
+        for (draw d : commands) { hash = hash *% 31 +% cast<u64>(d.id ^ d.material); }
+    }
+    std::println(f"{hash} {changes}");
+    return 0;
+}

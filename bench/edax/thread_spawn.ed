@@ -1,0 +1,12 @@
+// Starting and joining 20k threads, each returning a number.
+import std;
+
+i32 main() {
+    mut u64 sum = 0;
+    for (u64 i : 0..20000) {
+        std::thread::handle<u64> t = std::thread::spawn([i]() -> u64 { return i * 2; });
+        sum += t.join();
+    }
+    std::println(f"{sum}");
+    return 0;
+}

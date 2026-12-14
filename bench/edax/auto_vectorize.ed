@@ -1,0 +1,32 @@
+// Plain loops a compiler should vectorize: scale-and-add, clamp, min/max and a sum of squares over
+// 4M i32, 50 passes, written as ordinary indexed loops.
+import std;
+
+i32 main() {
+    usize n = 4000000;
+    mut std::darray<i32> a = default;
+    mut std::darray<i32> b = default;
+    mut u32 x = 2463534242;
+    for (usize i : 0..n) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        a.push(cast::truncate<i32>(x % 2001) - 1000);
+        b.push(cast::truncate<i32>((x >> 11) % 2001) - 1000);
+    }
+    mut i64 total = 0;
+    for (u32 pass : 0..50) {
+        for (usize i : 0..n) { b[i] = (a[i] * 3 + b[i]).clamp(-1000, 1000); }
+        mut i32 lo = 1000;
+        mut i32 hi = -1000;
+        mut i64 squares = 0;
+        for (usize i : 0..n) {
+            lo = lo.min(b[i]);
+            hi = hi.max(b[i]);
+            squares += cast<i64>(b[i] * b[i]);
+        }
+        total += cast<i64>(lo) + cast<i64>(hi) + squares;
+    }
+    std::println(f"{total}");
+    return 0;
+}

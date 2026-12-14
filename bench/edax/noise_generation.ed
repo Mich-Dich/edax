@@ -1,0 +1,19 @@
+// std::math::noise::perlin over a 1024x1024 grid of 2D points, 8 frames (seeds); summed.
+import std;
+namespace m = std::math;
+
+i32 main() {
+    mut f64 sum = 0.0;
+    for (u32 frame : 0..8) {
+        mut f32 s = 0.0;
+        for (u32 y : 0..1024) {
+            for (u32 x : 0..1024) {
+                m::vec2 p = m::vec2::make(cast::round<f32>(x) * 0.0137, cast::round<f32>(y) * 0.0137);
+                s += m::noise::perlin(p, frame);
+            }
+        }
+        sum += cast<f64>(s);
+    }
+    std::println(f"{cast::truncate<i64>(sum * 1000.0)}");
+    return 0;
+}

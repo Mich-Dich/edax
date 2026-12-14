@@ -1,0 +1,44 @@
+// Sweep and prune on x: 100k boxes sorted by their left edge, overlapping pairs counted, 20 frames
+// with every box moving a little.
+import std;
+
+struct body {
+    f32 x0 = 0.0;
+    f32 x1 = 0.0;
+    f32 y0 = 0.0;
+    f32 y1 = 0.0;
+    f32 vx = 0.0;
+}
+
+i32 main() {
+    mut std::darray<body> bodies = default;
+    mut u32 seed = 12345;
+    for (u32 i : 0..100000) {
+        mut std::array<f32, 4> v = default;
+        for (usize k : 0..4) {
+            seed = seed *% 1664525 +% 1013904223;
+            v[k] = cast::round<f32>(seed >> 8) / 16777216.0;
+        }
+        f32 x = v[0] * 2000.0;
+        f32 y = v[1] * 2000.0;
+        f32 s = v[2] * 4.0 + 1.0;
+        bodies.push(body{ .x0 = x, .x1 = x + s, .y0 = y, .y1 = y + s, .vx = v[3] - 0.5 });
+    }
+    mut u64 pairs = 0;
+    for (u32 frame : 0..20) {
+        for (usize i : 0..bodies.length()) {
+            bodies[i].x0 += bodies[i].vx;
+            bodies[i].x1 += bodies[i].vx;
+        }
+        bodies.sort_by([](body& a, body& b) -> bool { return a.x0 < b.x0; });
+        for (usize i : 0..bodies.length()) {
+            mut usize j = i + 1;
+            while (j < bodies.length() && bodies[j].x0 <= bodies[i].x1) {
+                if (bodies[j].y0 <= bodies[i].y1 && bodies[i].y0 <= bodies[j].y1) { pairs += 1; }
+                j += 1;
+            }
+        }
+    }
+    std::println(f"{pairs}");
+    return 0;
+}

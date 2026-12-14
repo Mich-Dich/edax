@@ -30,6 +30,7 @@ std::channel_receiver<job> input  = jobs.receiver();        // an end to take va
 | `sender.try_send(T value) → std::result<void, std::send_error<T>>` | Never waits: `error(std::send_error<T>::full(value))` or `error(std::send_error<T>::closed(value))`, so the value always comes back |
 | `receiver.receive() → std::option<T>` | `some(value)`. On an empty channel `receive` waits. `none`: the channel is closed **and** empty, so nothing will ever arrive |
 | `receiver.try_receive() → std::result<T, std::receive_error>` | Never waits: `error(std::receive_error::empty)` or `error(std::receive_error::closed)` |
+| `receiver.receive_all(mut into) → usize` | Never waits: moves every value waiting now to the end of the darray `into`, in order (an unbounded channel hands them over under one lock) |
 | `receiver.receive_for(d) → std::result<T, std::receive_error>` | Waits at most the `std::time::duration` `d`: `error(std::receive_error::timed_out)` after that |
 | `receiver.next()` | Same as `receive()`: a receiver is a **stream**, so `for (job j : input) { ... }` runs until the channel is closed and drained (see [Control Flow](../../language/basics/control-flow.md)) |
 

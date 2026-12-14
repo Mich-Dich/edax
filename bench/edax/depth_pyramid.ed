@@ -1,0 +1,23 @@
+// std::geometry::depth_pyramid: the farthest-depth mip chain of a 1920x1080 depth buffer (for
+// occlusion culling), built 30 times.
+import std;
+
+i32 main() {
+    mut std::darray<f32> depth = default;
+    mut u32 seed = 12345;
+    for (u32 y : 0..1080) {
+        for (u32 x : 0..1920) {
+            seed = seed *% 1664525 +% 1013904223;
+            depth.push(cast::round<f32>((x / 64 + y / 32) % 17) / 17.0 + cast::round<f32>(seed >> 24) / 4096.0);
+        }
+    }
+    mut f64 sum = 0.0;
+    mut u64 texels = 0;
+    for (u32 round : 0..30) {
+        std::geometry::depth_pyramid p = std::geometry::depth_pyramid::build(depth.as_span(), 1920, 1080);
+        texels += cast<u64>(p.depths.length());
+        for (u32 level : 1..p.levels) { sum += cast<f64>(p.at(level, 0, 0)) + cast<f64>(p.at(level, round, round / 2)); }
+    }
+    std::println(f"{texels} {cast::truncate<i64>(sum * 1000.0)}");
+    return 0;
+}

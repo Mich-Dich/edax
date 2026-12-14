@@ -343,12 +343,18 @@ namespace std::ui {
         backdrop_style backdrop = backdrop_style::none;
     }
 
-    // How long animations take, in seconds; all 0 turns animation off (reduced motion).
+    // How a text field's caret shows: on and off each second, fading in and out, or always.
+    enum caret_style : u8 { blink, fade, steady }
+
+
+    // How long animations take, in seconds; all 0 turns animation off (reduced motion). `caret`: how every
+    // text caret shows.
     @std::derive::formattable
     struct motion_scale {
         f32 fast = 0.08;
         f32 normal = 0.16;
         f32 slow = 0.28;
+        caret_style caret = caret_style::blink;
     }
 
     // Everything a widget needs to know to look right: design tokens (draft 35 §3.1). A plain
@@ -400,8 +406,9 @@ namespace std::ui {
         f32 tracking = 0.0;
     }
 
-    // `text` with the ASCII letters in capitals (overline labels).
+    // `text` with the ASCII letters in capitals (overline labels), and in small letters (searches that ignore case).
     std::string upper(std::str text);
+    std::string lower(std::str text);
 
     // The pixel size glyphs' distance fields are rendered at, and how far they reach (pixels at
     // that size). One atlas then serves every text size.
@@ -546,6 +553,8 @@ namespace std::ui {
 
         // Clips what follows to `r` (and the clip before it) until pop_clip().
         void push_clip(rect r) mut;
+        // Clips what follows to `r` alone, ignoring the clip before it (a popup beside another), until pop_clip().
+        void push_clip_alone(rect r) mut;
         void pop_clip() mut;
         rect current_clip();
 

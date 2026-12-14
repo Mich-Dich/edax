@@ -1,0 +1,55 @@
+// Smooth vertex normals of a 1000x1000 height-field grid (2M triangles): face normals with
+// std::math::cross added to their corners, then normalized; 5 times.
+import std;
+namespace m = std::math;
+
+i32 main() {
+    usize side = 1000;
+    mut std::darray<m::vec3> positions = default;
+    mut u32 seed = 12345;
+    for (usize z : 0..side) {
+        for (usize x : 0..side) {
+            seed = seed *% 1664525 +% 1013904223;
+            f32 h = cast::round<f32>(seed >> 8) / 16777216.0;
+            positions.push(m::vec3::make(cast::round<f32>(cast::truncate<u32>(x)), h, cast::round<f32>(cast::truncate<u32>(z))));
+        }
+    }
+    mut std::darray<u32> indices = default;
+    for (usize z : 0..side - 1) {
+        for (usize x : 0..side - 1) {
+            u32 i = cast::truncate<u32>(z * side + x);
+            u32 s = cast::truncate<u32>(side);
+            indices.push(i);
+            indices.push(i + s);
+            indices.push(i + 1);
+            indices.push(i + 1);
+            indices.push(i + s);
+            indices.push(i + s + 1);
+        }
+    }
+    mut std::darray<m::vec3> normals = default;
+    normals.resize(positions.length(), m::vec3::zero());
+    mut f64 sum = 0.0;
+    for (u32 round : 0..5) {
+        for (usize i : 0..normals.length()) { normals[i] = m::vec3::zero(); }
+        mut usize t = 0;
+        while (t < indices.length()) {
+            usize a = cast<usize>(indices[t]);
+            usize b = cast<usize>(indices[t + 1]);
+            usize c = cast<usize>(indices[t + 2]);
+            m::vec3 n = m::cross(positions[b] - positions[a], positions[c] - positions[a]);
+            normals[a] = normals[a] + n;
+            normals[b] = normals[b] + n;
+            normals[c] = normals[c] + n;
+            t += 3;
+        }
+        for (usize i : 0..normals.length()) {
+            m::vec3 v = normals[i];
+            f32 len = m::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+            normals[i] = v * (1.0 / len);
+        }
+        sum += cast<f64>(normals[cast<usize>(round) * 1001].y);
+    }
+    std::println(f"{cast::truncate<i64>(sum * 100000.0)}");
+    return 0;
+}

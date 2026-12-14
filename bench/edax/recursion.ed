@@ -1,0 +1,29 @@
+// Call overhead: naive Fibonacci of 32, Ackermann(2, n) for n below 300 and (3, 8), and a recursive walk of a
+// perfect binary tree described by its depth.
+import std;
+
+u64 fib(u32 n) {
+    if (n < 2) { return cast<u64>(n); }
+    return fib(n - 1) + fib(n - 2);
+}
+
+u64 ackermann(u64 m, u64 n) {
+    if (m == 0) { return n + 1; }
+    if (n == 0) { return ackermann(m - 1, 1); }
+    return ackermann(m - 1, ackermann(m, n - 1));
+}
+
+u64 walk(u32 depth, u64 id) {
+    if (depth == 0) { return id & 7; }
+    return walk(depth - 1, id * 2) + walk(depth - 1, id * 2 + 1) + 1;
+}
+
+i32 main() {
+    u64 a = fib(32);
+    mut u64 b = 0;
+    for (u64 n : 0..300) { b += ackermann(2, n); }
+    u64 c = ackermann(3, 8);
+    u64 d = walk(22, 1);
+    std::println(f"{a} {b} {c} {d}");
+    return 0;
+}

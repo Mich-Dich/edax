@@ -1,0 +1,22 @@
+// A 64 MB file mapped into memory with std::filesystem::map (no copy) and summed 8 times.
+import std;
+
+i32 main() {
+    std::filesystem::path p = std::filesystem::path::from("/tmp/edax_bench_mmap.edax.bin");
+    mut std::darray<u8> data = default;
+    data.resize(67108864, 0);
+    for (usize i : 0..data.length()) { data[i] = cast::truncate<u8>(i *% 2654435761 >> 13); }
+    std::filesystem::write_bytes(p, data.as_span()).expect("write");
+    mut u64 total = 0;
+    {
+        std::filesystem::mapped m = std::filesystem::map(p).expect("map");
+        for (u32 round : 0..8) {
+            mut u64 s = 0;
+            for (u8 b : m.bytes()) { s += cast<u64>(b); }
+            total += s;
+        }
+    }
+    std::filesystem::remove(p).expect("remove");
+    std::println(f"{total}");
+    return 0;
+}

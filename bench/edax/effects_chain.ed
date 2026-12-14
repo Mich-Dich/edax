@@ -1,0 +1,42 @@
+// std::audio effects in a chain on 120 seconds of 48 kHz stereo noise, 256 frames at a time:
+// a low pass, a compressor, a delay, a reverb and a limiter.
+import std;
+
+std::audio::block_info info(usize frames) {
+    return std::audio::block_info{ .frames = cast::truncate<u32>(frames), .rate = 48000, .channels = 2 };
+}
+
+i32 main() {
+    usize frames = 48000 * 120;
+    mut std::darray<f32> samples = std::darray<f32>::with_capacity(frames * 2);
+    mut u32 seed = 12345;
+    for (usize i : 0..frames * 2) {
+        seed = seed *% 1664525 +% 1013904223;
+        samples.push(cast::round<f32>(seed >> 8) / 16777216.0 - 0.5);
+    }
+    mut std::audio::biquad low = std::audio::biquad::make(std::audio::filter_shape::low_pass, 2000.0, 0.707, 0.0);
+    mut std::audio::compressor squeeze = std::audio::compressor::make(-18.0, 4.0);
+    mut std::audio::delay echo = std::audio::delay::make(0.25, 0.4, 0.3);
+    mut std::audio::reverb room = std::audio::reverb::make(1.5, 0.25);
+    mut std::audio::limiter top = std::audio::limiter::make(-1.0);
+    low.prepare(48000, 2, 256);
+    squeeze.prepare(48000, 2, 256);
+    echo.prepare(48000, 2, 256);
+    room.prepare(48000, 2, 256);
+    top.prepare(48000, 2, 256);
+    mut usize at = 0;
+    while (at < frames) {
+        usize n = (frames - at).min(256);
+        std::span<mut f32> block = samples.as_mut_span().slice(at * 2, (at + n) * 2);
+        low.process(block, info(n));
+        squeeze.process(block, info(n));
+        echo.process(block, info(n));
+        room.process(block, info(n));
+        top.process(block, info(n));
+        at += n;
+    }
+    mut f64 level = 0.0;
+    for (f32 x : samples) { level += cast<f64>(x.abs()); }
+    std::println(f"{frames} {cast::truncate<i64>(level / 1000.0)}");
+    return 0;
+}

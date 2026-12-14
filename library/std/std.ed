@@ -460,13 +460,17 @@ namespace std {
         }
 
         darray<T, A> clone() {
+            compile_time check (std::implements<T, std::cloneable>())
+                else f"clone() copies the elements: '{std::type_name<T>()}' must be a copy type or std::cloneable";
             mut darray<T, A> out = darray<T, A>{ .alloc = this.alloc };
-            if (this.count > 0) {
-                unsafe { out.data = allocate_in<T, A>(mut out.alloc, this.count); }
-                out.room = this.count;
-                while (out.count < this.count) {
-                    unsafe { std::raw::write(out.data.offset(out.count), (*this.data.offset(out.count)).clone()); }
-                    out.count += 1;
+            if compile_time (std::implements<T, std::cloneable>()) {   // (otherwise the check stops every use)
+                if (this.count > 0) {
+                    unsafe { out.data = allocate_in<T, A>(mut out.alloc, this.count); }
+                    out.room = this.count;
+                    while (out.count < this.count) {
+                        unsafe { std::raw::write(out.data.offset(out.count), (*this.data.offset(out.count)).clone()); }
+                        out.count += 1;
+                    }
                 }
             }
             return out;
@@ -526,6 +530,24 @@ namespace std {
             if compile_time (std::returns<F, bool>()) {
                 unsafe { intro_sort(this.data, this.count, less); }
             }
+        }
+
+        void select_nth(usize n) mut {
+            unsafe { select_nth_in(this.data, this.count, n, [](T& a, T& b) { return a < b; }); }
+        }
+
+        template<type F>
+        void select_nth_by(usize n, F less) mut {
+            unsafe { select_nth_in(this.data, this.count, n, less); }
+        }
+
+        void partial_sort(usize n) mut {
+            unsafe { partial_sort_in(this.data, this.count, n, [](T& a, T& b) { return a < b; }); }
+        }
+
+        template<type F>
+        void partial_sort_by(usize n, F less) mut {
+            unsafe { partial_sort_in(this.data, this.count, n, less); }
         }
 
         void reserve(usize n) mut {
@@ -849,6 +871,80 @@ namespace std {
         }
     }
 
+    // Moves the element a sort would put at `k` there, smaller ones before it, larger after:
+    // quickselect with the quicksort's partition, narrowing to the side that holds `k`; a range that
+    // narrows too slowly is heap sorted.
+    private unsafe template<type T, type F>
+    void quick_select(std::raw_ptr<mut T> p, usize n, usize k, F& less) {
+        mut usize from = 0;
+        mut usize to = n;
+        mut u32 budget = 0;
+        mut usize m = n;
+        while (m > 0) {
+            budget += 2;
+            m >>= 1;
+        }
+        while (to - from > 24) {
+            std::raw_ptr<mut T> base = p.offset(from);
+            usize len = to - from;
+            if (budget == 0) {
+                heap_sort(base, len, less);
+                return;
+            }
+            budget -= 1;
+            usize mid = len / 2;
+            if (less(*base.offset(mid), *base.offset(0))) { swap_at(base, mid, 0); }
+            if (less(*base.offset(len - 1), *base.offset(0))) { swap_at(base, len - 1, 0); }
+            if (less(*base.offset(len - 1), *base.offset(mid))) { swap_at(base, len - 1, mid); }
+            swap_at(base, 0, mid);
+            mut usize i = 0;
+            mut usize j = len;
+            while (true) {
+                i += 1;
+                while (less(*base.offset(i), *base.offset(0))) { i += 1; }
+                j -= 1;
+                while (less(*base.offset(0), *base.offset(j))) { j -= 1; }
+                if (i >= j) { break; }
+                swap_at(base, i, j);
+            }
+            swap_at(base, 0, j);
+            usize pivot = from + j;
+            if (k == pivot) { return; }
+            if (k < pivot) { to = pivot; } else { from = pivot + 1; }
+        }
+        insertion_sort(p, from, to, less);
+    }
+
+    private unsafe template<type T, type F>
+    void select_nth_in(std::raw_ptr<mut T> p, usize count, usize n, F less) {
+        run_time check (n < count) else f"select_nth({n}) out of bounds (length {count})";
+        quick_select(p, count, n, less);
+    }
+
+    private unsafe template<type T, type F>
+    void partial_sort_in(std::raw_ptr<mut T> p, usize count, usize n, F less) {
+        run_time check (n <= count) else f"partial_sort({n}) out of bounds (length {count})";
+        if (n == 0) { return; }
+        if (n < count) {
+            // a heap of the n smallest so far (the greatest of them on top); a later element that
+            // is smaller than the top replaces it: one comparison for most elements
+            mut usize i = n / 2;
+            while (i > 0) {
+                i -= 1;
+                sift_down(p, i, n, less);
+            }
+            mut usize at = n;
+            while (at < count) {
+                if (less(*p.offset(at), *p.offset(0))) {
+                    swap_at(p, 0, at);
+                    sift_down(p, 0, n, less);
+                }
+                at += 1;
+            }
+        }
+        intro_sort(p, n, less);
+    }
+
     private unsafe template<type T, type F>
     void intro_sort(std::raw_ptr<mut T> p, usize n, F less) {
         if (n < 2) { return; }
@@ -1100,6 +1196,24 @@ namespace std {
             if compile_time (std::returns<F, bool>()) {
                 unsafe { intro_sort(this.data, this.count, less); }
             }
+        }
+
+        void select_nth(usize n) {
+            unsafe { select_nth_in(this.data, this.count, n, [](T& a, T& b) { return a < b; }); }
+        }
+
+        template<type F>
+        void select_nth_by(usize n, F less) {
+            unsafe { select_nth_in(this.data, this.count, n, less); }
+        }
+
+        void partial_sort(usize n) {
+            unsafe { partial_sort_in(this.data, this.count, n, [](T& a, T& b) { return a < b; }); }
+        }
+
+        template<type F>
+        void partial_sort_by(usize n, F less) {
+            unsafe { partial_sort_in(this.data, this.count, n, less); }
         }
 
         template<type F>
@@ -1487,6 +1601,8 @@ namespace std {
     }
 
     private extern(std::build::language::c) i32 memcmp(std::raw_ptr<u8> a, std::raw_ptr<u8> b, usize n);
+    private extern(std::build::language::c) std::raw_ptr<u8> memchr(std::raw_ptr<u8> s, i32 c, usize n);
+    private extern(std::build::language::c) std::raw_ptr<u8> memmem(std::raw_ptr<u8> haystack, usize haystack_length, std::raw_ptr<u8> needle, usize needle_length);
 
     // --- the methods of std::str ----------------------------------------------------------------
     // `text.name(args)` calls `str_name(text, args)` (the compiler maps the call).
@@ -1518,12 +1634,13 @@ namespace std {
 
     private std::option<usize> str_find(std::str text, std::str needle) {
         if (needle.length() > text.length()) { return std::none; }
-        mut usize i = 0;
-        while (i + needle.length() <= text.length()) {
-            if (str_slice(text, i, i + needle.length()) == needle) { return std::some(i); }
-            i += 1;
+        if (needle.is_empty()) { return std::some(0); }
+        unsafe {
+            std::raw_ptr<u8> base = text.as_ptr();
+            std::raw_ptr<u8> hit = memmem(base, text.length(), needle.as_ptr(), needle.length());
+            if (hit == nullptr) { return std::none; }
+            return std::some(cast::reinterpret<usize>(hit) - cast::reinterpret<usize>(base));
         }
-        return std::none;
     }
 
     private bool str_contains(std::str text, std::str needle) {
@@ -1544,6 +1661,23 @@ namespace std {
 
     private std::darray<std::str> str_split(std::str text, char separator) {
         mut std::darray<std::str> parts = default;
+        u32 code = cast<u32>(separator);
+        if (code < 128) {   // one byte: found with memchr
+            usize n = text.length();
+            mut usize start = 0;
+            unsafe {
+                std::raw_ptr<u8> base = text.as_ptr();
+                while (true) {
+                    std::raw_ptr<u8> hit = memchr(base.offset(start), cast::truncate<i32>(code), n - start);
+                    if (hit == nullptr) { break; }
+                    usize at = cast::reinterpret<usize>(hit) - cast::reinterpret<usize>(base);
+                    parts.push(str_slice(text, start, at));
+                    start = at + 1;
+                }
+            }
+            parts.push(str_slice(text, start, n));
+            return parts;
+        }
         mut std::string sep = default;
         sep.push(separator);
         std::str s = sep;
@@ -1801,17 +1935,17 @@ namespace std {
         }
 
         std::result<std::darray<u8>, io_error> read_bytes() mut {
+            // Read straight into the array: room for the whole file first (its size, plus one byte
+            // to see the end without growing), doubling if the file grew or has no size (a pipe).
             mut std::darray<u8> bytes = default;
-            mut std::raw::array<u8, 8192> chunk = default;
+            bytes.reserve(cast::saturate<usize>((*this.s).size()) + 1);
             while (true) {
-                mut std::span_mut<u8> into = unsafe { std::span_mut<u8>::from_raw(cast::reinterpret<std::raw_ptr<mut u8>>(mut &chunk), 8192) };
+                if (bytes.length() == bytes.capacity()) { bytes.reserve((bytes.capacity() * 2).max(8192)); }
+                usize have = bytes.length();
+                mut std::span_mut<u8> into = unsafe { std::span_mut<u8>::from_raw(bytes.as_mut_ptr().offset(have), bytes.capacity() - have) };
                 usize n = (*this.s).read(move into)?;
                 if (n == 0) { break; }
-                mut usize i = 0;
-                while (i < n) {
-                    unsafe { bytes.push(*cast::reinterpret<std::raw_ptr<u8>>(&chunk).offset(i)); }
-                    i += 1;
-                }
+                unsafe { bytes.set_length(have + n); }
             }
             return std::ok(move bytes);
         }
@@ -2910,6 +3044,42 @@ namespace std {
             mut usize want = group_width;
             while (want - want / 8 < n) { want *= 2; }
             if (want > this.capacity()) { this.rehash(want); }
+        }
+
+        hash_map<K, V, A> clone() {
+            compile_time check (std::implements<K, std::cloneable>() && std::implements<V, std::cloneable>())
+                else f"clone() copies keys and values: '{std::type_name<K>()}' and '{std::type_name<V>()}' must be copy types or std::cloneable";
+            mut hash_map<K, V, A> out = hash_map<K, V, A>{ .alloc = this.alloc };
+            if compile_time (std::implements<K, std::cloneable>() && std::implements<V, std::cloneable>()) {
+                // (otherwise the check above stops every use, and the elements' clone() isn't made)
+                usize cap = this.capacity();
+                if (cap == 0) { return out; }
+                unsafe {
+                    out.ctrl = cast::reinterpret<std::raw_ptr<mut u8>>(allocate_in<u8x16, A>(mut out.alloc, cap >> 4));
+                    out.slots = allocate_in<hash_slot<K, V>, A>(mut out.alloc, cap);
+                }
+                out.mask = this.mask;
+                out.fill_empty();
+                // Each control byte is set once its slot holds a value, so a clone that panics leaves
+                // a map that destroys only what was made.
+                mut usize i = 0;
+                while (i < cap) {
+                    unsafe {
+                        u8 c = std::raw::read(this.ctrl.offset(i));
+                        if (c < 0x80u8) {
+                            std::raw_ptr<hash_slot<K, V>> from = this.slots.offset(i);
+                            std::raw::write(out.slots.offset(i), hash_slot<K, V>{ .key = (*from).key.clone(), .value = (*from).value.clone() });
+                            std::raw::write(out.ctrl.offset(i), c);
+                            out.count += 1;
+                        } else {
+                            std::raw::write(out.ctrl.offset(i), c);   // empty or deleted, as here
+                        }
+                    }
+                    i += 1;
+                }
+                out.growth_left = this.growth_left;
+            }
+            return out;
         }
 
         void clear() mut {
@@ -4348,6 +4518,33 @@ namespace std {
     template<type T>
     class channel_receiver {
     public:
+        usize receive_all(mut std::darray<T>& into) {
+            unsafe {
+                std::raw_ptr<mut channel_state<T>> s = this.state;
+                if ((*s).bounded) {
+                    mut usize n = 0;
+                    while (take_value(s) is std::some(v)) {
+                        into.push(move v);
+                        n += 1;
+                    }
+                    return n;
+                }
+                lock_word(&(*s).lock);
+                usize n = (*s).count;
+                into.reserve(into.length() + n);
+                mut usize i = 0;
+                while (i < n) {
+                    into.push(std::raw::read((*s).values.offset(((*s).first + i) % (*s).capacity)));
+                    i += 1;
+                }
+                (*s).first = 0;
+                (*s).count = 0;
+                unlock_word(&(*s).lock);
+                if (n > 0) { notify(&(*s).room.value, &(*s).waiting_room.value); }
+                return n;
+            }
+        }
+
         std::option<T> receive() {
             unsafe {
                 std::raw_ptr<mut channel_state<T>> s = this.state;

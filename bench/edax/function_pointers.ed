@@ -1,0 +1,21 @@
+// std::fn_ptr: a table of 8 functions (lambdas without captures), 100M calls through it, the
+// entry picked by the running value.
+import std;
+
+i32 main() {
+    mut std::darray<std::fn_ptr<u64(u64)>> table = default;
+    table.push([](u64 x) -> u64 { return x *% 6364136223846793005 +% 1; });
+    table.push([](u64 x) -> u64 { return x ^ (x >> 29); });
+    table.push([](u64 x) -> u64 { return x +% 0x9E3779B97F4A7C15; });
+    table.push([](u64 x) -> u64 { return std::rotate_left(x, 17); });
+    table.push([](u64 x) -> u64 { return x *% 0xBF58476D1CE4E5B9; });
+    table.push([](u64 x) -> u64 { return x ^ (x << 13); });
+    table.push([](u64 x) -> u64 { return ~x; });
+    table.push([](u64 x) -> u64 { return x -% 12345; });
+    mut u64 x = 1;
+    for (u32 i : 0..100000000) {
+        x = table[cast::truncate<usize>((x >> 61) ^ cast<u64>(i & 7))](x);
+    }
+    std::println(f"{x}");
+    return 0;
+}

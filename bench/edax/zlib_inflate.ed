@@ -1,0 +1,16 @@
+// std::image::inflate_zlib: 24 MB of word-like text compressed with zlib (10 MB, from
+// bench/data/make_data.sh) inflated 5 times, with an FNV-1a hash of the output.
+import std;
+
+i32 main() {
+    std::darray<u8> file = std::filesystem::read_bytes(std::filesystem::path::from("bench/data/text.z")).expect("run bench/data/make_data.sh");
+    mut u64 h = 1469598103934665603;
+    mut u64 bytes = 0;
+    for (u32 round : 0..5) {
+        std::darray<u8> out = std::image::inflate_zlib(file.as_span()).expect("inflates");
+        bytes += cast<u64>(out.length());
+        for (usize i : 0..out.length() / 4096) { h = (h ^ cast<u64>(out[i * 4096])) *% 1099511628211; }
+    }
+    std::println(f"{bytes} {h}");
+    return 0;
+}

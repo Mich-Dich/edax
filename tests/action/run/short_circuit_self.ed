@@ -1,0 +1,27 @@
+// RUN: edaxc run %s
+// `x = f() || x` and `x = f() && x`: the right side reads the variable the result goes into, so the left
+// side's value must not be stored into it before the right side runs.
+import std;
+
+bool no(mut i32& calls) {
+    calls += 1;
+    return false;
+}
+
+bool yes(mut i32& calls) {
+    calls += 1;
+    return true;
+}
+
+i32 main() {
+
+    mut i32 calls = 0;
+    mut bool changed = true;
+    changed = no(mut calls) || changed;
+    mut bool kept = false;
+    kept = yes(mut calls) && kept;
+    mut bool any = false;
+    for (i32 i : 0..3) { any = (i == 1) || any; }
+    std::println(f"or keeps true: {changed}, and keeps false: {kept}, any after a loop: {any}, calls {calls}");
+    return 0;
+}

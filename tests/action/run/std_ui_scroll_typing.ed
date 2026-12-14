@@ -1,0 +1,85 @@
+// RUN: edaxc run %s
+// The wheel and typing in std::ui::immediate: a scroll area with nothing to scroll (or at its end) leaves the wheel to
+// the area around it, a number typed with a comma reads it as the decimal point, compact two-column menu rows touch,
+// and the caret's three styles draw.
+import std;
+namespace ui = std::ui;
+namespace im = std::ui::immediate;
+
+struct seen {
+    f32 outer = 0.0;
+    f32 inner = 0.0;
+    ui::rect field = default;
+    ui::rect first_row = default;
+    ui::rect second_row = default;
+}
+
+seen frame_of(mut im::context& ctx, mut f64& value, ui::input in) {
+    mut seen out = default;
+    {
+        mut im::frame f = ctx.begin_frame(move in, ui::vec2{ .x = 600.0, .y = 400.0 });
+        {
+            mut im::scope body = f.panel(std::hash("body"), ui::rect{ .width = 600.0, .height = 400.0 }, 2, 10.0);
+            {
+                mut im::scope outer = body.scroll(200.0);
+                {
+                    // an inner area whose content fits: nothing to scroll there
+                    mut im::scope inner = outer.scroll(80.0);
+                    inner.text("short");
+                }
+                out.field = outer.allocate(ui::vec2{});
+                _ = outer.number("value", mut value, -10.0f64, 10.0f64);
+                for (u32 i : 0..30) { outer.text(f"line {i}"); }
+            }
+            {
+                mut im::scope rows = body.row();
+                out.first_row = rows.allocate(ui::vec2{});
+            }
+            out.first_row = body.allocate(ui::vec2{});
+            _ = body.menu_item_columns("box", "A box of any size", 120.0, ui::color::hex(0x4f8f5f));
+            out.second_row = body.allocate(ui::vec2{});
+            _ = body.menu_item_columns("group_box", "Primitives inside a box into a group", 120.0, ui::color::hex(0x4f8f5f));
+        }
+        f.finish();
+    }
+    return out;
+}
+
+ui::input wheel_at(ui::vec2 p, f32 amount) {
+    return ui::input{ .cursor = p, .scroll = amount, .dt = 0.016 };
+}
+
+void main() {
+    mut f64 value = 1.0;
+    for (u32 look : 0..3) {
+        mut ui::theme t = ui::theme::studio(ui::color::hex(0x3b82f6), ui::brightness::dark);
+        t.motion.caret = if (look == 0) { ui::caret_style::blink } else if (look == 1) { ui::caret_style::fade } else { ui::caret_style::steady };
+        mut im::context ctx = im::context::create(t);
+        seen first = frame_of(mut ctx, mut value, ui::input{ .dt = 0.016 });
+        _ = frame_of(mut ctx, mut value, ui::input{ .dt = 0.016 });
+        // the wheel over the inner area (nothing to scroll in it): the outer area moves
+        ui::vec2 over_inner = ui::vec2{ .x = 40.0, .y = 30.0 };
+        _ = frame_of(mut ctx, mut value, wheel_at(over_inner, -1.0));
+        seen moved = frame_of(mut ctx, mut value, ui::input{ .cursor = over_inner, .dt = 0.016 });
+        if (look == 0) {
+            std::println(f"wheel over an area with nothing to scroll moves the one around it: {moved.field.y < first.field.y}");
+            // rows of compact items touch
+            f32 row = moved.second_row.y - moved.first_row.y;
+            std::println(f"compact rows touch: {row > 10.0 && row < t.controls.row_height * t.density + t.controls.gap}");
+        }
+        // type ",5" into the number: a double click (it selects the number), type, Enter
+        ui::vec2 on_field = ui::vec2{ .x = moved.field.x + 200.0, .y = moved.field.y + 10.0 };
+        for (u32 click : 0..2) {
+            _ = frame_of(mut ctx, mut value, ui::input{ .cursor = on_field, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
+            _ = frame_of(mut ctx, mut value, ui::input{ .cursor = on_field, .mouse_released = true, .dt = 0.016 });
+        }
+        _ = frame_of(mut ctx, mut value, ui::input{ .cursor = on_field, .typed = std::string::from(",5"), .dt = 0.016 });
+        for (u32 k : 0..40) { _ = frame_of(mut ctx, mut value, ui::input{ .cursor = on_field, .dt = 0.05 }); }
+        mut ui::input enter = ui::input{ .cursor = on_field, .dt = 0.016 };
+        enter.keys.push(ui::key_press{ .key = ui::key::enter });
+        _ = frame_of(mut ctx, mut value, move enter);
+        _ = frame_of(mut ctx, mut value, ui::input{ .cursor = on_field, .dt = 0.016 });
+        std::println(f"caret {look}: a comma typed as the decimal point gives {value}");
+        value = 1.0;
+    }
+}

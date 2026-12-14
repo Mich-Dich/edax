@@ -1,0 +1,93 @@
+// An iterative radix-2 complex FFT of 4096 points (f64), forward then inverse, 2000 times on the
+// same signal. std has no FFT, so it is written here, as in the C++ version.
+import std;
+
+struct fft_plan {
+    usize n = 0;
+    std::darray<f64> cos_table = default;
+    std::darray<f64> sin_table = default;
+    std::darray<usize> reversed = default;
+
+    static fft_plan make(usize n, u32 bits) {
+        mut fft_plan p = fft_plan{ .n = n };
+        for (usize i : 0..n / 2) {
+            f64 angle = -6.283185307179586 * cast::round<f64>(i) / cast::round<f64>(n);
+            p.cos_table.push(angle.cos());
+            p.sin_table.push(angle.sin());
+        }
+        for (usize i : 0..n) {
+            mut usize r = 0;
+            for (u32 b : 0..bits) { r |= ((i >> cast<usize>(b)) & 1) << cast<usize>(bits - 1 - b); }
+            p.reversed.push(r);
+        }
+        return p;
+    }
+
+    void run(mut std::darray<f64>& re, mut std::darray<f64>& im, bool inverse) {
+        usize count = this.n;
+        for (usize i : 0..count) {
+            usize j = this.reversed[i];
+            if (j > i) {
+                f64 tr = re[i];
+                re[i] = re[j];
+                re[j] = tr;
+                f64 ti = im[i];
+                im[i] = im[j];
+                im[j] = ti;
+            }
+        }
+        f64 sign = if (inverse) { -1.0 } else { 1.0 };
+        mut usize size = 2;
+        while (size <= count) {
+            usize half = size / 2;
+            usize step = count / size;
+            mut usize start = 0;
+            while (start < count) {
+                for (usize k : 0..half) {
+                    f64 wr = this.cos_table[k * step];
+                    f64 wi = this.sin_table[k * step] * sign;
+                    usize a = start + k;
+                    usize b = a + half;
+                    f64 xr = re[b] * wr - im[b] * wi;
+                    f64 xi = re[b] * wi + im[b] * wr;
+                    re[b] = re[a] - xr;
+                    im[b] = im[a] - xi;
+                    re[a] = re[a] + xr;
+                    im[a] = im[a] + xi;
+                }
+                start += size;
+            }
+            size *= 2;
+        }
+        if (inverse) {
+            f64 scale = 1.0 / cast::round<f64>(count);
+            for (usize i : 0..count) {
+                re[i] = re[i] * scale;
+                im[i] = im[i] * scale;
+            }
+        }
+    }
+}
+
+i32 main() {
+    usize n = 4096;
+    fft_plan plan = fft_plan::make(n, 12);
+    mut std::darray<f64> re = default;
+    mut std::darray<f64> im = default;
+    mut u32 seed = 12345;
+    for (usize i : 0..n) {
+        seed = seed *% 1664525 +% 1013904223;
+        re.push(cast::round<f64>(seed >> 8) / 16777216.0 - 0.5);
+        im.push(0.0);
+    }
+    mut f64 peak = 0.0;
+    for (u32 round : 0..2000) {
+        plan.run(mut re, mut im, false);
+        peak += re[cast<usize>(round % 64) + 1].abs() + im[cast<usize>(round % 64) + 1].abs();
+        plan.run(mut re, mut im, true);
+    }
+    mut f64 sum = 0.0;
+    for (usize i : 0..n) { sum += re[i] * cast::round<f64>(i % 7 + 1); }
+    std::println(f"{cast::truncate<i64>(peak * 1000.0)} {cast::truncate<i64>(sum * 1000.0)}");
+    return 0;
+}

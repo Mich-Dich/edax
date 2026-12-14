@@ -1,0 +1,29 @@
+// Stable sort of 2M 32-byte records by a key with 1000 values (std::darray::sort_by_key), 3 times on
+// fresh data; the checksum depends on equal keys keeping their order.
+import std;
+
+struct record {
+    u32 key = 0;
+    u32 id = 0;
+    u64 a = 0;
+    u64 b = 0;
+    u64 c = 0;
+}
+
+i32 main() {
+    mut u32 x = 2463534242;
+    mut u64 check = 0;
+    for (u32 round : 0..3) {
+        mut std::darray<record> rs = std::darray<record>::with_capacity(2000000);
+        for (u32 i : 0..2000000) {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            rs.push(record{ .key = x % 1000, .id = i, .a = cast<u64>(x), .b = 0, .c = 0 });
+        }
+        rs.sort_by_key(std::sort_order::ascending, [](record& r) -> u32 { return r.key; });
+        for (usize i : 0..rs.length()) { check = check *% 31 +% cast<u64>(rs[i].id) *% cast<u64>(i + 1); }
+    }
+    std::println(f"{check}");
+    return 0;
+}

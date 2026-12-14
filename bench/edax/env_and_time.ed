@@ -1,0 +1,15 @@
+// The monotonic clock: std::time::instant::now() 20M times; prints how many readings went forward
+// or stayed (all of them), not the times.
+import std;
+
+i32 main() {
+    mut u64 steady = 0;
+    mut std::time::instant last = std::time::instant::now();
+    for (u32 i : 0..20000000) {
+        std::time::instant now = std::time::instant::now();
+        if (now.nanos >= last.nanos) { steady += 1; }
+        last = now;
+    }
+    std::println(f"{steady}");
+    return 0;
+}

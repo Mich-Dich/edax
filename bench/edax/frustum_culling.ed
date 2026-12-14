@@ -1,0 +1,30 @@
+// std::math::intersects(frustum, aabb): 1M boxes against a camera's frustum, 50 frames with the
+// camera turning.
+import std;
+namespace m = std::math;
+
+i32 main() {
+    mut u32 seed = 12345;
+    mut std::darray<m::aabb> boxes = default;
+    for (u32 i : 0..1000000) {
+        mut std::array<f32, 4> v = default;
+        for (usize k : 0..4) {
+            seed = seed *% 1664525 +% 1013904223;
+            v[k] = cast::round<f32>(seed >> 8) / 16777216.0;
+        }
+        m::vec3 c = m::vec3::make(v[0] * 200.0 - 100.0, v[1] * 20.0 - 10.0, v[2] * 200.0 - 100.0);
+        boxes.push(m::aabb::from_center_extents(c, m::vec3::splat(v[3] + 0.5)));
+    }
+    mut u64 visible = 0;
+    for (u32 frame : 0..50) {
+        f32 a = cast::round<f32>(frame) * 0.12;
+        m::vec3 eye = m::vec3::make(0.0, 2.0, 0.0);
+        m::vec3 target = m::vec3::make(m::sin(m::rad(a)) * 10.0, 2.0, m::cos(m::rad(a)) * 10.0);
+        m::frustum f = m::frustum::from_view_projection(m::perspective(m::deg(70.0), 1.6, 0.5, 120.0) * m::look_at(eye, target, m::vec3::unit_y()));
+        for (m::aabb& b : boxes) {
+            if (m::intersects(f, b)) { visible += 1; }
+        }
+    }
+    std::println(f"{visible}");
+    return 0;
+}

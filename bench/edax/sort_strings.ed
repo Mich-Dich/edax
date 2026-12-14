@@ -1,0 +1,28 @@
+// Sorting 1M std::string of 3 to 14 letters (all kept inline: std::string holds up to 23 bytes in
+// place), 3 times, then a sort_by on their lengths.
+import std;
+
+i32 main() {
+    mut std::darray<std::string> words = default;
+    mut u32 seed = 12345;
+    for (u32 i : 0..1000000) {
+        mut std::string w = default;
+        seed = seed *% 1664525 +% 1013904223;
+        u32 length = 3 + (seed >> 28) % 12;
+        for (u32 k : 0..length) {
+            seed = seed *% 1664525 +% 1013904223;
+            w.push(cast::checked<char>(97 + (seed >> 24) % 26).expect("letter"));
+        }
+        words.push(move w);
+    }
+    mut u64 check = 0;
+    for (u32 round : 0..3) {
+        mut std::darray<std::string> copy = words.clone();
+        copy.sort();
+        check += cast<u64>(copy[0].as_str().byte(0)) + cast<u64>(copy[500000].length()) + cast<u64>(copy[999999].as_str().byte(0));
+    }
+    words.sort_by([](std::string& a, std::string& b) { return a.length() < b.length(); });
+    check += cast<u64>(words[0].length()) + cast<u64>(words[999999].length());
+    std::println(f"{check}");
+    return 0;
+}

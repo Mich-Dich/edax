@@ -1,0 +1,35 @@
+// Wake-up latency: two threads hand a turn back and forth 100k times through a std::mutex and a
+// std::condition.
+import std;
+
+struct shared_state {
+    std::mutex<u64> turn;
+    std::condition changed;
+}
+
+i32 main() {
+    std::shared_ptr<shared_state> s = std::shared_ptr<shared_state>::make(shared_state{ .turn = std::mutex<u64>::make(0), .changed = default });
+    std::shared_ptr<shared_state> other = s.clone();
+    std::thread::handle<void> t = std::thread::spawn([move other]() {
+        for (u64 i : 0..100000) {
+            mut std::mutex_guard<u64> g = other->turn.lock();
+            other->changed.wait(mut g, [i](u64& v) -> bool { return v == 2 * i + 1; });
+            *g += 1;
+            g.unlock();
+            other->changed.notify_one();
+        }
+    });
+    for (u64 i : 0..100000) {
+        {
+            mut std::mutex_guard<u64> g = s->turn.lock();
+            *g += 1;
+        }
+        s->changed.notify_one();
+        mut std::mutex_guard<u64> g = s->turn.lock();
+        s->changed.wait(mut g, [i](u64& v) -> bool { return v == 2 * i + 2; });
+    }
+    t.join();
+    std::mutex_guard<u64> g = s->turn.lock();
+    std::println(f"{*g}");
+    return 0;
+}

@@ -12,7 +12,7 @@
   `remove(key&) mut → std::option<V>`, `m[key]` (panics when the key is missing), `length()`,
   `is_empty()`, `clear() mut`, and `entries()`: a stream (see [Control Flow](../../language/basics/control-flow.md), `for`) of
   `std::map_entry<K, V>` views with `.key` and `.value`. It allocates nothing and borrows the map.
-- `hash_map` also has `with_capacity(n)` (static) and `reserve(n) mut`; `std::string` has `with_capacity(n)`, `reserve(n)` and `capacity()`; `tree_map` has `first()` / `last() → std::option<std::map_entry<K, V>>`.
+- `hash_map` also has `with_capacity(n)` (static), `reserve(n) mut` and `clone()` (keys and values cloned, the table copied without rehashing); `std::string` has `with_capacity(n)`, `reserve(n)` and `capacity()`; `tree_map` has `first()` / `last() → std::option<std::map_entry<K, V>>`.
 ```edax
 mut std::hash_map<std::string, u32> ages = default;
 ages.insert(std::string::from("ada"), 36);

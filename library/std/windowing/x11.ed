@@ -169,6 +169,7 @@ namespace std::windowing::x11 {
             0xff8d => key::keypad_enter,
             0xffaa => key::keypad_multiply,
             0xffab => key::keypad_add,
+            0xffac => key::keypad_decimal,
             0xffad => key::keypad_subtract,
             0xffae => key::keypad_decimal,
             0xffaf => key::keypad_divide,
@@ -219,6 +220,7 @@ namespace std::windowing::x11 {
         return match (keysym) {
             0xffaa => std::some('*'),
             0xffab => std::some('+'),
+            0xffac => std::some(','),
             0xffad => std::some('-'),
             0xffae => std::some('.'),
             0xffaf => std::some('/'),

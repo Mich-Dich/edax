@@ -70,6 +70,9 @@ What `std::ui` offers for dense, clear tool UIs: a theme and a skin made for the
 - **Items:**
   - `menu_item(icon, label, shortcut)` returns true when clicked, and the menu closes. Use `icon::none` for no icon and an empty shortcut for none.
   - `menu_check(label, mut on)` flips `on` and leaves the menu open.
+  - `menu_item_marked(icon, label, shortcut, mark)` is a `menu_item` with a coloured bar on its left, so kinds stay apart in a long list.
+  - `menu_item_columns(label, detail, label_width, mark)` is a compact row: a coloured bar, the label in a column of fixed width and `detail` after it in muted caption text. Rows touch, so a long list of names with their help reads like a table without being one.
+  - `submenu(icon, label, wide)` is a row with an arrow. Hovering it opens a scope of more items beside it (to the right, or to the left at the frame's edge). The popup stays open while the pointer presses in it; a chosen item closes both. One level deep.
   - `separator()` draws a line between groups.
 - **Example:**
 

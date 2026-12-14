@@ -1,0 +1,38 @@
+// std::str methods on 200k CSV-like lines: split into lines and fields, trim, starts_with,
+// ends_with, contains, find, slice, parse<i64>, comparison, and the lines rebuilt with push_str.
+import std;
+
+i32 main() {
+    mut std::string text = default;
+    mut u32 seed = 12345;
+    for (u32 i : 0..200000) {
+        seed = seed *% 1664525 +% 1013904223;
+        text.push_str(std::format(f"  item{i % 977}, {seed >> 12} ,{if (i % 5 == 0) { "red" } else { "blue" }}  ,note-{seed % 97}\n").as_str());
+    }
+    mut u64 count = 0;
+    mut i64 numbers = 0;
+    mut u64 found = 0;
+    for (u32 round : 0..5) {
+        mut std::string rebuilt = std::string::with_capacity(text.length());
+        for (std::str line : text.as_str().split('\n')) {
+            std::str t = line.trim();
+            if (t.is_empty()) { continue; }
+            std::darray<std::str> fields = t.split(',');
+            std::str name = fields[0].trim();
+            if (name.starts_with("item1")) { count += 1; }
+            if (fields[2].trim() == "red") { count += 2; }
+            if (fields[3].ends_with("7")) { count += 3; }
+            if (t.contains("note-4")) { count += 5; }
+            numbers += fields[1].trim().parse<i64>().value_or(0);
+            match (t.find(",")) {
+                std::some(at) => { found += cast<u64>(at) + cast<u64>(t.slice(0, at).length()); },
+                std::none => {},
+            }
+            rebuilt.push_str(name);
+            rebuilt.push(';');
+        }
+        found += cast<u64>(rebuilt.length());
+    }
+    std::println(f"{count} {numbers} {found}");
+    return 0;
+}

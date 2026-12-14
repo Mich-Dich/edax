@@ -1,0 +1,85 @@
+// RUN: edaxc run %s
+// Submenus and marked items of std::ui::immediate: a submenu opens beside its row while it is hovered (to the
+// left when the frame has no room on the right), a press inside it doesn't close the popup, choosing one of its
+// items closes both, hovering another row of the popup closes it, and a marked item draws its bar.
+import std;
+namespace ui = std::ui;
+namespace im = std::ui::immediate;
+
+struct seen {
+    ui::rect folder_row = default;
+    ui::rect new_row = default;
+    ui::rect after_row = default;
+    bool popup_open = false;
+    bool sub_open = false;
+    ui::rect sub_first = default;
+    std::string chosen = default;
+}
+
+seen frame_of(mut im::context& ctx, f32 anchor_x, bool flip, ui::input in) {
+    mut seen out = default;
+    {
+        mut im::frame f = ctx.begin_frame(move in, ui::vec2{ .x = 800.0, .y = 600.0 });
+        {
+            mut im::scope body = f.panel(std::hash("body"), ui::rect{ .width = 800.0, .height = 600.0 }, 2, 10.0);
+            ui::rect anchor = ui::rect{ .x = anchor_x, .y = 40.0, .width = 1.0, .height = 1.0 };
+            mut im::scope pop = body.popup_at("menu", anchor, 200.0, flip);
+            out.popup_open = pop.open();
+            out.folder_row = pop.allocate(ui::vec2{});
+            if (pop.menu_item(ui::icon::folder, "Folder", "")) { out.chosen = std::string::from("folder"); }
+            out.new_row = pop.allocate(ui::vec2{});
+            {
+                mut im::scope sub = pop.submenu(ui::icon::plus, "New asset", 220.0);
+                out.sub_open = sub.open();
+                out.sub_first = sub.allocate(ui::vec2{});
+                if (sub.menu_item_marked(ui::icon::none, "World", "", ui::color::hex(0x4caf50))) { out.chosen = std::string::from("world"); }
+                if (sub.menu_item_marked(ui::icon::none, "Prefab", "", ui::color::hex(0x2196f3))) { out.chosen = std::string::from("prefab"); }
+            }
+            out.after_row = pop.allocate(ui::vec2{});
+            if (pop.menu_item(ui::icon::none, "Refresh", "")) { out.chosen = std::string::from("refresh"); }
+        }
+        f.finish();
+    }
+    return out;
+}
+
+ui::input at(ui::vec2 p) {
+    return ui::input{ .cursor = p, .dt = 0.016 };
+}
+
+ui::vec2 middle_of(ui::rect row, f32 height) {
+    return ui::vec2{ .x = row.x + 40.0, .y = row.y + height * 0.5 };
+}
+
+void main() {
+    ui::theme t = ui::theme::studio(ui::color::hex(0x3b82f6), ui::brightness::dark);
+    f32 h = (t.controls.row_height * t.density).round();
+    mut im::context ctx = im::context::create(t);
+    _ = frame_of(mut ctx, 400.0, false, at(ui::vec2{}));
+    seen a = frame_of(mut ctx, 400.0, true, at(ui::vec2{}));
+    _ = frame_of(mut ctx, 400.0, false, at(ui::vec2{}));
+    seen b = frame_of(mut ctx, 400.0, false, at(middle_of(a.new_row, h)));
+    seen c = frame_of(mut ctx, 400.0, false, at(middle_of(a.new_row, h)));
+    std::println(f"popup open {a.popup_open}, submenu opens on hover {c.sub_open}, beside the row on the right {ctx.submenu_box.x > a.new_row.right()}");
+    // into the submenu, press and let go on its second item
+    ui::vec2 prefab = ui::vec2{ .x = c.sub_first.x + 30.0, .y = c.sub_first.y + h * 1.5 };
+    seen d = frame_of(mut ctx, 400.0, false, at(prefab));
+    seen e = frame_of(mut ctx, 400.0, false, ui::input{ .cursor = prefab, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
+    seen g = frame_of(mut ctx, 400.0, false, ui::input{ .cursor = prefab, .mouse_released = true, .dt = 0.016 });
+    seen after = frame_of(mut ctx, 400.0, false, at(prefab));
+    std::println(f"still open while pointing in it {d.sub_open && e.popup_open}, chosen {g.chosen}, both closed after {!after.popup_open && !after.sub_open}");
+    // open again, hover the submenu, then the row after it: the submenu closes, the popup stays
+    _ = frame_of(mut ctx, 400.0, true, at(ui::vec2{}));
+    _ = frame_of(mut ctx, 400.0, false, at(middle_of(a.new_row, h)));
+    seen k = frame_of(mut ctx, 400.0, false, at(middle_of(a.new_row, h)));
+    _ = frame_of(mut ctx, 400.0, false, at(middle_of(a.after_row, h)));
+    seen m = frame_of(mut ctx, 400.0, false, at(middle_of(a.after_row, h)));
+    std::println(f"open {k.sub_open}; another row hovered: submenu closed {!m.sub_open}, popup open {m.popup_open}");
+    // near the right edge: it opens to the left
+    _ = frame_of(mut ctx, 400.0, true, at(ui::vec2{}));
+    _ = frame_of(mut ctx, 790.0, true, at(ui::vec2{}));
+    seen n = frame_of(mut ctx, 790.0, false, at(ui::vec2{}));
+    _ = frame_of(mut ctx, 790.0, false, at(middle_of(n.new_row, h)));
+    seen o = frame_of(mut ctx, 790.0, false, at(middle_of(n.new_row, h)));
+    std::println(f"at the right edge: open {o.sub_open}, to the left {ctx.submenu_box.right() < n.new_row.x}");
+}

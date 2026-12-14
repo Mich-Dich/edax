@@ -1,0 +1,35 @@
+// 5M lower-bound searches in a sorted array of 1M numbers. Edax's std has no binary search on
+// spans, so this is the usual branch-free one written here.
+import std;
+
+usize lower_bound(std::darray<u32>& v, u32 key) {
+    mut usize base = 0;
+    mut usize n = v.length();
+    while (n > 1) {
+        usize half = n / 2;
+        base = if (v[base + half - 1] < key) { base + half } else { base };
+        n -= half;
+    }
+    return if (n == 1 && v[base] < key) { base + 1 } else { base };
+}
+
+i32 main() {
+    mut std::darray<u32> v = std::darray<u32>::with_capacity(1000000);
+    mut u32 x = 2463534242;
+    for (u32 i : 0..1000000) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        v.push(x);
+    }
+    v.sort();
+    mut u64 sum = 0;
+    for (u32 i : 0..5000000) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        sum += cast<u64>(lower_bound(v, x));
+    }
+    std::println(f"{sum}");
+    return 0;
+}

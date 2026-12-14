@@ -1,0 +1,29 @@
+// Options that fit in their value's niche: 2M option<unique_ptr<node>> (8 bytes, null is none),
+// half of them empty, and 4M option<nonzero<u32>> (4 bytes), filled, emptied and summed 20 times.
+import std;
+
+struct node { u64 value = 0; u64 weight = 0; }
+
+i32 main() {
+    mut std::darray<std::option<std::unique_ptr<node>>> slots = default;
+    mut u32 seed = 12345;
+    for (u32 i : 0..2000000) {
+        seed = seed *% 1664525 +% 1013904223;
+        if ((seed >> 30) % 2 == 0) { slots.push(std::some(std::unique_ptr<node>::make(node{ .value = cast<u64>(seed >> 8), .weight = cast<u64>(i) }))); }
+        else { slots.push(std::none); }
+    }
+    mut std::darray<std::option<std::nonzero<u32>>> ids = default;
+    for (u32 i : 0..4000000) { ids.push(std::nonzero<u32>::of(i % 7)); }
+    mut u64 total = 0;
+    for (u32 round : 0..20) {
+        for (std::option<std::unique_ptr<node>>& s : slots) {
+            if (s is std::some(p)) { total += (*p).value ^ (*p).weight; }
+            else { total += 1; }
+        }
+        for (std::option<std::nonzero<u32>> id : ids) {
+            if (id is std::some(v)) { total += cast<u64>(v.get()); }
+        }
+    }
+    std::println(f"{total}");
+    return 0;
+}

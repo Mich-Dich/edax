@@ -1,0 +1,27 @@
+// 10k files of 1 KB written into a new directory, read back and removed, 3 times.
+import std;
+
+i32 main() {
+    mut std::darray<u8> payload = default;
+    for (u32 i : 0..1024) { payload.push(cast::truncate<u8>(i * 7)); }
+    mut u64 total = 0;
+    for (u32 round : 0..3) {
+        std::filesystem::path dir = std::filesystem::path::from("/tmp/edax_bench_write_many.edax");
+        std::filesystem::create_directories(dir).expect("mkdir");
+        for (u32 i : 0..10000) {
+            payload[0] = cast::truncate<u8>(i);
+            std::string name = std::format(f"/tmp/edax_bench_write_many.edax/f{i}.bin");
+            std::filesystem::write_bytes(std::filesystem::path::from(name.as_str()), payload.as_span()).expect("write");
+        }
+        for (u32 i : 0..10000) {
+            std::string name = std::format(f"/tmp/edax_bench_write_many.edax/f{i}.bin");
+            std::filesystem::path p = std::filesystem::path::from(name.as_str());
+            std::darray<u8> back = std::filesystem::read_bytes(p).expect("read");
+            total += cast<u64>(back[0]) + cast<u64>(back.length());
+            std::filesystem::remove(p).expect("remove");
+        }
+        std::filesystem::remove(dir).expect("rmdir");
+    }
+    std::println(f"{total}");
+    return 0;
+}

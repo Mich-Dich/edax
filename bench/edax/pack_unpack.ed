@@ -1,0 +1,24 @@
+// std::math::pack: 10M colours to unorm8 and back, and 10M 2D values to snorm16 and back.
+import std;
+namespace m = std::math;
+
+i32 main() {
+    mut u32 seed = 12345;
+    mut u64 packed = 0;
+    mut f64 back = 0.0;
+    for (u32 i : 0..10000000) {
+        mut std::array<f32, 4> v = default;
+        for (usize k : 0..4) {
+            seed = seed *% 1664525 +% 1013904223;
+            v[k] = cast::round<f32>(seed >> 8) / 16777216.0 * 1.2 - 0.1;
+        }
+        u32 c = m::pack::unorm8(m::vec4::make(v[0], v[1], v[2], v[3]));
+        u32 s = m::pack::snorm16(m::vec2::make(v[0] * 2.0 - 1.0, v[1] * 2.0 - 1.0));
+        m::vec4 cu = m::pack::unpack_unorm8(c);
+        m::vec2 su = m::pack::unpack_snorm16(s);
+        packed += cast<u64>(c ^ s);
+        back += cast<f64>(cu.x + cu.w + su.x + su.y);
+    }
+    std::println(f"{packed} {cast::truncate<i64>(back * 1000.0)}");
+    return 0;
+}

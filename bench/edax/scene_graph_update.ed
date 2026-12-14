@@ -1,0 +1,57 @@
+// A transform hierarchy of 100k nodes (each node's parent comes before it; a new root every 1000):
+// 100 frames of turning 1000 nodes a little and then computing every node's world position,
+// rotation and scale from its parent's, with std::math quaternions.
+import std;
+namespace m = std::math;
+
+struct node {
+    u32 parent = 0xffffffff;
+    m::vec3 position = default;
+    m::quat rotation = default;
+    f32 scale = 1.0;
+}
+
+struct world_transform {
+    m::vec3 position = default;
+    m::quat rotation = default;
+    f32 scale = 1.0;
+}
+
+i32 main() {
+    mut std::darray<node> nodes = default;
+    mut u32 seed = 12345;
+    for (u32 i : 0..100000) {
+        mut std::array<f32, 8> r = default;
+        for (usize k : 0..8) {
+            seed = seed *% 1664525 +% 1013904223;
+            r[k] = cast::round<f32>(seed >> 8) / 16777216.0;
+        }
+        u32 parent = if (i % 1000 == 0) { 0xffffffff } else { (seed >> 8) % i };
+        nodes.push(node{ .parent = parent, .position = m::vec3::make(r[0] * 2.0 - 1.0, r[1] * 2.0 - 1.0, r[2] * 2.0 - 1.0),
+            .rotation = m::normalize(m::quat::make(r[3] - 0.5, r[4] - 0.5, r[5] - 0.5, r[6] + 0.5)), .scale = 0.9 + r[7] * 0.2 });
+    }
+    m::quat turn = m::normalize(m::quat::make(0.0, 0.01, 0.0, 1.0));
+    mut std::darray<world_transform> world = std::darray<world_transform>::with_capacity(nodes.length());
+    world.resize(nodes.length(), world_transform{});
+    mut i64 sum = 0;
+    for (u32 frame : 0..100) {
+        for (u32 k : 0..1000) {
+            seed = seed *% 1664525 +% 1013904223;
+            usize i = cast<usize>(seed >> 8) % nodes.length();
+            nodes[i].rotation = m::normalize(nodes[i].rotation * turn);
+        }
+        for (usize i : 0..nodes.length()) {
+            node n = nodes[i];
+            if (n.parent == 0xffffffff) {
+                world[i] = world_transform{ .position = n.position, .rotation = n.rotation, .scale = n.scale };
+            } else {
+                world_transform p = world[cast<usize>(n.parent)];
+                world[i] = world_transform{ .position = p.position + p.rotation * (n.position * p.scale), .rotation = p.rotation * n.rotation, .scale = p.scale * n.scale };
+            }
+        }
+        sum += cast::truncate<i64>(world[cast<usize>(frame) * 997].position.x * 1000.0);
+    }
+    for (world_transform t : world) { sum += cast::truncate<i64>((t.position.x + t.position.y + t.position.z) * 100.0); }
+    std::println(f"{sum}");
+    return 0;
+}

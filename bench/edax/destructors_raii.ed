@@ -1,0 +1,33 @@
+// Destructors: 100M objects made and dropped in a loop, each destructor adding to a global, and a
+// darray of 1M of them filled and cleared 30 times.
+import std;
+
+static mut u64 dropped = 0;
+
+class item {
+public:
+    u64 id = 0;
+    u64 weight = 0;
+    ~item() {
+        unsafe { dropped += this.id ^ this.weight; }
+    }
+}
+
+@std::inline_never
+u64 use(item& x) { return x.id + x.weight; }
+
+i32 main() {
+    mut u64 used = 0;
+    for (u64 i : 0..100000000) {
+        item x = item{ .id = i, .weight = i % 13 };
+        used += use(x);
+    }
+    mut std::darray<item> many = std::darray<item>::with_capacity(1000000);
+    for (u64 round : 0..30) {
+        for (u64 i : 0..1000000) { many.push(item{ .id = i + round, .weight = 7 }); }
+        many.clear();
+    }
+    u64 total = unsafe { dropped };
+    std::println(f"{used} {total}");
+    return 0;
+}

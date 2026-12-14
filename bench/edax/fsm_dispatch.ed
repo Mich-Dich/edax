@@ -1,0 +1,83 @@
+// std::fsm::machine: one data machine of 6 states (idle, walk, run, attack, hurt, dead) and 11
+// transitions over 4 values, run by 10k creatures for 500 steps; each step sets a creature's
+// values and takes the transition the machine chooses.
+import std;
+import std::fsm;
+
+namespace fsm = std::fsm;
+
+fsm::condition when(u32 value, fsm::compare test, f32 than) { return fsm::condition{ .value = value, .test = test, .than = than }; }
+
+fsm::transition way(i32 from, u32 to, fsm::condition c) {
+    mut fsm::transition t = fsm::transition{ .from = from, .to = to };
+    t.conditions.push(c);
+    return t;
+}
+
+fsm::transition way2(i32 from, u32 to, fsm::condition c, fsm::condition d) {
+    mut fsm::transition t = way(from, to, c);
+    t.conditions.push(d);
+    return t;
+}
+
+i32 main() {
+    // values: 0 speed, 1 distance, 2 health, 3 hit
+    mut std::darray<fsm::transition> ways = default;
+    ways.push(way(0, 1, when(0, fsm::compare::greater, 0.1)));
+    ways.push(way(0, 3, when(1, fsm::compare::less, 2.0)));
+    ways.push(way(1, 0, when(0, fsm::compare::at_most, 0.1)));
+    ways.push(way(1, 2, when(0, fsm::compare::greater, 0.6)));
+    ways.push(way(1, 3, when(1, fsm::compare::less, 2.0)));
+    ways.push(way(2, 1, when(0, fsm::compare::at_most, 0.6)));
+    ways.push(way(2, 3, when(1, fsm::compare::less, 2.0)));
+    ways.push(way(3, 0, when(1, fsm::compare::at_least, 2.0)));
+    ways.push(way2(4, 0, when(3, fsm::compare::is_not_set, 0.0), when(2, fsm::compare::greater, 0.0)));
+    ways.push(way(-1, 5, when(2, fsm::compare::at_most, 0.0)));
+    mut fsm::transition hurt = way2(-1, 4, when(3, fsm::compare::is_set, 0.0), when(2, fsm::compare::greater, 0.0));
+    hurt.consumes.push(3);
+    ways.push(move hurt);
+    fsm::machine machine = fsm::machine::make(6, 4, move ways).expect("machine");
+
+    usize n = 10000;
+    mut std::darray<u32> states = default;
+    mut std::darray<f32> values = default;
+    states.resize(n, 0);
+    for (usize i : 0..n) {
+        values.push(0.0);
+        values.push(10.0);
+        values.push(100.0);
+        values.push(0.0);
+    }
+    mut u32 seed = 12345;
+    mut u64 taken = 0;
+    mut u64 respawned = 0;
+    for (u32 step : 0..500) {
+        for (usize i : 0..n) {
+            seed = seed *% 1664525 +% 1013904223;
+            u32 r = seed >> 8;
+            usize at = i * 4;
+            values[at] = cast::round<f32>(r & 1023) / 1023.0;
+            values[at + 1] = cast::round<f32>((r >> 10) & 1023) / 64.0;
+            if (((r >> 20) & 63) == 0) {
+                values[at + 3] = 1.0;
+                values[at + 2] = values[at + 2] - 9.0;
+            }
+            match (machine.choose_now(states[i], values.as_span().slice(at, at + 4))) {
+                std::some(t) => {
+                    states[i] = machine.take(t, values.as_mut_span().slice(at, at + 4));
+                    taken += 1;
+                },
+                std::none => {},
+            }
+            if (states[i] == 5) {
+                states[i] = 0;
+                values[i * 4 + 2] = 100.0;
+                respawned += 1;
+            }
+        }
+    }
+    mut std::array<u64, 6> count = default;
+    for (u32 s : states) { count[cast<usize>(s)] += 1; }
+    std::println(f"{taken} {respawned} {count[0]} {count[1]} {count[2]} {count[3]} {count[4]}");
+    return 0;
+}

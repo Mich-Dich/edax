@@ -1,0 +1,30 @@
+// std::trace: 5M zones (a named zone around a small function, two levels deep) recorded while
+// tracing is on, collected into a capture every 8192 steps (the default ring holds 65536 records); then 5M more while it is off. Plain
+// release builds compile tracing out, so this one needs: release_with_debug_info (the profiling mode).
+import std;
+
+@std::inline_never
+u64 work(u64 x) {
+    std::trace::zone z = std::trace::begin("work");
+    return x *% 6364136223846793005 +% 1442695040888963407;
+}
+
+i32 main() {
+    mut std::trace::capture c = std::trace::capture::make(std::trace::capture_options{ .max_zones = 8000000, .keep_seconds = 1000.0 });
+    std::trace::enable();
+    mut u64 x = 1;
+    for (u32 i : 0..2500000) {
+        std::trace::zone outer = std::trace::begin("step");
+        x = work(x);
+        if (i % 8192 == 0) { c.collect(); }
+    }
+    c.collect();
+    usize recorded = c.zone_count();
+    std::trace::disable();
+    for (u32 i : 0..5000000) {
+        std::trace::zone outer = std::trace::begin("step");
+        x = work(x);
+    }
+    std::println(f"{recorded} {x}");
+    return 0;
+}

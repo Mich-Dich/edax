@@ -1,0 +1,45 @@
+// 200k short lists (0 to 12 values, most within 8) built and summed, 20 rounds. Edax's std has no
+// inline-storage vector, so this is one written here: 8 values inline, the rest in a darray.
+import std;
+
+struct small_list {
+    std::array<u32, 8> inline_values = default;
+    u32 count = 0;
+    std::darray<u32> spill = default;
+
+    void push(u32 v) mut {
+        if (this.count < 8) {
+            this.inline_values[cast<usize>(this.count)] = v;
+        } else {
+            this.spill.push(v);
+        }
+        this.count += 1;
+    }
+
+    u32 get(usize i) {
+        if (i < 8) { return this.inline_values[i]; }
+        return this.spill[i - 8];
+    }
+}
+
+i32 main() {
+    mut u32 x = 2463534242;
+    mut u64 total = 0;
+    for (u32 round : 0..20) {
+        mut std::darray<small_list> lists = default;
+        for (u32 i : 0..200000) {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            u32 n = x % 13;
+            mut small_list l = small_list{};
+            for (u32 j : 0..n) { l.push(x >> (j & 15)); }
+            lists.push(move l);
+        }
+        for (small_list& l : lists) {
+            for (usize j : 0..cast<usize>(l.count)) { total += cast<u64>(l.get(j) & 0xffff) * cast<u64>(j + 1); }
+        }
+    }
+    std::println(f"{total}");
+    return 0;
+}

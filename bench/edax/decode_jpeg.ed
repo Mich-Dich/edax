@@ -1,0 +1,14 @@
+// std::image::decode: a 1920x1080 JPEG (4:2:0, from bench/data/make_data.sh) decoded to RGBA8, 20
+// times. Decoders differ in their inverse DCT and upsampling, so only the time is compared.
+import std;
+
+i32 main() {
+    std::darray<u8> file = std::filesystem::read_bytes(std::filesystem::path::from("bench/data/picture.jpg")).expect("run bench/data/make_data.sh");
+    mut u64 check = 0;
+    for (u32 round : 0..20) {
+        std::image::rgba8 img = std::image::decode(file.as_span()).expect("decodes");
+        check += cast<u64>(img.width) * cast<u64>(img.height);
+    }
+    std::println(f"{check}");
+    return 0;
+}

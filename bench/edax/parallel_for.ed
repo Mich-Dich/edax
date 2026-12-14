@@ -1,0 +1,18 @@
+// std::thread_pool::for_chunks over 64M floats (one worker per CPU): an update x = x * 0.999 + 0.001
+// in place, 30 passes, then a sequential sum.
+import std;
+
+i32 main() {
+    mut std::darray<f32> data = default;
+    data.resize(64000000, 1.0);
+    std::thread_pool pool = std::thread_pool::make(std::thread_pool::options{ .threads = std::thread::available_parallelism() });
+    for (u32 pass : 0..30) {
+        pool.for_chunks(data.as_mut_span(), 1 << 18, [](std::span<mut f32> chunk) {
+            for (usize i : 0..chunk.length()) { chunk[i] = chunk[i] * 0.999 + 0.001; }
+        });
+    }
+    mut f64 sum = 0.0;
+    for (f32 v : data) { sum += cast<f64>(v); }
+    std::println(f"{cast::truncate<i64>(sum)}");
+    return 0;
+}

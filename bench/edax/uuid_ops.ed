@@ -1,0 +1,20 @@
+// std::uuid: 500k name-based (SHA-1, version 5) UUIDs, each written as text and parsed back, plus
+// 500k random ones (only their version is counted).
+import std;
+
+i32 main() {
+    std::uuid space = std::uuid::space_dns();
+    mut u64 h = 0;
+    mut u64 same = 0;
+    mut u64 versions = 0;
+    for (u32 i : 0..500000) {
+        std::uuid id = std::uuid::from_name(space, std::format(f"host-{i}.example.com").as_str());
+        std::string text = id.to_text();
+        std::uuid back = std::uuid::parse(text.as_str()).expect("parses");
+        if (back == id) { same += 1; }
+        h = (h ^ id.high) *% 1099511628211 ^ id.low;
+        versions += cast<u64>(std::uuid::random().version());
+    }
+    std::println(f"{h} {same} {versions}");
+    return 0;
+}

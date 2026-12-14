@@ -1,0 +1,30 @@
+// Fixed-size 64-byte objects: 10k live, 10M times one freed and a new one made in its place, in
+// random order. Edax's std has no pool allocator, so these are std::unique_ptr on the global heap.
+import std;
+
+struct object {
+    std::array<u64, 8> data = default;
+}
+
+i32 main() {
+    mut std::darray<std::unique_ptr<object>> live = default;
+    for (u64 i : 0..10000) {
+        mut object o = object{};
+        o.data[0] = i;
+        live.push(std::unique_ptr<object>::make(o));
+    }
+    mut u32 x = 2463534242;
+    mut u64 sum = 0;
+    for (u64 i : 0..10000000) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        usize slot = cast<usize>(x % 10000);
+        sum += live[slot]->data[0];
+        mut object o = object{};
+        o.data[0] = i;
+        live[slot] = std::unique_ptr<object>::make(o);
+    }
+    std::println(f"{sum}");
+    return 0;
+}

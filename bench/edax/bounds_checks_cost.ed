@@ -1,0 +1,28 @@
+// Indexing in hot loops with Edax's bounds checks on (the default): a 3-tap filter and a gather
+// through an index array over 4M floats, 50 passes. C++: operator[] (no checks) and vector::at.
+import std;
+
+i32 main() {
+    usize n = 4000000;
+    mut std::darray<f32> a = default;
+    mut std::darray<u32> idx = default;
+    mut u32 x = 2463534242;
+    for (usize i : 0..n) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        a.push(cast::round<f32>(x % 1000) * 0.001);
+        idx.push(x % cast::truncate<u32>(n));
+    }
+    mut std::darray<f32> out = default;
+    out.resize(n, 0.0);
+    mut f64 total = 0.0;
+    for (u32 pass : 0..50) {
+        for (usize i : 1..n - 1) { out[i] = a[i - 1] * 0.25 + a[i] * 0.5 + a[i + 1] * 0.25; }
+        mut f32 g = 0.0;
+        for (usize i : 0..n) { g += out[cast<usize>(idx[i])]; }
+        total += cast<f64>(g);
+    }
+    std::println(f"{cast::truncate<i64>(total)}");
+    return 0;
+}

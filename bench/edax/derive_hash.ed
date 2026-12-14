@@ -1,0 +1,29 @@
+// @std::derive::hashable: a struct key (two u32 and a short string) hashed from its fields, as a
+// hash_map key: 500k inserts and 2M lookups (half of them misses).
+import std;
+
+@std::derive::hashable
+struct key {
+    u32 a = 0;
+    u32 b = 0;
+    std::string tag = default;
+    bool operator==(key& other) = default;
+}
+
+key make_key(u32 i) {
+    return key{ .a = i % 1000, .b = i / 1000, .tag = std::string::from(if (i % 3 == 0) { "red" } else { "blue" }) };
+}
+
+i32 main() {
+    mut std::hash_map<key, u64> m = default;
+    for (u32 i : 0..500000) { _ = m.insert(make_key(i * 3), cast<u64>(i)); }
+    mut u64 found = 0;
+    for (u32 i : 0..2000000) {
+        match (m.get(make_key(i % 1000000 * 3 + (i & 1)))) {
+            std::some(v) => { found += v; },
+            std::none => { found += 1; },
+        }
+    }
+    std::println(f"{found} {m.length()}");
+    return 0;
+}

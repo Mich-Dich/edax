@@ -197,6 +197,25 @@ entry:
   %al = load i8, ptr %ap
   %none = icmp eq i8 %al, 0
   %a = select i1 %none, i8 %def, i8 %al
+  %isz = icmp eq i8 %a, 48
+  br i1 %isz, label %zeros, label %spaces
+zeros:
+  ; '0': zeros between the sign (if any) and the digits
+  %has = icmp ugt i64 %n, 0
+  %c0p = select i1 %has, ptr %s, ptr @edax_digits_lower   ; an empty text reads a '0' instead
+  %c0 = load i8, ptr %c0p
+  %minus = icmp eq i8 %c0, 45
+  %plus = icmp eq i8 %c0, 43
+  %signed = or i1 %minus, %plus
+  %lead = and i1 %has, %signed
+  %sn = select i1 %lead, i64 1, i64 0
+  call void @edax_buf_put(ptr %b, ptr %s, i64 %sn)
+  call void @edax_put_repeat(ptr %b, i8 48, i64 %fill)
+  %rest = getelementptr i8, ptr %s, i64 %sn
+  %rn = sub i64 %n, %sn
+  call void @edax_buf_put(ptr %b, ptr %rest, i64 %rn)
+  ret void
+spaces:
   %isr = icmp eq i8 %a, 62
   %isc = icmp eq i8 %a, 94
   %half = udiv i64 %fill, 2
@@ -242,7 +261,27 @@ entry:
   %digits = select i1 %isX, ptr @edax_digits_upper, ptr @edax_digits_lower
   store i128 %v, ptr %vv
   store i64 160, ptr %idx
-  br label %loop
+  ; Decimal digits of a value that fits 64 bits: a 64-bit division by the constant 10 (a multiply),
+  ; not a 128-bit division call per digit.
+  %fits = icmp ult i128 %v, 18446744073709551616
+  %ten = icmp eq i128 %base, 10
+  %fast = and i1 %fits, %ten
+  %v64 = trunc i128 %v to i64
+  br i1 %fast, label %loop10, label %loop
+loop10:
+  %c10 = phi i64 [ %v64, %entry ], [ %q10, %loop10 ]
+  %q10 = udiv i64 %c10, 10
+  %m10 = mul i64 %q10, 10
+  %d10 = sub i64 %c10, %m10
+  %dp10 = getelementptr inbounds [16 x i8], ptr @edax_digits_lower, i64 0, i64 %d10
+  %ch10 = load i8, ptr %dp10
+  %j0 = load i64, ptr %idx
+  %j1 = sub i64 %j0, 1
+  %tp10 = getelementptr inbounds [160 x i8], ptr %tmp, i64 0, i64 %j1
+  store i8 %ch10, ptr %tp10
+  store i64 %j1, ptr %idx
+  %more10 = icmp ne i64 %q10, 0
+  br i1 %more10, label %loop10, label %sign
 loop:
   %cur = load i128, ptr %vv
   %d = urem i128 %cur, %base
@@ -587,7 +626,18 @@ shortb:
   %whole = fcmp oeq double %fl, %v
   %small = fcmp olt double %abs, 1.0e16
   %plain = and i1 %whole, %small
-  %p0 = select i1 %plain, i32 17, i32 1
+  ; The search starts at the digits that tell every normal value of the width apart (15 for f64,
+  ; 6 for f32, 3 for f16): with fewer digits than that, the text rounded to them is the shortest
+  ; one padded with zeros, which %g drops. Subnormals are spaced wider, so they start at 1.
+  %s16 = icmp eq i8 %width, 16
+  %s32 = icmp eq i8 %width, 32
+  %normal_min = select i1 %s16, double 0x3F10000000000000, double 0x0010000000000000
+  %normal_min2 = select i1 %s32, double 0x3810000000000000, double %normal_min
+  %subnormal = fcmp olt double %abs, %normal_min2
+  %pw = select i1 %s16, i32 3, i32 15
+  %pw2 = select i1 %s32, i32 6, i32 %pw
+  %pstart = select i1 %subnormal, i32 1, i32 %pw2
+  %p0 = select i1 %plain, i32 17, i32 %pstart
   store i32 %p0, ptr %pv
   br i1 %plain, label %found, label %search
 search:

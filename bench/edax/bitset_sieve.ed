@@ -1,0 +1,35 @@
+// std::bitset: the sieve of Eratosthenes over 2^22 numbers, 30 times, then 10M random tests.
+import std;
+
+i32 main() {
+    mut std::unique_ptr<std::bitset<4194304>> composite = std::unique_ptr<std::bitset<4194304>>::make(std::bitset<4194304>{});
+    usize n = 4194304;
+    mut usize primes = 0;
+    for (u32 round : 0..30) {
+        *composite = std::bitset<4194304>{};
+        composite->set(0, true);
+        composite->set(1, true);
+        mut usize p = 2;
+        while (p * p < n) {
+            if (!composite->test(p)) {
+                mut usize m = p * p;
+                while (m < n) {
+                    composite->set(m, true);
+                    m += p;
+                }
+            }
+            p += 1;
+        }
+        primes = n - composite->count();
+    }
+    mut u32 x = 2463534242;
+    mut u64 found = 0;
+    for (u32 i : 0..10000000) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        if (!composite->test(cast<usize>(x) % n)) { found += 1; }
+    }
+    std::println(f"{primes} {found}");
+    return 0;
+}

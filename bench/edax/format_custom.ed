@@ -1,0 +1,27 @@
+// Formatting user types: 300k f-strings with a type that formats itself (std::formattable), a
+// struct formatted by @std::derive::formattable, and numbers with width, precision and hex.
+import std;
+
+struct money {
+    i64 cents = 0;
+    void format(mut std::formatter& out) {
+        out.write(std::format(f"${this.cents / 100}.{this.cents % 100:02}"));
+    }
+}
+
+@std::derive::formattable
+struct point { f64 x; f64 y; }
+
+i32 main() {
+    mut std::string out = default;
+    mut u64 h = 1469598103934665603;
+    for (u32 i : 0..300000) {
+        out.clear();
+        money m = money{ .cents = cast<i64>(i) * 37 };
+        point p = point{ .x = cast::round<f64>(i) * 0.5, .y = cast::round<f64>(i % 100) };
+        out.push_str(std::format(f"{m} at {p} [{i:>8}] {i:x} {cast::round<f64>(i) / 7.0:.3}").as_str());
+        for (usize k : 0..out.length()) { h = (h ^ cast<u64>(out.as_str().byte(k))) *% 1099511628211; }
+    }
+    std::println(f"{h}");
+    return 0;
+}

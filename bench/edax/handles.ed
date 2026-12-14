@@ -1,0 +1,27 @@
+// std::handle_pool: 1M inserts, every other value removed, 500k more inserts (reusing the slots),
+// then 10M lookups through handles of which a third are stale.
+import std;
+
+i32 main() {
+    mut std::handle_pool<u64> pool = std::handle_pool<u64>::make();
+    mut std::darray<std::handle<u64>> hs = default;
+    for (u64 i : 0..1000000) { hs.push(pool.insert(i)); }
+    for (usize i : 0..1000000) {
+        if (i % 2 == 1) { _ = pool.remove(hs[i]); }
+    }
+    for (u64 i : 0..500000) { hs.push(pool.insert(i * 3)); }
+    mut u32 x = 2463534242;
+    mut u64 sum = 0;
+    mut u64 stale = 0;
+    for (u32 i : 0..10000000) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        match (pool.get(hs[cast<usize>(x) % hs.length()])) {
+            std::some(v) => { sum += v; },
+            std::none => { stale += 1; },
+        }
+    }
+    std::println(f"{pool.length()} {sum} {stale}");
+    return 0;
+}

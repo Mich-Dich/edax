@@ -1,0 +1,33 @@
+// Deduplicating 2M words drawn from 100k distinct ones: a set of strings (Edax: a hash_map with
+// empty values, std has no separate set), then the distinct count and their total length.
+import std;
+
+// The word for number n: its base-26 letters, then "x"
+std::string word(u32 n) {
+    mut std::string s = default;
+    mut u32 v = n;
+    s.push(cast::checked<char>(97 + v % 26).expect("a letter"));
+    v /= 26;
+    while (v > 0) {
+        s.push(cast::checked<char>(97 + v % 26).expect("a letter"));
+        v /= 26;
+    }
+    s.push('x');
+    return s;
+}
+
+i32 main() {
+    mut std::hash_map<std::string, u8> seen = default;
+    mut u32 x = 2463534242;
+    mut u64 fresh = 0;
+    for (u32 i : 0..2000000) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        if (seen.insert(word(x % 100000), 0).is_none()) { fresh += 1; }
+    }
+    mut u64 length = 0;
+    for (std::map_entry<std::string, u8> e : seen.entries()) { length += cast<u64>(e.key.length()); }
+    std::println(f"{fresh} {seen.length()} {length}");
+    return 0;
+}

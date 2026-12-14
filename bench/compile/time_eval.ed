@@ -1,0 +1,57 @@
+// Work done while compiling: a sieve of the primes below 4096 (the largest default array a compile-time value may have), 4096 xorshift values and a CRC
+// table, each a compile_time function whose result is a constant of the program.
+import std;
+
+compile_time std::array<u32, 564> primes() {
+    mut std::array<bool, 4096> composite = default;
+    mut std::array<u32, 564> out = default;
+    mut usize n = 0;
+    for (usize i : 2..4096) {
+        if (composite[i]) { continue; }
+        out[n] = cast::truncate<u32>(i);
+        n += 1;
+        mut usize k = i * i;
+        while (k < 4096) {
+            composite[k] = true;
+            k += i;
+        }
+    }
+    return out;
+}
+
+compile_time std::array<u64, 4096> noise() {
+    mut std::array<u64, 4096> out = default;
+    mut u64 x = 88172645463325252;
+    for (usize i : 0..4096) {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        out[i] = x;
+    }
+    return out;
+}
+
+compile_time std::array<u32, 256> crc_table() {
+    mut std::array<u32, 256> t = default;
+    for (u32 n : 0..256) {
+        mut u32 c = n;
+        for (u32 k : 0..8) {
+            c = if ((c & 1) != 0) { 0xedb88320 ^ (c >> 1) } else { c >> 1 };
+        }
+        t[cast<usize>(n)] = c;
+    }
+    return t;
+}
+
+private compile_time std::array<u32, 564> prime_table = primes();
+private compile_time std::array<u64, 4096> noise_table = noise();
+private compile_time std::array<u32, 256> crc = crc_table();
+
+i32 main() {
+    mut u64 sum = 0;
+    for (u32 p : prime_table) { sum += cast<u64>(p); }
+    for (u64 v : noise_table) { sum ^= v; }
+    for (u32 c : crc) { sum +%= cast<u64>(c); }
+    std::println(f"{sum}");
+    return 0;
+}

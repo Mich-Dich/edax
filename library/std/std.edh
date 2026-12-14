@@ -284,6 +284,19 @@ namespace std {
         template<type F>
         void sort_by(F less) mut;
 
+        // Puts the element that a sort would put at `n` there, with no greater one before it and no
+        // smaller one after it (C++'s nth_element). O(n) on average; panics when `n >= length()`.
+        void select_nth(usize n) mut;
+        template<type F>
+        void select_nth_by(usize n, F less) mut;
+
+        // Sorts the `n` smallest elements (by `<`, or by `less`) into the first `n` places; the rest
+        // follow in no order (C++'s partial_sort, a heap of the n smallest: O(length log n), one
+        // comparison for most elements when n is small); `n` may be up to length().
+        void partial_sort(usize n) mut;
+        template<type F>
+        void partial_sort_by(usize n, F less) mut;
+
         // Makes room for at least `n` elements in total, so pushes up to there do not allocate.
         void reserve(usize n) mut;
 
@@ -430,6 +443,14 @@ namespace std {
         void sort_by(F less);
         template<type F>
         void sort_by_key(std::sort_order order, F key);
+
+        // Selection and partial sorts, as on std::darray.
+        void select_nth(usize n);
+        template<type F>
+        void select_nth_by(usize n, F less);
+        void partial_sort(usize n);
+        template<type F>
+        void partial_sort_by(usize n, F less);
 
         // Consecutive, non-overlapping parts of `n` elements (consumes the span): a stream.
         span_mut_chunks<T> chunks(usize n) move;
@@ -984,6 +1005,9 @@ namespace std {
 
         void clear() mut;
 
+        // A copy with every key and value cloned, laid out like this one (no rehashing).
+        hash_map<K, V, A> clone();
+
         ~hash_map();
     }
 
@@ -1400,6 +1424,11 @@ namespace std {
 
         // The same as receive(): a receiver is a stream (spec 10).
         std::option<T> next();
+
+        // Moves every value waiting now to the end of `into`, in order, without waiting; returns
+        // how many. An unbounded channel hands them over under one lock (what a loop that drains
+        // a channel once per frame wants).
+        usize receive_all(mut std::darray<T>& into);
 
         // Another receiver of the same channel.
         channel_receiver<T> clone();

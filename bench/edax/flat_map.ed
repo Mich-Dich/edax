@@ -1,0 +1,62 @@
+// A map kept as a sorted array: 30k random inserts (binary search, then shifting the tail), then 10M
+// lookups (half hits). Edax's std has no flat map, so it is written here on two darrays.
+import std;
+
+struct flat_map {
+    std::darray<u32> keys = default;
+    std::darray<u32> values = default;
+
+    // The first index whose key is not below `key`
+    usize lower_bound(u32 key) {
+        mut usize low = 0;
+        mut usize high = this.keys.length();
+        while (low < high) {
+            usize mid = (low + high) / 2;
+            if (this.keys[mid] < key) { low = mid + 1; } else { high = mid; }
+        }
+        return low;
+    }
+
+    void insert(u32 key, u32 value) mut {
+        usize at = this.lower_bound(key);
+        if (at < this.keys.length() && this.keys[at] == key) {
+            this.values[at] = value;
+            return;
+        }
+        this.keys.insert(at, key);
+        this.values.insert(at, value);
+    }
+
+    std::option<u32> get(u32 key) {
+        usize at = this.lower_bound(key);
+        if (at < this.keys.length() && this.keys[at] == key) { return std::some(this.values[at]); }
+        return std::none;
+    }
+}
+
+i32 main() {
+    mut flat_map m = flat_map{};
+    mut u32 x = 2463534242;
+    for (u32 i : 0..30000) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        m.insert(x % 100000, i);
+    }
+    mut u64 hits = 0;
+    mut u64 sum = 0;
+    for (u32 i : 0..10000000) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        match (m.get(x % 200000)) {
+            std::some(v) => {
+                hits += 1;
+                sum += cast<u64>(v);
+            },
+            std::none => {},
+        }
+    }
+    std::println(f"{m.keys.length()} {hits} {sum}");
+    return 0;
+}

@@ -1,0 +1,76 @@
+// UTF-8: 16 MB of mixed text (ASCII, 2-, 3- and 4-byte characters) decoded to code points and
+// validated, 10 times. Edax's std has no UTF-8 decoder over bytes yet, so it is written here.
+import std;
+
+// The code points in `text`, summed with their count; `none` at the first invalid sequence
+std::option<(u64, u64)> decode(std::darray<u8>& text) {
+    mut u64 count = 0;
+    mut u64 sum = 0;
+    mut usize i = 0;
+    usize n = text.length();
+    while (i < n) {
+        u32 b = cast<u32>(text[i]);
+        if (b < 0x80) {
+            sum += cast<u64>(b);
+            i += 1;
+        } else if (b >= 0xc2 && b < 0xe0 && i + 1 < n && (text[i + 1] & 0xc0) == 0x80) {
+            sum += cast<u64>(((b & 0x1f) << 6) | (cast<u32>(text[i + 1]) & 0x3f));
+            i += 2;
+        } else if (b >= 0xe0 && b < 0xf0 && i + 2 < n && (text[i + 1] & 0xc0) == 0x80 && (text[i + 2] & 0xc0) == 0x80) {
+            sum += cast<u64>(((b & 0x0f) << 12) | ((cast<u32>(text[i + 1]) & 0x3f) << 6) | (cast<u32>(text[i + 2]) & 0x3f));
+            i += 3;
+        } else if (b >= 0xf0 && b < 0xf5 && i + 3 < n && (text[i + 1] & 0xc0) == 0x80 && (text[i + 2] & 0xc0) == 0x80 && (text[i + 3] & 0xc0) == 0x80) {
+            sum += cast<u64>(((b & 0x07) << 18) | ((cast<u32>(text[i + 1]) & 0x3f) << 12) | ((cast<u32>(text[i + 2]) & 0x3f) << 6) | (cast<u32>(text[i + 3]) & 0x3f));
+            i += 4;
+        } else {
+            return std::none;
+        }
+        count += 1;
+    }
+    return std::some((count, sum));
+}
+
+i32 main() {
+    mut std::darray<u8> text = std::darray<u8>::with_capacity(16000000);
+    mut u32 x = 2463534242;
+    while (text.length() < 16000000) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        u32 kind = x % 10;
+        if (kind < 7) {
+            text.push(cast::truncate<u8>(32 + (x >> 8) % 95));
+        } else if (kind < 9) {
+            u32 c = 0x80 + (x >> 8) % 0x780;
+            text.push(cast::truncate<u8>(0xc0 | (c >> 6)));
+            text.push(cast::truncate<u8>(0x80 | (c & 0x3f)));
+        } else if ((x >> 20) % 4 != 0) {
+            u32 c = 0x800 + (x >> 8) % 0xd000;
+            text.push(cast::truncate<u8>(0xe0 | (c >> 12)));
+            text.push(cast::truncate<u8>(0x80 | ((c >> 6) & 0x3f)));
+            text.push(cast::truncate<u8>(0x80 | (c & 0x3f)));
+        } else {
+            u32 c = 0x10000 + (x >> 8) % 0xfffff;
+            text.push(cast::truncate<u8>(0xf0 | (c >> 18)));
+            text.push(cast::truncate<u8>(0x80 | ((c >> 12) & 0x3f)));
+            text.push(cast::truncate<u8>(0x80 | ((c >> 6) & 0x3f)));
+            text.push(cast::truncate<u8>(0x80 | (c & 0x3f)));
+        }
+    }
+    mut u64 count = 0;
+    mut u64 sum = 0;
+    for (u32 round : 0..10) {
+        match (decode(text)) {
+            std::some((n, s)) => {
+                count += n;
+                sum += s;
+            },
+            std::none => {
+                std::println("invalid");
+                return 1;
+            },
+        }
+    }
+    std::println(f"{count} {sum}");
+    return 0;
+}

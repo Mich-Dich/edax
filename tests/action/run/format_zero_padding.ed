@@ -1,0 +1,13 @@
+// RUN: edaxc run %s
+// A `0` before the width pads numbers with zeros after the sign; with an alignment it is part of
+// the width (spaces), as in C++.
+import std;
+
+i32 main() {
+    u32 a = 5;
+    i32 b = -42;
+    f64 c = -3.5;
+    u32 h = 255;
+    std::println(f"[{a:02}] [{b:05}] [{b:+06}] [{a:+04}] [{c:07.2}] [{h:08x}] [{a:>05}] [{a:0}] [{b:02}]");
+    return 0;
+}

@@ -1,0 +1,34 @@
+// Small floats: dot products of 1M f16 pairs (each product rounded to f16, summed in f32) 20
+// times, and 20M f8e4m3 and f8e5m2 round trips from f32.
+import std;
+
+i32 main() {
+    mut std::darray<f16> a = default;
+    mut std::darray<f16> b = default;
+    mut u32 seed = 12345;
+    for (u32 i : 0..1000000) {
+        seed = seed *% 1664525 +% 1013904223;
+        a.push(cast::round<f16>(cast::round<f32>(seed >> 8) / 16777216.0 * 4.0 - 2.0));
+        seed = seed *% 1664525 +% 1013904223;
+        b.push(cast::round<f16>(cast::round<f32>(seed >> 8) / 16777216.0 * 4.0 - 2.0));
+    }
+    mut f64 dot = 0.0;
+    for (u32 round : 0..20) {
+        mut f32 s = 0.0;
+        for (usize i : 0..a.length()) { s += cast<f32>(a[i] * b[i]); }
+        dot += cast<f64>(s);
+    }
+    mut u64 bits = 0;
+    mut f64 back = 0.0;
+    for (u32 i : 0..20000000) {
+        seed = seed *% 1664525 +% 1013904223;
+        f32 v = (cast::round<f32>(seed >> 8) / 16777216.0 - 0.5) * 600.0;
+        std::f8e4m3 x = std::f8e4m3::from_f32(v);
+        std::f8e5m2 y = std::f8e5m2::from_f32(v);
+        bits += cast<u64>(x.bits) + cast<u64>(y.bits);
+        if (!x.is_nan()) { back += cast<f64>(x.to_f32()); }
+        back += cast<f64>(y.to_f32());
+    }
+    std::println(f"{cast::truncate<i64>(dot * 1000.0)} {bits} {cast::truncate<i64>(back)}");
+    return 0;
+}

@@ -1,0 +1,75 @@
+// Union and intersection of two sorted arrays of 5M numbers each, 4 times. Edax's std has no
+// sorted-range set operations, so the merges are written here.
+import std;
+
+void set_union(std::darray<u32>& a, std::darray<u32>& b, mut std::darray<u32>& out) {
+    out.clear();
+    mut usize i = 0;
+    mut usize j = 0;
+    while (i < a.length() && j < b.length()) {
+        if (a[i] < b[j]) {
+            out.push(a[i]);
+            i += 1;
+        } else if (b[j] < a[i]) {
+            out.push(b[j]);
+            j += 1;
+        } else {
+            out.push(a[i]);
+            i += 1;
+            j += 1;
+        }
+    }
+    while (i < a.length()) {
+        out.push(a[i]);
+        i += 1;
+    }
+    while (j < b.length()) {
+        out.push(b[j]);
+        j += 1;
+    }
+}
+
+void set_intersection(std::darray<u32>& a, std::darray<u32>& b, mut std::darray<u32>& out) {
+    out.clear();
+    mut usize i = 0;
+    mut usize j = 0;
+    while (i < a.length() && j < b.length()) {
+        if (a[i] < b[j]) {
+            i += 1;
+        } else if (b[j] < a[i]) {
+            j += 1;
+        } else {
+            out.push(a[i]);
+            i += 1;
+            j += 1;
+        }
+    }
+}
+
+std::darray<u32> sorted_numbers(mut u32& x, u32 n, u32 range) {
+    mut std::darray<u32> v = std::darray<u32>::with_capacity(cast<usize>(n));
+    for (u32 i : 0..n) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        v.push(x % range);
+    }
+    v.sort();
+    return v;
+}
+
+i32 main() {
+    mut u32 x = 2463534242;
+    std::darray<u32> a = sorted_numbers(mut x, 5000000, 20000000);
+    std::darray<u32> b = sorted_numbers(mut x, 5000000, 20000000);
+    mut std::darray<u32> both = default;
+    mut std::darray<u32> either = default;
+    mut u64 check = 0;
+    for (u32 round : 0..4) {
+        set_union(a, b, mut either);
+        set_intersection(a, b, mut both);
+        check += cast<u64>(either.length()) + cast<u64>(both.length()) + cast<u64>(either[either.length() / 2]) + cast<u64>(both[both.length() / 2]);
+    }
+    std::println(f"{check}");
+    return 0;
+}

@@ -1,0 +1,21 @@
+// 4M integers and 4M decimals (3 places) parsed from text with std::str::parse.
+import std;
+
+i32 main() {
+    mut std::darray<std::string> ints = default;
+    mut std::darray<std::string> decimals = default;
+    mut u32 x = 2463534242;
+    for (u32 i : 0..4000000) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        ints.push(std::format(f"{cast<i64>(x) - 2147483648}"));
+        decimals.push(std::format(f"{(x >> 4) % 1000000}.{x % 1000}"));
+    }
+    mut i64 int_sum = 0;
+    mut f64 float_sum = 0.0;
+    for (std::string& s : ints) { int_sum += s.as_str().parse<i64>().expect("a number"); }
+    for (std::string& s : decimals) { float_sum += s.as_str().parse<f64>().expect("a number"); }
+    std::println(f"{int_sum} {cast::truncate<i64>(float_sum + 0.5)}");
+    return 0;
+}

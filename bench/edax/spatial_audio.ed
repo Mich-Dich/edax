@@ -1,0 +1,44 @@
+// std::audio::mixer in 3-D, offline: 48 looping voices on emitters circling the listener (distance
+// falloff, panning, Doppler, air), moved 50 times a second for 30 seconds of 48 kHz stereo.
+import std;
+
+std::shared_ptr<std::audio::sound> tone(f32 hertz) {
+    mut std::audio::buffer b = std::audio::buffer::silent(48000, 1, 48000);
+    for (usize i : 0..48000) { b.samples[i] = 0.5 * (6.2831853 * hertz * cast::round<f32>(i) / 48000.0).sin(); }
+    return std::shared_ptr<std::audio::sound>::make(std::audio::sound{ .audio = move b });
+}
+
+std::audio::emitter place(u32 v, f64 time) {
+    f64 k = cast::round<f64>(v);
+    f64 radius = 2.0 + (k % 10.0) * 3.0;
+    f64 speed = 0.3 + (k % 5.0) * 0.2;
+    f64 angle = time * speed + k;
+    return std::audio::emitter{
+        .position = std::math::vec3<f64>::make(radius * angle.sin(), (k % 3.0) - 1.0, -radius * angle.cos()),
+        .velocity = std::math::vec3<f64>::make(radius * speed * angle.cos(), 0.0, radius * speed * angle.sin()),
+    };
+}
+
+i32 main() {
+    (std::audio::mixer made, std::audio::mixer_renderer r) = std::audio::mixer::make(std::audio::mixer_options{});
+    mut std::audio::mixer m = move made;
+    mut auto o = std::audio::offline(std::audio::stream_options{},
+        [mut move r](std::span<mut f32> samples, std::audio::block_info bi) { r.render(samples, bi); });
+    mut std::darray<std::shared_ptr<std::audio::sound>> sounds = default;
+    for (u32 t : 1..4) { sounds.push(tone(150.0 * cast::round<f32>(t))); }
+    mut std::darray<std::audio::voice> voices = default;
+    for (u32 v : 0..48) {
+        voices.push(m.play(sounds[cast<usize>(v % 3)], std::audio::voice_options{ .volume = 0.2, .loop = true, .emitter = std::some(place(v, 0.0)) }));
+    }
+    mut f64 level = 0.0;
+    mut usize frames = 0;
+    for (u32 step : 0..1500) {
+        f64 time = cast::round<f64>(step) / 50.0;
+        for (u32 v : 0..48) { m.set_emitter(voices[cast<usize>(v)], place(v, time)); }
+        std::darray<f32> part = o.render(960);
+        frames += part.length() / 2;
+        for (f32 x : part) { level += cast<f64>(x.abs()); }
+    }
+    std::println(f"{frames} {cast::truncate<i64>(level / 10000.0)}");
+    return 0;
+}

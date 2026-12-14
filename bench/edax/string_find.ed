@@ -1,0 +1,36 @@
+// Substring search: every occurrence of three needles (4, 9 and 17 bytes, cut from the text) in
+// 64 MB of text from a small alphabet, with std::str::find from the last match on.
+import std;
+
+u64 count(std::str text, std::str needle) {
+    mut u64 found = 0;
+    mut usize from = 0;
+    while (true) {
+        match (text.slice(from, text.length()).find(needle)) {
+            std::some(at) => {
+                found += 1;
+                from += at + 1;
+            },
+            std::none => { return found; },
+        }
+    }
+    return found;
+}
+
+i32 main() {
+    mut std::string text = std::string::with_capacity(64000000);
+    mut u32 x = 2463534242;
+    for (u32 i : 0..64000000) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        text.push(if (x % 16 == 0) { ' ' } else { cast::checked<char>(97 + (x >> 8) % 8).expect("a letter") });
+    }
+    std::str t = text.as_str();
+    // needles taken from the text, so each is found at least once
+    std::str a = t.slice(1000, 1004);
+    std::str b = t.slice(5000000, 5000009);
+    std::str c = t.slice(30000000, 30000017);
+    std::println(f"{count(t, a)} {count(t, b)} {count(t, c)}");
+    return 0;
+}

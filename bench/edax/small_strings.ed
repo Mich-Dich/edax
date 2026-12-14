@@ -1,0 +1,26 @@
+// Short strings (std::string keeps up to 23 bytes inline): 5M strings of 1 to 22 letters built a
+// character at a time, compared with the previous one, cloned and dropped.
+import std;
+
+i32 main() {
+    mut std::string previous = default;
+    mut u64 equal = 0;
+    mut u64 bytes = 0;
+    mut u64 first = 0;
+    for (u32 i : 0..5000000) {
+        mut std::string s = default;
+        u32 length = i % 22 + 1;
+        mut u32 v = i;
+        for (u32 k : 0..length) {
+            s.push(cast::checked<char>(97 + v % 26).expect("letter"));
+            v = v / 3 + k;
+        }
+        if (s == previous) { equal += 1; }
+        std::string copy = s.clone();
+        bytes += cast<u64>(copy.length());
+        first += cast<u64>(copy.as_str().byte(0));
+        previous = move s;
+    }
+    std::println(f"{equal} {bytes} {first}");
+    return 0;
+}

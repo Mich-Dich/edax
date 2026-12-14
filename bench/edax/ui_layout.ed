@@ -1,0 +1,46 @@
+// std::ui::immediate without a window: 30 frames of 4 windows holding 2500 widgets in rows (text,
+// buttons, checkboxes, sliders: 10k widgets a frame), laid out and drawn into the draw list.
+// There is no C++ version: it is here so that changes elsewhere show up in std::ui's time.
+import std;
+namespace ui = std::ui;
+namespace im = std::ui::immediate;
+
+i32 main() {
+    mut im::context ctx = im::context::create(ui::theme::dark());
+    mut std::darray<f32> values = default;
+    mut std::darray<bool> flags = default;
+    for (u32 i : 0..10000) {
+        values.push(cast::round<f32>(i % 100));
+        flags.push(i % 3 == 0);
+    }
+    mut u64 vertices = 0;
+    mut u64 pressed = 0;
+    for (u32 frame : 0..30) {
+        mut ui::input in = default;
+        in.dt = 0.016;
+        in.cursor = ui::vec2{ .x = 120.0, .y = 80.0 + cast::round<f32>(frame % 20) * 3.0 };
+        in.mouse_down = frame % 10 < 2;
+        in.mouse_pressed = frame % 10 == 0;
+        {
+            mut im::frame f = ctx.begin_frame(move in, ui::vec2{ .x = 1920.0, .y = 1080.0 });
+            for (u32 w : 0..4) {
+                mut im::scope win = f.window(std::format(f"Panel {w}").as_str(), ui::rect{ .x = 10.0 + cast::round<f32>(w) * 470.0, .y = 10.0, .width = 460.0, .height = 1000.0 });
+                for (u32 r : 0..625) {
+                    usize at = cast<usize>(w * 2500 + r * 4);
+                    mut im::scope item = win.id(at);
+                    {
+                        mut im::scope line = item.row();
+                        line.text(f"item {at}");
+                        if (line.button("Go")) { pressed += 1; }
+                        _ = line.checkbox("on", mut flags[at + 2]);
+                        _ = line.slider("v", mut values[at + 3], 0.0f32, 100.0f32);
+                    }
+                }
+            }
+            f.finish();
+        }
+        vertices += cast<u64>(ctx.draw_data().vertices.length());
+    }
+    std::println(f"{vertices} {pressed}");
+    return 0;
+}

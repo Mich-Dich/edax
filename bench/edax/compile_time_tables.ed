@@ -1,0 +1,36 @@
+// A CRC-32 table built at compile time (a compile_time function) used to checksum 256 MB; C++ builds
+// its table with constexpr. Measures the table's use, and that building it costs nothing at run time.
+import std;
+
+compile_time std::array<u32, 256> crc_table() {
+    mut std::array<u32, 256> t = default;
+    for (u32 n : 0..256) {
+        mut u32 c = n;
+        for (u32 k : 0..8) {
+            c = if ((c & 1) != 0) { 0xedb88320 ^ (c >> 1) } else { c >> 1 };
+        }
+        t[cast<usize>(n)] = c;
+    }
+    return t;
+}
+
+private compile_time std::array<u32, 256> table = crc_table();
+
+i32 main() {
+    mut std::darray<u8> data = std::darray<u8>::with_capacity(16000000);
+    mut u32 x = 2463534242;
+    for (u32 i : 0..16000000) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        data.push(cast::truncate<u8>(x));
+    }
+    mut u64 total = 0;
+    for (u32 round : 0..16) {
+        mut u32 c = 0xffffffff;
+        for (u8 b : data) { c = table[cast<usize>((c ^ cast<u32>(b)) & 0xff)] ^ (c >> 8); }
+        total += cast<u64>(c ^ 0xffffffff) * cast<u64>(round + 1);
+    }
+    std::println(f"{total}");
+    return 0;
+}

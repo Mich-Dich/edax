@@ -1,0 +1,29 @@
+// std::text::font: the 62 letters and digits of DM Sans rendered as signed distance fields at 16,
+// 24, 32 and 48 pixels, 5 times, plus the advance and kerning of every pair of them. The two
+// distance field algorithms differ, so only the time is compared.
+import std;
+
+i32 main() {
+    std::text::font sans = std::text::font::default_sans();
+    mut std::darray<u16> glyphs = default;
+    for (u32 c : 48..123) {
+        bool letter_or_digit = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97);
+        if (letter_or_digit) { glyphs.push(sans.glyph_index(cast::checked<char>(c).expect("ascii"))); }
+    }
+    mut u64 rendered = 0;
+    for (u32 round : 0..5) {
+        for (u16 g : glyphs) {
+            for (u32 size : 0..4) {
+                f32 px = if (size == 0) { 16.0 } else if (size == 1) { 24.0 } else if (size == 2) { 32.0 } else { 48.0 };
+                std::text::distance_field f = sans.render_distance_field(g, px, 4.0);
+                if (f.width > 0) { rendered += 1; }
+            }
+        }
+    }
+    mut f64 width = 0.0;
+    for (u16 a : glyphs) {
+        for (u16 b : glyphs) { width += cast<f64>(sans.advance(a) + sans.kerning(a, b)); }
+    }
+    std::println(f"{rendered} {glyphs.length()}");
+    return 0;
+}

@@ -1,0 +1,32 @@
+// std::math::slerp and nlerp between 1M pairs of unit quaternions at 4 times each, and rotating a
+// vector by the result.
+import std;
+namespace m = std::math;
+
+i32 main() {
+    mut u32 seed = 12345;
+    mut std::darray<m::quat> from = default;
+    mut std::darray<m::quat> to = default;
+    for (u32 i : 0..1000000) {
+        mut std::array<f32, 8> v = default;
+        for (usize k : 0..8) {
+            seed = seed *% 1664525 +% 1013904223;
+            v[k] = cast::round<f32>(seed >> 8) / 16777216.0 - 0.5;
+        }
+        from.push(m::normalize(m::quat::make(v[0], v[1], v[2], v[3])));
+        to.push(m::normalize(m::quat::make(v[4], v[5], v[6], v[7])));
+    }
+    mut f64 sum = 0.0;
+    m::vec3 p = m::vec3::make(1.0, 2.0, 3.0);
+    for (u32 step : 0..4) {
+        f32 t = cast::round<f32>(step) * 0.25 + 0.1;
+        for (usize i : 0..from.length()) {
+            m::quat s = m::slerp(from[i], to[i], t);
+            m::quat q = m::nlerp(from[i], to[i], t);
+            m::vec3 r = s * p;
+            sum += cast<f64>(r.x + r.y + r.z + q.w);
+        }
+    }
+    std::println(f"{cast::truncate<i64>(sum * 100.0)}");
+    return 0;
+}

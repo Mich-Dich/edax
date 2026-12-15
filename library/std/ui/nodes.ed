@@ -508,9 +508,15 @@ namespace std::ui::nodes {
             return place_frame(mut this, frame_id, mut box, title, fill, true);
         }
 
-        node_view node(u64 node_id, mut std::ui::vec2& position, std::str title, node_look appearance) mut {
+        node_view node(u64 node_id, mut std::ui::vec2& position, std::str title, node_look given) mut {
             f32 z = this.state.zoom;
-            f32 header = if (appearance.compact) { (this.state.look.header_height * 0.7).round() } else { this.state.look.header_height };
+            mut node_look appearance = given;
+            f32 step = this.state.look.grid_step;
+            bool gridded = this.state.look.size_to_grid && step > 0.0;
+            if (gridded) {
+                appearance.width = std::math::ceil(appearance.width / step - 0.001) * step;
+            }
+            f32 header = if (appearance.bare) { 0.0 } else if (appearance.compact) { (this.state.look.header_height * 0.7).round() } else { this.state.look.header_height };
             f32 last_height = match (this.state.heights.get(node_id)) {
                 std::some(h) => h,
                 std::none => header + 8.0,
@@ -577,8 +583,17 @@ namespace std::ui::nodes {
             mut std::ui::painter p = this.parent.painter();
             p.list.push_clip(this.area);
             this.state.look.draw.node(mut p, part);
+            if (!appearance.mark.is_empty()) {
+                // the node's mark, large in its middle
+                mut std::ui::text_style big = p.tokens.style(std::ui::text_role::title, p.tokens.colors.text);
+                // one sign (+, ×) larger than a word
+                mut usize signs = 0;
+                for (usize b : 0..appearance.mark.length()) { if ((appearance.mark.byte(b) & 0xc0) != 0x80) { signs += 1; } }
+                big.size = (big.size * z * if (signs == 1) { 1.7 } else { 1.0 }).round();
+                p.centered_text(r, appearance.mark, big);
+            }
             p.list.pop_clip();
-            f32 gap = if (appearance.compact) { 1.0 * z } else { 4.0 * z };
+            f32 gap = if (appearance.bare) { this.state.look.padding * 0.5 * z } else if (appearance.compact) { 1.0 * z } else { 4.0 * z };
             return node_view{ .ed = this, .id = node_id, .bounds = r, .cursor_y = r.y + head + gap, .first_pin = this.state.pins.length() };
         }
 
@@ -1008,10 +1023,14 @@ namespace std::ui::nodes {
             if (in_pin != 0) {
                 add_pin_row(mut this, in_pin, in_label, in_style, false, row);
                 this.cursor_y = top;
+            } else if (!in_label.is_empty()) {
+                add_label_row(mut this, in_label, in_style, false, row);
             }
             if (out_pin != 0) {
                 add_pin_row(mut this, out_pin, out_label, out_style, true, row);
                 this.cursor_y = top;
+            } else if (!out_label.is_empty()) {
+                add_label_row(mut this, out_label, out_style, true, row);
             }
             this.cursor_y = top + row;
         }
@@ -1034,6 +1053,36 @@ namespace std::ui::nodes {
             add_pin_row(mut this, pin, label, style, false, row);
             f32 left = this.bounds.x + 12.0 * z + label_width + 8.0 * z;
             std::ui::rect field = std::ui::rect{ .x = left.round(), .y = top + ((row - content) * 0.5).max(0.0).round(), .width = (this.bounds.right() - 10.0 * z - left).max(8.0), .height = content.max(4.0) + 2.0 };
+            return this.ed.parent.region_within(field_id, field, this.ed.area, 0.0);
+        }
+
+        std::ui::immediate::scope pair_widget(u64 in_pin, std::str in_label, pin_style in_style, u64 out_pin, std::str out_label, pin_style out_style) mut {
+            f32 z = this.ed.state.zoom;
+            u64 field_id = std::hash_combine(this.ed.id, std::hash_combine(this.id, std::hash_combine(in_pin, 0x70776964)));
+            if (this.ed.state.linked.contains(in_pin)) {
+                this.pair(in_pin, in_label, in_style, out_pin, out_label, out_style);
+                return this.ed.parent.hidden_region(field_id);
+            }
+            f32 content = this.ed.parent.state(field_id).content;
+            f32 row = (this.ed.state.look.pin_row * z).round().max((content + 2.0).round());
+            f32 top = this.cursor_y;
+            (f32 label_width, f32 out_width) = {
+                mut std::ui::painter p = this.ed.parent.painter();
+                std::ui::text_style text = p.tokens.style(std::ui::text_role::caption, p.tokens.colors.text_muted);
+                (p.measure(in_label, text).x, if (out_label.is_empty()) { 0.0 } else { p.measure(out_label, text).x + 8.0 * z })
+            };
+            add_pin_row(mut this, in_pin, in_label, in_style, false, row);
+            if (out_pin != 0) {
+                this.cursor_y = top;
+                add_pin_row(mut this, out_pin, out_label, out_style, true, row);
+            } else if (!out_label.is_empty()) {
+                this.cursor_y = top;
+                add_label_row(mut this, out_label, out_style, true, row);
+            }
+            this.cursor_y = top + row;
+            f32 left = this.bounds.x + 12.0 * z + label_width + (if (in_label.is_empty()) { 0.0 } else { 8.0 * z });
+            f32 right = this.bounds.right() - 10.0 * z - out_width;
+            std::ui::rect field = std::ui::rect{ .x = left.round(), .y = top + ((row - content) * 0.5).max(0.0).round(), .width = (right - left).max(8.0), .height = content.max(4.0) + 2.0 };
             return this.ed.parent.region_within(field_id, field, this.ed.area, 0.0);
         }
 
@@ -1073,8 +1122,14 @@ namespace std::ui::nodes {
                 p.list.pop_clip();
             }
             f32 z = this.ed.state.zoom;
-            f32 height = (this.cursor_y + this.ed.state.look.padding * z - this.bounds.y) / z;
+            mut f32 height = (this.cursor_y + this.ed.state.look.padding * z - this.bounds.y) / z;
+            f32 step = this.ed.state.look.grid_step;
+            if (this.ed.state.look.size_to_grid && step > 0.0) {
+                // up to the next line of the grid (a hair of rounding doesn't make it a step more)
+                height = std::math::ceil(height / step - 0.02) * step;
+            }
             _ = this.ed.state.heights.insert(this.id, height);
+            _ = this.ed.state.widths.insert(this.id, this.bounds.width / z);
         }
     }
 
@@ -1082,6 +1137,16 @@ namespace std::ui::nodes {
     private void add_pin(mut node_view& n, u64 pin, std::str label, pin_style style, bool output) {
         f32 row = (n.ed.state.look.pin_row * n.ed.state.zoom).round();
         add_pin_row(mut n, pin, label, style, output, row);
+    }
+
+    // A row's label without a pin (nothing links there): drawn where a pin's label would be.
+    private void add_label_row(mut node_view& n, std::str label, pin_style style, bool output, f32 row) {
+        pin_label_part part = pin_label_part{ .row = std::ui::rect{ .x = n.bounds.x, .y = n.cursor_y, .width = n.bounds.width, .height = row }, .label = label, .style = style, .output = output, .zoom = n.ed.state.zoom };
+        usize layer = n.ed.parent.layer_index;
+        mut std::ui::painter p = std::ui::painter{ .list = n.ed.parent.ctx.layers[layer].list, .faces = n.ed.parent.ctx.faces, .tokens = n.ed.parent.ctx.look };
+        p.list.push_clip(n.ed.area);
+        n.ed.state.look.draw.pin_label(mut p, part);
+        p.list.pop_clip();
     }
 
     private void add_pin_row(mut node_view& n, u64 pin, std::str label, pin_style style, bool output, f32 row) {
@@ -1628,17 +1693,19 @@ namespace std::ui::nodes {
                 p.list.fill(std::ui::rect{ .x = r.x, .y = r.y, .width = r.width, .height = 2.0 * radius }, n.look.color, radius);
                 p.list.fill(std::ui::rect{ .x = r.x, .y = r.y + bar, .width = r.width, .height = 2.0 * radius }, card, 0.0);
                 p.list.stroke(r, std::ui::color::hex(0x2a2f38), radius, 1.0);
-                // A line badge: the icon in a disc of the line's colour.
-                f32 badge = (9.0 * z).round();
-                std::ui::vec2 centre = std::ui::vec2{ .x = r.x + 10.0 * z + badge, .y = n.header.y + bar * 0.5 + n.header.height * 0.5 };
-                p.list.circle(centre, badge, n.look.color);
-                if (n.look.symbol != std::ui::icon::none) {
-                    p.list.draw_icon(n.look.symbol, std::ui::rect{ .x = centre.x - badge, .y = centre.y - badge, .width = 2.0 * badge, .height = 2.0 * badge }.shrunk(badge * 0.45), std::ui::color::white());
+                if (n.header.height > 0.0) {
+                    // A line badge: the icon in a disc of the line's colour.
+                    f32 badge = (9.0 * z).round();
+                    std::ui::vec2 centre = std::ui::vec2{ .x = r.x + 10.0 * z + badge, .y = n.header.y + bar * 0.5 + n.header.height * 0.5 };
+                    p.list.circle(centre, badge, n.look.color);
+                    if (n.look.symbol != std::ui::icon::none) {
+                        p.list.draw_icon(n.look.symbol, std::ui::rect{ .x = centre.x - badge, .y = centre.y - badge, .width = 2.0 * badge, .height = 2.0 * badge }.shrunk(badge * 0.45), std::ui::color::white());
+                    }
+                    mut std::ui::text_style style = p.tokens.style(std::ui::text_role::label, std::ui::color::white());
+                    style.face = std::ui::font_face::semibold;
+                    std::ui::rect title_row = std::ui::rect{ .x = r.x, .y = n.header.y + bar * 0.5, .width = r.width, .height = n.header.height };
+                    _ = p.text(std::ui::vec2{ .x = (centre.x + badge + 8.0 * z).round(), .y = middle_for(mut p, title_row, style) }, n.title, style);
                 }
-                mut std::ui::text_style style = p.tokens.style(std::ui::text_role::label, std::ui::color::white());
-                style.face = std::ui::font_face::semibold;
-                std::ui::rect title_row = std::ui::rect{ .x = r.x, .y = n.header.y + bar * 0.5, .width = r.width, .height = n.header.height };
-                _ = p.text(std::ui::vec2{ .x = (centre.x + badge + 8.0 * z).round(), .y = middle_for(mut p, title_row, style) }, n.title, style);
                 if (n.selected) {
                     p.list.stroke(r.expanded(3.0), std::ui::color::white(), radius + 3.0, 2.0);
                 } else if (n.preview) {
@@ -1834,9 +1901,11 @@ namespace std::ui::nodes {
                 p.list.fill(r.translated(std::ui::vec2{ .x = drop, .y = drop }), if (n.selected) { accent } else { black }, radius);
                 p.list.fill(r, std::ui::color::hex(0xfffdf7), radius);
                 std::ui::color head = n.look.color.mix(std::ui::color::white(), 0.3);
-                p.list.fill(n.header, head, radius);
-                p.list.fill(std::ui::rect{ .x = r.x, .y = n.header.y + n.header.height * 0.5, .width = r.width, .height = n.header.height * 0.5 }, head, 0.0);
-                p.list.fill(std::ui::rect{ .x = r.x, .y = n.header.bottom() - line, .width = r.width, .height = line }, black, 0.0);
+                if (n.header.height > 0.0) {
+                    p.list.fill(n.header, head, radius);
+                    p.list.fill(std::ui::rect{ .x = r.x, .y = n.header.y + n.header.height * 0.5, .width = r.width, .height = n.header.height * 0.5 }, head, 0.0);
+                    p.list.fill(std::ui::rect{ .x = r.x, .y = n.header.bottom() - line, .width = r.width, .height = line }, black, 0.0);
+                }
                 p.list.stroke(r, black, radius, line);
                 mut f32 x = r.x + 10.0 * z;
                 if (n.look.symbol != std::ui::icon::none) {

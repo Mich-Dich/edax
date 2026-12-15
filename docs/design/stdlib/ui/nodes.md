@@ -17,20 +17,21 @@ Both draw with the same styles. `example/editor` builds the car paint's material
   - the view: `pan` and `zoom`;
   - the selection: `selected` nodes and `selected_links`;
   - the look: `look`, a `nodes::style` (see [Styles](#styles));
-  - what the editor needs between frames: drags, the nodes' heights, the pins that had links.
+  - what the editor needs between frames: drags, the nodes' heights and widths (`heights`, `widths`: canvas units, by id), the pins that had links.
 - **Order inside an editor:**
   1. frames (`ed.frame`);
   2. nodes (`ed.node`), each with its pins and an optional body;
   3. links (`ed.link`);
   4. `ed.finish()`, which ends the editor and returns the `nodes::edits`.
-- **Nodes:** `ed.node(id, mut position, title, nodes::node_look{ .color, .symbol, .width, .variant, .compact })` returns a `node_view`. A `compact` node has a lower header (0.7 of it) and less room under it: the small data nodes of a visual script.
+- **Nodes:** `ed.node(id, mut position, title, nodes::node_look{ .color, .symbol, .width, .variant, .compact })` returns a `node_view`. A `compact` node has a lower header (0.7 of it) and less room under it: the small data nodes of a visual script. A `bare` node has no header and no title, only its rows (a variable read into a graph: one pin with its name); it is dragged by its card. A `mark` (a `std::static_str`) is drawn large in the middle of the node, one sign larger still: an operation's `+`, `×`, `dot` on a small node without a title, whose pins then go without labels. With `style.size_to_grid` every node is whole steps of `grid_step` wide and high (it grows to the next step), so nodes snapped to the grid end on its lines too.
   - The position is in canvas units and is the program's own variable; dragging moves it.
   - The style's node painter draws the card: in the default style, the title and an icon tile in the node's colour. `variant` is free for the program's own painters (which drawing to use for this node).
 - **Pins and bodies:** these are rows of the node, top to bottom, in the order they are declared.
   - `n.input(pin, label, nodes::pin_style{ .color, .shape })` puts a pin on the left edge; `n.output(...)` puts one on the right edge.
-  - `n.pair(in_pin, in_label, in_style, out_pin, out_label, out_style)` puts both on one row (a pin of 0: none on that side): a visual script's step pins, or a compact node's first setting beside its result.
+  - `n.pair(in_pin, in_label, in_style, out_pin, out_label, out_style)` puts both on one row (a pin of 0: none on that side, its label alone when it has one: a row nothing links to, such as a setting that is chosen from a list): a visual script's step pins, or a compact node's first setting beside its result.
   - A pin's shape is `circle`, `square`, `triangle` or `diamond`. It is filled when a link uses it, and the output's colour colours the link.
   - `n.input_widget(pin, label, style)` is an input with a widget after its label while nothing is linked to it (the value used when the pin is unconnected). It returns a scope for that widget; while the pin is linked, the scope does nothing and only the label shows.
+  - `n.pair_widget(in_pin, in_label, in_style, out_pin, out_label, out_style)` is `pair` with such a widget after the input's label, ending before the output's label: a program can give every simple setting (a bool, a number, a text) its control on the node this way, whatever node it is.
   - `n.body()` returns an ordinary `im::scope`, so any widget works in a node.
   - **Widgets in a node keep their own drags.** A press on a node moves it only when no widget in it (a slider, a field) took the press; the editor decides this at `finish()`, after every widget had its turn.
 - **Pins are drawn with their node:** a node on top covers the pins of the nodes under it. A node partly outside the view keeps its body and inline widgets where they are (`region_within`).

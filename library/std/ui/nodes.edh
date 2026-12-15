@@ -55,13 +55,18 @@ namespace std::ui::nodes {
         pin_shape shape = pin_shape::circle;
     }
 
-    // How a node looks: its header's colour and icon, its width on the canvas (at zoom 1), and whether it is compact (a
-    // header seven tenths as high, its rows packed: small data nodes).
+    // How a node looks: its header's colour and icon, its width on the canvas (at zoom 1), whether it is compact (a
+    // header seven tenths as high, its rows packed: small data nodes), and whether it is bare (no header and no title:
+    // only its rows, as a variable read into the graph; it is dragged by its card).
     struct node_look {
         std::ui::color color = std::ui::color::hex(0x7c8aa0);
         std::ui::icon symbol = std::ui::icon::none;
         f32 width = 180.0;
         bool compact = false;
+        bool bare = false;
+        // A word or symbol drawn large in the middle of the node (an operation's +, ×, dot): a small node that says what
+        // it does without a title; its pins then go without labels.
+        std::static_str mark = "";
         // Free for the program's painters: which drawing of theirs to use for this node.
         u32 variant = 0;
     }
@@ -219,6 +224,9 @@ namespace std::ui::nodes {
         // Dragged nodes snap their top-left corner to multiples of this (canvas units; 0: off) when the button is
         // let go, a shadow showing where while they are dragged.
         f32 snap = 0.0;
+        // Every node is whole steps of the grid wide and high (it grows to the next step), so nodes snapped to the
+        // grid end on its lines too.
+        bool size_to_grid = false;
         link_look link = default;
         bool minimap = true;
         // The theme inside the editor; none: the scope's.
@@ -370,8 +378,9 @@ namespace std::ui::nodes {
         u64 moving_frame = 0;
         std::ui::vec2 frame_delta = default;
         std::ui::rect frame_before = default;
-        // The nodes' heights in the last frame (canvas units), by id.
+        // The nodes' heights and widths in the last frame (canvas units), by id.
         std::hash_map<u64, f32> heights = default;
+        std::hash_map<u64, f32> widths = default;
         // The pins that had a link in the last frame.
         std::hash_map<u64, bool> linked = default;
         // This frame's pins, nodes and links.
@@ -451,13 +460,19 @@ namespace std::ui::nodes {
         void input(u64 pin, std::str label, pin_style style) mut;
         // An output pin on the right edge, its label right-aligned.
         void output(u64 pin, std::str label, pin_style style) mut;
-        // One row with an input pin on the left and an output pin on the right (a pin of 0: none on that side): the
-        // step pins of a visual script's node, or a compact node's first setting beside its result.
+        // One row with an input pin on the left and an output pin on the right (a pin of 0: none on that side, its label
+        // alone when it has one: a row nothing links to): the step pins of a visual script's node, or a compact node's
+        // first setting beside its result.
         void pair(u64 in_pin, std::str in_label, pin_style in_style, u64 out_pin, std::str out_label, pin_style out_style) mut;
         // An input pin with a widget after its label while it has no link (the value used when
         // nothing is connected): the scope holds the widget, and does nothing while linked.
         @std::must_use
         std::ui::immediate::scope input_widget(u64 pin, std::str label, pin_style style) mut;
+        // A row as pair makes with a widget after the input's label while the input has no link: the scope holds the
+        // widget (it does nothing while linked), and the widget ends before the output's label. A program gives every
+        // simple setting (a bool, a number, a text) its control on the node this way, whatever node it is.
+        @std::must_use
+        std::ui::immediate::scope pair_widget(u64 in_pin, std::str in_label, pin_style in_style, u64 out_pin, std::str out_label, pin_style out_style) mut;
         // The node's body below the pins so far: an ordinary scope (any widget works), drawn at the
         // editor's zoom.
         @std::must_use

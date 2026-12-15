@@ -243,6 +243,11 @@ namespace std::ui::dock {
         // over the host's content. `start` is its first layout; a workspace that has the dockspace
         // already (read with from_text) keeps its own. Nested dockspaces may hold others.
         void nest(std::str name, std::str host, dock::layout start) mut;
+        // Removes the nested dockspace `name` (an asset editor closed) with what the workspace kept about it: its
+        // stacks of this frame, a stack of it being moved or resized, the focus in it. The dockspaces nested after it
+        // move down one. Safe while a dockspace is being laid out: the main layout is put back in place first. False
+        // when there is no such dockspace.
+        bool remove_nested(std::str name) mut;
         // The layout of the nested dockspace `name`, to change (a window added to a saved layout
         // where it belongs); none when there is no such dockspace.
         std::option<mut dock::layout&> edit_nested(std::str name) mut;

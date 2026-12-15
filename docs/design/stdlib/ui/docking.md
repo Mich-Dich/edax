@@ -101,6 +101,7 @@ mut dock::space space = f.dockspace_in("main", mut ws, area);
 - **Nesting:** `ws.nest(name, host, start)` declares a dockspace inside the window `host`. The dockspace call that shows `host` lays the nested dockspace out over the host's content, above it. A nested dockspace may hold others.
   - `start` is the first layout. A workspace read with `from_text` keeps the nested layout it had.
   - `ws.edit_nested(name)` gives the nested layout to change: a program adds a window it gained since a layout was saved where it belongs (`l.dock_next_to(window, anchor, side::left, 0.3)`), instead of starting the user's layout over.
+  - `ws.remove_nested(name)` removes a nested dockspace (an asset editor closed) with what the workspace kept about it: this frame's stacks of it, a stack of it being moved or resized, the focus in it; the dockspaces nested after it move down one. It puts the main layout back in place first, so it is safe at any time; removing one from `ws.nested` by hand is not (the layout of the dockspace being laid out is swapped with the main one).
   - The nested dockspace is shown only while its host is. Its floating stacks hide with it.
 - **One call, every window:** `space.window(name)` finds the window in whichever dockspace it is, so the program doesn't need to know where the user put it. `ws.space_of(name)` names that dockspace.
 - **Rules:** `ws.restrict(window, space)` lets the window dock only in that dockspace (by name: the main one's or a nested one's). `""` lifts the rule.

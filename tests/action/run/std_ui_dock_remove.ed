@@ -1,0 +1,56 @@
+// RUN: edaxc run %s
+// std::ui::dock: a nested dockspace removed (an asset editor closed) while another one after it is open and focused:
+// the one after it moves down, keeps its windows and the focus, and frames go on. Made-up input, no window.
+import std;
+namespace ui = std::ui;
+namespace im = std::ui::immediate;
+namespace dock = std::ui::dock;
+
+u32 frame_of(mut im::context& ctx, mut dock::workspace& ws, ui::input in, bool first_open) {
+    mut u32 shown = 0;
+    {
+        mut im::frame f = ctx.begin_frame(move in, ui::vec2{ .x = 1200.0, .y = 800.0 });
+        {
+            mut dock::space space = f.dockspace("main", mut ws);
+            std::array<std::static_str, 6> names = ["Content", "Mesh editor", "Mesh view", "Rock editor", "Rock view", "Rock details"];
+            for (usize i : 0..names.length()) {
+                if (!first_open && (i == 1 || i == 2)) { continue; }
+                mut im::scope w = space.window(names[i]);
+                if (w.open()) {
+                    shown += 1;
+                    w.text(f"{names[i]}");
+                }
+            }
+        }
+        f.finish();
+    }
+    return shown;
+}
+
+ui::input at(ui::vec2 p) { return ui::input{ .cursor = p, .dt = 0.016 }; }
+
+std::exit_code main() {
+    mut im::context ctx = im::context::create(ui::theme::dark());
+    mut dock::workspace ws = dock::workspace::make(dock::split_x(0.25, dock::tabs(["Content"]), dock::tabs(["Mesh editor", "Rock editor"])));
+    ws.nest("mesh", "Mesh editor", dock::tabs(["Mesh view"]));
+    ws.nest("rock", "Rock editor", dock::split_x(0.5, dock::tabs(["Rock view"]), dock::tabs(["Rock details"])));
+    ws.restrict("Mesh view", "mesh");
+    ws.restrict("Rock view", "rock");
+    ws.restrict("Rock details", "rock");
+    ws.edit().activate("Rock editor");
+    _ = frame_of(mut ctx, mut ws, at(ui::vec2{}), true);
+    // a press in the rock editor's details: its stack has the focus
+    ui::vec2 inside = ui::vec2{ .x = 1100.0, .y = 400.0 };
+    _ = frame_of(mut ctx, mut ws, ui::input{ .cursor = inside, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 }, true);
+    _ = frame_of(mut ctx, mut ws, ui::input{ .cursor = inside, .mouse_released = true, .dt = 0.016 }, true);
+    std::println(f"before: nested {ws.nested.length()}, focus in [{ws.focused_window().as_str()}]");
+    // the mesh editor closes
+    ws.edit().remove("Mesh editor");
+    bool removed = ws.remove_nested("mesh");
+    bool again = ws.remove_nested("mesh");
+    mut u32 shown = 0;
+    for (u32 i : 0..3) { shown = frame_of(mut ctx, mut ws, at(inside), false); }
+    std::println(f"removed {removed}, twice {again}, nested {ws.nested.length()}, Rock details in [{ws.space_of("Rock details").as_str()}], shown {shown}");
+    std::println(f"focus in [{ws.focused_window().as_str()}], closed windows {ws.closed_windows().length()}");
+    return std::exit_code::success;
+}

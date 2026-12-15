@@ -102,4 +102,19 @@ void main() {
     ctx.skin() = ui::skin::standard();
     _ = frame_of(mut ctx, mut s, idle(ui::vec2{}));
     std::println(f"star knobs change the drawing: {with_stars != ctx.draw_data().vertices.length()}, duplicates {ctx.duplicate_ids()}");
+
+    // A program's own floating picture on the overlay: drawn after (over) every window, though the window drew it.
+    {
+        mut im::frame f = ctx.begin_frame(idle(ui::vec2{}), ui::vec2{ .x = 800.0, .y = 600.0 });
+        {
+            mut im::scope w = f.window("Settings", ui::rect{ .x = 20.0, .y = 20.0, .width = 360.0 });
+            mut ui::painter p = w.overlay_painter();
+            p.list.fill(ui::rect{ .x = 40.0, .y = 40.0, .width = 30.0, .height = 30.0 }, ui::color::hex(0xff0000), 0.0);
+            w.text(f"under the card");
+        }
+        f.finish();
+    }
+    usize count = ctx.draw_data().vertices.length();
+    u32 last = ctx.draw_data().vertices[count - 1].color;
+    std::println(f"overlay card drawn last: {(last & 0xffffff) == 0x0000ff}");
 }

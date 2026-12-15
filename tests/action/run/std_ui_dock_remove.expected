@@ -1,0 +1,6 @@
+exit: 0
+--- stdout
+before: nested 2, focus in [Rock details]
+removed true, twice false, nested 1, Rock details in [rock], shown 4
+focus in [Rock details], closed windows 0
+--- stderr

@@ -256,6 +256,10 @@ namespace std::ui::immediate {
         // (scope.edit_next_field), and how the last text field ended (scope.text_done, scope.text_editing).
         std::string     next_hint = default;
         bool            edit_next = false;
+        // The next two-column menu item is the chosen one (scope.choose_next_item), and the box of an item to bring
+        // into view: the scroll area it is in scrolls to it when it ends.
+        bool            choose_next = false;
+        std::option<std::ui::rect> reveal = std::none;
         bool            last_text_done = false;
         bool            last_text_editing = false;
         // The next text field's coloured parts (scope.mark_next_field), where its caret starts (scope.edit_next_field_at),
@@ -393,6 +397,9 @@ namespace std::ui::immediate {
         void take_scroll() mut;
         // Draws into this scope's window with the current theme.
         std::ui::painter painter() mut;
+        // A painter for the overlay, over every window as popups and tooltips are: for a program's own floating
+        // pictures that take no input (a card of details beside the cursor).
+        std::ui::painter overlay_painter() mut;
 
         // ---- widgets ----
 
@@ -460,6 +467,9 @@ namespace std::ui::immediate {
         @std::must_use
         bool menu_item_columns(std::str label, std::str detail, f32 label_width, std::ui::color mark,
                                implicit compile_time std::call_site where) mut;
+        // The next menu_item_columns is the one the arrow keys chose: drawn as selected, and the scroll area it is in
+        // brings it into view. The program keeps which item that is (up and down move it, Enter takes it).
+        void choose_next_item() mut;
         // An item of a menu or popup with an arrow: while it is hovered, more items open beside it, `wide`
         // pixels wide, to the right (to the left where the frame has no room). The scope holds them and is open
         // while they show; hovering another item of the menu closes them. One level deep.

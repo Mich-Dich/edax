@@ -78,6 +78,7 @@ The immediate-mode front-end of [`std::ui`](core.md) ([draft 35](../../drafts/35
 | `menu_item_marked(icon, label, shortcut, mark)` | A menu item with a bar of `mark` along its left edge: kinds told apart by colour in a long list |
 | `submenu(icon, label, wide)` → scope | An item with an arrow, in a menu or popup: while it is hovered more items open beside it, `wide` pixels wide, to the right (to the left without room); a press in them keeps the popup open, choosing one closes both, hovering another row closes them. One level deep |
 | `menu_item_columns(label, detail, label_width, mark)` | A compact row (no gap between rows) with a bar of `mark`, the label in a column `label_width` wide and `detail` after it in muted caption text, cut at the row's end: a list of names with their help that reads like a table |
+| `choose_next_item()` | The next `menu_item_columns` is the one the arrow keys chose: drawn as selected, and the `scroll` area it is in scrolls to show it. The program keeps which item that is (up and down move it, Enter takes it): a searchable menu driven from its text field |
 | `popup_at(name, anchor, wide, flip)` → scope | A popup `wide` pixels wide under a button the program drew at `anchor`, its right edge at the anchor's (above the anchor when it fits there and not under it; kept inside the frame sideways, and as low as it can be while still seen when it fits neither way); `flip` (the button's click) opens and closes it, a press elsewhere or Escape closes it. Any widgets go in the scope (a view-settings popup with a slider) |
 | `close_popup()` | Closes the open popup, menu or combo list: after a choice made in a `popup_at` scope |
 | `available_height()` | The height left below the next widget in a panel or region (tables and log panels given 0 fill it) |
@@ -101,6 +102,7 @@ Own widgets are methods of the program's own interface, implemented for `im::sco
 | `s.region_within(id, area, clip, space)` | The same, laid out in `area` but clipped to `clip`: a box partly outside the view keeps its content where it is instead of pushing it into the part that shows |
 | `f.panel(id, rect, order)` | A window without a title bar at `rect`, its own layer at `order` (below 16: under every window): docked windows |
 | `s.painter()` | A `ui::painter` drawing into the scope's window with the current theme |
+| `s.overlay_painter()` | A `ui::painter` drawing on the overlay, over every window as popups and tooltips are: a program's own floating pictures that take no input |
 | `s.theme()` | The tokens in use |
 
 ## Example

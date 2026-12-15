@@ -1174,6 +1174,12 @@ namespace std::ui::immediate {
             return resp.clicked;
         }
 
+        void choose_next_item() mut {
+            if (this.visible) {
+                this.ctx.choose_next = true;
+            }
+        }
+
         bool menu_item_columns(std::str label, std::str detail, f32 label_width, std::ui::color mark,
                                implicit compile_time std::call_site where) mut {
             if (!this.visible) {
@@ -1193,8 +1199,12 @@ namespace std::ui::immediate {
             }
             ui::rect clip = this.ctx.layers[this.layer_index].list.current_clip();
             response resp = this.ctx.respond(wid, r, this.window, clip, false);
+            bool chosen = std::take(mut this.ctx.choose_next);
+            if (chosen) {
+                this.ctx.reveal = std::some(r);
+            }
             mut ui::painter p = ui::painter{ .list = this.ctx.layers[this.layer_index].list, .faces = this.ctx.faces, .tokens = this.ctx.look };
-            this.ctx.painters.list_item(mut p, ui::item_part{ .bounds = r, .label = "", .selected = false, .state = resp.state });
+            this.ctx.painters.list_item(mut p, ui::item_part{ .bounds = r, .label = "", .selected = chosen, .state = resp.state });
             f32 bar = (3.0 * t.density).max(2.0).round();
             if (mark.a > 0.0) {
                 p.list.fill(ui::rect{ .x = r.x + 1.0, .y = r.y + 2.0, .width = bar, .height = r.height - 4.0 }, mark, bar * 0.5);
@@ -1309,6 +1319,11 @@ namespace std::ui::immediate {
 
         std::ui::painter painter() mut {
             return ui::painter{ .list = this.ctx.layers[this.layer_index].list, .faces = this.ctx.faces, .tokens = this.ctx.look };
+        }
+
+        std::ui::painter overlay_painter() mut {
+            usize oi = this.ctx.overlay_layer();
+            return ui::painter{ .list = this.ctx.layers[oi].list, .faces = this.ctx.faces, .tokens = this.ctx.look };
         }
 
         void text(std::format_args message) mut {
@@ -2085,6 +2100,18 @@ namespace std::ui::immediate {
                 return;
             }
             if (this.kind == 6) {
+                // an item inside asked to be seen: scrolled to
+                match (std::take(mut this.ctx.reveal)) {
+                    std::some(wanted) => {
+                        mut widget_state& now = this.ctx.state_of(this.owner);
+                        if (wanted.y < now.position.y) {
+                            now.scroll = (now.scroll - (now.position.y - wanted.y)).max(0.0);
+                        } else if (wanted.bottom() > now.position.y + now.size.y) {
+                            now.scroll += wanted.bottom() - (now.position.y + now.size.y);
+                        }
+                    },
+                    std::none => {},
+                }
                 widget_state s = this.ctx.state_of(this.owner);
                 ui::rect area = ui::rect{ .x = s.position.x, .y = s.position.y, .width = s.size.x, .height = s.size.y };
                 finish_scroll(mut this.ctx, this.owner, area, inner.bottom - inner.top + 2.0 * this.inset, this.layer_index, this.window);

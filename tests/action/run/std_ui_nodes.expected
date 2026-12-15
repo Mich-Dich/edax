@@ -24,4 +24,8 @@ reroute removed: 0 left
 aligned tops: 20.0 20.0, moved 2
 spread down: equal gaps true
 snap: 1 shadow while dragged, moved freely true, on the grid when let go true, no shadow after true
+sized to the grid: whole steps true, not smaller true
+sizes kept: width true, height true
+a node's mark drawn: true
+paired widget: one row true, between the pins true, ticked true, node stayed true
 --- stderr

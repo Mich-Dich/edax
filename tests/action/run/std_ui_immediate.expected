@@ -7,4 +7,5 @@ speed after dragging right: 10.0
 fading: radius between true
 after the fade: radius 0.0, bool widget checkbox
 star knobs change the drawing: true, duplicates 0
+overlay card drawn last: true
 --- stderr

@@ -4,7 +4,7 @@
 // by the box, box selection, Delete, the add-node request, zoom at the cursor, subway links in 8
 // directions (sharp and rounded), topological order with a cycle, draw_list::insert and polyline;
 // then widgets in nodes (a slider drags its value, not the node), inline pin widgets hidden while
-// linked, reroute points (added, moved, removed) and arranging the selection.
+// linked, reroute points (added, moved, removed), arranging the selection, snapping and nodes sized to the grid (their sizes kept).
 import std;
 namespace ui = std::ui;
 namespace im = std::ui::immediate;
@@ -61,6 +61,46 @@ nodes::edits frame_of(mut im::context& ctx, mut nodes::view_state& view, mut gra
 
 ui::input at(ui::vec2 p) {
     return ui::input{ .cursor = p, .dt = 0.016 };
+}
+
+// One frame of a single node, bare, with `mark` in its middle: how many vertices were drawn
+usize marked_frame(mut im::context& ctx, std::static_str mark) {
+    mut nodes::view_state view = nodes::view_state{};
+    mut ui::vec2 place = ui::vec2{ .x = 40.0, .y = 40.0 };
+    for (u32 k : 0..2) {
+        mut im::frame f = ctx.begin_frame(at(ui::vec2{}), ui::vec2{ .x = 400.0, .y = 300.0 });
+        {
+            mut im::scope w = f.panel(9, ui::rect{ .width = 400.0, .height = 300.0 }, 2, 0.0);
+            mut nodes::editor ed = w.node_editor("marks", mut view, 300.0);
+            {
+                mut nodes::node_view n = ed.node(1, mut place, "", nodes::node_look{ .width = 80.0, .bare = true, .mark = mark });
+                n.pair(10, "", nodes::pin_style{}, 11, "", nodes::pin_style{});
+            }
+            _ = ed.finish();
+        }
+        f.finish();
+    }
+    return ctx.draw_data().vertices.length();
+}
+
+// One frame of a node with an input that has a box to tick beside an output (pair_widget): where the box was drawn
+ui::rect paired_frame(mut im::context& ctx, mut nodes::view_state& view, mut bool& on, ui::input in) {
+    mut ui::rect drawn = default;
+    mut ui::vec2 place = ui::vec2{ .x = 40.0, .y = 40.0 };
+    mut im::frame f = ctx.begin_frame(move in, ui::vec2{ .x = 400.0, .y = 300.0 });
+    {
+        mut im::scope w = f.panel(11, ui::rect{ .width = 400.0, .height = 300.0 }, 2, 0.0);
+        mut nodes::editor ed = w.node_editor("paired", mut view, 300.0);
+        {
+            mut nodes::node_view n = ed.node(1, mut place, "Paired", nodes::node_look{ .width = 200.0 });
+            mut im::scope field = n.pair_widget(10, "on", nodes::pin_style{}, 11, "out", nodes::pin_style{});
+            drawn = field.allocate(ui::vec2{ .x = 16.0, .y = 16.0 });
+            if (field.interact(77, drawn).clicked) { on = !on; }
+        }
+        _ = ed.finish();
+    }
+    f.finish();
+    return drawn;
 }
 
 ui::vec2 pin_at(nodes::view_state& view, u64 id) {
@@ -302,4 +342,40 @@ void main() {
     _ = frame_of(mut c2, mut v, mut h, at(corner));
     bool on_grid = (h.at[0].x / 20.0).round() * 20.0 == h.at[0].x && (h.at[0].y / 20.0).round() * 20.0 == h.at[0].y;
     std::println(f"snap: {shadows} shadow while dragged, moved freely {free_x != (free_x / 20.0).round() * 20.0}, on the grid when let go {on_grid}, no shadow after {v.shadows.is_empty()}");
+
+    // Sized to the grid: every node whole steps of the grid wide and high (it only grows).
+    f32 free_height = v.boxes[1].bounds.height;
+    v.look.grid_step = 20.0;
+    v.look.size_to_grid = true;
+    _ = frame_of(mut c2, mut v, mut h, at(corner));
+    _ = frame_of(mut c2, mut v, mut h, at(corner));
+    mut bool whole = true;
+    for (nodes::node_place& b : v.boxes) {
+        f32 steps_wide = b.bounds.width / (20.0 * v.zoom);
+        f32 steps_high = b.bounds.height / (20.0 * v.zoom);
+        if ((steps_wide - steps_wide.round()).abs() > 0.06 || (steps_high - steps_high.round()).abs() > 0.06) { whole = false; }
+    }
+    std::println(f"sized to the grid: whole steps {whole}, not smaller {v.boxes[1].bounds.height >= free_height - 0.5}");
+    // the sizes kept for the program (canvas units): a comment fitted around nodes reads them
+    f32 kept_width = v.widths.get(v.boxes[1].id).value_or(0.0);
+    std::println(f"sizes kept: width {(kept_width - v.boxes[1].bounds.width / v.zoom).abs() < 0.5}, height {v.heights.get(v.boxes[1].id).is_some()}");
+    // a bare node's mark: drawn in its middle (more vertices than without)
+    mut im::context marks = im::context::create(ui::theme::dark());
+    usize plain = marked_frame(mut marks, "");
+    usize signed_node = marked_frame(mut marks, "×");
+    std::println(f"a node's mark drawn: {signed_node > plain}");
+
+    // a widget beside an output: both pins on its row, the widget between their labels, a click on it is its own
+    mut im::context paired = im::context::create(ui::theme::dark());
+    mut nodes::view_state pv = nodes::view_state{};
+    mut bool ticked = false;
+    _ = paired_frame(mut paired, mut pv, mut ticked, at(ui::vec2{}));
+    ui::rect box = paired_frame(mut paired, mut pv, mut ticked, at(ui::vec2{}));
+    ui::vec2 middle = ui::vec2{ .x = box.x + 8.0, .y = box.y + 8.0 };
+    _ = paired_frame(mut paired, mut pv, mut ticked, at(middle));
+    _ = paired_frame(mut paired, mut pv, mut ticked, ui::input{ .cursor = middle, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
+    _ = paired_frame(mut paired, mut pv, mut ticked, ui::input{ .cursor = middle, .mouse_released = true, .dt = 0.016 });
+    ui::vec2 in_pin = pin_at(pv, 10);
+    ui::vec2 out_pin = pin_at(pv, 11);
+    std::println(f"paired widget: one row {in_pin.y == out_pin.y}, between the pins {box.x > in_pin.x && box.right() < out_pin.x}, ticked {ticked}, node stayed {pv.selected.is_empty()}");
 }

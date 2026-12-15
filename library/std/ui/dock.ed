@@ -985,6 +985,46 @@ namespace std::ui::dock {
             this.dirty = true;
         }
 
+        bool remove_nested(std::str name) mut {
+            mut usize at = usize::max;
+            for (usize i : 0..this.nested.length()) {
+                if (this.nested[i].name.as_str() == name) { at = i; }
+            }
+            if (at == usize::max) {
+                return false;
+            }
+            // the main layout back in `now`: the nested ones are all in `nested` then
+            switch_space(mut this, 0);
+            usize gone = at + 1;
+            _ = this.nested.remove(at);
+            this.areas.retain([gone](stack_area& a) { return a.space != gone; });
+            for (mut stack_area& a : this.areas.as_mut_span()) { if (a.space > gone) { a.space -= 1; } }
+            this.spaces.retain([gone](space_area& a) { return a.space != gone; });
+            for (mut space_area& a : this.spaces.as_mut_span()) { if (a.space > gone) { a.space -= 1; } }
+            this.last_spaces.retain([gone](space_area& a) { return a.space != gone; });
+            for (mut space_area& a : this.last_spaces.as_mut_span()) { if (a.space > gone) { a.space -= 1; } }
+            if (this.focus_space == gone) {
+                this.focus = 0;
+                this.focus_space = 0;
+            } else if (this.focus_space > gone) {
+                this.focus_space -= 1;
+            }
+            if (this.moving_space == gone) {
+                this.moving = 0;
+                this.moving_space = 0;
+            } else if (this.moving_space > gone) {
+                this.moving_space -= 1;
+            }
+            if (this.resizing_space == gone) {
+                this.resizing = 0;
+                this.resizing_space = 0;
+            } else if (this.resizing_space > gone) {
+                this.resizing_space -= 1;
+            }
+            this.dirty = true;
+            return true;
+        }
+
         std::option<mut dock::layout&> edit_nested(std::str name) mut {
             for (usize i : 0..this.nested.length()) {
                 if (this.nested[i].name.as_str() == name) {
@@ -1130,7 +1170,8 @@ namespace std::ui::dock {
         }
 
         std::string focused_window() {
-            if (this.focus == 0) {
+            // (the focused dockspace can be gone: a layout with fewer nested ones was loaded)
+            if (this.focus == 0 || this.focus_space > this.nested.length()) {
                 return std::string{};
             }
             dock::layout& l = layout_of(this, this.focus_space);

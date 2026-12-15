@@ -37,6 +37,7 @@ The immediate-mode front-end of [`std::ui`](core.md) ([draft 35](../../drafts/35
   }
   ```
 - Popups (a combo's list) and tooltips are drawn in an **overlay** over every window; while a list is open, the windows under it don't react to the mouse.
+- Popups, menus, submenus, combo lists and tooltips stay inside the **usable area** (`ctx.usable_area()`): `ui::input.usable`, the window's part of its monitor's work area, so they never reach under a taskbar or off the screen, even when the window is taller than the screen; without it the whole frame. One taller than the room goes on the side of its button with more room, shortened to it, and scrolls (the wheel, a scroll bar; a combo's list opens with the chosen entry in sight). A program fills `usable` from `std::windowing::monitor.work_area` (the window manager's `_NET_WORKAREA` on X11): `in.usable = ui::usable_in(work_area, win.position(), ui::window_size(win.size()))`.
 - `scope.open()` is false for a collapsed section; its widgets return at once.
 - Layout is a column (`row()`: a row) with the theme's gap; widgets that fill take the width left (`available_width()`). Windows and cards are as high as their content in the last frame, as in ImGui: a new window has its size from the second frame on.
 
@@ -66,7 +67,7 @@ The immediate-mode front-end of [`std::ui`](core.md) ([draft 35](../../drafts/35
 | `edit_next_field()`, `text_done()`, `text_editing()` | The next text field starts typing at once with its text selected (renaming in place); whether Enter was pressed in the last text field this frame, and whether it still has the caret (a click elsewhere ends typing) |
 | `edit_next_field_at(offset)`, `text_caret()`, `text_box()` | The next text field types on with its caret at byte `offset` and nothing selected (a field typed in already moves its caret there): after a word was put in from a list. The last text field's caret (a byte offset; its text's length when it has none) and its box on the screen, for a list of words under it |
 | `mark_next_field(marks)` | The next text field draws parts of its text (`text_mark`: byte range and colour) in their own colours: unknown names in red, keywords |
-| `combo(label, mut index, items)` | One of `items` from a list below the field (above it when there is no room); up and down change it while focused |
+| `combo(label, mut index, items)` | One of `items` from a list below the field (above it when there is no room; shortened and scrolled when it fits neither way); up and down change it while focused |
 | `choice(label, mut e)` | An enum's alternatives without payloads, by name (`std::meta::alternatives`) |
 | `tooltip(text)` | Shows `text` next to the cursor when the widget before it has been hovered for 0.45 s |
 | `progress(fraction)`, `separator()` | |
@@ -79,7 +80,7 @@ The immediate-mode front-end of [`std::ui`](core.md) ([draft 35](../../drafts/35
 | `submenu(icon, label, wide)` → scope | An item with an arrow, in a menu or popup: while it is hovered more items open beside it, `wide` pixels wide, to the right (to the left without room); a press in them keeps the popup open, choosing one closes both, hovering another row closes them. One level deep |
 | `menu_item_columns(label, detail, label_width, mark)` | A compact row (no gap between rows) with a bar of `mark`, the label in a column `label_width` wide and `detail` after it in muted caption text, cut at the row's end: a list of names with their help that reads like a table |
 | `choose_next_item()` | The next `menu_item_columns` is the one the arrow keys chose: drawn as selected, and the `scroll` area it is in scrolls to show it. The program keeps which item that is (up and down move it, Enter takes it): a searchable menu driven from its text field |
-| `popup_at(name, anchor, wide, flip)` → scope | A popup `wide` pixels wide under a button the program drew at `anchor`, its right edge at the anchor's (above the anchor when it fits there and not under it; kept inside the frame sideways, and as low as it can be while still seen when it fits neither way); `flip` (the button's click) opens and closes it, a press elsewhere or Escape closes it. Any widgets go in the scope (a view-settings popup with a slider) |
+| `popup_at(name, anchor, wide, flip)` → scope | A popup `wide` pixels wide under a button the program drew at `anchor`, its right edge at the anchor's (above the anchor when it fits there and not under it; kept inside the usable area sideways, and on the side with more room, shortened and scrolled, when it fits neither way); `flip` (the button's click) opens and closes it, a press elsewhere or Escape closes it. Any widgets go in the scope (a view-settings popup with a slider) |
 | `close_popup()` | Closes the open popup, menu or combo list: after a choice made in a `popup_at` scope |
 | `available_height()` | The height left below the next widget in a panel or region (tables and log panels given 0 fill it) |
 

@@ -103,6 +103,29 @@ ui::rect paired_frame(mut im::context& ctx, mut nodes::view_state& view, mut boo
     return drawn;
 }
 
+// One frame of a node with three inputs (one with a widget) and an output, its pins on the grid
+void gridded_frame(mut im::context& ctx, mut nodes::view_state& view) {
+    mut ui::vec2 place = ui::vec2{ .x = 40.0, .y = 60.0 };
+    mut im::frame f = ctx.begin_frame(at(ui::vec2{}), ui::vec2{ .x = 400.0, .y = 300.0 });
+    {
+        mut im::scope w = f.panel(12, ui::rect{ .width = 400.0, .height = 300.0 }, 2, 0.0);
+        mut nodes::editor ed = w.node_editor("gridded", mut view, 300.0);
+        {
+            mut nodes::node_view n = ed.node(1, mut place, "Gridded", nodes::node_look{ .width = 150.0 });
+            n.output(30, "out", nodes::pin_style{});
+            n.input(31, "a", nodes::pin_style{});
+            {
+                mut im::scope field = n.input_widget(32, "b", nodes::pin_style{});
+                mut f64 b = 1.0;
+                _ = field.drag("", mut b, 0.1);
+            }
+            n.input(33, "c", nodes::pin_style{});
+        }
+        _ = ed.finish();
+    }
+    f.finish();
+}
+
 ui::vec2 pin_at(nodes::view_state& view, u64 id) {
     for (nodes::pin_place p : view.pins) {
         if (p.id == id) {
@@ -378,4 +401,21 @@ void main() {
     ui::vec2 in_pin = pin_at(pv, 10);
     ui::vec2 out_pin = pin_at(pv, 11);
     std::println(f"paired widget: one row {in_pin.y == out_pin.y}, between the pins {box.x > in_pin.x && box.right() < out_pin.x}, ticked {ticked}, node stayed {pv.selected.is_empty()}");
+
+    // pins on the grid: every pin in the middle of a cell, the node a whole number of cells high (header and 4 rows)
+    mut im::context gridded = im::context::create(ui::theme::dark());
+    mut nodes::view_state gv = nodes::view_state{};
+    gv.look.grid_step = 20.0;
+    gv.look.size_to_grid = true;
+    gv.look.pins_on_grid = true;
+    gridded_frame(mut gridded, mut gv);
+    gridded_frame(mut gridded, mut gv);
+    ui::vec2 top_pin = pin_at(gv, 30);
+    mut bool centred = true;
+    for (u64 pin : 30..34) {
+        f32 cell = (pin_at(gv, pin).y - top_pin.y) / 20.0;
+        if (cell != cast::round<f32>(pin - 30)) { centred = false; }
+    }
+    f32 node_top = gv.boxes[0].bounds.y;
+    std::println(f"pins on the grid: in cell middles {centred && top_pin.y - node_top == 30.0}, five cells high {gv.boxes[0].bounds.height == 100.0}");
 }

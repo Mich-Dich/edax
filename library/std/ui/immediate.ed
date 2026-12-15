@@ -275,6 +275,15 @@ namespace std::ui::immediate {
             return frame{ .ctx = this };
         }
 
+        std::ui::rect usable_area() {
+            ui::rect whole = ui::rect{ .x = 0.0, .y = 0.0, .width = this.frame_size.x, .height = this.frame_size.y };
+            if (this.in.usable.width <= 0.0 || this.in.usable.height <= 0.0) {
+                return whole;
+            }
+            ui::rect inside = this.in.usable.intersection(whole);
+            return if (inside.width > 0.0 && inside.height > 0.0) { inside } else { whole };
+        }
+
         std::ui::draw_list& draw_data() {
             return this.output;
         }
@@ -897,7 +906,8 @@ namespace std::ui::immediate {
             }
             u64 body = std::hash_combine(wid, 0x6d656e75);
             widget_state last = this.ctx.state_of(body);
-            ui::rect box = ui::rect{ .x = r.x, .y = r.bottom() + 2.0, .width = last.size.x.max(180.0 * t.density), .height = last.size.y };
+            ui::rect box = fit_popup(this.ctx.usable_area(), r, ui::rect{ .x = r.x, .y = r.bottom() + 2.0, .width = last.size.x.max(180.0 * t.density), .height = last.size.y }, 2.0);
+            this.ctx.state_of(body).shown = box;
             if (this.ctx.open_popup == wid && !resp.clicked) {
                 bool in_submenu = this.ctx.open_submenu != 0 && this.ctx.submenu_box.contains(this.ctx.in.cursor);
                 bool elsewhere = this.ctx.in.mouse_pressed && !box.contains(this.ctx.in.cursor) && !r.contains(this.ctx.in.cursor) && !in_submenu;
@@ -929,7 +939,8 @@ namespace std::ui::immediate {
             this.ctx.layers[oi].list.push_clip(box);
             this.ctx.state_of(body).natural_width = 0.0;
             this.ctx.open_menu = body;
-            f32 top = box.y + pad;
+            // (scrolled when it is taller than the room)
+            f32 top = box.y + pad - this.ctx.state_of(body).scroll;
             this.ctx.layouts.push(flow{
                 .left = box.x + pad, .top = top, .width = (box.width - 2.0 * pad).max(0.0),
                 .cursor_x = box.x + pad, .cursor_y = top, .bottom = top, .right = box.x + pad, .gap = 0.0,
@@ -950,22 +961,10 @@ namespace std::ui::immediate {
             }
             u64 body = std::hash_combine(wid, 0x706f7075);
             widget_state last = this.ctx.state_of(body);
-            mut ui::rect box = ui::rect{ .x = (anchor.right() - wide).round(), .y = anchor.bottom() + 4.0, .width = wide.round(), .height = last.size.y };
-            // above the button when it doesn't fit under it but does there (the height of the last frame)
-            bool below_fits = box.bottom() <= this.ctx.frame_size.y;
-            if (!below_fits && anchor.y - 4.0 - box.height >= 0.0) {
-                box.y = (anchor.y - 4.0 - box.height).round();
-            } else if (!below_fits) {
-                // fits neither under nor above: as low as it can be and still be seen
-                box.y = (this.ctx.frame_size.y - box.height).max(0.0).round();
-            }
-            // inside the frame from side to side
-            if (box.right() > this.ctx.frame_size.x) {
-                box.x = (this.ctx.frame_size.x - box.width).round();
-            }
-            if (box.x < 0.0) {
-                box.x = 0.0;
-            }
+            // under the button, above it when it fits only there (the height of the last frame), inside the usable area
+            ui::rect box = fit_popup(this.ctx.usable_area(), anchor,
+                ui::rect{ .x = (anchor.right() - wide).round(), .y = anchor.bottom() + 4.0, .width = wide.round(), .height = last.size.y }, 4.0);
+            this.ctx.state_of(body).shown = box;
             if (this.ctx.open_popup == wid && !flip) {
                 bool in_submenu = this.ctx.open_submenu != 0 && this.ctx.submenu_box.contains(this.ctx.in.cursor);
                 bool elsewhere = this.ctx.in.mouse_pressed && !box.contains(this.ctx.in.cursor) && !anchor.contains(this.ctx.in.cursor) && !in_submenu;
@@ -989,7 +988,8 @@ namespace std::ui::immediate {
             f32 pad = t.space.m;
             this.ctx.layers[oi].list.push_clip(box);
             this.ctx.state_of(body).natural_width = 0.0;
-            f32 top = box.y + pad;
+            // (scrolled when it is taller than the room)
+            f32 top = box.y + pad - this.ctx.state_of(body).scroll;
             this.ctx.layouts.push(flow{
                 .left = box.x + pad, .top = top, .width = (box.width - 2.0 * pad).max(0.0),
                 .cursor_x = box.x + pad, .cursor_y = top, .bottom = top, .right = box.x + pad, .gap = t.space.s,
@@ -1244,12 +1244,13 @@ namespace std::ui::immediate {
             widget_state last = this.ctx.state_of(body);
             f32 pad = 2.0 * t.space.xs;
             f32 span = wide.round();
-            mut ui::rect box = ui::rect{ .x = r.right() + pad + 2.0, .y = (r.y - pad).round(), .width = span, .height = last.size.y };
-            if (box.right() > this.ctx.frame_size.x && r.x - pad - 2.0 - span >= 0.0) {
+            ui::rect room = this.ctx.usable_area();
+            mut ui::rect box = ui::rect{ .x = r.right() + pad + 2.0, .y = (r.y - pad).round(), .width = span, .height = last.size.y.min(room.height) };
+            if (box.right() > room.right() && r.x - pad - 2.0 - span >= room.x) {
                 box.x = (r.x - pad - 2.0 - span).round();
             }
-            if (box.bottom() > this.ctx.frame_size.y) {
-                box.y = (this.ctx.frame_size.y - box.height).max(0.0).round();
+            if (box.bottom() > room.bottom()) {
+                box.y = (room.bottom() - box.height).max(room.y).round();
             }
             this.ctx.submenu_box = box;
             usize oi = this.ctx.overlay_layer();
@@ -1555,13 +1556,25 @@ namespace std::ui::immediate {
                 return changed;
             }
 
-            // The list, in the overlay: below the area, or above it when there is no room.
+            // The list, in the overlay: below the area, or above it when there is no room; kept in the usable area,
+            // shortened and scrolled (the wheel, the chosen entry in sight when it opens) when it is taller.
             f32 item_height = t.controls.row_height * t.density;
             f32 pad = t.space.xs;
             f32 list_height = item_height * cast::round<f32>(items.length()) + 2.0 * pad;
-            f32 below = area.bottom() + 4.0;
-            f32 top = if (below + list_height > this.ctx.frame_size.y && area.y - 4.0 - list_height >= 0.0) { area.y - 4.0 - list_height } else { below };
-            ui::rect box = ui::rect{ .x = area.x, .y = top, .width = area.width, .height = list_height };
+            ui::rect box = fit_popup(this.ctx.usable_area(), area, ui::rect{ .x = area.x, .y = area.bottom() + 4.0, .width = area.width, .height = list_height }, 4.0);
+            u64 list_id = std::hash_combine(wid, 0x6c697374);
+            f32 most = (list_height - box.height).max(0.0);
+            mut f32 offset = this.ctx.state_of(list_id).scroll;
+            if (resp.clicked) {
+                // just opened: the chosen entry in the middle when it can be
+                offset = item_height * cast::round<f32>(selected) + pad - (box.height - item_height) * 0.5;
+            }
+            if (this.ctx.in.scroll != 0.0 && box.contains(this.ctx.in.cursor)) {
+                offset = offset - this.ctx.in.scroll * 48.0;
+                this.ctx.scroll_used = true;
+            }
+            offset = offset.clamp(0.0, most);
+            this.ctx.state_of(list_id).scroll = offset;
             usize oi = this.ctx.overlay_layer();
             ui::rect seen = this.ctx.layers[oi].bounds;
             this.ctx.layers[oi].bounds = if (seen.width <= 0.0) { box } else { seen.united(box) };
@@ -1570,8 +1583,13 @@ namespace std::ui::immediate {
                 this.ctx.painters.popup(mut p, ui::popup_part{ .bounds = box });
             }
             mut bool picked = false;
+            this.ctx.layers[oi].list.push_clip(box);
             for (usize i : 0..items.length()) {
-                ui::rect entry = ui::rect{ .x = box.x + pad, .y = box.y + pad + item_height * cast::round<f32>(i), .width = box.width - 2.0 * pad, .height = item_height };
+                ui::rect entry = ui::rect{ .x = box.x + pad, .y = box.y + pad + item_height * cast::round<f32>(i) - offset, .width = box.width - 2.0 * pad, .height = item_height };
+                // the entries out of the box: not drawn, not clicked
+                if (entry.bottom() < box.y || entry.y > box.bottom()) {
+                    continue;
+                }
                 response item = this.ctx.respond(std::hash_combine(wid, cast<u64>(i) + 100), entry, overlay_window, box, false);
                 if (item.clicked) {
                     if (selected != i) {
@@ -1582,6 +1600,15 @@ namespace std::ui::immediate {
                 }
                 mut ui::painter p = ui::painter{ .list = this.ctx.layers[oi].list, .faces = this.ctx.faces, .tokens = this.ctx.look };
                 this.ctx.painters.list_item(mut p, ui::item_part{ .bounds = entry, .label = items[i], .selected = i == selected, .state = item.state });
+            }
+            this.ctx.layers[oi].list.pop_clip();
+            if (most > 0.0) {
+                // where the list is: a thin bar on its right
+                ui::rect track = ui::rect{ .x = box.right() - 6.0, .y = box.y + 4.0, .width = 3.0, .height = (box.height - 8.0).max(8.0) };
+                f32 thumb_height = (track.height * box.height / list_height).max(16.0).min(track.height);
+                mut ui::painter p = ui::painter{ .list = this.ctx.layers[oi].list, .faces = this.ctx.faces, .tokens = this.ctx.look };
+                p.list.fill(ui::rect{ .x = track.x, .y = track.y + (track.height - thumb_height) * offset / most, .width = track.width, .height = thumb_height },
+                    t.colors.text_muted.with_alpha(0.6), 1.5);
             }
             bool pressed_elsewhere = this.ctx.in.mouse_pressed && !box.contains(this.ctx.in.cursor) && !area.contains(this.ctx.in.cursor);
             if (picked || pressed_elsewhere || this.ctx.in.pressed(ui::key::enter)) {
@@ -1647,7 +1674,8 @@ namespace std::ui::immediate {
             f32 span = (extent.x + 2.0 * t.space.s).round();
             f32 height = (extent.y + t.space.s).round();
             ui::rect box = ui::rect{
-                .x = at.x.min(this.ctx.frame_size.x - span - 4.0).max(0.0), .y = at.y.min(this.ctx.frame_size.y - height - 4.0).max(0.0),
+                .x = at.x.min(this.ctx.usable_area().right() - span - 4.0).max(this.ctx.usable_area().x),
+                .y = at.y.min(this.ctx.usable_area().bottom() - height - 4.0).max(this.ctx.usable_area().y),
                 .width = span, .height = height,
             };
             usize oi = this.ctx.overlay_layer();
@@ -2139,12 +2167,18 @@ namespace std::ui::immediate {
                 return;
             }
             if (this.kind == 10) {
-                {
+                f32 content = (inner.bottom - inner.top + 2.0 * this.inset).round();
+                ui::rect shown = {
                     mut widget_state& s = this.ctx.state_of(this.owner);
-                    s.size = ui::vec2{ .x = (s.natural_width + 2.0 * this.inset).round(), .y = (inner.bottom - inner.top + 2.0 * this.inset).round() };
-                }
+                    s.size = ui::vec2{ .x = (s.natural_width + 2.0 * this.inset).round(), .y = content };
+                    s.shown
+                };
                 this.ctx.open_menu = 0;
                 this.ctx.layers[this.layer_index].list.pop_clip();
+                // shortened to the usable area: the wheel and a scroll bar move its content
+                if (shown.height > 0.0) {
+                    finish_scroll(mut this.ctx, this.owner, shown, content, this.layer_index, this.window);
+                }
                 return;
             }
             if (this.kind == 4) {
@@ -2783,6 +2817,44 @@ namespace std::ui::immediate {
             .gap = t.controls.gap * t.density, .limit = area.bottom() - padding,
         });
         return scope{ .ctx = c, .id_base = id, .visible = true, .kind = 6, .layer_index = index, .window = window, .owner = id, .inset = padding };
+    }
+
+    // Where a popup, menu or list of `wanted` size goes for a button at `anchor` (`gap` between them): under it as
+    // wanted, above it when it fits only there, otherwise on the side with more room, shortened to it; inside `room`
+    // from side to side
+    private std::ui::rect fit_popup(std::ui::rect room, std::ui::rect anchor, std::ui::rect wanted, f32 gap) {
+        mut std::ui::rect box = wanted;
+        f32 under = room.bottom() - (anchor.bottom() + gap);
+        f32 over = anchor.y - gap - room.y;
+        if (box.height <= under) {
+            box.y = anchor.bottom() + gap;
+        } else if (box.height <= over) {
+            box.y = (anchor.y - gap - box.height).round();
+        } else if (under >= over) {
+            box.height = under.max(0.0).min(room.height);
+            box.y = anchor.bottom() + gap;
+        } else {
+            box.height = over.max(0.0).min(room.height);
+            box.y = (anchor.y - gap - box.height).round();
+        }
+        // the button itself off the room (a frame reaching past the screen): shortened to the room
+        if (box.height > room.height) {
+            box.height = room.height;
+        }
+        if (box.bottom() > room.bottom()) {
+            box.y = (room.bottom() - box.height).round();
+        }
+        if (box.y < room.y) {
+            box.y = room.y;
+        }
+        if (box.right() > room.right()) {
+            box.x = (room.right() - box.width).round();
+        }
+        if (box.x < room.x) {
+            box.x = room.x;
+        }
+        box.height = box.height.round();
+        return box;
     }
 
     private void finish_scroll(mut context& c, u64 owner, std::ui::rect area, f32 content, usize layer_index, u64 window) {

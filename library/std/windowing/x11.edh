@@ -68,6 +68,8 @@ namespace std::windowing::x11 {
         std::fn_ptr<i32(std::raw_ptr<mut u8>, u64, u64)>                        XDeleteProperty;
         std::fn_ptr<u64(std::raw_ptr<mut u8>, std::raw_ptr<u8>, i32)>           XInternAtom;
         std::fn_ptr<std::raw_ptr<mut u8>(std::raw_ptr<mut u8>, u64)>            XGetAtomName;
+        std::fn_ptr<i32(std::raw_ptr<mut u8>, u64, u64, i64, i64, i32, u64, std::raw_ptr<mut u64>, std::raw_ptr<mut i32>,
+                        std::raw_ptr<mut u64>, std::raw_ptr<mut u64>, std::raw_ptr<mut std::raw_ptr<mut u8>>)> XGetWindowProperty;
         std::fn_ptr<i32(std::raw_ptr<mut u8>, u64, std::raw_ptr<mut u64>, i32)> XSetWMProtocols;
         std::fn_ptr<i32(std::raw_ptr<mut u8>, u64, u64)>                        XSetTransientForHint;
         std::fn_ptr<i32(std::raw_ptr<mut u8>)>                                  XPending;

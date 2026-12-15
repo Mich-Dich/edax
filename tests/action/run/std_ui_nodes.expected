@@ -28,4 +28,5 @@ sized to the grid: whole steps true, not smaller true
 sizes kept: width true, height true
 a node's mark drawn: true
 paired widget: one row true, between the pins true, ticked true, node stayed true
+pins on the grid: in cell middles true, five cells high true
 --- stderr

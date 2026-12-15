@@ -25,7 +25,8 @@
 // it is dragged), the middle button (or Alt and the left) pans, the wheel
 // zooms at the cursor, a right click asks for the add-node menu, a click on a link selects it (with Shift or Ctrl: adds or removes it),
 // Alt and a click on a link adds a reroute point there (links declared with `link_via`), dragging
-// a reroute point moves it, Alt and a click on one removes it.
+// a reroute point moves it, Alt and a click on one removes it; a double click on a link is reported in
+// `edits.link_double_click` (a program puts a reroute dot, a node with node_look.dot, there).
 // Keys (while the canvas has the focus): Delete removes the selection, Ctrl+A selects every node,
 // F fits the view to the selection (or to everything), Ctrl+D asks to duplicate the selection.
 //
@@ -67,11 +68,20 @@ namespace std::ui::nodes {
         // A word or symbol drawn large in the middle of the node (an operation's +, ×, dot): a small node that says what
         // it does without a title; its pins then go without labels.
         std::static_str mark = "";
+        // How far from the node's left edge the space the mark is centred in starts (canvas units): room for widgets
+        // on its left.
+        f32 mark_inset = 0.0;
         // Free for the program's painters: which drawing of theirs to use for this node.
         u32 variant = 0;
+        // A reroute dot: no card, no header, no title, one cell of the grid (`width` is not used); its one pin in the
+        // middle (node_view.through) takes links in and passes them on. A ring shows it picked; its middle is the pin
+        // (a drag there draws a link from it), the rest of the dot drags it.
+        bool dot = false;
     }
 
-    // How links run from an output to an input.
+    // How links run from an output to an input. Metro and straight links take the shortest way, under the nodes rather
+    // than around them (an input left of its output: straight back from the stub out to the stub in); runs of
+    // different links that would lie on each other are moved apart (links from one pin may share theirs).
     enum link_shape : u8 {
         // A smooth S-curve.
         curve,
@@ -227,6 +237,10 @@ namespace std::ui::nodes {
         // Every node is whole steps of the grid wide and high (it grows to the next step), so nodes snapped to the
         // grid end on its lines too.
         bool size_to_grid = false;
+        // Every pin in the middle of a cell of the grid: headers and rows are one step of the grid high (pin_row and
+        // header_height are not used then) and rows start on its lines (a body's rows after it start on the next one);
+        // the widgets in nodes are made to fit in one row. With snap set to the grid's step, pins of every node line up.
+        bool pins_on_grid = false;
         link_look link = default;
         bool minimap = true;
         // The theme inside the editor; none: the scope's.
@@ -300,6 +314,8 @@ namespace std::ui::nodes {
         bool output = false;
         pin_style style = default;
         std::ui::rect reach = default;
+        // A pin of a reroute dot (its pin is its middle only)
+        bool dot = false;
     }
 
     // A node as the editor saw it this frame (screen coordinates).
@@ -378,6 +394,8 @@ namespace std::ui::nodes {
         u64 moving_frame = 0;
         std::ui::vec2 frame_delta = default;
         std::ui::rect frame_before = default;
+        // The frame (or its grip) let go this frame, to land on the grid when snapping
+        u64 snap_frame = 0;
         // The nodes' heights and widths in the last frame (canvas units), by id.
         std::hash_map<u64, f32> heights = default;
         std::hash_map<u64, f32> widths = default;
@@ -410,6 +428,9 @@ namespace std::ui::nodes {
         // A node drag ended this frame (the selection snaps), and where the dragged nodes would snap to (screen).
         bool snap_now = false;
         std::darray<std::ui::rect> shadows = default;
+        // The link clicked last and when (the context's clock): a second click on it soon after is a double click.
+        u64 clicked_link = 0;
+        f64 clicked_link_at = -1.0;
     }
 
     // A link the user drew: from an output pin to an input pin.
@@ -433,6 +454,12 @@ namespace std::ui::nodes {
         std::ui::vec2 at = default;
     }
 
+    // A double click on a link: which, and where (canvas units; a program puts a reroute dot there).
+    struct link_click {
+        u64 link = 0;
+        std::ui::vec2 at = default;
+    }
+
     struct edits {
         std::darray<link_request> created = default;
         std::darray<u64> deleted_links = default;
@@ -448,6 +475,8 @@ namespace std::ui::nodes {
         bool duplicate = false;
         // Links whose reroute points were added, moved or removed.
         std::darray<u64> rerouted = default;
+        // A double click on a link (it is selected by the first click).
+        std::option<link_click> link_double_click = std::none;
 
         // Whether anything at all was asked for.
         bool changed();
@@ -471,6 +500,9 @@ namespace std::ui::nodes {
         // A row as pair makes with a widget after the input's label while the input has no link: the scope holds the
         // widget (it does nothing while linked), and the widget ends before the output's label. A program gives every
         // simple setting (a bool, a number, a text) its control on the node this way, whatever node it is.
+        // A reroute dot's pin (a node with node_look.dot): `in_pin` and `out_pin` in its middle, drawn as one; links
+        // come in from the left and go on to the right.
+        void through(u64 in_pin, u64 out_pin, pin_style style) mut;
         @std::must_use
         std::ui::immediate::scope pair_widget(u64 in_pin, std::str in_label, pin_style in_style, u64 out_pin, std::str out_label, pin_style out_style) mut;
         // The node's body below the pins so far: an ordinary scope (any widget works), drawn at the
@@ -484,8 +516,12 @@ namespace std::ui::nodes {
         u64 id = 0;
         std::ui::rect bounds = default;
         f32 cursor_y = 0.0;
+        // Where its rows start (below its header)
+        f32 rows_top = 0.0;
         // The editor's first pin of this node (its pins are drawn with it, so nodes above cover them)
         usize first_pin = 0;
+        // A reroute dot (node_look.dot)
+        bool dot = false;
     }
 
     // A node editor in a scope's window. Declare frames first, then nodes (with their pins), then

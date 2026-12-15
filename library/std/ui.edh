@@ -1026,6 +1026,10 @@ namespace std::ui {
         std::darray<key_press> keys = default;
         // The text typed this frame (after the keyboard layout).
         std::string typed = default;
+        // Where popups, menus, combo lists and tooltips may go (frame coordinates): the window's part of its
+        // monitor's work area (std::ui::usable_in), so they stay above a taskbar and on the screen even when the
+        // window reaches past it. Empty: the whole frame.
+        rect usable = default;
 
         // Whether `k` went down this frame, with or without modifiers.
         bool pressed(key k);

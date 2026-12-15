@@ -1107,6 +1107,55 @@ namespace std::windowing {
         return out;
     }
 
+    // A CARDINAL property of the root window (32-bit items, which Xlib hands over as C longs); empty when it isn't set
+    private unsafe std::darray<i64> root_cardinals(std::raw_ptr<mut platform_state> p, u64 property) {
+        mut std::darray<i64> out = default;
+        mut u64 actual_type = 0;
+        mut i32 actual_format = 0;
+        mut u64 count = 0;
+        mut u64 after = 0;
+        mut std::raw_ptr<mut u8> data = nullptr;
+        i32 status = (*p).x.XGetWindowProperty((*p).display, (*p).root, property, 0, 1024, 0, x11::xa_cardinal,
+                                               mut &actual_type, mut &actual_format, mut &count, mut &after, mut &data);
+        if (status != 0 || !data) {
+            return out;
+        }
+        if (actual_format == 32) {
+            std::raw_ptr<i64> items = cast::reinterpret<std::raw_ptr<i64>>(data);
+            for (usize k : 0..cast::truncate<usize>(count)) {
+                out.push(*items.offset(k));
+            }
+        }
+        _ = (*p).x.XFree(data);
+        return out;
+    }
+
+    // Gives each monitor its part of the current desktop's work area (_NET_WORKAREA: x, y, width, height per desktop,
+    // _NET_CURRENT_DESKTOP: which); a monitor the window manager says nothing about keeps its whole area
+    private unsafe void fit_work_areas(std::raw_ptr<mut platform_state> p, mut std::darray<std::windowing::monitor>& list) {
+        std::darray<i64> desktop = root_cardinals(p, intern(p, c"_NET_CURRENT_DESKTOP"));
+        std::darray<i64> areas = root_cardinals(p, intern(p, c"_NET_WORKAREA"));
+        usize first = if (desktop.is_empty()) { 0 } else { cast::saturate<usize>(desktop[0]) * 4 };
+        bool known = first + 4 <= areas.length();
+        for (mut std::windowing::monitor& m : list.as_mut_span()) {
+            m.work_area = m.area;
+            if (!known) {
+                continue;
+            }
+            // the work area spans the desktop: each monitor keeps what of it is on the monitor
+            i64 left = areas[first].max(cast<i64>(m.area.origin.x));
+            i64 top = areas[first + 1].max(cast<i64>(m.area.origin.y));
+            i64 right = (areas[first] + areas[first + 2]).min(cast<i64>(m.area.origin.x) + cast<i64>(m.area.extent.width));
+            i64 bottom = (areas[first + 1] + areas[first + 3]).min(cast<i64>(m.area.origin.y) + cast<i64>(m.area.extent.height));
+            if (right > left && bottom > top) {
+                m.work_area = rect{
+                    .origin = point{ .x = cast::saturate<i32>(left), .y = cast::saturate<i32>(top) },
+                    .extent = size{ .width = cast::saturate<u32>(right - left), .height = cast::saturate<u32>(bottom - top) },
+                };
+            }
+        }
+    }
+
     private unsafe void center_cursor(std::raw_ptr<mut window_state> s) {
         std::raw_ptr<mut platform_state> p = (*s).platform;
         i32 cx = cast::truncate<i32>((*s).extent.width / 2);
@@ -1572,8 +1621,9 @@ namespace std::windowing {
 
         std::darray<monitor> monitors() {
             unsafe {
-                std::darray<monitor> found = randr_monitors(this.connection);
+                mut std::darray<monitor> found = randr_monitors(this.connection);
                 if (!found.is_empty()) {
+                    fit_work_areas(this.connection, mut found);
                     return found;
                 }
             }
@@ -1591,6 +1641,7 @@ namespace std::windowing {
                     .content_scale = (*p).content_scale,
                     .primary = true,
                 });
+                fit_work_areas(p, mut out);
             }
             return out;
         }

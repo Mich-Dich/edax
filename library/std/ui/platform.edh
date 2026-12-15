@@ -15,4 +15,9 @@ namespace std::ui {
 
     // A window's size in UI units (pixels).
     vec2 window_size(std::windowing::size size);
+
+    // The part of a monitor's `work_area` (std::windowing::monitor.work_area) that a window at `window_at` (its
+    // place on the desktop) of `frame` pixels covers, in the window's frame coordinates: what ui::input.usable
+    // wants. Empty when the window is off the work area.
+    rect usable_in(std::windowing::rect work_area, std::windowing::point window_at, vec2 frame);
 }

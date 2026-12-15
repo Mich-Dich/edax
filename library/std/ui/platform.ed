@@ -72,4 +72,13 @@ namespace std::ui {
     vec2 window_size(std::windowing::size size) {
         return vec2{ .x = cast::round<f32>(cast<f64>(size.width)), .y = cast::round<f32>(cast<f64>(size.height)) };
     }
+
+    rect usable_in(std::windowing::rect work_area, std::windowing::point window_at, vec2 frame) {
+        f32 left = cast::round<f32>(cast<f64>(work_area.origin.x - window_at.x));
+        f32 top = cast::round<f32>(cast<f64>(work_area.origin.y - window_at.y));
+        rect work = rect{ .x = left, .y = top, .width = cast::round<f32>(cast<f64>(work_area.extent.width)), .height = cast::round<f32>(cast<f64>(work_area.extent.height)) };
+        rect whole = rect{ .x = 0.0, .y = 0.0, .width = frame.x, .height = frame.y };
+        rect inside = work.intersection(whole);
+        return if (inside.width > 0.0 && inside.height > 0.0) { inside } else { rect{} };
+    }
 }

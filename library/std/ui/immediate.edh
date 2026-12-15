@@ -36,6 +36,9 @@ namespace std::ui::immediate {
         // Windows and cards: the size in the last frame (their background is drawn first, before
         // their content is known).
         std::ui::vec2 size = default;
+        // Popups and menus: the box they were drawn in this frame, shorter than their content when the usable
+        // area is (they scroll then).
+        std::ui::rect shown = default;
         // Windows: higher is in front.
         u64         order = 0;
         // The frame the widget was last seen in (the duplicate-id check).
@@ -144,6 +147,11 @@ namespace std::ui::immediate {
         // Starts a frame of `size` pixels with this frame's input. The frame borrows the context:
         // nothing else uses it until the frame is finished.
         frame begin_frame(std::ui::input frame_input, std::ui::vec2 size) mut;
+
+        // Where popups, menus, combo lists and tooltips go this frame: the input's usable area inside the frame
+        // (the whole frame without one). They are kept inside it, and one taller than it is shortened and scrolls,
+        // so a long list never reaches under a taskbar or off the screen.
+        std::ui::rect usable_area();
 
         // What the last finished frame drew.
         std::ui::draw_list& draw_data();

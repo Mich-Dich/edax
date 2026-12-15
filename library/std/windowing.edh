@@ -107,6 +107,9 @@ namespace std::windowing {
         std::string name = default;
         // Where it is on the desktop, and its size in screen units.
         rect        area = default;
+        // Its part of the desktop's work area: the area without the taskbars and panels the window manager keeps
+        // free (_NET_WORKAREA), where popups and lists may go; the whole area when the window manager doesn't say.
+        rect        work_area = default;
         // In Hz; 0 when the system doesn't say.
         u32         refresh_rate = 0;
         scale       content_scale = default;

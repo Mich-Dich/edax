@@ -589,7 +589,7 @@ namespace std::ui::nodes {
             if (resp.state.hovered && this.ctx.in.scroll != 0.0 && this.scroll_unused()) {
                 this.take_scroll();
                 f32 before = view.zoom;
-                f32 after = (before * (1.0 + 0.12 * this.ctx.in.scroll)).clamp(0.35, 2.5);
+                f32 after = (before * (1.0 + 0.12 * this.ctx.in.scroll)).clamp(view.look.zoom_out_most, view.look.zoom_in_most);
                 std::ui::vec2 under = (cursor - r.origin() - view.pan) * (1.0 / before);
                 view.zoom = after;
                 view.pan = cursor - r.origin() - under * after;
@@ -601,8 +601,15 @@ namespace std::ui::nodes {
             view.move_by = std::ui::vec2{};
             view.frame_delta = std::ui::vec2{};
             view.snap_frame = 0;
+            // Alt and a press on a node (as placed last frame) moves the node, wherever it is pressed (finish()).
+            mut bool alt_on_node = false;
+            if (this.ctx.in.alt && this.ctx.in.mouse_pressed && !alt_on_link) {
+                for (node_place& n : view.boxes) {
+                    if (n.bounds.contains(cursor)) { alt_on_node = true; }
+                }
+            }
             bool pan_drag = this.ctx.in.middle_down || (this.ctx.in.alt && this.ctx.in.mouse_down);
-            if (resp.state.hovered && (this.ctx.in.middle_pressed || (this.ctx.in.alt && this.ctx.in.mouse_pressed && !alt_on_link))) {
+            if (resp.state.hovered && (this.ctx.in.middle_pressed || (this.ctx.in.alt && this.ctx.in.mouse_pressed && !alt_on_link && !alt_on_node))) {
                 view.drag = drag_kind::pan;
             }
             if (view.drag == drag_kind::pan) {
@@ -965,9 +972,34 @@ namespace std::ui::nodes {
             bool alt = this.parent.ctx.in.alt;
             u64 active = this.parent.ctx.active;
             mut bool on_pin = false;
+            // Alt and a press anywhere on a node (its pins, its widgets) grabs the node: the topmost one under the cursor
+            // takes the press from what is inside it, and is dragged with the selection.
+            mut bool alt_grab = false;
+            if (pressed && alt && r.contains(cursor) && this.state.drag != drag_kind::pan) {
+                mut std::option<u64> grabbed = std::none;
+                for (node_place& n : this.state.boxes) {
+                    if (n.bounds.contains(cursor)) { grabbed = std::some(n.id); }
+                }
+                match (grabbed) {
+                    std::some(node_id) => {
+                        if (!contains_id(this.state.selected.as_span(), node_id)) {
+                            this.state.selected.clear();
+                            this.state.selected.push(node_id);
+                        }
+                        this.state.selected_links.clear();
+                        this.state.drag = drag_kind::nodes;
+                        this.state.pressed_node = std::none;
+                        this.parent.ctx.active = std::hash_combine(this.id, node_id);
+                        this.parent.ctx.focused = this.id;
+                        this.parent.ctx.editing = 0;
+                        alt_grab = true;
+                    },
+                    std::none => {},
+                }
+            }
             // a reroute dot's pin is its middle: the rest of the dot drags it
             f32 dot_reach = this.state.look.pin_radius * z.max(0.8);
-            if (pressed && r.contains(cursor)) {
+            if (pressed && !alt_grab && r.contains(cursor)) {
                 for (pin_place& pp : this.state.pins) {
                     if (std::math::length(pp.at - cursor) <= if (pp.dot) { dot_reach } else { pin_reach }) {
                         on_pin = true;
@@ -1271,7 +1303,7 @@ namespace std::ui::nodes {
                 }
                 std::ui::vec2 low = this.to_canvas(all.origin());
                 std::ui::vec2 high = this.to_canvas(std::ui::vec2{ .x = all.right(), .y = all.bottom() });
-                f32 fit = ((r.width - 80.0) / (high.x - low.x).max(1.0)).min((r.height - 80.0) / (high.y - low.y).max(1.0)).clamp(0.35, 1.6);
+                f32 fit = ((r.width - 80.0) / (high.x - low.x).max(1.0)).min((r.height - 80.0) / (high.y - low.y).max(1.0)).clamp(this.state.look.zoom_out_most, this.state.look.zoom_in_most.min(1.6));
                 this.state.zoom = fit;
                 std::ui::vec2 middle = (low + high) * 0.5;
                 this.state.pan = std::ui::vec2{ .x = r.width * 0.5, .y = r.height * 0.5 } - middle * fit;

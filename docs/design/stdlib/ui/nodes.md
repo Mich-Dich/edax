@@ -52,7 +52,8 @@ The wheel zooms at the cursor from 0.35× to 2.5×. While the editor is open, th
 | Click a link (Ctrl or Shift: add or remove) | Selects it |
 | Alt and a click on a link | Adds a reroute point there (links from `link_via`) |
 | Drag a reroute point / Alt and a click on it | Moves it / removes it |
-| Middle button, or Alt and the left button (not on a link) | Pans |
+| Middle button, or Alt and the left button (not on a link or a node) | Pans |
+| Alt and a drag on a node | Moves it (with the selection) wherever it is grabbed: on a pin or a widget in it too |
 | Wheel | Zooms at the cursor |
 | Right click on a node | Selects it and reports `edits.node_menu` (a `node_click`: the node and the place), for a menu of that node's actions; `menu_at` stays empty |
 | Right click on the canvas, or Space | Reports `edits.menu_at` |
@@ -75,6 +76,7 @@ The wheel zooms at the cursor from 0.35× to 2.5×. While the editor is open, th
 | `grid`, `grid_step`, `major_every` | The canvas grid: `none`, `lines`, `dots`, `crosses` or `levels`, its spacing, and every how many marks one is stronger. `levels` draws lines in powers of `major_every` from `grid_step` up: close faint lines when near, every `major_every`th thicker; zooming out fades the smallest level away and the next one takes its place |
 | `origin_lines` | A green line across and a blue one down through the canvas origin |
 | `snap` | Nodes keep their top-left corner on multiples of it (canvas units, 0: off): dragged ones when the button is let go (while dragging, `draw.snap_shadow` outlines where they will land, over the nodes), every other node off the grid (new, pasted, moved by the program or with a frame) as soon as no drag is going on. A frame or note let go after a drag lands its corner on it too (the nodes inside moved as far), and one let go after resizing takes whole steps of it |
+| `zoom_out_most`, `zoom_in_most` | How far the wheel zooms out and in (0.04 and 2.5 by default); fitting the view to the nodes stays between them |
 | `snap_while_dragging` | With `snap`: dragged nodes and frames move a whole step at a time while dragging (the rest of the cursor's way is kept for the next frames), not only when let go |
 | `minimap` | Whether the minimap is shown |
 | `canvas_theme` | A theme for everything inside the editor, the widgets in node bodies too (a light canvas in a dark program); none: the scope's |

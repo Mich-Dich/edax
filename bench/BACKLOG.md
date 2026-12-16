@@ -37,8 +37,8 @@ Status: **done** (in `bench/edax` and `bench/cpp`, or `bench/compile` for the co
 | 26 | Strings and text | `utf8_decode` | count code points, validate | simdutf, a scalar loop | done | 1.03x (cloud) |  |
 | 27 | Strings and text | `string_split_join` | split a CSV line, join again | std::string_view, boost::algorithm::split | done | 1.86x (cloud) |  |
 | 28 | Strings and text | `string_find` | substring search over 100 MB | std::string::find, std::boyer_moore_searcher | done | 0.65x (cloud) | str::find is memmem; was 2.4x |
-| 29 | Strings and text | `number_parse` | parse ints and floats | std::from_chars, strtod | done | 2.39x (cloud) |  |
-| 30 | Strings and text | `number_format` | shortest round-trip floats | std::to_chars, {fmt} | done | 3.97x (cloud) | the shortest float search starts at 15 digits (6 for f32), and 64-bit decimals no longer divide in 128 bits; was 17x. A Ryu-style algorithm would close the rest |
+| 29 | Strings and text | `number_parse` | parse ints and floats | std::from_chars, strtod | done | 1.01x (cloud) | plain decimals are read exactly without strtod, integers up to 18 digits without a check per digit; was 1.32x. The rest is the heap buffer of each std::format that makes the texts |
+| 30 | Strings and text | `number_format` | shortest round-trip floats | std::to_chars, {fmt} | done | 0.49x (cloud) | the runtime computes the shortest digits (Schubfach, `edax_shortest`) instead of searching with snprintf and strtod, integers go out two digits at a time and hex by shifts; was 4.19x |
 | 31 | Strings and text | `json_parse` | 50 MB document | nlohmann::json, simdjson, Boost.JSON | blocked |  | std has no JSON yet |
 | 32 | Strings and text | `json_write` | structs to JSON | Boost.JSON, nlohmann | blocked |  | std has no JSON yet |
 | 33 | Strings and text | `regex` | pattern matching (if Edax gets one) | std::regex, Boost.Regex | blocked |  | std has no regular expressions yet |

@@ -10246,12 +10246,37 @@ struct Units {
         return g && g->hasPrivateLinkage() && g->isConstant() && g->hasInitializer();
     }
 
+    // A unit is compiled by one thread, and it is compiled again whenever anything in it changed: a
+    // module with a lot of code (one large source file, every instance of the templates) would be
+    // what the whole build waits for. So a unit of more than `part_weight` instructions is split
+    // into parts, a power of two of them (it changes only when the unit doubles or halves, which
+    // compiles every part again), each function in the part its name hashes to: the same part in
+    // every build, whatever else the program has.
+    static constexpr std::size_t part_weight = 24000;
+    static constexpr std::size_t most_parts  = 256;
+
     explicit Units(llvm::Module& mod) {
+        std::map<std::string, std::vector<llvm::Function*>> by_unit;
+        std::map<std::string, std::size_t>                  weight;
         for (llvm::Function& fn : mod) {
             if (fn.isDeclaration()) continue;
             std::string u = fn.hasFnAttribute("edax-unit") ? fn.getFnAttribute("edax-unit").getValueAsString().str() : "shared";
-            of[&fn] = u;
-            members[u].push_back(&fn);
+            weight[u] += fn.getInstructionCount();
+            by_unit[u].push_back(&fn);
+        }
+        for (auto& [u, functions] : by_unit) {
+            std::size_t parts = 1;
+            while (parts < most_parts && weight[u] / parts > part_weight) parts *= 2;
+            for (llvm::Function* fn : functions) {
+                std::string name = u;
+                if (parts > 1) {
+                    std::uint64_t h = 1469598103934665603ull;   // FNV-1a of the function's name
+                    for (unsigned char c : fn->getName()) h = (h ^ c) * 1099511628211ull;
+                    name += "#" + std::to_string((h ^ (h >> 32)) % parts);
+                }
+                of[fn] = name;
+                members[name].push_back(fn);
+            }
         }
         for (llvm::GlobalVariable& g : mod.globals()) {
             if (g.isDeclaration()) continue;

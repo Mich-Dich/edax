@@ -58,6 +58,9 @@ public:
     }
 
     bool hot_reload_ = false;   // LoadOptions::hot_reload
+    // program_names: whether a trigger is in the program's text, kept while its loaded files stay the same.
+    mutable std::map<std::string, bool, std::less<>> named_;
+    mutable std::size_t named_for_ = 0;
 
     sema::Program run(const std::string& entry, const std::string& build_script = {}, const std::vector<std::string>& extra = {}) {
         fs::path    entry_path(entry);
@@ -265,16 +268,32 @@ private:
     }
     static bool on_demand(std::string_view name) { return !on_demand_triggers(name).empty(); }
 
-    // Whether a file of the program (not of std) contains one of `triggers`.
+    // Whether a file of the program (not of std) contains one of `triggers`. Every std module asks
+    // (wanted), several times, and an answer reads all of the program's text: each trigger is
+    // looked for once per set of loaded files.
     bool program_names(const std::vector<std::string_view>& triggers) const {
+        std::size_t files = 0;
+        for (const auto& [mname, mod] : program_.modules) {
+            if (mod->project != "std") files += (mod->header ? 1u : 0u) + (mod->source ? 1u : 0u);
+        }
+        if (files != named_for_) {
+            named_.clear();
+            named_for_ = files;
+        }
+        for (std::string_view t : triggers) {
+            auto known = named_.find(t);
+            if (known == named_.end()) known = named_.emplace(std::string(t), program_text_has(t)).first;
+            if (known->second) return true;
+        }
+        return false;
+    }
+
+    bool program_text_has(std::string_view trigger) const {
         for (const auto& [mname, mod] : program_.modules) {
             if (mod->project == "std") continue;
             for (const auto* f : {&mod->header, &mod->source}) {
                 if (!*f) continue;
-                std::string_view text = sources_.file((*f)->id).text();
-                for (std::string_view t : triggers) {
-                    if (text.find(t) != std::string_view::npos) return true;
-                }
+                if (sources_.file((*f)->id).text().find(trigger) != std::string_view::npos) return true;
             }
         }
         return false;

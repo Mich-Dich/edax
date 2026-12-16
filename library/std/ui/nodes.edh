@@ -237,6 +237,9 @@ namespace std::ui::nodes {
         f32 snap = 0.0;
         // With snap: dragged nodes and frames move a whole step of the grid at a time while dragging.
         bool snap_while_dragging = false;
+        // How far the wheel zooms out and in (and fitting the view to the nodes stays between them).
+        f32 zoom_out_most = 0.04;
+        f32 zoom_in_most = 2.5;
         // Every node is whole steps of the grid wide and high (it grows to the next step), so nodes snapped to the
         // grid end on its lines too.
         bool size_to_grid = false;

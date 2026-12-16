@@ -233,6 +233,28 @@ libboost-log-dev libboost-program-options-dev libboost-thread-dev`.
 The decoders, PNG, the SPSC ring and the channel are where Edax's library is clearly behind.
 `logging` without a library is fastest because it writes on the calling thread, with no queue.
 
+## Numbers as text (2026-12-16): shortest float digits, parsing without strtod
+
+Cloud machine (2 cores), GCC 13.3 `-O2` for C++, best of 7 runs, seconds.
+
+| benchmark | Edax before | Edax after | C++ | Edax / C++ |
+|---|---|---|---|---|
+| number_format | 0.319 | 0.041 | 0.083 (`std::format_to`) | 4.19x → 0.49x |
+| number_parse | 0.770 | 0.535 | 0.527 (`std::from_chars`), 0.700 (`strtod`) | 1.32x → 1.01x |
+
+- **`{x}` of a float** no longer searches with `snprintf` and `strtod` for the fewest digits that read back. The runtime
+  computes them (`edax_shortest` in `compiler/src/llvm_runtime.cpp`: the Schubfach algorithm, one 128-bit multiply by a
+  power of ten from `compiler/src/decimal_powers.inc` for the value and for each of its two neighbours) and lays them out
+  itself. The text is the same as before, except for exact powers of two that need fewer digits than their nearest 17
+  (2^172 is `5.986310706507379e+51`, was `5.9863107065073784e+51`): that is what `std::to_chars` writes too.
+- **Integers** are written two decimal digits at a time; radix 16, 8 and 2 shift (they divided in 128 bits per digit).
+  A text without a width skips the padding code.
+- **`text.parse<f64>()`** reads plain decimals whose digits fit 2^53 and whose power of ten is at most 10^22 with one
+  exact multiplication or division (no copy of the text, no `strtod`); every other text goes to `strtod` as before.
+  **`text.parse<integer>()`** of up to 18 digits adds them up in an `i64` without a check per digit.
+- What is left in `number_parse` is the 8M `std::format` calls that make the texts: each takes its buffer from the heap
+  and frees it again (a fifth of the instructions). A buffer that starts in the function's frame would take that away.
+
 ## Containers and algorithms (2026-12-16): the benchmarks behind C++
 
 Cloud machine (2 cores, noisy: ratios move by about 0.05 between runs), GCC 13.3 `-O2` for C++, Edax ÷ fastest C++.
@@ -254,6 +276,27 @@ Cloud machine (2 cores, noisy: ratios move by about 0.05 between runs), GCC 13.3
 Still open: `tree_map` (larger nodes for small keys, binary search for keys that are expensive to compare), `deque_queue`
 (std::deque's 512-byte chunks hand the memory a pop frees straight to the next push, a ring comes back to it one lap
 later), `derive_hash`, `gap_buffer` (a block move in `darray`).
+
+## Debug builds of large modules (2026-12-16): units in parts, one text scan per trigger
+
+A program of 3000 functions in one 2.3 MB file (cloud machine, 2 cores, debug):
+
+| build | before | after |
+|---|---|---|
+| nothing cached | 17.0 s | 10.3 s |
+| nothing changed | 6.8 s | 5.5 s |
+| one function's body changed | the module's whole unit compiled again | 1 of 99 objects compiled again (5.4 s) |
+
+- A unit of the object cache was a whole module, compiled by one thread: a large module (or the unit of every template
+  instance) was what a build waited for at "127/128". A unit of more than 24000 instructions is now split into a power
+  of two of parts (`Units` in `compiler/src/llvm_backend.cpp`), each function in the part its name hashes to, so the
+  parts compile on all cores and a change compiles only the parts it touches.
+- The loader asked "does the program's text name this std module" about 500 times per build, reading all of the
+  program's text each time (`program_names` in `compiler/src/modules.cpp`, 13% of a build with nothing to do). Each
+  trigger is looked for once now.
+- Where a build with nothing changed spends the rest (instructions): making the LLVM IR 32%, splitting the module into
+  units and writing each as bitcode for its cache key 31% (one thread), reading and checking 18%. The system linker
+  took 0.06 s here.
 
 ## Build times (`compile_time.py`)
 

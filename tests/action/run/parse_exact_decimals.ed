@@ -1,0 +1,25 @@
+// RUN: edaxc run %s
+// `text.parse<T>()`: plain decimals (the quick path, no strtod) and everything else read the same
+// values; integers of up to 18 digits (the quick path) and longer ones keep their limits.
+import std;
+
+i32 main() {
+    std::array<std::str, 30> texts = ["0", "-0", "1.5", "-12.25", "+3e8", "1e22", "1e23", "9007199254740993", "0.1", ".5", "5.", ".", "1e", "1e+", "inf", "-inf", "nan",
+        "0x10", "1.7976931348623157e308", "4.9e-324", "123456789012345678901234567890", "1e-22", "1e-23", " 1", "1 ", "abc", "12.34.5", "000000000000000000001.5", "2.5E-3", "-0.0"];
+    for (std::str t : texts) {
+        match (t.parse<f64>()) {
+            std::some(v) => std::println(f"[{t}] {v}"),
+            std::none => std::println(f"[{t}] none"),
+        }
+    }
+    std::array<std::str, 14> wholes = ["0", "-0", "42", "-42", "+7", "255", "256", "-129", "999999999999999999", "9223372036854775807", "-9223372036854775808", "18446744073709551615", "12a", "-"];
+    for (std::str t : wholes) {
+        std::option<u8> a = t.parse<u8>();
+        std::option<i8> b = t.parse<i8>();
+        std::option<i64> c = t.parse<i64>();
+        std::option<u64> d = t.parse<u64>();
+        std::println(f"[{t}] {a.is_some()} {b.is_some()} {c.value_or(-1)} {d.value_or(7)}");
+    }
+    std::println(f"{"0.1".parse<f32>().value_or(0.0)} {"16777217".parse<f32>().value_or(0.0)}");
+    return 0;
+}

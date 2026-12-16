@@ -1,0 +1,94 @@
+// RUN: edaxc run %s
+// std::deque (both ends, growing while wrapped around, indexing), std::priority_queue (smallest
+// first), std::handle_pool (stale handles, reused slots, values with destructors) and
+// std::bitset's count and clear.
+import std;
+
+i32 main() {
+    // a deque against a darray used as the model: values go in at the back and out at the front
+    mut std::deque<std::string> queue = default;
+    mut std::darray<std::string> model = default;
+    mut usize taken = 0;
+    mut u64 x = 88172645463325252;
+    mut u32 wrong = 0;
+    for (u32 step : 0..20000) {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        if (x % 3 != 0) {
+            queue.push_back(std::format(f"a value long enough for the heap, number {step}"));
+            model.push(std::format(f"a value long enough for the heap, number {step}"));
+        } else if (taken < model.length()) {
+            std::string front = queue.pop_front().expect("the model has one");
+            if (front.as_str() != model[taken].as_str()) { wrong += 1; }
+            taken += 1;
+        }
+        if (queue.length() != model.length() - taken) { wrong += 1; }
+        if (queue.length() > 0) {
+            usize middle = queue.length() / 2;
+            if (queue[middle].as_str() != model[taken + middle].as_str()) { wrong += 1; }
+            if (queue.front().expect("not empty").as_str() != model[taken].as_str()) { wrong += 1; }
+            if (queue.back().expect("not empty").as_str() != model[model.length() - 1].as_str()) { wrong += 1; }
+        }
+    }
+    std::println(f"deque: {queue.length()} left, {wrong} differences");
+
+    mut std::deque<i32> ends = std::deque<i32>::with_capacity(4);
+    for (i32 i : 0..40) {
+        ends.push_back(i);
+        ends.push_front(-i);
+    }
+    ends[0] = 1000;
+    std::println(f"{ends.length()} {ends[0]} {ends[1]} {ends[39]} {ends[40]} {ends[79]} {ends.pop_back().value_or(0)} {ends.pop_front().value_or(0)} {ends.pop_front().value_or(0)}");
+    ends.clear();
+    std::println(f"{ends.is_empty()} {ends.pop_front().is_none()} {ends.pop_back().is_none()} {ends.front().is_none()}");
+
+    // a priority queue gives what a sort gives
+    mut std::priority_queue<u64> heap = default;
+    mut std::darray<u64> sorted = default;
+    for (u32 step : 0..50000) {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        heap.push(x % 100000);
+        sorted.push(x % 100000);
+        if (step % 7 == 0) {
+            sorted.sort();
+            if (heap.peek().expect("not empty") != sorted[0]) { wrong += 1; }
+            if (heap.pop().expect("not empty") != sorted.remove(0)) { wrong += 1; }
+        }
+    }
+    sorted.sort();
+    for (u64 expected : sorted) {
+        if (heap.pop().expect("as many as the model") != expected) { wrong += 1; }
+    }
+    mut std::priority_queue<std::string> names = std::priority_queue<std::string>::with_capacity(4);
+    names.push(std::string::from("pear"));
+    names.push(std::string::from("apple"));
+    names.push(std::string::from("quince"));
+    names.push(std::string::from("fig"));
+    std::println(f"heap: {heap.is_empty()} {heap.pop().is_none()} {wrong} differences; {names.pop().expect("four").as_str()} {names.pop().expect("three").as_str()} {names.length()}");
+
+    mut std::handle_pool<std::string> pool = std::handle_pool<std::string>::make();
+    mut std::darray<std::handle<std::string>> handles = default;
+    for (u32 i : 0..1000) { handles.push(pool.insert(std::format(f"a long enough text number {i} to live on the heap"))); }
+    mut usize removed = 0;
+    for (usize i : 0..1000) {
+        if (i % 3 == 0) { removed += pool.remove(handles[i]).expect("still there").length(); }
+    }
+    std::handle<std::string> again = pool.insert(std::string::from("again"));
+    pool.get_mut(again).expect("just put in").push_str("!");
+    std::println(f"pool: {pool.length()} {removed} {pool.contains(handles[0])} {pool.contains(handles[1])} {pool.get(again).expect("there").as_str()} {again.index} {again.generation}");
+    std::println(f"{pool.remove(handles[0]).is_none()} {pool.get(handles[3]).is_none()} {pool.get(handles[4]).expect("there").as_str()} {pool.contains(std::handle<std::string>::null())}");
+
+    mut std::bitset<200> bits = default;
+    for (usize i : 0..200) {
+        if (i % 3 == 0) { bits.set(i, true); }
+    }
+    bits.set(199, true);
+    bits.set(3, false);
+    usize before = bits.count();
+    bits.clear();
+    std::println(f"bits: {before} {bits.count()} {bits.test(199)}");
+    return 0;
+}

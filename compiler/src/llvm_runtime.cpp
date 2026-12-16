@@ -10,10 +10,23 @@
 
 #include "edax/llvm_backend.hpp"
 
+#include <cstdint>
+#include <span>
 #include <string>
 
 namespace edax {
 namespace {
+
+// The powers of ten of edax_shortest (Schubfach): 10^-292 to 10^324, each as the high and then the
+// low half of g = ceil(10^k / 2^r), 2^127 <= g < 2^128. Made by scripts/make_decimal_powers.py.
+const std::uint64_t kDecimalPowers[1234] = {
+#include "decimal_powers.inc"
+};
+
+// The runtime only declares the table: its 40 kB of text would be parsed for every build.
+// link_runtime gives the parsed module the values; IR that leaves edaxc as text gets
+// runtime_decimal_powers_ir in the declaration's place.
+const char* kDecimalPowersDeclaration = "@edax_decimal_powers = external constant [1234 x i64]\n";
 
 // A NUL-terminated private constant `@name` holding `text`.
 std::string cstring_global(const std::string& name, const std::string& text) {
@@ -86,6 +99,7 @@ declare fp128 @strtof128(ptr, ptr)
 declare i64 @llvm.umin.i64(i64, i64)
 declare double @llvm.fabs.f64(double)
 declare double @llvm.floor.f64(double)
+declare i64 @llvm.ctlz.i64(i64, i1)
 declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
 
 @edax_plain_spec = private constant %edax_spec { i8 0, i1 false, i32 -1, i32 -1, i8 0 }
@@ -184,9 +198,16 @@ done:
 ; Writes `s` padded to the spec's width; `def` is the default alignment ('<' or '>').
 define internal void @edax_pad(ptr %b, ptr %s, i64 %n, ptr %spec, i8 %def) {
 entry:
-  %chars = call i64 @edax_count_chars(ptr %s, i64 %n)
   %wp = getelementptr inbounds %edax_spec, ptr %spec, i32 0, i32 2
   %w32 = load i32, ptr %wp
+  ; no width (most texts): the text as it is, its characters not counted
+  %bare = icmp sle i32 %w32, 0
+  br i1 %bare, label %asis, label %padded
+asis:
+  call void @edax_buf_put(ptr %b, ptr %s, i64 %n)
+  ret void
+padded:
+  %chars = call i64 @edax_count_chars(ptr %s, i64 %n)
   %wneg = icmp slt i32 %w32, 0
   %w32z = select i1 %wneg, i32 0, i32 %w32
   %width = zext i32 %w32z to i64
@@ -242,6 +263,58 @@ entry:
   ret void
 }
 
+; How many decimal digits `v` has (1 for 0): from its bit length, one compare with a power of ten.
+define internal i64 @edax_digit_count(i64 %v) alwaysinline {
+entry:
+  %v1 = or i64 %v, 1
+  %lz = call i64 @llvm.ctlz.i64(i64 %v1, i1 true)
+  %bits = sub i64 64, %lz
+  %scaled = mul i64 %bits, 1233   ; bits * log10(2)
+  %t = lshr i64 %scaled, 12
+  %pp = getelementptr inbounds [20 x i64], ptr @edax_pow10, i64 0, i64 %t
+  %pw = load i64, ptr %pp
+  %less = icmp ult i64 %v1, %pw
+  %lessw = zext i1 %less to i64
+  %t1 = add i64 %t, 1
+  %n = sub i64 %t1, %lessw
+  ret i64 %n
+}
+
+; Writes `v` as exactly `n` decimal digits at %out (zeros in front when it has fewer), two digits
+; at a time from the back.
+@edax_digit_pairs = private constant [200 x i8] c"00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899"
+define internal void @edax_put_digits(ptr %out, i64 %v, i64 %n) {
+entry:
+  br label %next
+next:
+  %cur = phi i64 [ %v, %entry ], [ %q, %pair ]
+  %at = phi i64 [ %n, %entry ], [ %at2, %pair ]
+  %two = icmp uge i64 %at, 2
+  br i1 %two, label %pair, label %last
+pair:
+  %q = udiv i64 %cur, 100
+  %qm = mul i64 %q, 100
+  %rem = sub i64 %cur, %qm
+  %rem2 = shl i64 %rem, 1
+  %src = getelementptr inbounds [200 x i8], ptr @edax_digit_pairs, i64 0, i64 %rem2
+  %both = load i16, ptr %src, align 1
+  %at2 = sub i64 %at, 2
+  %dst = getelementptr inbounds i8, ptr %out, i64 %at2
+  store i16 %both, ptr %dst, align 1
+  br label %next
+last:
+  %one = icmp eq i64 %at, 1
+  br i1 %one, label %single, label %done
+single:
+  %low = urem i64 %cur, 10
+  %low8 = trunc i64 %low to i8
+  %ch = add i8 %low8, 48
+  store i8 %ch, ptr %out
+  br label %done
+done:
+  ret void
+}
+
 ; Integers: the magnitude in `v`, with a '-' when `neg`, a '+' with the plus flag, in the radix.
 define internal void @edax_fmt_u(ptr %b, i128 %v, i1 %neg, ptr %spec) {
 entry:
@@ -261,27 +334,44 @@ entry:
   %digits = select i1 %isX, ptr @edax_digits_upper, ptr @edax_digits_lower
   store i128 %v, ptr %vv
   store i64 160, ptr %idx
-  ; Decimal digits of a value that fits 64 bits: a 64-bit division by the constant 10 (a multiply),
-  ; not a 128-bit division call per digit.
+  ; Decimal digits of a value that fits 64 bits: counted, then written two at a time with 64-bit
+  ; divisions by the constant 100 (multiplies), not a 128-bit division call per digit.
   %fits = icmp ult i128 %v, 18446744073709551616
   %ten = icmp eq i128 %base, 10
   %fast = and i1 %fits, %ten
   %v64 = trunc i128 %v to i64
-  br i1 %fast, label %loop10, label %loop
-loop10:
-  %c10 = phi i64 [ %v64, %entry ], [ %q10, %loop10 ]
-  %q10 = udiv i64 %c10, 10
-  %m10 = mul i64 %q10, 10
-  %d10 = sub i64 %c10, %m10
-  %dp10 = getelementptr inbounds [16 x i8], ptr @edax_digits_lower, i64 0, i64 %d10
-  %ch10 = load i8, ptr %dp10
-  %j0 = load i64, ptr %idx
-  %j1 = sub i64 %j0, 1
+  br i1 %fast, label %decimal, label %others
+decimal:
+  %n10 = call i64 @edax_digit_count(i64 %v64)
+  %j1 = sub i64 160, %n10
   %tp10 = getelementptr inbounds [160 x i8], ptr %tmp, i64 0, i64 %j1
-  store i8 %ch10, ptr %tp10
+  call void @edax_put_digits(ptr %tp10, i64 %v64, i64 %n10)
   store i64 %j1, ptr %idx
-  %more10 = icmp ne i64 %q10, 0
-  br i1 %more10, label %loop10, label %sign
+  br label %sign
+others:
+  ; Radix 16, 8 or 2: a digit is the low bits, the next a shift away (no division at all).
+  %sh1 = select i1 %isb, i128 1, i128 0
+  %sh2 = select i1 %iso, i128 3, i128 %sh1
+  %shift = select i1 %hex, i128 4, i128 %sh2
+  %binary = icmp ne i128 %shift, 0
+  %mask = sub i128 %base, 1
+  br i1 %binary, label %loop2, label %loop
+loop2:
+  %c2 = phi i128 [ %v, %others ], [ %q2, %loop2 ]
+  %k2 = phi i64 [ 160, %others ], [ %k21, %loop2 ]
+  %d2 = and i128 %c2, %mask
+  %q2 = lshr i128 %c2, %shift
+  %di2 = trunc i128 %d2 to i64
+  %dp2 = getelementptr inbounds [16 x i8], ptr %digits, i64 0, i64 %di2
+  %ch2 = load i8, ptr %dp2
+  %k21 = sub i64 %k2, 1
+  %tp2 = getelementptr inbounds [160 x i8], ptr %tmp, i64 0, i64 %k21
+  store i8 %ch2, ptr %tp2
+  %more2 = icmp ne i128 %q2, 0
+  br i1 %more2, label %loop2, label %done2
+done2:
+  store i64 %k21, ptr %idx
+  br label %sign
 loop:
   %cur = load i128, ptr %vv
   %d = urem i128 %cur, %base
@@ -448,7 +538,7 @@ done:
 ; it doesn't apply (p > 17, or |v| >= 2^52: then snprintf does it). Exact: v is m * 2^e, so
 ; v * 10^p is m * 10^p / 2^-e, rounded to the nearest integer, ties to even like glibc; that
 ; integer's digits are the text.
-@edax_pow10 = private constant [18 x i64] [i64 1, i64 10, i64 100, i64 1000, i64 10000, i64 100000, i64 1000000, i64 10000000, i64 100000000, i64 1000000000, i64 10000000000, i64 100000000000, i64 1000000000000, i64 10000000000000, i64 100000000000000, i64 1000000000000000, i64 10000000000000000, i64 100000000000000000]
+@edax_pow10 = private constant [20 x i64] [i64 1, i64 10, i64 100, i64 1000, i64 10000, i64 100000, i64 1000000, i64 10000000, i64 100000000, i64 1000000000, i64 10000000000, i64 100000000000, i64 1000000000000, i64 10000000000000, i64 100000000000000, i64 1000000000000000, i64 10000000000000000, i64 100000000000000000, i64 1000000000000000000, i64 10000000000000000000]
 define internal i32 @edax_fixed(ptr %out, double %v, i32 %p, i1 %plus) {
 entry:
   %digits = alloca [24 x i8]
@@ -468,7 +558,7 @@ decode:
   br i1 %big, label %no, label %scale
 scale:
   %pz = zext i32 %p to i64
-  %powp = getelementptr inbounds [18 x i64], ptr @edax_pow10, i64 0, i64 %pz
+  %powp = getelementptr inbounds [20 x i64], ptr @edax_pow10, i64 0, i64 %pz
   %pow = load i64, ptr %powp
   %m128 = zext i64 %m to i128
   %pow128 = zext i64 %pow to i128
@@ -576,6 +666,109 @@ no:
   ret i32 -1
 }
 
+; (ghi * 2^64 + glo) * cp / 2^128, every bit below that kept as one sticky bit (rounded to odd).
+define internal i64 @edax_round_to_odd(i64 %ghi, i64 %glo, i64 %cp) alwaysinline {
+entry:
+  %gh = zext i64 %ghi to i128
+  %gl = zext i64 %glo to i128
+  %cw = zext i64 %cp to i128
+  %x = mul i128 %gl, %cw
+  %xh = lshr i128 %x, 64
+  %y = mul i128 %gh, %cw
+  %sum = add i128 %y, %xh
+  %top = lshr i128 %sum, 64
+  %y1 = trunc i128 %top to i64
+  %y0 = trunc i128 %sum to i64
+  %sticky = icmp ugt i64 %y0, 1
+  %bit = zext i1 %sticky to i64
+  %r = or i64 %y1, %bit
+  ret i64 %r
+}
+
+; The shortest decimal digits that read back as v = c * 2^q (c > 0), and of those the closest to
+; v: digits * 10^k (the digits may end in zeros). %closer: v is a power of two whose neighbour
+; below is half as far away as the one above. The Schubfach algorithm (R. Giulietti, "The
+; Schubfach way to render doubles"): v and the two halfway points to its neighbours are scaled by
+; a power of ten from @edax_decimal_powers (g with 2^127 <= g < 2^128, compiler/src/
+; decimal_powers.inc) so that the digits are the integer part; one 128-bit multiply each, no
+; division. The same for every width: f64, f32 and f16 differ in c, q and %closer only.
+define internal { i64, i32 } @edax_shortest(i64 %c, i32 %q, i1 %closer) {
+entry:
+  %cb = shl i64 %c, 2
+  %cl = sub i64 %cb, 2
+  %closerw = zext i1 %closer to i64
+  %cbl = add i64 %cl, %closerw
+  %cbr = add i64 %cb, 2
+  ; k = floor(log10(2^q)), or floor(log10(3/4 * 2^q)) when the lower neighbour is closer
+  %lg = mul nsw i32 %q, 1262611
+  %lg34 = sub nsw i32 %lg, 524031
+  %lgs = select i1 %closer, i32 %lg34, i32 %lg
+  %k = ashr i32 %lgs, 22
+  %nk = sub nsw i32 0, %k
+  ; h = q + floor(log2(10^-k)) + 1, from 1 to 4
+  %l2 = mul nsw i32 %nk, 1741647
+  %l2s = ashr i32 %l2, 19
+  %h0 = add nsw i32 %q, %l2s
+  %h1 = add nsw i32 %h0, 1
+  %h = zext i32 %h1 to i64
+  %at = add nsw i32 %nk, 292
+  %atw = sext i32 %at to i64
+  %athi = shl nsw i64 %atw, 1
+  %atlo = or i64 %athi, 1
+  %ghp = getelementptr inbounds [1234 x i64], ptr @edax_decimal_powers, i64 0, i64 %athi
+  %glp = getelementptr inbounds [1234 x i64], ptr @edax_decimal_powers, i64 0, i64 %atlo
+  %ghi = load i64, ptr %ghp
+  %glo = load i64, ptr %glp
+  %sl = shl i64 %cbl, %h
+  %sb = shl i64 %cb, %h
+  %sr = shl i64 %cbr, %h
+  %vbl = call i64 @edax_round_to_odd(i64 %ghi, i64 %glo, i64 %sl)
+  %vb = call i64 @edax_round_to_odd(i64 %ghi, i64 %glo, i64 %sb)
+  %vbr = call i64 @edax_round_to_odd(i64 %ghi, i64 %glo, i64 %sr)
+  ; the halfway points count as reading back only when c is even (ties round to even)
+  %odd = and i64 %c, 1
+  %lower = add i64 %vbl, %odd
+  %upper = sub i64 %vbr, %odd
+  %s = lshr i64 %vb, 2
+  ; one digit fewer: exactly one of the two multiples of 10 around s lies in the interval
+  %sp = udiv i64 %s, 10
+  %sp40 = mul i64 %sp, 40
+  %up_in = icmp ule i64 %lower, %sp40
+  %wp40 = add i64 %sp40, 40
+  %wp_in = icmp ule i64 %wp40, %upper
+  %one10 = xor i1 %up_in, %wp_in
+  %big = icmp uge i64 %s, 10
+  %fewer = and i1 %big, %one10
+  br i1 %fewer, label %shorter, label %full
+shorter:
+  %wpw = zext i1 %wp_in to i64
+  %d1 = add i64 %sp, %wpw
+  %k1 = add nsw i32 %k, 1
+  %r1 = insertvalue { i64, i32 } undef, i64 %d1, 0
+  %r1k = insertvalue { i64, i32 } %r1, i32 %k1, 1
+  ret { i64, i32 } %r1k
+full:
+  ; s or s + 1: the one in the interval when only one is, else the one closer to v (a tie: even)
+  %s4 = shl i64 %s, 2
+  %u_in = icmp ule i64 %lower, %s4
+  %w4 = add i64 %s4, 4
+  %w_in = icmp ule i64 %w4, %upper
+  %one = xor i1 %u_in, %w_in
+  %mid = add i64 %s4, 2
+  %above = icmp ugt i64 %vb, %mid
+  %tie = icmp eq i64 %vb, %mid
+  %slow = and i64 %s, 1
+  %sodd = icmp ne i64 %slow, 0
+  %tieup = and i1 %tie, %sodd
+  %up = or i1 %above, %tieup
+  %pick = select i1 %one, i1 %w_in, i1 %up
+  %pickw = zext i1 %pick to i64
+  %d2 = add i64 %s, %pickw
+  %r2 = insertvalue { i64, i32 } undef, i64 %d2, 0
+  %r2k = insertvalue { i64, i32 } %r2, i32 %k, 1
+  ret { i64, i32 } %r2k
+}
+
 ; Floats: NaN, infinities, a fixed precision, or the shortest text that reads back exactly
 ; (with ".0" for whole numbers).
 ; %width: 16, 32 or 64 (the shortest text must read back as the same value of that width).
@@ -583,7 +776,6 @@ define internal void @edax_fmt_f(ptr %b, double %v, i8 %width, ptr %spec) {
 entry:
   %tmp = alloca [512 x i8]
   %n = alloca i32
-  %pv = alloca i32
   %prec = getelementptr inbounds %edax_spec, ptr %spec, i32 0, i32 3
   %precv = load i32, ptr %prec
   %plp = getelementptr inbounds %edax_spec, ptr %spec, i32 0, i32 1
@@ -621,69 +813,191 @@ slowb:
   store i32 %kp, ptr %n
   br label %emit
 shortb:
-  ; A whole number below 1e16 prints all its digits ("50.0", not "5e+01").
-  %fl = call double @llvm.floor.f64(double %v)
-  %whole = fcmp oeq double %fl, %v
+  ; The sign, then the digits: a whole number below 1e16 all of them and ".0" ("50.0", not
+  ; "5e+01"), anything else its shortest digits (edax_shortest) laid out as C's "%g" does with
+  ; that many digits: d.ddde+XX when the first digit's exponent is below -4 or the digits end
+  ; before the point, else plain with the point where it belongs.
+  %vbits = bitcast double %v to i64
+  %negative = icmp slt i64 %vbits, 0
+  %signed = or i1 %negative, %plus
+  %signch = select i1 %negative, i8 45, i8 43
+  store i8 %signch, ptr %tmp   ; (written over when there is no sign)
+  %start = zext i1 %signed to i64
+  %text = getelementptr inbounds i8, ptr %tmp, i64 %start
+  %fl = call double @llvm.floor.f64(double %abs)
+  %whole = fcmp oeq double %fl, %abs
   %small = fcmp olt double %abs, 1.0e16
   %plain = and i1 %whole, %small
-  ; The search starts at the digits that tell every normal value of the width apart (15 for f64,
-  ; 6 for f32, 3 for f16): with fewer digits than that, the text rounded to them is the shortest
-  ; one padded with zeros, which %g drops. Subnormals are spaced wider, so they start at 1.
+  br i1 %plain, label %wholeb, label %partsb
+wholeb:
+  %wi = fptoui double %abs to i64
+  %wn = call i64 @edax_digit_count(i64 %wi)
+  call void @edax_put_digits(ptr %text, i64 %wi, i64 %wn)
+  br label %pointzero
+partsb:
+  ; v = c * 2^q from the bits of its own width (the shortest digits depend on how far away the
+  ; neighbours of that width are)
   %s16 = icmp eq i8 %width, 16
   %s32 = icmp eq i8 %width, 32
-  %normal_min = select i1 %s16, double 0x3F10000000000000, double 0x0010000000000000
-  %normal_min2 = select i1 %s32, double 0x3810000000000000, double %normal_min
-  %subnormal = fcmp olt double %abs, %normal_min2
-  %pw = select i1 %s16, i32 3, i32 15
-  %pw2 = select i1 %s32, i32 6, i32 %pw
-  %pstart = select i1 %subnormal, i32 1, i32 %pw2
-  %p0 = select i1 %plain, i32 17, i32 %pstart
-  store i32 %p0, ptr %pv
-  br i1 %plain, label %found, label %search
-search:
-  %p = load i32, ptr %pv
-  %atEnd = icmp sge i32 %p, 17
-  br i1 %atEnd, label %found, label %try
-try:
-  %k = call i32 (ptr, i64, ptr, ...) @snprintf(ptr %tmp, i64 512, ptr @edax_cfmt_g, i32 %p, double %v)
-  %back = call double @strtod(ptr %tmp, ptr null)
-  %backf = fptrunc double %back to float
-  %vf = fptrunc double %v to float
-  %eq32 = fcmp oeq float %backf, %vf
-  %eq64 = fcmp oeq double %back, %v
-  %backh = fptrunc double %back to half
+  br i1 %s16, label %halfb, label %widerb
+halfb:
   %vh = fptrunc double %v to half
-  %eq16 = fcmp oeq half %backh, %vh
-  %is32 = icmp eq i8 %width, 32
-  %is16 = icmp eq i8 %width, 16
-  %same3264 = select i1 %is32, i1 %eq32, i1 %eq64
-  %same = select i1 %is16, i1 %eq16, i1 %same3264
-  br i1 %same, label %found, label %next
-next:
-  %p1 = add i32 %p, 1
-  store i32 %p1, ptr %pv
-  br label %search
-found:
-  %pf = load i32, ptr %pv
-  %gfmt = select i1 %plus, ptr @edax_cfmt_plus_g, ptr @edax_cfmt_g
-  %k2 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr %tmp, i64 512, ptr %gfmt, i32 %pf, double %v)
-  %k2w = sext i32 %k2 to i64
-  %needs = call i1 @edax_needs_point(ptr %tmp, i64 %k2w)
-  %room = icmp ult i64 %k2w, 510
-  %append = and i1 %needs, %room
-  br i1 %append, label %addpoint, label %keep
-addpoint:
-  %dotp = getelementptr i8, ptr %tmp, i64 %k2w
-  store i8 46, ptr %dotp
-  %k3 = add i64 %k2w, 1
-  %zerop = getelementptr i8, ptr %tmp, i64 %k3
-  store i8 48, ptr %zerop
-  %k4 = add i64 %k2w, 2
-  %k4w = trunc i64 %k4 to i32
-  store i32 %k4w, ptr %n
+  %hb = bitcast half %vh to i16
+  %hraw = zext i16 %hb to i64
+  br label %split
+widerb:
+  %vf = fptrunc double %v to float
+  %fb = bitcast float %vf to i32
+  %fraw = zext i32 %fb to i64
+  %wraw = select i1 %s32, i64 %fraw, i64 %vbits
+  br label %split
+split:
+  %raw = phi i64 [ %hraw, %halfb ], [ %wraw, %widerb ]
+  %m0 = select i1 %s32, i64 23, i64 52
+  %mbits = select i1 %s16, i64 10, i64 %m0
+  %x0 = select i1 %s32, i64 255, i64 2047
+  %emask = select i1 %s16, i64 31, i64 %x0
+  %o0 = select i1 %s32, i64 150, i64 1075
+  %qoff = select i1 %s16, i64 25, i64 %o0
+  %hidden = shl i64 1, %mbits
+  %fmask = sub i64 %hidden, 1
+  %frac = and i64 %raw, %fmask
+  %eraw = lshr i64 %raw, %mbits
+  %expo = and i64 %eraw, %emask
+  %normal = icmp ne i64 %expo, 0
+  %cn = or i64 %frac, %hidden
+  %c = select i1 %normal, i64 %cn, i64 %frac
+  %e1 = select i1 %normal, i64 %expo, i64 1
+  %qw = sub i64 %e1, %qoff
+  %q = trunc i64 %qw to i32
+  %fzero = icmp eq i64 %frac, 0
+  %above1 = icmp ugt i64 %expo, 1
+  %closer = and i1 %fzero, %above1
+  %sd = call { i64, i32 } @edax_shortest(i64 %c, i32 %q, i1 %closer)
+  %d0 = extractvalue { i64, i32 } %sd, 0
+  %k0 = extractvalue { i64, i32 } %sd, 1
+  br label %strip
+strip:
+  ; zeros at the end go into the exponent
+  %d = phi i64 [ %d0, %split ], [ %dq, %stripmore ]
+  %k = phi i32 [ %k0, %split ], [ %kn, %stripmore ]
+  %dq = udiv i64 %d, 10
+  %dm = mul i64 %dq, 10
+  %endzero = icmp eq i64 %dm, %d
+  br i1 %endzero, label %stripmore, label %stripped
+stripmore:
+  %kn = add nsw i32 %k, 1
+  br label %strip
+stripped:
+  %dn = call i64 @edax_digit_count(i64 %d)
+  %dn32 = trunc i64 %dn to i32
+  %xk = add nsw i32 %k, %dn32
+  %x = sub nsw i32 %xk, 1   ; the first digit's decimal exponent
+  %tiny = icmp slt i32 %x, -4
+  %past = icmp sge i32 %x, %dn32
+  %sci = or i1 %tiny, %past
+  br i1 %sci, label %scib, label %fixedb
+fixedb:
+  %below = icmp slt i32 %x, 0
+  br i1 %below, label %fractionb, label %mixedb
+fractionb:
+  ; 0.000ddd: "0.", up to three zeros, the digits
+  store i8 48, ptr %text
+  %f1 = getelementptr inbounds i8, ptr %text, i64 1
+  store i8 46, ptr %f1
+  %f2 = getelementptr inbounds i8, ptr %text, i64 2
+  store i8 48, ptr %f2
+  %f3 = getelementptr inbounds i8, ptr %text, i64 3
+  store i8 48, ptr %f3
+  %f4 = getelementptr inbounds i8, ptr %text, i64 4
+  store i8 48, ptr %f4
+  %lead32 = sub nsw i32 1, %x
+  %lead = sext i32 %lead32 to i64
+  %fd = getelementptr inbounds i8, ptr %text, i64 %lead
+  call void @edax_put_digits(ptr %fd, i64 %d, i64 %dn)
+  %fl0 = add i64 %start, %lead
+  %flen = add i64 %fl0, %dn
+  %flen32 = trunc i64 %flen to i32
+  store i32 %flen32, ptr %n
   br label %emit
-keep:
-  store i32 %k2, ptr %n
+mixedb:
+  %xw = sext i32 %x to i64
+  %before = add i64 %xw, 1   ; the digits before the point
+  %all = icmp eq i64 %before, %dn
+  br i1 %all, label %allb, label %pointb
+allb:
+  ; a whole number from 1e16 that needs every digit
+  call void @edax_put_digits(ptr %text, i64 %d, i64 %dn)
+  br label %pointzero
+pointb:
+  ; the digits one byte in, then those before the point moved down and the point put after them
+  %pd = getelementptr inbounds i8, ptr %text, i64 1
+  call void @edax_put_digits(ptr %pd, i64 %d, i64 %dn)
+  br label %shift
+shift:
+  %si = phi i64 [ 0, %pointb ], [ %si1, %shift ]
+  %si1 = add i64 %si, 1
+  %fromp = getelementptr inbounds i8, ptr %text, i64 %si1
+  %moved = load i8, ptr %fromp
+  %top = getelementptr inbounds i8, ptr %text, i64 %si
+  store i8 %moved, ptr %top
+  %moremove = icmp ult i64 %si1, %before
+  br i1 %moremove, label %shift, label %shifted
+shifted:
+  %dotp = getelementptr inbounds i8, ptr %text, i64 %before
+  store i8 46, ptr %dotp
+  %pl0 = add i64 %start, %dn
+  %plen = add i64 %pl0, 1
+  %plen32 = trunc i64 %plen to i32
+  store i32 %plen32, ptr %n
+  br label %emit
+pointzero:
+  ; ".0" after the digits of a whole number
+  %zn = phi i64 [ %wn, %wholeb ], [ %dn, %allb ]
+  %zp = getelementptr inbounds i8, ptr %text, i64 %zn
+  store i8 46, ptr %zp
+  %zn1 = add i64 %zn, 1
+  %zp1 = getelementptr inbounds i8, ptr %text, i64 %zn1
+  store i8 48, ptr %zp1
+  %zl0 = add i64 %start, %zn
+  %zlen = add i64 %zl0, 2
+  %zlen32 = trunc i64 %zlen to i32
+  store i32 %zlen32, ptr %n
+  br label %emit
+scib:
+  ; d.ddd: the digits one byte in, the first moved down and the point put in its place (one
+  ; digit alone has no point); then e, the exponent's sign and at least two digits of it
+  %sdp = getelementptr inbounds i8, ptr %text, i64 1
+  call void @edax_put_digits(ptr %sdp, i64 %d, i64 %dn)
+  %first = load i8, ptr %sdp
+  store i8 %first, ptr %text
+  %many = icmp ugt i64 %dn, 1
+  br i1 %many, label %scipoint, label %sciexp
+scipoint:
+  store i8 46, ptr %sdp
+  %dn1 = add i64 %dn, 1
+  br label %sciexp
+sciexp:
+  %mant = phi i64 [ 1, %scib ], [ %dn1, %scipoint ]
+  %ep = getelementptr inbounds i8, ptr %text, i64 %mant
+  store i8 101, ptr %ep
+  %xneg = icmp slt i32 %x, 0
+  %esign = select i1 %xneg, i8 45, i8 43
+  %mant1 = add i64 %mant, 1
+  %esp = getelementptr inbounds i8, ptr %text, i64 %mant1
+  store i8 %esign, ptr %esp
+  %xn = sub nsw i32 0, %x
+  %xa = select i1 %xneg, i32 %xn, i32 %x
+  %xabs = zext i32 %xa to i64
+  %three = icmp uge i64 %xabs, 100
+  %en = select i1 %three, i64 3, i64 2
+  %mant2 = add i64 %mant, 2
+  %edp = getelementptr inbounds i8, ptr %text, i64 %mant2
+  call void @edax_put_digits(ptr %edp, i64 %xabs, i64 %en)
+  %sl0 = add i64 %start, %mant2
+  %slen = add i64 %sl0, %en
+  %slen32 = trunc i64 %slen to i32
+  store i32 %slen32, ptr %n
   br label %emit
 emit:
   %nn = load i32, ptr %n
@@ -1227,6 +1541,21 @@ done:
 
 } // namespace
 
+std::span<const std::uint64_t> runtime_decimal_powers() { return kDecimalPowers; }
+
+std::string runtime_decimal_powers_ir(std::string runtime_text) {
+    std::string table = "@edax_decimal_powers = private unnamed_addr constant [1234 x i64] [";
+    table.reserve(1234 * 26);
+    for (std::size_t i = 0; i < 1234; ++i) {
+        if (i) table += ", ";
+        table += "i64 " + std::to_string(kDecimalPowers[i]);
+    }
+    table += "]\n";
+    const std::string declaration = kDecimalPowersDeclaration;
+    if (std::size_t at = runtime_text.find(declaration); at != std::string::npos) runtime_text.replace(at, declaration.size(), table);
+    return runtime_text;
+}
+
 std::string llvm_runtime_ir() {
     const std::string bad_arg = "error: a command-line argument is not valid UTF-8 (read it with std::env::raw_args())\n";
     std::string out = kTypesAndDeclarations;
@@ -1237,8 +1566,7 @@ std::string llvm_runtime_ir() {
     out += cstring_global("edax_inf", "inf");
     out += cstring_global("edax_ninf", "-inf");
     out += cstring_global("edax_pinf", "+inf");
-    out += cstring_global("edax_cfmt_g", "%.*g");
-    out += cstring_global("edax_cfmt_plus_g", "%+.*g");
+    out += kDecimalPowersDeclaration;
     out += cstring_global("edax_cfmt_f", "%.*f");
     out += cstring_global("edax_cfmt_plus_f", "%+.*f");
     out += cstring_global("edax_qfmt_g", "%%.%dg");   // a strfromf128 format: no '*', no flags

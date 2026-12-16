@@ -9876,6 +9876,12 @@ bool link_runtime(llvm::Module& mod, const std::string& runtime_text, std::strin
         error = "internal error: the runtime's LLVM IR does not parse\n" + text;
         return false;
     }
+    // the table the runtime's text only declares (runtime_decimal_powers)
+    if (llvm::GlobalVariable* powers = rt->getGlobalVariable("edax_decimal_powers", true)) {
+        powers->setInitializer(llvm::ConstantDataArray::get(mod.getContext(), llvm::ArrayRef<std::uint64_t>(runtime_decimal_powers().data(), runtime_decimal_powers().size())));
+        powers->setLinkage(llvm::GlobalValue::PrivateLinkage);
+        powers->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+    }
     std::vector<std::string> local;
     auto open_up = [&](llvm::Module& defining, llvm::Module& using_) {
         for (llvm::GlobalValue& gv : defining.global_values()) {
@@ -9957,7 +9963,7 @@ std::string generate_llvm_ir(sema::Program& program, const SourceManager& source
         }
         text.append(line);
     }
-    return text + "\n" + runtime_text;
+    return text + "\n" + runtime_decimal_powers_ir(std::move(runtime_text));
 }
 
 namespace {

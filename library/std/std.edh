@@ -943,6 +943,9 @@ namespace std {
 
         // The number of bits that are set.
         usize count();
+
+        // Sets every bit to false, in place.
+        void clear() mut;
     }
 
     // A key and its value in a map: what `entries()` lists.
@@ -1087,6 +1090,12 @@ namespace std {
     // Mixes the hash `b` into `a`; the order matters. For `hash()` methods over several parts:
     // `h = std::hash_combine(h, std::hash(this.x));`
     u64 hash_combine(u64 a, u64 b);
+
+    // Mixes the value `part` into the hash `h`: `hash_combine(h, std::hash(part))`, with an integer, a bool or a
+    // char mixed in as it is (one multiply, not one to hash it and one to combine). What @std::derive::hashable
+    // does with every field.
+    template<type T>
+    u64 hash_part(u64 h, T& part);
 
     // A type that is a `std::hash_map` key through its own hash (spec 20). Integers, chars, bools
     // and strings are keys without it. `@std::derive::hashable` implements it from the fields.
@@ -1554,7 +1563,8 @@ namespace std {
     // threads, recorded commands) without keeping the values borrowed. Removing a value makes its
     // handles stale; a stale handle finds `none`, never another value. Free slots are reused.
     template<type T>
-    class handle_pool {
+    class handle_pool : unsafe std::sendable(std::implements<T, std::sendable>()),
+                        unsafe std::shareable(std::implements<T, std::shareable>()) {
     public:
         static handle_pool<T> make();
 
@@ -1569,6 +1579,66 @@ namespace std {
 
         // The number of values.
         usize length();
+
+        ~handle_pool();
+    }
+
+    // A queue with two ends: values are added and taken at the front and at the back in constant time (a ring that
+    // doubles when it is full), and `q[i]` is the i-th value from the front. A FIFO queue pushes at the back and pops
+    // at the front.
+    template<type T>
+    class deque : unsafe std::sendable(std::implements<T, std::sendable>()),
+                  unsafe std::shareable(std::implements<T, std::shareable>()) {
+    public:
+        // An empty queue with room for `n` values before it grows.
+        static deque<T> with_capacity(usize n);
+
+        usize length();
+        bool is_empty();
+
+        void push_back(T value) mut;
+        void push_front(T value) mut;
+
+        // The value at that end, taken out; `none` when the queue is empty.
+        std::option<T> pop_front() mut;
+        std::option<T> pop_back() mut;
+
+        // The value at that end, left in; `none` when the queue is empty.
+        std::option<T&> front();
+        std::option<T&> back();
+
+        // The i-th value from the front; panics when out of bounds.
+        T& operator[](usize i);
+        mut T& operator[](usize i) mut;
+
+        // Destroys every value; the room stays.
+        void clear() mut;
+
+        ~deque();
+    }
+
+    // A queue that gives its smallest value first (a binary heap): `push` and `pop` take O(log n), `peek` O(1). For
+    // the largest first, or an order of several parts, push a key made for it: `(distance << 20) | node`, a struct
+    // whose `<` compares the other way.
+    template<type T>
+    class priority_queue {
+    public:
+        // An empty queue with room for `n` values before it grows.
+        static priority_queue<T> with_capacity(usize n);
+
+        usize length();
+        bool is_empty();
+
+        void push(T value) mut;
+
+        // The smallest value, taken out; `none` when the queue is empty.
+        std::option<T> pop() mut;
+
+        // The smallest value, left in; `none` when the queue is empty.
+        std::option<T&> peek();
+
+        // Destroys every value; the room stays.
+        void clear() mut;
     }
 
     // Values whose destruction waits for a counter to reach a number: what a device still uses

@@ -9,25 +9,25 @@ Status: **done** (in `bench/edax` and `bench/cpp`, or `bench/compile` for the co
 
 | # | Area | Benchmark | Workload | Compared with | Status | Edax ÷ fastest | Notes |
 |---|---|---|---|---|---|---|---|
-| 1 | Containers and algorithms | `hash_int` | hash_map<u64,u64>: inserts, lookups, removes | std::unordered_map, Abseil, Boost | done | 1.20x |  |
+| 1 | Containers and algorithms | `hash_int` | hash_map<u64,u64>: inserts, lookups, removes | std::unordered_map, Abseil, Boost | done | 1.05x (cloud) | lookups ask for the group's first slots while the control bytes are compared (entries of up to 16 bytes); control bytes carry 8 hash bits; was 1.23x |
 | 2 | Containers and algorithms | `hash_words` | hash_map<string,u32>: word counts | std::unordered_map, Abseil, Boost | done | 1.03x |  |
 | 3 | Containers and algorithms | `sort` | sort 2M u32 | std::sort, boost::sort::pdqsort | done | 0.28x |  |
 | 4 | Containers and algorithms | `sort_by_key` | stable sort of 500k records | std::stable_sort, Boost | done | 0.23x |  |
 | 5 | Containers and algorithms | `tree_map` | ordered map: inserts, lookups, ordered walk | std::map, absl::btree_map, boost::container::map | done | 1.32x |  |
 | 6 | Containers and algorithms | `vec_push_sum` | darray push and sum | std::vector, boost::container::vector | done | 0.40x |  |
 | 7 | Containers and algorithms | `small_vector` | many short lists with inline storage | boost::container::small_vector, absl::InlinedVector | done | 0.67x | Edax: written in the benchmark (std has no inline-storage vector) |
-| 8 | Containers and algorithms | `deque_queue` | push back, pop front | std::deque, boost::circular_buffer | done | 1.38x | Edax: a ring written in the benchmark (std has no deque) |
-| 9 | Containers and algorithms | `priority_queue` | Dijkstra on a grid with a binary heap | std::priority_queue, boost::heap::d_ary_heap | done | 1.34x | Edax: a binary heap written in the benchmark (std has none) |
+| 8 | Containers and algorithms | `deque_queue` | push back, pop front | std::deque, boost::circular_buffer | done | 1.16x (cloud) | std::deque (a ring that grows in place); was 1.51x with a ring on a darray. std::deque's chunks reuse memory that is still in the cache when a queue drains at the front |
+| 9 | Containers and algorithms | `priority_queue` | Dijkstra on a grid with a binary heap | std::priority_queue, boost::heap::d_ary_heap | done | 0.48x (cloud) | std::priority_queue; was 0.84x (cloud) with a heap written in the benchmark |
 | 10 | Containers and algorithms | `flat_map` | sorted array map: inserts and lookups | boost::container::flat_map | done | 1.09x | Edax: written in the benchmark on two darrays (std has no flat map) |
 | 11 | Containers and algorithms | `hash_set_strings` | deduplicate words | std::unordered_set, absl::flat_hash_set, boost::unordered_flat_set | done | 1.18x | Edax: hash_map with empty values (std has no hash set) |
 | 12 | Containers and algorithms | `hash_map_erase` | insert/erase churn with many deleted slots | Abseil, Boost | done | 0.52x |  |
-| 13 | Containers and algorithms | `hash_map_big_values` | 128-byte values (moves, probing) | Abseil, Boost | done | 1.18x |  |
-| 14 | Containers and algorithms | `bitset_sieve` | set, test, count over large bitsets | std::bitset, boost::dynamic_bitset | done | 1.61x | std::bitset (fixed size; std has no dynamic bitset) |
+| 13 | Containers and algorithms | `hash_map_big_values` | 128-byte values (moves, probing) | Abseil, Boost | done | 1.15x (cloud) | control bytes carry 8 hash bits (half as many slots read for keys that aren't there); was 1.24x. Level with Abseil |
+| 14 | Containers and algorithms | `bitset_sieve` | set, test, count over large bitsets | std::bitset, boost::dynamic_bitset | done | 1.05x (cloud) | count() a word at a time, clear() in place; was 1.61x |
 | 15 | Containers and algorithms | `stable_sort_records` | stable sort of structs by key | std::stable_sort, boost::sort::spinsort | done | 0.35x | darray::sort_by_key |
 | 16 | Containers and algorithms | `top_k` | top 100 of 10M | std::nth_element, std::partial_sort | done | 1.12x (cloud) | darray::partial_sort_by (std got it for this benchmark); was 2.8x |
 | 17 | Containers and algorithms | `binary_search` | lower_bound in a sorted array | std::lower_bound | done | 0.99x | Edax: written in the benchmark (std has no lower_bound) |
 | 18 | Containers and algorithms | `set_operations` | union and intersection of sorted ranges | std::set_union, std::set_intersection | done | 0.50x | Edax: merges written in the benchmark (std has none) |
-| 19 | Containers and algorithms | `handles` | generational handle pool: insert, remove, lookup | hand-written C++ slot map | done | 1.54x | std::handle_pool against a hand-written C++ slot map |
+| 19 | Containers and algorithms | `handles` | generational handle pool: insert, remove, lookup | hand-written C++ slot map | done | 1.05x (cloud) | the value sits in its slot (one place in memory per lookup, not two); was 1.48x |
 | 20 | Containers and algorithms | `lru_cache` | LRU cache (list + hash map) | std::list + unordered_map, boost::intrusive::list + unordered_flat_map | done | 1.10x | Edax: array-backed list written in the benchmark (std has no linked list) |
 | 21 | Containers and algorithms | `gap_buffer` | text-editor inserts at a wandering cursor | gap buffer on std::vector | done | 1.18x | written in the benchmark in both languages |
 | 22 | Strings and text | `string_build` | appends and many short strings | std::string, Boost | done | 0.72x |  |
@@ -169,7 +169,7 @@ Status: **done** (in `bench/edax` and `bench/cpp`, or `bench/compile` for the co
 | 158 | Strings and text | `format_custom` | 300k f-strings with a formattable type, a derived one, width, hex, precision | std::formatter specializations | done | 1.30x (cloud) |  |
 | 159 | Strings and text | `uuid_ops` | 500k version-5 UUIDs to text and parsed back; 500k random ones | Boost.Uuid | done | 0.97x (cloud) |  |
 | 160 | Containers and algorithms | `darray_ops` | retain, insert/remove in the middle, swap_remove, append, contains, truncate/resize, drain | std::vector | done | 1.26x (cloud) |  |
-| 161 | Containers and algorithms | `hash_map_iterate` | 1M-entry hash_map: 20 walks of entries(), 3 copies, clear and refill | std::unordered_map, Abseil, Boost | done | 1.03x (cloud) |  |
+| 161 | Containers and algorithms | `hash_map_iterate` | 1M-entry hash_map: 20 walks of entries(), 3 copies, clear and refill | std::unordered_map, Abseil, Boost | done | 0.97x (cloud) | entries() and rehash walk a group of 16 slots at a time, clone() of number maps is two block copies; was 1.30x |
 | 162 | Containers and algorithms | `derive_hash` | @std::derive::hashable struct keys: 500k inserts, 2M lookups | std::unordered_map, boost::unordered_flat_map | done | 1.22x (cloud) |  |
 | 163 | Concurrency | `versioned_reads` | std::versioned: 2 readers x 5M reads while 20000 versions are published | atomic<shared_ptr>, shared_mutex | done | 1.57x (cloud) |  |
 | 164 | Concurrency | `parallel_algorithms` | std::parallel transform, find, any, all on 10M i64; a parallel sort_by_key | OpenMP, __gnu_parallel | done | 0.67x (cloud) |  |
@@ -249,11 +249,10 @@ Not timed, and why:
 
 Benchmarks that had to write the container in Edax themselves, because std has none (std now has
 `select_nth`/`partial_sort`, `hash_map::clone()` and zero padding `{x:02}`, which `top_k`,
-`hash_map_iterate` and `format_custom` found missing):
+`hash_map_iterate` and `format_custom` found missing, and `std::deque` and `std::priority_queue`, which `deque_queue` and
+`priority_queue` use now):
 
 - An inline-storage vector (`small_vector`)
-- A deque or growable ring (`deque_queue`)
-- A binary heap or priority queue (`priority_queue`)
 - A flat (sorted array) map (`flat_map`)
 - A hash set (`hash_set_strings` uses `hash_map` with empty values)
 - A dynamic bitset, and `and`/`or`/`xor` on `std::bitset` (`bitset_sieve`)

@@ -231,9 +231,12 @@ namespace std::ui::nodes {
         u32 major_every = 4;
         // Lines through the canvas origin (green across, blue down).
         bool origin_lines = false;
-        // Dragged nodes snap their top-left corner to multiples of this (canvas units; 0: off) when the button is
-        // let go, a shadow showing where while they are dragged.
+        // Nodes keep their top-left corner on multiples of this (canvas units; 0: off): dragged ones when the button
+        // is let go (a shadow showing where while they are dragged), every other one off the grid (new, pasted, moved
+        // by a program or with a frame) as soon as no drag is going on.
         f32 snap = 0.0;
+        // With snap: dragged nodes and frames move a whole step of the grid at a time while dragging.
+        bool snap_while_dragging = false;
         // Every node is whole steps of the grid wide and high (it grows to the next step), so nodes snapped to the
         // grid end on its lines too.
         bool size_to_grid = false;
@@ -396,6 +399,8 @@ namespace std::ui::nodes {
         std::ui::rect frame_before = default;
         // The frame (or its grip) let go this frame, to land on the grid when snapping
         u64 snap_frame = 0;
+        // Snapping while dragging: how far the cursor moved that no whole step of the grid took yet (canvas units)
+        std::ui::vec2 drag_rest = default;
         // The nodes' heights and widths in the last frame (canvas units), by id.
         std::hash_map<u64, f32> heights = default;
         std::hash_map<u64, f32> widths = default;

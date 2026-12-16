@@ -1,0 +1,10 @@
+exit: 0
+--- stdout
+deque: 6474 left, 0 differences
+80 1000 -38 0 0 39 39 1000 -38
+true true true true
+heap: true true 0 differences; apple fig 2
+pool: 667 16328 false true again! 999 1
+true true a long enough text number 4 to live on the heap false
+bits: 67 0 false
+--- stderr

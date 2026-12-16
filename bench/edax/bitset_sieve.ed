@@ -6,7 +6,7 @@ i32 main() {
     usize n = 4194304;
     mut usize primes = 0;
     for (u32 round : 0..30) {
-        *composite = std::bitset<4194304>{};
+        composite->clear();
         composite->set(0, true);
         composite->set(1, true);
         mut usize p = 2;

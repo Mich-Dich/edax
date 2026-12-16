@@ -233,6 +233,28 @@ libboost-log-dev libboost-program-options-dev libboost-thread-dev`.
 The decoders, PNG, the SPSC ring and the channel are where Edax's library is clearly behind.
 `logging` without a library is fastest because it writes on the calling thread, with no queue.
 
+## Containers and algorithms (2026-12-16): the benchmarks behind C++
+
+Cloud machine (2 cores, noisy: ratios move by about 0.05 between runs), GCC 13.3 `-O2` for C++, Edax ÷ fastest C++.
+
+| benchmark | before | after | what changed |
+|---|---|---|---|
+| bitset_sieve | 1.61x | 1.05x | `bitset::count()` counts a word at a time (it tested every bit); new `bitset::clear()` |
+| handles | 1.48x | 1.05x | `std::handle_pool` keeps a value in its slot beside the generation: a lookup reads one place in memory, not a slot and then a dense array |
+| priority_queue | 0.84x | 0.48x | new `std::priority_queue` (the benchmark had its own heap on a darray) |
+| deque_queue | 1.51x | 1.16x | new `std::deque`, a ring that grows in place (the benchmark had its own ring on a darray) |
+| hash_map_iterate | 1.30x | 0.97x | `entries()` and rehashing walk 16 slots at a time; `clone()` of number maps is two block copies |
+| hash_int | 1.23x | 1.05x | a lookup asks for the group's first slots while it compares the control bytes (entries up to 16 bytes); 8 hash bits per control byte |
+| hash_map_big_values | 1.24x | 1.15x | 8 hash bits per control byte: half as many slots read for keys that aren't in the map |
+| hash_set_strings, lru_cache, flat_map | 0.96x, 0.99x, 1.06x | 1.02x, 1.02x, 1.04x | level before and after (within the noise) |
+| derive_hash | 1.35x | 1.32x | `@std::derive::hashable` mixes integer fields with one multiply (`std::hash_part`); no measurable change |
+| tree_map | 1.37x | 1.38x | not changed: nodes hold 15 keys, Abseil's about 30 for small keys, so a lookup visits more levels |
+| gap_buffer | 1.14x | 1.14x | not changed: the buffer is written in the benchmark on a darray, and its byte loops check every index |
+
+Still open: `tree_map` (larger nodes for small keys, binary search for keys that are expensive to compare), `deque_queue`
+(std::deque's 512-byte chunks hand the memory a pop frees straight to the next push, a ring comes back to it one lap
+later), `derive_hash`, `gap_buffer` (a block move in `darray`).
+
 ## Build times (`compile_time.py`)
 
 `python3 bench/compile_time.py [--runs 3] [filter...]` builds every benchmark with empty caches:

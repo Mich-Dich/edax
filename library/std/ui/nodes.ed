@@ -617,11 +617,19 @@ namespace std::ui::nodes {
             if (view.drag == drag_kind::nodes) {
                 if (this.ctx.in.mouse_down) {
                     view.move_by = view.step * (1.0 / view.zoom);
+                    // a whole step of the grid at a time, the rest kept for the next frames
+                    f32 cell = view.look.snap;
+                    if (view.look.snap_while_dragging && cell > 0.0) {
+                        view.drag_rest = view.drag_rest + view.move_by;
+                        view.move_by = std::ui::vec2{ .x = (view.drag_rest.x / cell).round() * cell, .y = (view.drag_rest.y / cell).round() * cell };
+                        view.drag_rest = view.drag_rest - view.move_by;
+                    }
                 } else {
                     view.drag = drag_kind::none;
                     view.snap_now = view.look.snap > 0.0;
                 }
             }
+            if (view.drag == drag_kind::none) { view.drag_rest = std::ui::vec2{}; }
             bool background = resp.state.pressed && this.ctx.in.mouse_pressed && !this.ctx.in.alt;
             mut edits out = default;
             if (resp.state.hovered && this.ctx.in.right_pressed) {
@@ -696,7 +704,13 @@ namespace std::ui::nodes {
             box = std::ui::rect{ .x = box.x, .y = box.y, .width = ((box.width / snap).round() * snap).max(snap), .height = ((box.height / snap).round() * snap).max(snap) };
             ed.state.snap_frame = 0;
         }
-        std::ui::vec2 moved = ed.state.step * (1.0 / z);
+        mut std::ui::vec2 moved = ed.state.step * (1.0 / z);
+        bool frame_moving = ed.state.drag == drag_kind::frame && (ed.state.moving_frame == frame_id || ed.state.moving_frame == std::hash_combine(frame_id, 1));
+        if (frame_moving && ed.state.look.snap_while_dragging && snap > 0.0) {
+            ed.state.drag_rest = ed.state.drag_rest + moved;
+            moved = std::ui::vec2{ .x = (ed.state.drag_rest.x / snap).round() * snap, .y = (ed.state.drag_rest.y / snap).round() * snap };
+            ed.state.drag_rest = ed.state.drag_rest - moved;
+        }
         if (ed.state.drag == drag_kind::frame && ed.state.moving_frame == frame_id) {
             // The nodes inside move with it (they are declared after it).
             ed.state.frame_before = box;
@@ -782,13 +796,17 @@ namespace std::ui::nodes {
             }
             // Snapping: a shadow where it lands while dragged, the place itself when let go.
             f32 snap = this.state.look.snap;
-            if (chosen && snap > 0.0) {
+            if (snap > 0.0) {
                 std::ui::vec2 landing = std::ui::vec2{ .x = (position.x / snap).round() * snap, .y = (position.y / snap).round() * snap };
-                if (this.state.drag == drag_kind::nodes) {
-                    std::ui::vec2 seen = this.to_screen(landing);
-                    this.state.shadows.push(std::ui::rect{ .x = seen.x.round(), .y = seen.y.round(), .width = (appearance.width * z).round(),
-                        .height = (last_height * z).round() });
-                } else if (this.state.snap_now && (landing.x != position.x || landing.y != position.y)) {
+                bool off_grid = (landing.x - position.x).abs() > 0.001 || (landing.y - position.y).abs() > 0.001;
+                if (chosen && this.state.drag == drag_kind::nodes) {
+                    if (off_grid) {
+                        std::ui::vec2 seen = this.to_screen(landing);
+                        this.state.shadows.push(std::ui::rect{ .x = seen.x.round(), .y = seen.y.round(), .width = (appearance.width * z).round(),
+                            .height = (last_height * z).round() });
+                    }
+                } else if (this.state.drag != drag_kind::frame && off_grid) {
+                    // let go, new, pasted or moved with a frame: on the grid
                     position = landing;
                     this.out.moved.push(node_id);
                 }

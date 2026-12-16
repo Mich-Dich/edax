@@ -32,7 +32,7 @@ namespace std::derive {
             u64 hash() override {
                 mut u64 h = std::hash_seed();
                 for compile_time (std::meta::field f : std::meta::fields<annotated>()) {
-                    h = std::hash_combine(h, std::hash(f.get(this)));
+                    h = std::hash_part(h, f.get(this));
                 }
                 return h;
             }

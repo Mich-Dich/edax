@@ -16,7 +16,20 @@
 - `std::array<T, N>` keeps its `N` elements inline (no heap); it is a copy type when `T` is. It
   has `length()`, `a[i]`, `get(i)` and `as_span()`, and `for` walks it. `default` gives every element
   its default.
-- `std::bitset<N>` is `N` bits stored inline: `test(i)`, `set(i, bool) mut`, `count()`, `length()`.
+- `std::bitset<N>` is `N` bits stored inline: `test(i)`, `set(i, bool) mut`, `count()` (a word at a time), `clear() mut`, `length()`.
+
+### Queues
+```edax
+mut std::deque<job> waiting = default;
+waiting.push_back(next);
+match (waiting.pop_front()) { std::some(first) => run(first), std::none => {} }
+
+mut std::priority_queue<u64> nearest = default;      // the smallest first
+nearest.push((distance << 20) | node);
+u64 closest = nearest.pop().expect("not empty");
+```
+- `std::deque<T>` is a queue with two ends: `push_back`, `push_front`, `pop_back` and `pop_front` (an option, `none` when empty), `front()`, `back()`, `q[i]` (the i-th from the front), `length()`, `is_empty()`, `clear()`, `with_capacity(n)`.
+- `std::priority_queue<T>` gives its smallest value first: `push`, `pop` and `peek` (options), `length()`, `is_empty()`, `clear()`, `with_capacity(n)`. `T` needs `<`. For the largest first or an order of several parts, push a key made for it.
 - `std::option<T&>` (from `get`, or `std::some(place)` where a `std::option<T&>` is expected)
   refers to a place; it is a view (see [Ownership, Copies, Moves and References](../../language/memory/ownership-and-references.md)). `value_or(place)` on it returns a reference too.
 - `s.load(block)` and `s.store(block, v)` read and write SIMD vectors (see [SIMD](../../language/simd/simd.md)).
@@ -38,6 +51,8 @@
 | `std::array<T, N>` | `N` values inline |
 | `std::span<T>` | Pointer and length |
 | `std::bitset<N>` | `(N + 63) / 64` words inline |
+| `std::deque<T>` | A ring of a power-of-two size that doubles when full; it grows in place when the allocator can, moving only the values that had wrapped around |
+| `std::priority_queue<T>` | A binary heap in a `std::darray<T>`; `pop` lets the hole sink to the bottom along the smaller children (picked without a branch) and the last value rise from there |
 
 ## Rationale
 - **`a[i]` panics, `a.get(i)` asks:** the short form is for indices the code knows are valid; the `std::option` form is for indices that come from outside.

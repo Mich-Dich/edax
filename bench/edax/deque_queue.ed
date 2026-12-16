@@ -1,49 +1,18 @@
-// A FIFO queue: 30M pushes at the back, two of every three followed by a pop at the front. Edax's
-// std has no deque, so this is a growable ring written here on a darray.
+// A FIFO queue: 30M pushes at the back, two of every three followed by a pop at the front, through
+// std::deque.
 import std;
 
-struct ring_queue {
-    std::darray<u32> slots = default;
-    usize head = 0;
-    usize count = 0;
-
-    void push(u32 v) mut {
-        if (this.count == this.slots.length()) { this.grow(); }
-        usize mask = this.slots.length() - 1;
-        this.slots[(this.head + this.count) & mask] = v;
-        this.count += 1;
-    }
-
-    u32 pop() mut {
-        u32 v = this.slots[this.head];
-        this.head = (this.head + 1) & (this.slots.length() - 1);
-        this.count -= 1;
-        return v;
-    }
-
-    // Doubles the room, keeping the order (the values unwrapped to the start)
-    void grow() mut {
-        usize old = this.slots.length();
-        usize room = if (old == 0) { 16 } else { old * 2 };
-        mut std::darray<u32> next = std::darray<u32>::with_capacity(room);
-        for (usize i : 0..this.count) { next.push(this.slots[(this.head + i) & (old - 1)]); }
-        next.resize(room, 0);
-        this.slots = move next;
-        this.head = 0;
-    }
-}
-
 i32 main() {
-    mut ring_queue q = ring_queue{};
+    mut std::deque<u32> q = default;
     mut u32 x = 2463534242;
     mut u64 sum = 0;
     for (u32 i : 0..30000000) {
         x ^= x << 13;
         x ^= x >> 17;
         x ^= x << 5;
-        q.push(x);
-        if (x % 3 != 0) { sum += cast<u64>(q.pop()); }
+        q.push_back(x);
+        if (x % 3 != 0) { sum += cast<u64>(q.pop_front().expect("not empty")); }
     }
-    std::println(f"{sum} {q.count}");
+    std::println(f"{sum} {q.length()}");
     return 0;
 }

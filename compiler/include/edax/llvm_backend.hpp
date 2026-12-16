@@ -13,7 +13,9 @@
 #include "edax/source.hpp"
 #include "edax/symbols.hpp"
 
+#include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -168,5 +170,13 @@ bool build_executable(GeneratedProgram& program, const std::string& out_path, co
 
 // The runtime every generated module is linked with, as LLVM IR text (llvm_runtime.cpp).
 std::string llvm_runtime_ir();
+
+// The values of the runtime's `@edax_decimal_powers` (the powers of ten its shortest float digits
+// multiply by), which its text only declares: 617 pairs, high half first.
+std::span<const std::uint64_t> runtime_decimal_powers();
+
+// `runtime_text` with that declaration replaced by the table written out: for IR that is read
+// again as text.
+std::string runtime_decimal_powers_ir(std::string runtime_text);
 
 } // namespace edax

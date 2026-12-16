@@ -1698,6 +1698,70 @@ namespace std {
 
     private extern(std::build::language::c) f64 strtod(std::raw_ptr<u8> text, std::raw_ptr<mut std::raw_ptr<u8>> end);
 
+    // 10^0 to 10^22: the powers of ten an f64 holds exactly
+    private compile_time std::array<f64, 23> exact_tens = [1.0, 10.0, 100.0, 1000.0, 10000.0, 100000.0, 1000000.0, 10000000.0, 100000000.0,
+        1000000000.0, 10000000000.0, 100000000000.0, 1000000000000.0, 10000000000000.0, 100000000000000.0, 1000000000000000.0,
+        10000000000000000.0, 100000000000000000.0, 1000000000000000000.0, 10000000000000000000.0, 100000000000000000000.0,
+        1000000000000000000000.0, 10000000000000000000000.0];
+
+    // The value of a plain decimal text (a sign, digits, a point, an exponent: "-12.5", "3e8") when f64 arithmetic gives
+    // it exactly as strtod would: its digits make an integer up to 2^53 (exact in f64), times or divided by a power of
+    // ten up to 10^22 (exact too), so the one multiplication or division rounds the true value once. None for every
+    // other text (more digits, a larger exponent, "inf", hexadecimal, not a number): strtod reads those.
+    private std::option<f64> exact_decimal(std::str text) {
+        usize n = text.length();
+        mut usize i = 0;
+        u8 sign = byte_at(text, 0);
+        if (sign == 45 || sign == 43) { i = 1; }
+        mut u64 mantissa = 0;
+        mut u32 digits = 0;
+        mut i64 scale = 0;
+        while (i < n) {
+            u8 whole_digit = byte_at(text, i);
+            if (whole_digit < 48 || whole_digit > 57) { break; }
+            mantissa = mantissa *% 10 +% cast<u64>(whole_digit - 48);
+            digits += 1;
+            i += 1;
+        }
+        if (i < n && byte_at(text, i) == 46) {   // '.'
+            i += 1;
+            while (i < n) {
+                u8 part_digit = byte_at(text, i);
+                if (part_digit < 48 || part_digit > 57) { break; }
+                mantissa = mantissa *% 10 +% cast<u64>(part_digit - 48);
+                digits += 1;
+                scale -= 1;
+                i += 1;
+            }
+        }
+        // (19 digits fit a u64; zeros in front count too, which only sends more texts to strtod)
+        if (digits == 0 || digits > 19 || mantissa > 9007199254740992) { return std::none; }
+        if (i < n && (byte_at(text, i) == 101 || byte_at(text, i) == 69)) {   // 'e', 'E'
+            i += 1;
+            mut bool down = false;
+            if (i < n && (byte_at(text, i) == 45 || byte_at(text, i) == 43)) {
+                down = byte_at(text, i) == 45;
+                i += 1;
+            }
+            mut i64 written = 0;
+            mut u32 exponent_digits = 0;
+            while (i < n) {
+                u8 exponent_digit = byte_at(text, i);
+                if (exponent_digit < 48 || exponent_digit > 57) { break; }
+                written = written * 10 + cast<i64>(exponent_digit - 48);
+                exponent_digits += 1;
+                if (exponent_digits > 3) { return std::none; }
+                i += 1;
+            }
+            if (exponent_digits == 0) { return std::none; }
+            scale += if (down) { -written } else { written };
+        }
+        if (i != n || scale < -22 || scale > 22) { return std::none; }
+        f64 integer = cast::round<f64>(mantissa);
+        f64 value = if (scale < 0) { integer / exact_tens[cast::truncate<usize>(-scale)] } else { integer * exact_tens[cast::truncate<usize>(scale)] };
+        return std::some(if (sign == 45) { -value } else { value });
+    }
+
     // `text.parse<T>()`: the number the whole text spells, or `none`. Integers are decimal with an
     // optional sign; floats are what C's strtod reads, without leading spaces; a bool is exactly
     // `true` or `false`.
@@ -1717,6 +1781,17 @@ namespace std {
                 i = 1;
             }
             if (i == text.length()) { return std::none; }
+            // up to 18 digits fit an i64 without a check per digit
+            if (text.length() - i <= 18) {
+                mut i64 small = 0;
+                while (i < text.length()) {
+                    u8 digit = byte_at(text, i);
+                    if (digit < 48 || digit > 57) { return std::none; }
+                    small = small * 10 + cast<i64>(digit - 48);
+                    i += 1;
+                }
+                return cast::checked<T>(if (negative) { -small } else { small });
+            }
             mut u128 value = 0;
             while (i < text.length()) {
                 u8 b = byte_at(text, i);
@@ -1746,6 +1821,17 @@ namespace std {
         } else {
             u8 first = byte_at(text, 0);
             if (is_space(first)) { return std::none; }
+            // most texts: digits and a power of ten that f64 arithmetic combines exactly; no copy, no strtod
+            match (exact_decimal(text)) {
+                std::some(exact) => {
+                    if compile_time (std::is_same<T, f32>()) {
+                        return std::some(cast::round<f32>(exact));
+                    } else {
+                        return std::some(exact);
+                    }
+                },
+                std::none => {},
+            }
             mut std::raw_ptr<mut u8> copy = nullptr;
             unsafe {
                 copy = std::raw::allocate<u8>(text.length() + 1);
@@ -2803,13 +2889,20 @@ namespace std {
         }
 
         usize count() {
+            // a word at a time (the bits past N in the last word are never set)
             mut usize n = 0;
-            mut usize i = 0;
-            while (i < N) {
-                if (this.test(i)) { n += 1; }
-                i += 1;
+            unsafe {
+                std::raw_ptr<u64> first = cast::reinterpret<std::raw_ptr<u64>>(&this.words);
+                for (usize w : 0..(N + 63) / 64) { n = n +% cast<usize>(std::count_ones(*first.offset(w))); }
             }
             return n;
+        }
+
+        void clear() mut {
+            unsafe {
+                std::raw_ptr<mut u64> first = cast::reinterpret<std::raw_ptr<mut u64>>(mut &this.words);
+                for (usize w : 0..(N + 63) / 64) { *first.offset(w) = 0; }
+            }
         }
     }
 
@@ -2897,6 +2990,17 @@ namespace std {
         return fold_multiply(a ^ hash_k1, b ^ hash_k2);
     }
 
+    template<type T>
+    u64 hash_part(u64 h, T& part) {
+        if compile_time (std::is_integer<T>()) {
+            return fold_multiply(h ^ hash_k1, cast::truncate<u64>(part) ^ hash_k2);
+        } else if compile_time (std::is_same<T, bool>() || std::is_same<T, char>()) {
+            return fold_multiply(h ^ hash_k1, cast<u64>(part) ^ hash_k2);
+        } else {
+            return hash_combine(h, hash(part));
+        }
+    }
+
     template<type K>
     u64 hash(K& key) {
         if compile_time (std::is_integer<K>()) {
@@ -2918,14 +3022,14 @@ namespace std {
     }
 
     // --- hash_map: a SwissTable-style table (spec 20) ---------------------------------------------
-    // Control bytes: 0x80 empty, 0xFE deleted, 0x00..0x7F full (the low 7 bits of the hash). Groups of
+    // Control bytes: 0 empty, 1 deleted, 2..255 full (hash_tag: the low 8 bits of the hash). Groups of
     // 16 control bytes start at multiples of 16 and are read as one u8x16, so a lookup compares 16
     // slots with one vector compare. Probing visits groups in triangular steps, which covers every
     // group of a power-of-two table.
 
-    private compile_time u8 ctrl_empty = 0x80u8;
+    private compile_time u8 ctrl_empty = 0u8;
     private compile_time usize no_slot = 18446744073709551615usize;   // "not found"
-    private compile_time u8 ctrl_deleted = 0xFEu8;
+    private compile_time u8 ctrl_deleted = 1u8;
     private compile_time usize group_width = 16;
 
     // A group: the control bytes of 16 slots, compared all at once (one SSE2 / NEON compare and
@@ -2934,7 +3038,15 @@ namespace std {
 
     private u64 group_empty(u8x16 group) { return (group == u8x16::splat(ctrl_empty)).bits(); }
 
-    private u64 group_free(u8x16 group) { return (group >= u8x16::splat(0x80u8)).bits(); }
+    private u64 group_free(u8x16 group) { return (group <= u8x16::splat(ctrl_deleted)).bits(); }
+
+    // The control byte of a full slot whose key hashes to `h`: the low 8 bits, with 0 and 1 (empty, deleted) moved
+    // to 2 and 3. Eight bits tell 254 keys apart before a slot is read, which in a table larger than the cache is
+    // what a lookup of a key that isn't there mostly waits for.
+    private u8 hash_tag(u64 h) {
+        u8 low = cast::truncate<u8>(h & 0xFF);
+        return if (low <= ctrl_deleted) { low + 2 } else { low };
+    }
 
     // The slot of a match bit.
     private usize group_slot(u64 bits) { return cast<usize>(std::trailing_zeros(bits)); }
@@ -3059,6 +3171,17 @@ namespace std {
                     out.slots = allocate_in<hash_slot<K, V>, A>(mut out.alloc, cap);
                 }
                 out.mask = this.mask;
+                if compile_time ((std::is_integer<K>() || std::is_float<K>() || std::is_same<K, bool>() || std::is_same<K, char>())
+                                 && (std::is_integer<V>() || std::is_float<V>() || std::is_same<V, bool>() || std::is_same<V, char>())) {
+                    // plain numbers: the whole table as two block copies
+                    unsafe {
+                        std::raw::copy(out.ctrl, this.ctrl, cap);
+                        std::raw::copy(out.slots, this.slots, cap);
+                    }
+                    out.count = this.count;
+                    out.growth_left = this.growth_left;
+                    return out;
+                }
                 out.fill_empty();
                 // Each control byte is set once its slot holds a value, so a clone that panics leaves
                 // a map that destroys only what was made.
@@ -3066,7 +3189,7 @@ namespace std {
                 while (i < cap) {
                     unsafe {
                         u8 c = std::raw::read(this.ctrl.offset(i));
-                        if (c < 0x80u8) {
+                        if (c > ctrl_deleted) {
                             std::raw_ptr<hash_slot<K, V>> from = this.slots.offset(i);
                             std::raw::write(out.slots.offset(i), hash_slot<K, V>{ .key = (*from).key.clone(), .value = (*from).value.clone() });
                             std::raw::write(out.ctrl.offset(i), c);
@@ -3089,7 +3212,7 @@ namespace std {
                 usize cap = this.capacity();
                 while (i < cap) {
                     unsafe {
-                        if (std::raw::read(this.ctrl.offset(i)) < 0x80u8) { std::raw::drop(this.slots.offset(i)); }
+                        if (std::raw::read(this.ctrl.offset(i)) > ctrl_deleted) { std::raw::drop(this.slots.offset(i)); }
                     }
                     i += 1;
                 }
@@ -3104,7 +3227,7 @@ namespace std {
                 usize cap = this.capacity();
                 while (i < cap) {
                     unsafe {
-                        if (std::raw::read(this.ctrl.offset(i)) < 0x80u8) { std::raw::drop(this.slots.offset(i)); }
+                        if (std::raw::read(this.ctrl.offset(i)) > ctrl_deleted) { std::raw::drop(this.slots.offset(i)); }
                     }
                     i += 1;
                 }
@@ -3141,8 +3264,19 @@ namespace std {
         usize find(K& key, u64 h) {
             if (this.count == 0) { return no_slot; }
             usize groups = this.mask >> 4;
-            u8 h2 = cast::truncate<u8>(h & 0x7F);
-            mut usize g = cast::truncate<usize>(h >> 7) & groups;
+            u8 h2 = hash_tag(h);
+            mut usize g = cast::truncate<usize>(h >> 8) & groups;
+            // Small entries (the first half of a group's slots within two cache lines; a group fills from its
+            // start): those lines are asked for while the control bytes are compared. In a table larger than the
+            // cache a hit then waits for the two places in memory at the same time, not for one after the other.
+            // Larger entries would pull in lines a miss never reads.
+            if compile_time (std::size_of<hash_slot<K, V>>() <= 16) {
+                unsafe {
+                    std::raw_ptr<u8> near = cast::reinterpret<std::raw_ptr<u8>>(this.slots.offset(g << 4));
+                    std::raw::prefetch_read(near);
+                    std::raw::prefetch_read(near.offset(64));
+                }
+            }
             mut usize step = 0;
             while (true) {
                 u8x16 group = this.group_at(g);
@@ -3164,7 +3298,7 @@ namespace std {
         // The first empty or deleted slot on the probe sequence of `h`.
         usize free_slot(u64 h) {
             usize groups = this.mask >> 4;
-            mut usize g = cast::truncate<usize>(h >> 7) & groups;
+            mut usize g = cast::truncate<usize>(h >> 8) & groups;
             mut usize step = 0;
             while (true) {
                 u64 free = group_free(this.group_at(g));
@@ -3181,7 +3315,7 @@ namespace std {
             usize at = this.free_slot(h);
             unsafe {
                 if (std::raw::read(this.ctrl.offset(at)) == ctrl_empty) { this.growth_left -= 1; }
-                std::raw::write(this.ctrl.offset(at), cast::truncate<u8>(h & 0x7F));
+                std::raw::write(this.ctrl.offset(at), hash_tag(h));
                 std::raw::write(this.slots.offset(at), hash_slot<K, V>{ .key = move key, .value = move value });
             }
             this.count += 1;
@@ -3204,7 +3338,7 @@ namespace std {
             usize cap = this.capacity();
             mut usize g = 0;
             while (g < (cap >> 3)) {
-                unsafe { std::raw::write(cast::reinterpret<std::raw_ptr<mut u64>>(this.ctrl.offset(g << 3)), 0x8080808080808080u64); }
+                unsafe { std::raw::write(cast::reinterpret<std::raw_ptr<mut u64>>(this.ctrl.offset(g << 3)), 0u64); }
                 g += 1;
             }
             this.growth_left = cap - cap / 8;
@@ -3222,18 +3356,21 @@ namespace std {
             this.mask = cap - 1;
             this.fill_empty();
             this.growth_left -= this.count;
-            mut usize i = 0;
-            while (i < old_cap) {
+            // (a group at a time: no branch per slot on whether it holds an entry)
+            mut usize base = 0;
+            while (base < old_cap) {
                 unsafe {
-                    if (std::raw::read(old_ctrl.offset(i)) < 0x80u8) {
-                        std::raw_ptr<mut hash_slot<K, V>> from = old_slots.offset(i);
+                    mut u64 full = group_free(std::raw::read(cast::reinterpret<std::raw_ptr<u8x16>>(old_ctrl.offset(base)))) ^ 0xFFFF;
+                    while (full != 0) {
+                        std::raw_ptr<mut hash_slot<K, V>> from = old_slots.offset(base +% group_slot(full));
                         u64 h = hash((*from).key);
                         usize at = this.free_slot(h);
-                        std::raw::write(this.ctrl.offset(at), cast::truncate<u8>(h & 0x7F));
+                        std::raw::write(this.ctrl.offset(at), hash_tag(h));
                         std::raw::copy(this.slots.offset(at), from, 1);
+                        full &= full -% 1;
                     }
                 }
-                i += 1;
+                base += 16;
             }
             unsafe {
                 if (old_ctrl) {
@@ -3248,24 +3385,26 @@ namespace std {
     view class hash_map_entries {
     public:
         std::option<map_entry<K, V>> next() mut {
-            while (this.at < this.end) {
-                usize i = this.at;
-                this.at += 1;
-                unsafe {
-                    if (std::raw::read(this.ctrl.offset(i)) < 0x80u8) {
-                        std::raw_ptr<hash_slot<K, V>> slot = this.slots.offset(i);
-                        return std::some(map_entry<K, V>{ .key = (*slot).key, .value = (*slot).value });
-                    }
-                }
+            // a group of 16 slots at a time: one compare says which hold entries, so there is no branch per slot
+            while (this.pending == 0) {
+                if (this.at >= this.end) { return std::none; }
+                unsafe { this.pending = group_free(std::raw::read(cast::reinterpret<std::raw_ptr<u8x16>>(this.ctrl.offset(this.at)))) ^ 0xFFFF; }
+                this.at = this.at +% 16;
             }
-            return std::none;
+            usize i = this.at -% 16 +% group_slot(this.pending);
+            this.pending &= this.pending -% 1;
+            unsafe {
+                std::raw_ptr<hash_slot<K, V>> slot = this.slots.offset(i);
+                return std::some(map_entry<K, V>{ .key = (*slot).key, .value = (*slot).value });
+            }
         }
 
     private:
         std::raw_ptr<u8> ctrl;
         std::raw_ptr<hash_slot<K, V>> slots;
-        usize at;
+        usize at;            // the slot after the group being walked
         usize end;
+        u64 pending = 0;     // the entries of that group not given yet, a bit each
     }
 
     // --- tree_map: a B-tree (spec 20) ------------------------------------------------------------
@@ -5633,12 +5772,13 @@ namespace std {
         }
     }
 
-    // One slot of a handle_pool: where its value is in the dense array, and how often the slot
-    // was emptied (the generation its handles must have).
-    private struct handle_slot {
-        usize dense = 0;
-        u32   generation = 0;
-        bool  used = false;
+    // One slot of a handle_pool: its value (alive while `used`) with what a lookup compares next to it, so a lookup
+    // reads one place in memory. `generation` is how often the slot was emptied: the generation its handles must have.
+    private template<type T>
+    struct handle_slot {
+        T    value;
+        u32  generation = 0;
+        bool used = false;
     }
 
     template<type T>
@@ -5647,62 +5787,280 @@ namespace std {
         static handle_pool<T> make() { return handle_pool<T>{}; }
 
         handle<T> insert(T value) mut {
-            this.values.push(move value);
+            mut usize index = 0;
             match (this.free.pop()) {
-                std::some(index) => {
-                    this.slots[index].dense = this.values.length() - 1;
-                    this.slots[index].used  = true;
-                    this.owners.push(index);
-                    return handle<T>{ .index = cast::truncate<u32>(index), .generation = this.slots[index].generation };
-                },
+                std::some(reused) => { index = cast<usize>(reused); },
                 std::none => {
-                    this.slots.push(handle_slot{ .dense = this.values.length() - 1, .used = true });
-                    this.owners.push(this.slots.length() - 1);
-                    return handle<T>{ .index = cast::truncate<u32>(this.slots.length() - 1), .generation = 0 };
+                    if (this.made == this.room) { this.grow(); }
+                    index = this.made;
+                    this.made += 1;
+                    unsafe { (*this.slots.offset(index)).generation = 0; }
                 },
+            }
+            this.count += 1;
+            unsafe {
+                std::raw_ptr<mut handle_slot<T>> slot = this.slots.offset(index);
+                std::raw::write(cast::reinterpret<std::raw_ptr<mut T>>(slot), move value);
+                (*slot).used = true;
+                return handle<T>{ .index = cast::truncate<u32>(index), .generation = (*slot).generation };
             }
         }
 
         std::option<T> remove(handle<T> h) mut {
             if (!this.contains(h)) { return std::none; }
-            usize i = cast<usize>(h.index);
-            usize d = this.slots[i].dense;
-            usize last = this.values.length() - 1;
-            if (d != last) {   // the last value moves into the hole: its slot follows it
-                usize moved = this.owners[last];
-                this.slots[moved].dense = d;
-                this.owners[d] = moved;
+            this.free.push(h.index);
+            this.count -= 1;
+            unsafe {
+                std::raw_ptr<mut handle_slot<T>> slot = this.slots.offset(cast<usize>(h.index));
+                (*slot).used = false;
+                (*slot).generation += 1;   // every handle to the old value is stale now
+                return std::some(std::raw::read(cast::reinterpret<std::raw_ptr<T>>(slot)));
             }
-            _ = this.owners.swap_remove(d);
-            this.slots[i].used = false;
-            this.slots[i].generation += 1;   // every handle to the old value is stale now
-            this.free.push(i);
-            return std::some(this.values.swap_remove(d));
         }
 
         std::option<T&> get(handle<T> h) {
             if (!this.contains(h)) { return std::none; }
-            return std::some(this.values[this.slots[cast<usize>(h.index)].dense]);
+            unsafe { return std::some((*this.slots.offset(cast<usize>(h.index))).value); }
         }
 
         std::option<mut T&> get_mut(handle<T> h) mut {
             if (!this.contains(h)) { return std::none; }
-            usize d = this.slots[cast<usize>(h.index)].dense;
-            return std::some(mut this.values[d]);
+            unsafe { return std::some(mut (*this.slots.offset(cast<usize>(h.index))).value); }
         }
 
         bool contains(handle<T> h) {
             usize i = cast<usize>(h.index);
-            return i < this.slots.length() && this.slots[i].used && this.slots[i].generation == h.generation;
+            if (i >= this.made) { return false; }
+            unsafe {
+                std::raw_ptr<mut handle_slot<T>> slot = this.slots.offset(i);
+                return (*slot).used && (*slot).generation == h.generation;
+            }
         }
 
-        usize length() { return this.values.length(); }
+        usize length() { return this.count; }
+
+        ~handle_pool() {
+            mut usize i = 0;
+            while (i < this.made) {
+                unsafe {
+                    std::raw_ptr<mut handle_slot<T>> slot = this.slots.offset(i);
+                    if ((*slot).used) { std::raw::drop(cast::reinterpret<std::raw_ptr<mut T>>(slot)); }
+                }
+                i += 1;
+            }
+            unsafe {
+                std::raw_ptr<mut handle_slot<T>> block = this.slots;
+                if (block) { std::raw::free(block); }
+            }
+        }
 
     private:
-        std::darray<T>           values = default;   // dense, in no particular order
-        std::darray<usize>       owners = default;   // the slot of each value
-        std::darray<handle_slot> slots = default;
-        std::darray<usize>       free = default;     // the indexes of empty slots
+        std::raw_ptr<mut handle_slot<T>> slots = nullptr;   // `room` slots; the first `made` were handed out at least once
+        usize            made = 0;
+        usize            room = 0;
+        usize            count = 0;          // the slots in use
+        std::darray<u32> free = default;     // the indexes of emptied slots, the last emptied reused first
+
+        // Doubles the room (the slots move as they are)
+        void grow() mut {
+            usize next = if (this.room == 0) { 16 } else { this.room * 2 };
+            unsafe {
+                std::raw_ptr<mut handle_slot<T>> wider = std::raw::allocate<handle_slot<T>>(next);
+                std::raw_ptr<mut handle_slot<T>> old = this.slots;
+                if (old) {
+                    std::raw::copy(wider, old, this.made);
+                    std::raw::free(old);
+                }
+                this.slots = wider;
+            }
+            this.room = next;
+        }
+    }
+
+    template<type T>
+    class deque {
+    public:
+        static deque<T> with_capacity(usize n) {
+            mut deque<T> out = default;
+            mut usize room = 16;
+            while (room < n) { room *= 2; }
+            unsafe { out.data = allocate_in<T, std::global_allocator>(mut out.alloc, room); }
+            out.room = room;
+            return out;
+        }
+
+        usize length() { return this.count; }
+
+        bool is_empty() { return this.count == 0; }
+
+        void push_back(T value) mut {
+            if (this.count == this.room) { this.grow(); }
+            // (no overflow checks on the ring's arithmetic: count <= room, head < room, room a power of two)
+            unsafe { std::raw::write(this.data.offset((this.head +% this.count) & (this.room -% 1)), move value); }
+            this.count = this.count +% 1;
+        }
+
+        void push_front(T value) mut {
+            if (this.count == this.room) { this.grow(); }
+            this.head = (this.head +% this.room -% 1) & (this.room -% 1);
+            unsafe { std::raw::write(this.data.offset(this.head), move value); }
+            this.count = this.count +% 1;
+        }
+
+        std::option<T> pop_front() mut {
+            if (this.count == 0) { return std::none; }
+            usize at = this.head;
+            this.head = (at +% 1) & (this.room -% 1);
+            this.count = this.count -% 1;
+            unsafe { return std::some(std::raw::read(this.data.offset(at))); }
+        }
+
+        std::option<T> pop_back() mut {
+            if (this.count == 0) { return std::none; }
+            this.count = this.count -% 1;
+            unsafe { return std::some(std::raw::read(this.data.offset((this.head +% this.count) & (this.room -% 1)))); }
+        }
+
+        std::option<T&> front() {
+            if (this.count == 0) { return std::none; }
+            unsafe { return std::some(*this.data.offset(this.head)); }
+        }
+
+        std::option<T&> back() {
+            if (this.count == 0) { return std::none; }
+            unsafe { return std::some(*this.data.offset((this.head +% this.count -% 1) & (this.room -% 1))); }
+        }
+
+        T& operator[](usize i) {
+            if compile_time (checks_bounds()) { run_time check (i < this.count) else f"index {i} out of bounds (length {this.count})"; }
+            unsafe { return *this.data.offset((this.head +% i) & (this.room -% 1)); }
+        }
+
+        mut T& operator[](usize i) mut {
+            if compile_time (checks_bounds()) { run_time check (i < this.count) else f"index {i} out of bounds (length {this.count})"; }
+            unsafe { return *this.data.offset((this.head +% i) & (this.room -% 1)); }
+        }
+
+        void clear() mut {
+            compile_time check (!std::meta::must_consume<T>()) else f"{std::type_name<T>()} is @std::must_consume, and clear() destroys the values; take them out and consume each";
+            this.drop_all();
+        }
+
+        ~deque() {
+            this.drop_all();
+            unsafe {
+                std::raw_ptr<mut T> block = this.data;
+                usize spare = this.room;
+                if (block) { free_in<T, std::global_allocator>(mut this.alloc, block, spare); }
+            }
+        }
+
+    private:
+        std::raw_ptr<mut T> data = nullptr;   // `room` places (a power of two, or none yet), the values from `head` on, around the end
+        usize head = 0;
+        usize count = 0;
+        usize room = 0;
+        std::global_allocator alloc = default;
+
+        // Destroys the values, the front one first
+        void drop_all() mut {
+            while (this.count > 0) {
+                unsafe { std::raw::drop(this.data.offset(this.head)); }
+                this.head = (this.head + 1) & (this.room - 1);
+                this.count -= 1;
+            }
+            this.head = 0;
+        }
+
+        // Doubles the room of a full queue. The block grows in place when the allocator can do that (a large one
+        // isn't copied then); only the values that had wrapped around to its start move, to after the old end.
+        void grow() mut {
+            usize old_room = this.room;
+            unsafe {
+                if (old_room == 0) {
+                    this.data = allocate_in<T, std::global_allocator>(mut this.alloc, 16);
+                } else {
+                    std::raw_ptr<mut T> old = this.data;
+                    this.data = reallocate_in<T, std::global_allocator>(mut this.alloc, old, old_room, old_room * 2);
+                    std::raw::copy(this.data.offset(old_room), this.data, this.head);
+                }
+            }
+            this.room = if (old_room == 0) { 16 } else { old_room * 2 };
+        }
+    }
+
+    template<type T>
+    class priority_queue {
+    public:
+        static priority_queue<T> with_capacity(usize n) { return priority_queue<T>{ .items = std::darray<T>::with_capacity(n) }; }
+
+        usize length() { return this.items.length(); }
+
+        bool is_empty() { return this.items.is_empty(); }
+
+        void push(T value) mut {
+            this.items.push(move value);
+            // the new value rises while its parent is larger: the parents move down into the hole it leaves
+            unsafe {
+                std::raw_ptr<mut T> base = this.items.as_mut_ptr();
+                mut usize hole = this.items.length() - 1;
+                T rising = std::raw::read(base.offset(hole));
+                while (hole > 0) {
+                    usize parent = (hole - 1) / 2;
+                    if (!(rising < *base.offset(parent))) { break; }
+                    std::raw::copy(base.offset(hole), base.offset(parent), 1);
+                    hole = parent;
+                }
+                std::raw::write(base.offset(hole), move rising);
+            }
+        }
+
+        std::option<T> pop() mut {
+            usize left_over = this.items.length();
+            if (left_over == 0) { return std::none; }
+            usize n = left_over - 1;
+            unsafe {
+                std::raw_ptr<mut T> base = this.items.as_mut_ptr();
+                T top = std::raw::read(base);
+                if (n > 0) {
+                    // The hole at the top sinks to the bottom along the smaller children (no compare with the last
+                    // value on the way: it nearly always belongs near the bottom), then the last value rises from
+                    // there. The smaller child is picked without a branch.
+                    T last = std::raw::read(base.offset(n));
+                    mut usize hole = 0;
+                    mut usize child = 1;
+                    while (child + 1 < n) {
+                        child += cast<usize>(*base.offset(child + 1) < *base.offset(child));
+                        std::raw::copy(base.offset(hole), base.offset(child), 1);
+                        hole = child;
+                        child = 2 * hole + 1;
+                    }
+                    if (child < n) {   // one child only
+                        std::raw::copy(base.offset(hole), base.offset(child), 1);
+                        hole = child;
+                    }
+                    while (hole > 0) {
+                        usize parent = (hole - 1) / 2;
+                        if (!(last < *base.offset(parent))) { break; }
+                        std::raw::copy(base.offset(hole), base.offset(parent), 1);
+                        hole = parent;
+                    }
+                    std::raw::write(base.offset(hole), move last);
+                }
+                this.items.set_length(n);
+                return std::some(move top);
+            }
+        }
+
+        std::option<T&> peek() {
+            if (this.items.is_empty()) { return std::none; }
+            return std::some(this.items[0]);
+        }
+
+        void clear() mut { this.items.clear(); }
+
+    private:
+        std::darray<T> items = default;   // a binary heap: the children of `i` at 2i + 1 and 2i + 2, none smaller than it
     }
 
     // A value waiting in a retire_queue, with the number it waits for.

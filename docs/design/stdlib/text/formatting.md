@@ -10,6 +10,7 @@ std::string s = std::format(f"{count} items");      // allocates: visible throug
 - `{expr}` inserts any expression whose type implements `std::formattable`.
 - A hole may contain string and char literals: `f"[{"left":<8}] {join(parts, ", ")}"`.
 - `{expr:spec}` adds a format spec: alignment `<` `>` `^`, width, `.precision`, `x`/`b`/`o` for hex/binary/octal, `+` for the sign, and `0` before the width (with no alignment) to pad with zeros after the sign: `{n:05}` is `-0042` for -42, `{h:08x}` is `000000ff`.
+- A float without a precision is written with the **fewest digits that read back as the same value** of its type (of several texts that short, the closest to the value): `0.1`, `0.33333334` for an `f32` third, `1.234e-05`, `1e+22`. A whole number has `.0` (`50.0`); the exponent form starts below `1e-4` and where the digits end before the point. With a precision (`{x:.2}`) it has that many decimals.
 - `{{` and `}}` produce a literal `{` and `}`.
 - The **spec and the types are checked at compile time**.
 - An `f"..."` produces a `std::format_args`, a view type that **doesn't allocate**. `std::println`, `std::eprintln`, `std::format` and `std::panic` take it. Only `std::format` allocates, and it returns `std::string`.

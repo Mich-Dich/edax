@@ -1,42 +1,6 @@
-// Dijkstra on a 1000x1000 grid with edge weights 1 to 9, through a binary min-heap of
-// (distance << 20 | node) with lazy deletion. Edax's std has no heap, so it is written here.
+// Dijkstra on a 1000x1000 grid with edge weights 1 to 9, through a std::priority_queue of
+// (distance << 20 | node) with lazy deletion.
 import std;
-
-struct min_heap {
-    std::darray<u64> items = default;
-
-    void push(u64 v) mut {
-        this.items.push(v);
-        mut usize i = this.items.length() - 1;
-        while (i > 0) {
-            usize parent = (i - 1) / 2;
-            if (this.items[parent] <= v) { break; }
-            this.items[i] = this.items[parent];
-            i = parent;
-        }
-        this.items[i] = v;
-    }
-
-    u64 pop() mut {
-        u64 top = this.items[0];
-        u64 last = this.items.pop().expect("not empty");
-        usize n = this.items.length();
-        if (n > 0) {
-            mut usize i = 0;
-            while (true) {
-                usize left = 2 * i + 1;
-                if (left >= n) { break; }
-                usize right = left + 1;
-                usize child = if (right < n && this.items[right] < this.items[left]) { right } else { left };
-                if (this.items[child] >= last) { break; }
-                this.items[i] = this.items[child];
-                i = child;
-            }
-            this.items[i] = last;
-        }
-        return top;
-    }
-}
 
 i32 main() {
     usize side = 1000;
@@ -51,11 +15,11 @@ i32 main() {
     }
     mut std::darray<u64> dist = default;
     dist.resize(nodes, 0xffffffffffff);
-    mut min_heap heap = min_heap{};
+    mut std::priority_queue<u64> heap = default;
     dist[0] = 0;
     heap.push(0);
-    while (!heap.items.is_empty()) {
-        u64 top = heap.pop();
+    while (!heap.is_empty()) {
+        u64 top = heap.pop().expect("not empty");
         u64 d = top >> 20;
         usize at = cast::truncate<usize>(top & 0xfffff);
         if (d > dist[at]) { continue; }

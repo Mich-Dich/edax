@@ -1,0 +1,66 @@
+// RUN: edaxc run %s
+// std::hash_map against a model (a tree_map given the same operations): inserts, replacements,
+// lookups, removals, walks over the entries, clones and clears, with number keys and text keys.
+import std;
+
+i32 main() {
+    mut std::hash_map<u64, u64> map = default;
+    mut std::tree_map<u64, u64> model = default;
+    mut std::hash_map<std::string, u64> texts = default;
+    mut u64 x = 88172645463325252;
+    mut u64 wrong = 0;
+    for (u32 step : 0..400000) {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        u64 key = (x >> 20) % 30000;
+        u64 action = x % 10;
+        if (action < 5) {
+            std::option<u64> before = map.insert(key, x);
+            std::option<u64> expected = model.insert(key, x);
+            if (before.is_some() != expected.is_some() || before.value_or(0) != expected.value_or(0)) { wrong += 1; }
+            _ = texts.insert(std::format(f"key number {key} of the model"), x);
+        } else if (action < 8) {
+            std::option<u64> taken = map.remove(key);
+            std::option<u64> expected = model.remove(key);
+            if (taken.is_some() != expected.is_some() || taken.value_or(0) != expected.value_or(0)) { wrong += 1; }
+            std::string name = std::format(f"key number {key} of the model");
+            if (texts.remove(name).value_or(0) != expected.value_or(0)) { wrong += 1; }
+        } else {
+            match (model.get(key)) {
+                std::some(v) => {
+                    if (map.get(key).expect("in the model") != v) { wrong += 1; }
+                    std::string name = std::format(f"key number {key} of the model");
+                    if (texts.get(name).expect("in the model") != v) { wrong += 1; }
+                },
+                std::none => {
+                    if (map.contains(key)) { wrong += 1; }
+                },
+            }
+        }
+        if (map.length() != model.length() || texts.length() != model.length()) { wrong += 1; }
+        if (step % 50000 == 49999) {
+            // every entry once, with the model's value; a clone holds the same
+            std::hash_map<u64, u64> copy = map.clone();
+            std::hash_map<std::string, u64> text_copy = texts.clone();
+            mut usize seen = 0;
+            for (std::map_entry<u64, u64> e : copy.entries()) {
+                seen += 1;
+                if (model.get(e.key).expect("in the model") != e.value) { wrong += 1; }
+            }
+            mut usize text_seen = 0;
+            for (std::map_entry<std::string, u64> e : text_copy.entries()) {
+                text_seen += 1;
+                if (texts.get(e.key).expect("in the map") != e.value) { wrong += 1; }
+            }
+            if (seen != model.length() || text_seen != model.length()) { wrong += 1; }
+        }
+        if (step == 250000) {
+            map.clear();
+            model.clear();
+            texts.clear();
+        }
+    }
+    std::println(f"{map.length()} entries, {wrong} differences");
+    return 0;
+}

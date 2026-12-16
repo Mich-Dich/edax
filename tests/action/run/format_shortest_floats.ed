@@ -1,0 +1,69 @@
+// RUN: edaxc run %s
+// `{x}` of a float is the shortest text that reads back as the same value of its width (the closest
+// to the value when several are as short), laid out as before: plain, with an exponent below 1e-4
+// and from the digits' end on, ".0" for whole numbers. Integers in every radix go the same way.
+import std;
+
+i32 main() {
+    f64 tenth = 0.1;
+    f64 third = 1.0 / 3.0;
+    f64 pi = 3.141592653589793;
+    f64 price = 123456.789;
+    f64 small = 0.0001;
+    f64 smaller = 0.00001234;
+    f64 whole = 50.0;
+    f64 none = -0.0;
+    f64 large = 9007199254740993.0;
+    f64 larger = 12345678901234568.0;
+    f64 round = 1.0e16;
+    f64 huge = 1.0e22;
+    f64 most = 1.7976931348623157e308;
+    f64 least = 5.0e-324;
+    std::println(f"{tenth} {third} {pi} {price} {small} {smaller} {whole} {none}");
+    std::println(f"{large} {larger} {round} {huge} {most} {least}");
+    // a power of two is closer to the value below it: fewer digits read back than its nearest 17
+    f64 power = std::bit_cast<f64>(5381801554707742720u64);   // 2^172
+    f32 power_single = std::bit_cast<f32>(260046848u32);      // 2^-96
+    std::println(f"{power} {power_single}");
+    f32 single_tenth = 0.1;
+    f32 single_third = 1.0 / 3.0;
+    f32 single_large = 16777216.0;
+    f16 half_tenth = 0.1;
+    f16 half_most = 65504.0;
+    std::println(f"{single_tenth} {single_third} {single_large} {half_tenth} {half_most}");
+    std::println(f"[{tenth:+}] [{whole:+}] [{smaller:>12}] [{pi:<20}] [{none:+}] [{third:.3}] [{price:012.2}]");
+
+    u64 zero = 0;
+    u64 nine = 9;
+    u64 ten = 10;
+    u64 hundred = 100;
+    u64 all = 18446744073709551615;
+    i64 lowest = -9223372036854775807 - 1;
+    u128 wide = 340282366920938463463374607431768211455;
+    i128 wide_lowest = -170141183460469231731687303715884105727 - 1;
+    u32 mask = 255;
+    std::println(f"{zero} {nine} {ten} {hundred} {all} {lowest} {wide} {wide_lowest}");
+    std::println(f"{mask:x} {mask:X} {mask:o} {mask:b} {zero:x} {all:x} {wide:x} {wide:b}");
+    std::println(f"[{mask:08x}] [{mask:>6}] [{mask:<6}] [{mask:^7}] [{mask:+}] [{lowest:+}] [{ten:05}]");
+
+    // every text reads back as the value it was made from
+    mut u64 x = 88172645463325252;
+    mut u32 wrong = 0;
+    for (u32 i : 0..200000) {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        f64 any = std::bit_cast<f64>(x);
+        f32 any_single = std::bit_cast<f32>(cast::truncate<u32>(x >> 9));
+        if (any == any) {
+            f64 back = std::format(f"{any}").as_str().parse<f64>().expect("a number");
+            if (std::bit_cast<u64>(back) != x) { wrong += 1; }
+        }
+        if (any_single == any_single) {
+            f32 back_single = std::format(f"{any_single}").as_str().parse<f32>().expect("a number");
+            if (std::bit_cast<u32>(back_single) != cast::truncate<u32>(x >> 9)) { wrong += 1; }
+        }
+    }
+    std::println(f"{wrong} of 400000 read back differently");
+    return 0;
+}

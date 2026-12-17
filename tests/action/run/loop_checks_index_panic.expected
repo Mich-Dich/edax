@@ -1,0 +1,5 @@
+exit: 134
+--- stdout
+4950
+--- stderr
+tests/action/run/loop_checks_index_panic.ed:9:43: panic in first: index 100 out of bounds (length 100)

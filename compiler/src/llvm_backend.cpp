@@ -68,6 +68,14 @@
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/Transforms/InstCombine/InstCombine.h"
 #include "llvm/Transforms/IPO/ArgumentPromotion.h"
+#include "llvm/Analysis/LoopInfo.h"
+#include "llvm/Analysis/ScalarEvolution.h"
+#include "llvm/Analysis/ScalarEvolutionExpressions.h"
+#include "llvm/Transforms/Utils/BasicBlockUtils.h"
+#include "llvm/Transforms/Utils/LCSSA.h"
+#include "llvm/Transforms/Utils/LoopSimplify.h"
+#include "llvm/Transforms/Utils/ScalarEvolutionExpander.h"
+#include "llvm/Transforms/Utils/ValueMapper.h"
 
 #include <algorithm>
 #include <atomic>
@@ -3177,17 +3185,40 @@ private:
         return rt && rt->is_signed ? b_.CreateSExtOrTrunc(b, i128) : b_.CreateZExtOrTrunc(b, i128);
     }
 
+    // `a % b` for signed integers. MIN % -1 is 0, where LLVM's srem would be undefined, so a
+    // divisor of -1 skips the srem. A branch, not a changed divisor: the srem then has the
+    // operands of an `a / b` before it, and the CPU's one divide gives both results.
+    llvm::Value* signed_remainder(llvm::Value* a, llvm::Value* b) {
+        llvm::Value* zero = llvm::ConstantInt::get(b->getType(), 0);
+        if (auto* constant = llvm::dyn_cast<llvm::ConstantInt>(b)) return constant->isMinusOne() ? zero : b_.CreateSRem(a, b);
+        llvm::Value* minus_one = llvm::ConstantInt::getAllOnesValue(b->getType());
+        if (!b->getType()->isIntegerTy()) {   // lanes: no branch
+            llvm::Value* is_m1 = b_.CreateICmpEQ(b, minus_one);
+            llvm::Value* safe  = b_.CreateSelect(is_m1, llvm::ConstantInt::get(b->getType(), 1), b);
+            return b_.CreateSelect(is_m1, zero, b_.CreateSRem(a, safe));
+        }
+        llvm::Function*   fn = b_.GetInsertBlock()->getParent();
+        llvm::BasicBlock* divide = llvm::BasicBlock::Create(ctx_, "rem", fn);
+        llvm::BasicBlock* done = llvm::BasicBlock::Create(ctx_, "rem.done", fn);
+        llvm::BasicBlock* from = b_.GetInsertBlock();
+        b_.CreateCondBr(b_.CreateICmpEQ(b, minus_one), done, divide);
+        b_.SetInsertPoint(divide);
+        llvm::Value* rem = b_.CreateSRem(a, b);
+        b_.CreateBr(done);
+        b_.SetInsertPoint(done);
+        llvm::PHINode* result = b_.CreatePHI(b->getType(), 2);
+        result->addIncoming(zero, from);
+        result->addIncoming(rem, divide);
+        return result;
+    }
+
     // An integer operation whose checks EIR's asserts already made: arith's code without them.
     llvm::Value* unchecked_arith(TokenKind op, const types::Type* t, llvm::Value* a, llvm::Value* b, const types::Type* rt) {
         bool s = t->is_signed;
         switch (op) {
         case TokenKind::slash: return s ? b_.CreateSDiv(a, b) : b_.CreateUDiv(a, b);
         case TokenKind::percent: {
-            if (!s) return b_.CreateURem(a, b);
-            llvm::Value* minus_one = llvm::ConstantInt::getAllOnesValue(b->getType());   // MIN % -1 is 0
-            llvm::Value* is_m1     = b_.CreateICmpEQ(b, minus_one);
-            llvm::Value* safe      = b_.CreateSelect(is_m1, llvm::ConstantInt::get(b->getType(), 1), b);
-            return b_.CreateSelect(is_m1, llvm::ConstantInt::get(b->getType(), 0), b_.CreateSRem(a, safe));
+            return s ? signed_remainder(a, b) : b_.CreateURem(a, b);
         }
         case TokenKind::shl:
         case TokenKind::shr: {
@@ -4132,12 +4163,7 @@ private:
         }
         case TokenKind::percent: {
             check(b_.CreateICmpNE(b, llvm::ConstantInt::get(b->getType(), 0)), span, division_by_zero_message(span, "%"));
-            if (!s) return b_.CreateURem(a, b);
-            // MIN % -1 is 0; LLVM's srem would be undefined there, so the divisor is replaced by 1.
-            llvm::Value* minus_one = llvm::ConstantInt::getAllOnesValue(b->getType());
-            llvm::Value* is_m1     = b_.CreateICmpEQ(b, minus_one);
-            llvm::Value* safe      = b_.CreateSelect(is_m1, llvm::ConstantInt::get(b->getType(), 1), b);
-            return b_.CreateSelect(is_m1, llvm::ConstantInt::get(b->getType(), 0), b_.CreateSRem(a, safe));
+            return s ? signed_remainder(a, b) : b_.CreateURem(a, b);
         }
         case TokenKind::plus_percent: return b_.CreateAdd(a, b);
         case TokenKind::minus_percent: return b_.CreateSub(a, b);
@@ -9361,6 +9387,682 @@ struct ConditionalStoreSelect : llvm::PassInfoMixin<ConditionalStoreSelect> {
     }
 };
 
+// Spec 34 §2c: a loop whose only side exits are run-time checks, in two versions. Index checks
+// against a length that doesn't change in the loop are tested once before it (the largest index the
+// loop reaches against the length), and overflow checks no longer leave the loop: a sum of narrow
+// values is tested before the loop (first value and number of rounds can't reach the type's limit),
+// every other one only records that it failed, which is tested when the loop is done. That fast
+// version has one exit, so the vectorizer takes it. The loop as written stays as the checked
+// version: it runs when a test before the loop fails, and it runs again from the start when a
+// recorded check failed and the loop stored nothing, so the panic is the one the program as
+// written gives. A loop that stores can't be run again: its panic names the first operation that
+// overflowed, without the values. Nothing the fast version does can be seen before the panic: it
+// calls nothing, and a value from a failed check never reaches an address, a branch or a divisor.
+struct LoopCheckVersioning : llvm::PassInfoMixin<LoopCheckVersioning> {
+    struct BoundsCheck {
+        llvm::BranchInst*              branch = nullptr;
+        const llvm::SCEVAddRecExpr*    index = nullptr;
+        llvm::Value*                   length = nullptr;
+        bool                           down = false;         // the index counts down
+        bool                           after_exit = false;   // tested after the loop's own exit test: one round fewer
+    };
+    struct OverflowCheck {
+        llvm::IntrinsicInst* op = nullptr;
+        llvm::BranchInst*    branch = nullptr;
+        llvm::BasicBlock*    trap = nullptr;
+        llvm::PHINode*       sum = nullptr;   // a sum over the loop: proved before it
+        llvm::APInt          rounds;          // ... for up to this many rounds
+    };
+    struct Plan {
+        llvm::BasicBlock*          counted = nullptr;   // the block with the loop's own exit
+        llvm::BasicBlock*          out = nullptr;
+        const llvm::SCEV*          count = nullptr;     // rounds before that exit is taken
+        std::vector<BoundsCheck>   bounds;
+        std::vector<OverflowCheck> overflow;
+        bool                       stores = false;
+    };
+
+    // The block a failed check ends in (a panic, then unreachable), reached from `b` through blocks
+    // that only pass values on (several loops can share one failure block); null when `b` leads
+    // anywhere else.
+    static llvm::BasicBlock* failure_block(llvm::BasicBlock* b) {
+        for (int hops = 0; hops < 4; ++hops) {
+            if (llvm::isa<llvm::UnreachableInst>(b->getTerminator())) return b;
+            auto* br = llvm::dyn_cast<llvm::BranchInst>(b->getTerminator());
+            if (!br || br->isConditional() || b->getFirstNonPHIOrDbg() != br) return nullptr;
+            b = br->getSuccessor(0);
+        }
+        return nullptr;
+    }
+
+    static bool is_trap(const llvm::Loop& l, llvm::BasicBlock* b) { return !l.contains(b) && failure_block(b); }
+
+    static bool is_signed(llvm::Intrinsic::ID id) {
+        return id == llvm::Intrinsic::sadd_with_overflow || id == llvm::Intrinsic::ssub_with_overflow || id == llvm::Intrinsic::smul_with_overflow;
+    }
+
+    static bool is_multiply(llvm::Intrinsic::ID id) { return id == llvm::Intrinsic::smul_with_overflow || id == llvm::Intrinsic::umul_with_overflow; }
+
+    static bool is_overflow_op(const llvm::IntrinsicInst* op) {
+        switch (op->getIntrinsicID()) {
+        case llvm::Intrinsic::sadd_with_overflow:
+        case llvm::Intrinsic::uadd_with_overflow:
+        case llvm::Intrinsic::ssub_with_overflow:
+        case llvm::Intrinsic::usub_with_overflow:
+        case llvm::Intrinsic::smul_with_overflow:
+        case llvm::Intrinsic::umul_with_overflow: return op->getArgOperand(0)->getType()->isIntegerTy();
+        default: return false;
+        }
+    }
+
+    // Whether `detect` has a form for the operation that needs nothing wider than 64 bits.
+    static bool can_detect(const llvm::IntrinsicInst* op) {
+        unsigned bits = op->getArgOperand(0)->getType()->getIntegerBitWidth();
+        if (bits > 64) return false;
+        if (!is_multiply(op->getIntrinsicID())) return true;
+        return bits <= 32 || llvm::isa<llvm::ConstantInt>(op->getArgOperand(1)) || op->getArgOperand(0) == op->getArgOperand(1);
+    }
+
+    // The largest r with r * r <= limit.
+    static uint64_t root_of(uint64_t limit) {
+        uint64_t r = static_cast<uint64_t>(std::sqrt(static_cast<long double>(limit)));
+        while (static_cast<unsigned __int128>(r) * r > limit) --r;
+        while (static_cast<unsigned __int128>(r + 1) * (r + 1) <= limit) ++r;
+        return r;
+    }
+
+    // The wrapped result of an overflow operation and whether it overflowed, from operations the
+    // vectorizer has vector forms for.
+    static std::pair<llvm::Value*, llvm::Value*> detect(llvm::IRBuilder<>& ir, llvm::IntrinsicInst* op) {
+        llvm::Value*        a = op->getArgOperand(0);
+        llvm::Value*        b = op->getArgOperand(1);
+        auto*               type = llvm::cast<llvm::IntegerType>(a->getType());
+        unsigned            bits = type->getBitWidth();
+        llvm::Intrinsic::ID id = op->getIntrinsicID();
+        bool                sgn = is_signed(id);
+        llvm::Value*        zero = llvm::ConstantInt::get(type, 0);
+        switch (id) {
+        case llvm::Intrinsic::uadd_with_overflow: {
+            llvm::Value* r = ir.CreateAdd(a, b);
+            return {r, ir.CreateICmpULT(r, a)};
+        }
+        case llvm::Intrinsic::usub_with_overflow: return {ir.CreateSub(a, b), ir.CreateICmpULT(a, b)};
+        case llvm::Intrinsic::sadd_with_overflow: {
+            llvm::Value* r = ir.CreateAdd(a, b);   // both operands differ in sign from the result
+            return {r, ir.CreateICmpSLT(ir.CreateAnd(ir.CreateXor(a, r), ir.CreateXor(b, r)), zero)};
+        }
+        case llvm::Intrinsic::ssub_with_overflow: {
+            llvm::Value* r = ir.CreateSub(a, b);   // the operands differ in sign, and the result's is not a's
+            return {r, ir.CreateICmpSLT(ir.CreateAnd(ir.CreateXor(a, b), ir.CreateXor(a, r)), zero)};
+        }
+        default: break;
+        }
+        llvm::Value* r = ir.CreateMul(a, b);
+        llvm::APInt  most = sgn ? llvm::APInt::getSignedMaxValue(bits) : llvm::APInt::getMaxValue(bits);
+        llvm::APInt  least = sgn ? llvm::APInt::getSignedMinValue(bits) : llvm::APInt::getMinValue(bits);
+        if (a == b) {   // a square: |a| at most the root of the largest value
+            llvm::APInt root(bits, root_of(most.getZExtValue()));
+            if (!sgn) return {r, ir.CreateICmpUGT(a, llvm::ConstantInt::get(type, root))};
+            return {r, ir.CreateOr(ir.CreateICmpSGT(a, llvm::ConstantInt::get(type, root)), ir.CreateICmpSLT(a, llvm::ConstantInt::get(type, -root)))};
+        }
+        if (auto* c = llvm::dyn_cast<llvm::ConstantInt>(b)) {   // by a constant: a between two limits
+            const llvm::APInt& by = c->getValue();
+            if (by.isZero() || by.isOne()) return {r, ir.getFalse()};
+            if (!sgn) return {r, ir.CreateICmpUGT(a, llvm::ConstantInt::get(type, most.udiv(by)))};
+            if (by.isAllOnes()) return {r, ir.CreateICmpEQ(a, llvm::ConstantInt::get(type, least))};
+            llvm::APInt lo = by.isNegative() ? most.sdiv(by) : least.sdiv(by);
+            llvm::APInt hi = by.isNegative() ? least.sdiv(by) : most.sdiv(by);
+            return {r, ir.CreateOr(ir.CreateICmpSLT(a, llvm::ConstantInt::get(type, lo)), ir.CreateICmpSGT(a, llvm::ConstantInt::get(type, hi)))};
+        }
+        // Up to 32 bits: the product in twice the width.
+        auto*        wide = llvm::IntegerType::get(type->getContext(), bits * 2);
+        llvm::Value* full = ir.CreateMul(sgn ? ir.CreateSExt(a, wide) : ir.CreateZExt(a, wide), sgn ? ir.CreateSExt(b, wide) : ir.CreateZExt(b, wide));
+        llvm::Value* low = ir.CreateTrunc(full, type);
+        return {low, ir.CreateICmpNE(full, sgn ? ir.CreateSExt(low, wide) : ir.CreateZExt(low, wide))};
+    }
+
+    // The result of an overflow operation (its only extractvalue 0), or null.
+    static llvm::Value* result_of(llvm::IntrinsicInst* op) {
+        llvm::Value* result = nullptr;
+        for (llvm::User* u : op->users()) {
+            auto* ev = llvm::dyn_cast<llvm::ExtractValueInst>(u);
+            if (ev && ev->getNumIndices() == 1 && ev->getIndices()[0] == 0) {
+                if (result) return nullptr;
+                result = ev;
+            }
+        }
+        return result;
+    }
+
+    // The panic call of a check's failure block, when the block is nothing but calls with constant
+    // arguments after it (so it can be written again without the values).
+    static llvm::CallInst* panic_call(llvm::BasicBlock* exit) {
+        llvm::BasicBlock* trap = failure_block(exit);
+        llvm::CallInst*   found = nullptr;
+        for (llvm::Instruction& in : *trap) {
+            if (llvm::isa<llvm::DbgInfoIntrinsic>(&in) || in.isTerminator()) continue;
+            auto* call = llvm::dyn_cast<llvm::CallInst>(&in);
+            if (!found) {
+                llvm::Function* callee = call ? call->getCalledFunction() : nullptr;
+                if (callee && callee->getName() == "edax_panic_values" && call->arg_size() == 5) {
+                    auto* text = llvm::dyn_cast<llvm::GlobalVariable>(call->getArgOperand(1)->stripPointerCasts());
+                    if (!text || !text->hasInitializer() || !llvm::isa<llvm::ConstantDataArray>(text->getInitializer())) return nullptr;
+                    if (!llvm::isa<llvm::Constant>(call->getArgOperand(0))) return nullptr;
+                    found = call;
+                } else if (call || in.mayHaveSideEffects()) {
+                    return nullptr;
+                }
+                continue;
+            }
+            if (!call) return nullptr;
+            for (llvm::Value* arg : call->args()) {
+                if (!llvm::isa<llvm::Constant>(arg)) return nullptr;
+            }
+        }
+        return found;
+    }
+
+    static std::optional<Plan> plan(llvm::Loop& l, llvm::DominatorTree& dt, llvm::ScalarEvolution& se) {
+        if (!l.isInnermost() || !l.isLoopSimplifyForm()) return std::nullopt;
+        llvm::BasicBlock* header = l.getHeader();
+        llvm::BasicBlock* latch = l.getLoopLatch();
+        Plan              p;
+        llvm::SmallVector<llvm::BasicBlock*, 8> exiting;
+        l.getExitingBlocks(exiting);
+        std::vector<std::pair<llvm::BranchInst*, llvm::ICmpInst*>> compared;
+        for (llvm::BasicBlock* b : exiting) {
+            auto* br = llvm::dyn_cast<llvm::BranchInst>(b->getTerminator());
+            if (!br || !br->isConditional()) return std::nullopt;
+            bool out0 = !l.contains(br->getSuccessor(0));
+            if (out0 && !l.contains(br->getSuccessor(1))) return std::nullopt;
+            llvm::BasicBlock* outside = br->getSuccessor(out0 ? 0 : 1);
+            if (!is_trap(l, outside)) {
+                if (p.counted) return std::nullopt;
+                p.counted = b;
+                p.out = outside;
+                continue;
+            }
+            if (auto* ev = llvm::dyn_cast<llvm::ExtractValueInst>(br->getCondition())) {
+                auto* op = llvm::dyn_cast<llvm::IntrinsicInst>(ev->getAggregateOperand());
+                if (!out0 || ev->getNumIndices() != 1 || ev->getIndices()[0] != 1 || !op || !l.contains(op) || !is_overflow_op(op)) return std::nullopt;
+                if (!dt.dominates(op->getParent(), latch)) return std::nullopt;
+                for (llvm::User* u : op->users()) {
+                    auto* part = llvm::dyn_cast<llvm::ExtractValueInst>(u);
+                    if (!part || part->getNumIndices() != 1) return std::nullopt;
+                }
+                for (const OverflowCheck& seen : p.overflow) {
+                    if (seen.op == op) return std::nullopt;
+                }
+                p.overflow.push_back({op, br, outside, nullptr, llvm::APInt()});
+                continue;
+            }
+            auto* cmp = llvm::dyn_cast<llvm::ICmpInst>(br->getCondition());
+            if (!cmp) return std::nullopt;
+            compared.push_back({br, cmp});
+        }
+        if (!p.counted || !dt.dominates(p.counted, latch) || (compared.empty() && p.overflow.empty())) return std::nullopt;
+        p.count = se.getExitCount(&l, p.counted);
+        if (llvm::isa<llvm::SCEVCouldNotCompute>(p.count) || !p.count->getType()->isIntegerTy() || !se.isLoopInvariant(p.count, &l)) return std::nullopt;
+        unsigned count_bits = p.count->getType()->getIntegerBitWidth();
+
+        // Index checks: `index >= length` (or `index == length` for an index that counts up from 0).
+        for (auto [br, cmp] : compared) {
+            bool                       out0 = !l.contains(br->getSuccessor(0));
+            llvm::ICmpInst::Predicate  fails = out0 ? cmp->getPredicate() : cmp->getInversePredicate();
+            BoundsCheck                check;
+            auto index_and_length = [&](llvm::Value* index, llvm::Value* length) {
+                if (!index->getType()->isIntegerTy() || index->getType()->getIntegerBitWidth() < count_bits || !l.isLoopInvariant(length)) return false;
+                auto* rec = llvm::dyn_cast<llvm::SCEVAddRecExpr>(se.getSCEV(index));
+                if (!rec || rec->getLoop() != &l || !rec->isAffine()) return false;
+                auto* step = llvm::dyn_cast<llvm::SCEVConstant>(rec->getStepRecurrence(se));
+                if (!step) return false;
+                bool up = step->getValue()->isOne();
+                if (fails == llvm::ICmpInst::ICMP_EQ ? !(up && rec->getStart()->isZero()) : !(up || step->getValue()->isMinusOne())) return false;
+                check = {br, rec, length, !up, !dt.dominates(br->getParent(), p.counted)};
+                return true;
+            };
+            bool found = false;
+            if (fails == llvm::ICmpInst::ICMP_UGE || fails == llvm::ICmpInst::ICMP_EQ) found = index_and_length(cmp->getOperand(0), cmp->getOperand(1));
+            if (!found && (fails == llvm::ICmpInst::ICMP_ULE || fails == llvm::ICmpInst::ICMP_EQ)) found = index_and_length(cmp->getOperand(1), cmp->getOperand(0));
+            if (!found) return std::nullopt;
+            p.bounds.push_back(check);
+        }
+
+        // What the loop does besides: nothing that could be seen before a late panic, or not end.
+        unsigned size = 0;
+        for (llvm::BasicBlock* b : l.blocks()) {
+            for (llvm::Instruction& in : *b) {
+                if (llvm::isa<llvm::DbgInfoIntrinsic>(&in)) continue;
+                if (++size > 400 || in.isVolatile() || in.isAtomic()) return std::nullopt;
+                if (auto* call = llvm::dyn_cast<llvm::CallBase>(&in)) {
+                    auto* intrinsic = llvm::dyn_cast<llvm::IntrinsicInst>(call);
+                    if (!intrinsic || (!is_overflow_op(intrinsic) && intrinsic->mayHaveSideEffects())) return std::nullopt;
+                    continue;
+                }
+                if (llvm::isa<llvm::StoreInst>(&in)) {
+                    p.stores = true;
+                    continue;
+                }
+                switch (in.getOpcode()) {
+                case llvm::Instruction::UDiv:
+                case llvm::Instruction::SDiv:
+                case llvm::Instruction::URem:
+                case llvm::Instruction::SRem: {
+                    auto* by = llvm::dyn_cast<llvm::ConstantInt>(in.getOperand(1));
+                    if (!by || by->isZero() || by->isMinusOne()) return std::nullopt;
+                    break;
+                }
+                case llvm::Instruction::Alloca:
+                case llvm::Instruction::Invoke:
+                case llvm::Instruction::CallBr:
+                case llvm::Instruction::Resume:
+                case llvm::Instruction::IndirectBr: return std::nullopt;
+                default: break;
+                }
+            }
+        }
+
+        // The values carried from round to round: counters, and sums the vectorizer can split
+        // (one operation, used by nothing else in the loop). A checked sum is one of narrow values.
+        for (llvm::PHINode& phi : header->phis()) {
+            if (se.isSCEVable(phi.getType())) {
+                auto* rec = llvm::dyn_cast<llvm::SCEVAddRecExpr>(se.getSCEV(&phi));
+                if (rec && rec->getLoop() == &l && rec->isAffine()) continue;
+            }
+            llvm::Instruction* user = nullptr;
+            for (llvm::User* u : phi.users()) {
+                auto* in = llvm::dyn_cast<llvm::Instruction>(u);
+                if (!in || !l.contains(in)) continue;
+                if (user) return std::nullopt;
+                user = in;
+            }
+            if (!user) return std::nullopt;
+            llvm::Value* next = user;
+            if (auto* op = llvm::dyn_cast<llvm::IntrinsicInst>(user); op && is_overflow_op(op)) {
+                OverflowCheck* check = nullptr;
+                for (OverflowCheck& c : p.overflow) {
+                    if (c.op == op) check = &c;
+                }
+                llvm::Intrinsic::ID id = op->getIntrinsicID();
+                bool sub = id == llvm::Intrinsic::ssub_with_overflow;
+                if (!check || is_multiply(id) || id == llvm::Intrinsic::usub_with_overflow) return std::nullopt;
+                if (op->getArgOperand(sub ? 1 : 0) == &phi && (sub || op->getArgOperand(1) == &phi)) return std::nullopt;   // the sum added to itself
+                if (sub && op->getArgOperand(0) != &phi) return std::nullopt;
+                llvm::Value* term = op->getArgOperand(op->getArgOperand(0) == &phi ? 1 : 0);
+                unsigned     bits = phi.getType()->getIntegerBitWidth();
+                if (bits > 64 || bits < count_bits) return std::nullopt;
+                // Each round adds at most `most`; from a first value of at most a quarter of the
+                // type's range (unsigned: half), `rounds` of them stay inside it.
+                bool         sgn = is_signed(id);
+                llvm::ConstantRange range = sgn ? se.getSignedRange(se.getSCEV(term)) : se.getUnsignedRange(se.getSCEV(term));
+                llvm::APInt  most = sgn ? range.getSignedMax().abs().zext(bits + 1) : range.getUnsignedMax().zext(bits + 1);
+                if (sgn) most = llvm::APIntOps::umax(most, range.getSignedMin().sext(bits + 1).abs());
+                if (most.isZero()) most = llvm::APInt(bits + 1, 1);
+                llvm::APInt room = llvm::APInt::getOneBitSet(bits + 1, sgn ? bits - 2 : bits - 1) - 1;
+                llvm::APInt rounds = room.udiv(most);
+                if (rounds.ult(2)) return std::nullopt;
+                check->sum = &phi;
+                check->rounds = rounds.trunc(bits);
+                next = result_of(op);
+                if (!next) return std::nullopt;
+            } else if (auto* bin = llvm::dyn_cast<llvm::BinaryOperator>(user)) {
+                switch (bin->getOpcode()) {
+                case llvm::Instruction::Add:
+                case llvm::Instruction::Mul:
+                case llvm::Instruction::And:
+                case llvm::Instruction::Or:
+                case llvm::Instruction::Xor:
+                case llvm::Instruction::FAdd:
+                case llvm::Instruction::FMul: break;
+                case llvm::Instruction::Sub:
+                case llvm::Instruction::FSub:
+                    if (bin->getOperand(0) != &phi) return std::nullopt;
+                    break;
+                default: return std::nullopt;
+                }
+            } else if (auto* intrinsic = llvm::dyn_cast<llvm::IntrinsicInst>(user)) {
+                switch (intrinsic->getIntrinsicID()) {
+                case llvm::Intrinsic::smin:
+                case llvm::Intrinsic::smax:
+                case llvm::Intrinsic::umin:
+                case llvm::Intrinsic::umax:
+                case llvm::Intrinsic::minnum:
+                case llvm::Intrinsic::maxnum: break;
+                default: return std::nullopt;
+                }
+            } else {
+                return std::nullopt;
+            }
+            if (phi.getIncomingValueForBlock(latch) != next) return std::nullopt;
+            for (llvm::User* u : next->users()) {
+                auto* in = llvm::dyn_cast<llvm::Instruction>(u);
+                if (in && l.contains(in) && in != &phi) return std::nullopt;
+            }
+        }
+        for (const OverflowCheck& c : p.overflow) {
+            if (!c.sum && !can_detect(c.op)) return std::nullopt;
+            if (!c.sum && p.stores && !panic_call(c.trap)) return std::nullopt;
+        }
+
+        // A value of a check that failed (and whatever is computed from it, also through memory)
+        // must not decide where the loop reads, writes or goes.
+        llvm::SmallPtrSet<llvm::Instruction*, 32> tainted;
+        llvm::SmallVector<llvm::Instruction*, 32> work;
+        auto taint = [&](llvm::Instruction* in) {
+            if (l.contains(in) && tainted.insert(in).second) work.push_back(in);
+        };
+        for (const OverflowCheck& c : p.overflow) {
+            if (!c.sum) taint(c.op);
+        }
+        bool memory = false;
+        while (!work.empty()) {
+            llvm::Instruction* in = work.pop_back_val();
+            for (llvm::User* u : in->users()) {
+                auto* user = llvm::dyn_cast<llvm::Instruction>(u);
+                if (!user || !l.contains(user)) continue;
+                if (auto* br = llvm::dyn_cast<llvm::BranchInst>(user)) {   // only its own check
+                    bool own = false;
+                    for (const OverflowCheck& c : p.overflow) own = own || c.branch == br;
+                    if (!own) return std::nullopt;
+                    continue;
+                }
+                if (llvm::isa<llvm::SwitchInst>(user) || llvm::isa<llvm::GetElementPtrInst>(user) || llvm::isa<llvm::LoadInst>(user) ||
+                    llvm::isa<llvm::IntToPtrInst>(user)) {
+                    return std::nullopt;
+                }
+                if (auto* st = llvm::dyn_cast<llvm::StoreInst>(user)) {
+                    if (st->getPointerOperand() == in) return std::nullopt;
+                    if (!memory) {
+                        memory = true;
+                        for (llvm::BasicBlock* b : l.blocks()) {
+                            for (llvm::Instruction& other : *b) {
+                                if (llvm::isa<llvm::LoadInst>(&other)) taint(&other);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                switch (user->getOpcode()) {
+                case llvm::Instruction::UDiv:
+                case llvm::Instruction::SDiv:
+                case llvm::Instruction::URem:
+                case llvm::Instruction::SRem: return std::nullopt;
+                default: break;
+                }
+                taint(user);
+            }
+        }
+        return p;
+    }
+
+    // The failure block of a recorded check in a loop that stores: the check's panic without the
+    // values, which the loop has since replaced.
+    static void report(llvm::Function& fn, llvm::BasicBlock* block, llvm::BasicBlock* trap) {
+        llvm::CallInst* panic = panic_call(trap);
+        auto*           text = llvm::cast<llvm::GlobalVariable>(panic->getArgOperand(1)->stripPointerCasts());
+        std::string     message = llvm::cast<llvm::ConstantDataArray>(text->getInitializer())->getRawDataValues().str();
+        if (size_t value = message.find_first_of("\x01\x02"); value != std::string::npos) message.resize(value);
+        while (!message.empty() && (message.back() == ' ' || message.back() == ':')) message.pop_back();
+        message += "; found when its loop was done, so the values are not known";
+        llvm::Constant* data = llvm::ConstantDataArray::getString(fn.getContext(), message, false);
+        auto* global = new llvm::GlobalVariable(*fn.getParent(), data->getType(), true, llvm::GlobalValue::PrivateLinkage, data, ".msg.late");
+        global->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+        llvm::IRBuilder<> ir(block);
+        llvm::Type*       i128 = panic->getArgOperand(3)->getType();
+        llvm::CallInst*   call = ir.CreateCall(panic->getFunctionType(), panic->getCalledOperand(),
+                                               {panic->getArgOperand(0), global, llvm::ConstantInt::get(panic->getArgOperand(2)->getType(), message.size()),
+                                                llvm::ConstantInt::get(i128, 0), llvm::ConstantInt::get(i128, 0)});
+        call->setCallingConv(panic->getCallingConv());
+        call->setMetadata("edax.message", panic->getMetadata("edax.message"));
+        bool after = false;
+        for (llvm::Instruction& in : *panic->getParent()) {
+            if (&in == panic) {
+                after = true;
+            } else if (after && llvm::isa<llvm::CallInst>(&in) && !llvm::isa<llvm::DbgInfoIntrinsic>(&in)) {
+                ir.Insert(in.clone());
+            }
+        }
+        ir.CreateUnreachable();
+    }
+
+    static void version(llvm::Function& fn, llvm::Loop& l, Plan& p, llvm::LoopInfo& li, llvm::DominatorTree& dt, llvm::ScalarEvolution& se) {
+        llvm::LLVMContext& ctx = fn.getContext();
+        std::string        name = l.getHeader()->getName().str();
+        llvm::formLCSSA(l, dt, &li, &se);
+        llvm::BasicBlock* entry = l.getLoopPreheader();
+        llvm::BasicBlock* checked = llvm::SplitBlock(entry, entry->getTerminator(), &dt, &li, nullptr, name + ".checked");
+
+        // The tests before the loop.
+        llvm::IRBuilder<> ir(entry->getTerminator());
+#if LLVM_VERSION_MAJOR >= 22
+        llvm::SCEVExpander expander(se, "edax.checks");
+#else
+        llvm::SCEVExpander expander(se, fn.getParent()->getDataLayout(), "edax.checks");
+#endif
+        llvm::Value* count = expander.expandCodeFor(p.count, p.count->getType(), entry->getTerminator());
+        llvm::Value* fits = ir.getTrue();
+        for (const BoundsCheck& b : p.bounds) {
+            llvm::Type*  type = b.index->getType();
+            llvm::Value* start = expander.expandCodeFor(b.index->getStart(), type, entry->getTerminator());
+            llvm::Value* rounds = ir.CreateZExt(count, type);
+            llvm::Value* none = ir.getFalse();
+            if (b.after_exit) {   // the last round leaves before the check
+                none = ir.CreateICmpEQ(rounds, llvm::ConstantInt::get(type, 0));
+                rounds = ir.CreateSub(rounds, llvm::ConstantInt::get(type, 1));
+            }
+            llvm::Value* ok = nullptr;
+            if (b.down) {
+                ok = ir.CreateAnd(ir.CreateICmpULE(rounds, start), ir.CreateICmpULT(start, b.length));
+            } else {
+                llvm::Value* last = ir.CreateAdd(start, rounds);
+                ok = ir.CreateAnd(ir.CreateICmpUGE(last, start), ir.CreateICmpULT(last, b.length));
+            }
+            fits = ir.CreateAnd(fits, ir.CreateOr(none, ok));
+        }
+        for (const OverflowCheck& c : p.overflow) {
+            if (!c.sum) continue;
+            auto*        type = llvm::cast<llvm::IntegerType>(c.sum->getType());
+            unsigned     bits = type->getBitWidth();
+            llvm::Value* first = c.sum->getIncomingValueForBlock(checked);
+            llvm::Value* small = nullptr;
+            if (is_signed(c.op->getIntrinsicID())) {   // -2^(bits-2) <= first <= 2^(bits-2)
+                llvm::APInt quarter = llvm::APInt::getOneBitSet(bits, bits - 2);
+                small = ir.CreateICmpULE(ir.CreateAdd(first, llvm::ConstantInt::get(type, quarter)), llvm::ConstantInt::get(type, quarter.shl(1)));
+            } else {
+                small = ir.CreateICmpULE(first, llvm::ConstantInt::get(type, llvm::APInt::getOneBitSet(bits, bits - 1)));
+            }
+            llvm::Value* few = ir.CreateICmpULT(ir.CreateZExt(count, type), llvm::ConstantInt::get(type, c.rounds));
+            fits = ir.CreateAnd(fits, ir.CreateAnd(small, few));
+        }
+
+        // The fast version, entered when the tests hold.
+        llvm::ValueToValueMapTy                  map;
+        llvm::SmallVector<llvm::BasicBlock*, 16> blocks;
+        llvm::Loop* fast = llvm::cloneLoopWithPreheader(checked, entry, &l, map, ".fast", &li, &dt, blocks);
+        llvm::remapInstructionsInBlocks(blocks, map);
+        llvm::BasicBlock* fast_entry = fast->getLoopPreheader();
+        llvm::BasicBlock* fast_header = fast->getHeader();
+        llvm::BasicBlock* fast_latch = fast->getLoopLatch();
+        {
+            llvm::Instruction* old = entry->getTerminator();
+            ir.SetInsertPoint(old);
+            ir.CreateCondBr(fits, fast_entry, checked);
+            old->eraseFromParent();
+        }
+        auto copy = [&](llvm::Value* v) -> llvm::Value* {
+            auto it = map.find(v);
+            return it != map.end() ? static_cast<llvm::Value*>(it->second) : v;
+        };
+        auto stay_in_loop = [&](llvm::BranchInst* original) {
+            auto*              br = llvm::cast<llvm::BranchInst>(copy(original));
+            llvm::BasicBlock*  stay = br->getSuccessor(l.contains(original->getSuccessor(0)) ? 0 : 1);
+            llvm::IRBuilder<>  at(br);
+            at.CreateBr(stay);
+            br->eraseFromParent();
+        };
+        for (const BoundsCheck& b : p.bounds) stay_in_loop(b.branch);
+        std::sort(p.overflow.begin(), p.overflow.end(), [&](const OverflowCheck& a, const OverflowCheck& b) { return a.op != b.op && dt.dominates(a.op, b.op); });
+        struct Recorded {
+            llvm::Value*      failed;
+            llvm::BasicBlock* trap;
+        };
+        std::vector<Recorded> recorded;
+        for (const OverflowCheck& c : p.overflow) {
+            auto*             op = llvm::cast<llvm::IntrinsicInst>(copy(c.op));
+            llvm::IRBuilder<> at(op);
+            llvm::Value*      value = nullptr;
+            llvm::Value*      overflow = at.getFalse();
+            if (c.sum) {
+                bool sgn = is_signed(op->getIntrinsicID());
+                bool sub = op->getIntrinsicID() == llvm::Intrinsic::ssub_with_overflow;
+                value = sub ? at.CreateSub(op->getArgOperand(0), op->getArgOperand(1), "", !sgn, sgn) : at.CreateAdd(op->getArgOperand(0), op->getArgOperand(1), "", !sgn, sgn);
+            } else {
+                std::tie(value, overflow) = detect(at, op);
+                llvm::IRBuilder<> top(fast_header, fast_header->begin());
+                llvm::PHINode*    before = top.CreatePHI(at.getInt1Ty(), 2, "overflow.before");
+                llvm::Value*      now = at.CreateOr(before, overflow, "overflow.seen");
+                before->addIncoming(at.getFalse(), fast_entry);
+                before->addIncoming(now, fast_latch);
+                recorded.push_back({dt.dominates(c.op->getParent(), p.counted) ? now : static_cast<llvm::Value*>(before), c.trap});
+            }
+            for (llvm::User* u : llvm::make_early_inc_range(op->users())) {
+                auto* part = llvm::cast<llvm::ExtractValueInst>(u);
+                part->replaceAllUsesWith(part->getIndices()[0] == 0 ? value : overflow);
+                part->eraseFromParent();
+            }
+            stay_in_loop(c.branch);
+            op->eraseFromParent();
+        }
+
+        // After the fast version: the recorded checks, then on as after the loop.
+        llvm::BasicBlock* done = llvm::BasicBlock::Create(ctx, name + ".done", &fn, checked);
+        llvm::cast<llvm::BasicBlock>(copy(p.counted))->getTerminator()->replaceSuccessorWith(p.out, done);
+        for (llvm::PHINode& phi : p.out->phis()) phi.addIncoming(copy(phi.getIncomingValueForBlock(p.counted)), done);
+        if (llvm::Loop* parent = l.getParentLoop()) parent->addBasicBlockToLoop(done, li);
+        llvm::IRBuilder<> end(done);
+        if (recorded.empty()) {
+            end.CreateBr(p.out);
+        } else {
+            llvm::Value* any = recorded[0].failed;
+            for (size_t i = 1; i < recorded.size(); ++i) any = end.CreateOr(any, recorded[i].failed);
+            if (!p.stores) {   // nothing was stored: the checked version finds the panic
+                end.CreateCondBr(any, checked, p.out);
+            } else {
+                llvm::BasicBlock* which = llvm::BasicBlock::Create(ctx, name + ".overflow", &fn, checked);
+                end.CreateCondBr(any, which, p.out);
+                end.SetInsertPoint(which);
+                for (size_t i = 0; i < recorded.size(); ++i) {
+                    llvm::BasicBlock* found = llvm::BasicBlock::Create(ctx, name + ".overflow.found", &fn, checked);
+                    report(fn, found, recorded[i].trap);
+                    if (i + 1 == recorded.size()) {
+                        end.CreateBr(found);
+                    } else {
+                        llvm::BasicBlock* next = llvm::BasicBlock::Create(ctx, name + ".overflow.next", &fn, checked);
+                        end.CreateCondBr(recorded[i].failed, found, next);
+                        end.SetInsertPoint(next);
+                    }
+                }
+            }
+        }
+        dt.recalculate(fn);
+        se.forgetLoop(&l);
+        if (llvm::Loop* parent = l.getParentLoop()) se.forgetLoop(parent);
+    }
+
+    llvm::PreservedAnalyses run(llvm::Function& fn, llvm::FunctionAnalysisManager& fam) {
+        if (fn.hasOptNone() || fn.hasMinSize()) return llvm::PreservedAnalyses::all();
+        llvm::LoopInfo&        li = fam.getResult<llvm::LoopAnalysis>(fn);
+        llvm::DominatorTree&   dt = fam.getResult<llvm::DominatorTreeAnalysis>(fn);
+        llvm::ScalarEvolution& se = fam.getResult<llvm::ScalarEvolutionAnalysis>(fn);
+        std::vector<llvm::Loop*> innermost;
+        for (llvm::Loop* l : li.getLoopsInPreorder()) {
+            if (l->isInnermost()) innermost.push_back(l);
+        }
+        bool changed = false;
+        for (llvm::Loop* l : innermost) {
+            if (std::optional<Plan> p = plan(*l, dt, se)) {
+                version(fn, *l, *p, li, dt, se);
+                changed = true;
+            }
+        }
+        return changed ? llvm::PreservedAnalyses::none() : llvm::PreservedAnalyses::all();
+    }
+};
+
+// A small struct that is chosen (`select`) or merged (`phi`) as one value and then only taken
+// apart: the choice is made per field instead. The generator passes results, options and enums
+// with payloads around as whole values; LLVM follows the fields of such a value through a
+// function, but not through a select or phi of the whole, so what it knows about a field (its
+// range, that it is a constant) ended there and the checks on it stayed.
+struct SplitAggregateChoices : llvm::PassInfoMixin<SplitAggregateChoices> {
+    static bool only_taken_apart(llvm::Instruction* in) {
+        if (in->use_empty()) return false;
+        for (llvm::User* u : in->users()) {
+            if (!llvm::isa<llvm::ExtractValueInst>(u)) return false;
+        }
+        return true;
+    }
+
+    static bool split(llvm::Instruction* whole) {
+        std::map<std::vector<unsigned>, llvm::Value*> fields;
+        for (llvm::User* u : llvm::make_early_inc_range(whole->users())) {
+            auto*                 part = llvm::cast<llvm::ExtractValueInst>(u);
+            std::vector<unsigned> path(part->idx_begin(), part->idx_end());
+            llvm::Value*&         field = fields[path];
+            if (!field) {
+                if (auto* choice = llvm::dyn_cast<llvm::SelectInst>(whole)) {
+                    llvm::IRBuilder<> ir(choice);
+                    field = ir.CreateSelect(choice->getCondition(), ir.CreateExtractValue(choice->getTrueValue(), path),
+                                            ir.CreateExtractValue(choice->getFalseValue(), path));
+                } else {
+                    auto*             merge = llvm::cast<llvm::PHINode>(whole);
+                    llvm::IRBuilder<> ir(merge);
+                    llvm::PHINode*    one = ir.CreatePHI(part->getType(), merge->getNumIncomingValues());
+                    field = one;
+                    for (unsigned i = 0; i < merge->getNumIncomingValues(); ++i) {
+                        llvm::Value*      from = merge->getIncomingValue(i);
+                        llvm::BasicBlock* block = merge->getIncomingBlock(i);
+                        llvm::Value*      value = one;   // the merge itself, coming around a loop
+                        if (from != merge) {
+                            int earlier = one->getBasicBlockIndex(block);   // a block can come in twice (a switch)
+                            if (earlier >= 0) {
+                                value = one->getIncomingValue(static_cast<unsigned>(earlier));
+                            } else {
+                                llvm::IRBuilder<> at(block->getTerminator());
+                                value = at.CreateExtractValue(from, path);
+                            }
+                        }
+                        one->addIncoming(value, block);
+                    }
+                }
+            }
+            part->replaceAllUsesWith(field);
+            part->eraseFromParent();
+        }
+        whole->eraseFromParent();
+        return true;
+    }
+
+    llvm::PreservedAnalyses run(llvm::Function& fn, llvm::FunctionAnalysisManager&) {
+        if (fn.hasOptNone()) return llvm::PreservedAnalyses::all();
+        bool changed = false;
+        for (int round = 0; round < 6; ++round) {   // a split reaches the values that came in, which may be choices too
+            std::vector<llvm::Instruction*> found;
+            for (llvm::Instruction& in : llvm::instructions(fn)) {
+                if ((llvm::isa<llvm::SelectInst>(&in) || llvm::isa<llvm::PHINode>(&in)) && in.getType()->isStructTy() && only_taken_apart(&in)) found.push_back(&in);
+            }
+            if (found.empty()) break;
+            for (llvm::Instruction* in : found) {
+                if (only_taken_apart(in)) changed |= split(in);
+            }
+        }
+        if (!changed) return llvm::PreservedAnalyses::all();
+        llvm::PreservedAnalyses kept;
+        kept.preserveSet<llvm::CFGAnalyses>();
+        return kept;
+    }
+};
+
 // How LLVM's pipeline is tuned, in every pipeline that optimizes. LLVM's own default leaves the
 // SLP vectorizer off (clang turns it on from -O2): it is the pass that turns the four multiplies
 // of a vec4 operation into one, which the code of std::math (and any struct of floats) relies on.
@@ -9381,9 +10083,12 @@ void register_edax_passes(llvm::PassBuilder& pb) {
     pb.registerScalarOptimizerLateEPCallback([](llvm::FunctionPassManager& fpm, llvm::OptimizationLevel) {
         fpm.addPass(SpanAliasScopes());
     });
+    pb.registerPeepholeEPCallback([](llvm::FunctionPassManager& fpm, llvm::OptimizationLevel) { fpm.addPass(SplitAggregateChoices()); });
     pb.registerVectorizerStartEPCallback([](llvm::FunctionPassManager& fpm, llvm::OptimizationLevel) {
         fpm.addPass(ConditionalStoreSelect());
         fpm.addPass(llvm::InstCombinePass());
+        fpm.addPass(llvm::LoopSimplifyPass());
+        fpm.addPass(LoopCheckVersioning());
     });
 }
 
@@ -10181,6 +10886,50 @@ bool emit_object(llvm::Module& mod, const llvm::Target* target, const std::strin
     return true;
 }
 
+// Makes the runtime's functions and variables (`edax_...`) internal, like the program's own
+// functions. The optimizer then sees every caller: a runtime function the program doesn't use
+// goes away, and with no caller of edax_set_panic_hook the panic path calls no unknown function,
+// so a call that can panic no longer counts as one that may read or change the program's
+// globals. Names the module's assembly text mentions stay as they are.
+void internalize_runtime(llvm::Module& mod) {
+    llvm::StringRef assembly = mod.getModuleInlineAsm();
+    auto internal = [&](llvm::GlobalValue& value) {
+        if (value.isDeclaration() || !value.hasExternalLinkage() || !value.getName().starts_with("edax_") || assembly.contains(value.getName())) return;
+        value.setLinkage(llvm::GlobalValue::InternalLinkage);
+    };
+    for (llvm::Function& fn : mod) internal(fn);
+    for (llvm::GlobalVariable& global : mod.globals()) internal(global);
+    // Without a caller of edax_set_panic_hook there is never a hook: the panic path's read of it
+    // is null, and its call through the hook goes away.
+    llvm::Function*       set_hook = mod.getFunction("edax_set_panic_hook");
+    llvm::GlobalVariable* hook = mod.getNamedGlobal("edax_panic_hook");
+    if (set_hook && hook && set_hook->hasInternalLinkage() && hook->hasInternalLinkage() && set_hook->use_empty()) {
+        set_hook->eraseFromParent();
+        for (llvm::User* user : llvm::make_early_inc_range(hook->users())) {
+            auto* swap = llvm::dyn_cast<llvm::AtomicRMWInst>(user);
+            if (!swap || swap->getPointerOperand() != hook || swap->getOperation() != llvm::AtomicRMWInst::Xchg) continue;
+            swap->replaceAllUsesWith(llvm::Constant::getNullValue(swap->getType()));
+            swap->eraseFromParent();
+        }
+        // A panic then only prints and ends the process. The ones a check calls read nothing
+        // but what their arguments point to (the place, the text) and change nothing of the
+        // program's, which the optimizer can't see through their calls into the C library: a
+        // function that can only panic no longer makes its caller load its globals and fields
+        // again. (edax_panic_buf reads a formatted text through its argument and stays as it is.)
+        llvm::MemoryEffects prints = llvm::MemoryEffects::argMemOnly(llvm::ModRefInfo::Ref) | llvm::MemoryEffects::inaccessibleMemOnly(llvm::ModRefInfo::ModRef);
+        for (const char* name : {"edax_panic_values", "edax_panic_str", "edax_panic_end"}) {
+            if (llvm::Function* panic = mod.getFunction(name); panic && panic->hasInternalLinkage()) panic->setMemoryEffects(prints);
+        }
+        // The same for the stop for a debugger between them (an intrinsic: said at each call).
+        for (llvm::Function& fn : mod) {
+            for (llvm::Instruction& in : llvm::instructions(fn)) {
+                auto* call = llvm::dyn_cast<llvm::IntrinsicInst>(&in);
+                if (call && call->getIntrinsicID() == llvm::Intrinsic::debugtrap) call->setMemoryEffects(llvm::MemoryEffects::inaccessibleMemOnly(llvm::ModRefInfo::ModRef));
+            }
+        }
+    }
+}
+
 // The object cache (debug builds). A program is compiled in units (the "edax-unit" attribute the
 // generator puts on each function, see Gen::unit_of): each unit becomes a module of its own, and
 // its object code is stored under a hash of that module's IR text and of everything else that
@@ -10948,6 +11697,9 @@ bool build_module(std::unique_ptr<llvm::Module> mod, const std::string& out_path
         if (!compile_units(*mod, target, triple_name, cache_dir, codegen.optimization, asan, tsan, objects, error)) return false;
         temporary = false;
     } else {
+        // An optimized executable with nothing else linked in is the whole program: nothing
+        // outside this module can name the runtime's functions and variables.
+        if (own_code_optimized && !codegen.shared && !hot && extra_inputs.empty() && !pgo && !asan && !tsan) internalize_runtime(*mod);
         std::string object_path = out_path + ".o";
         if (!emit_object(*mod, target, triple_name, level, asan, tsan, object_path, error, codegen.profile_generate, codegen.profile_use)) {
             return false;

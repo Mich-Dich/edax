@@ -1,0 +1,24 @@
+// RUN: edaxc run --mode=release %s
+// A loop that stores: an overflow is found when the loop is done, and the panic names the
+// operation without the values.
+import std;
+
+@std::inline_never
+void scale(std::span<i32> a, std::span_mut<i32> b) {
+    for (usize i : 0..a.length()) { b[i] = a[i] * 3 + b[i]; }
+}
+
+i32 main() {
+    mut std::darray<i32> a = default;
+    mut std::darray<i32> b = default;
+    for (i32 i : 0..1000) {
+        a.push(i);
+        b.push(1000 - i);
+    }
+    scale(a.as_span(), b.as_mut_span());
+    std::println(f"{b[999]}");
+    b[700] = 2147483000;
+    scale(a.as_span(), b.as_mut_span());
+    std::println("not reached");
+    return 0;
+}

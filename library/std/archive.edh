@@ -47,9 +47,12 @@ namespace std::archive {
         void write(T& value) mut;
 
         void write_u8(u8 value) mut;
+        @std::inline_always
         void write_u32(u32 value) mut;
+        @std::inline_always
         void write_u64(u64 value) mut;
         // Bytes as they are, without a length.
+        @std::inline_always
         void write_bytes(std::span<u8> raw) mut;
         // A length (u64), then the text's bytes.
         void write_text(std::str text) mut;
@@ -75,8 +78,11 @@ namespace std::archive {
         std::result<void, std::archive::error> read(mut T& into) mut;
 
         std::result<u8, std::archive::error> read_u8() mut;
+        @std::inline_always
         std::result<u32, std::archive::error> read_u32() mut;
+        @std::inline_always
         std::result<u64, std::archive::error> read_u64() mut;
+        @std::inline_always
         std::result<std::span<u8>, std::archive::error> read_bytes(usize count) mut;
         // What write_text wrote, checked to be UTF-8.
         std::result<std::str, std::archive::error> read_text() mut;

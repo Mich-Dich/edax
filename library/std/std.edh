@@ -181,7 +181,43 @@ namespace std {
     view struct arena_allocator : std::allocator {
         arena& source;
 
+        @std::inline_always
         std::raw_ptr<mut u8> allocate(usize size, usize alignment) mut override;
+        @std::inline_always
+        unsafe void free(std::raw_ptr<mut u8> block, usize size, usize alignment) mut override;
+        unsafe std::raw_ptr<mut u8> reallocate(std::raw_ptr<mut u8> block, usize old_size, usize new_size, usize alignment) mut override;
+    }
+
+    // Blocks of one size, for many objects of one type that come and go in any order. A freed
+    // block is the next one handed out, so memory stays in the cache; blocks come from chunks
+    // of the global heap, which the pool keeps until it is destroyed.
+    class pool : unsafe std::sendable {
+    public:
+        // A pool of blocks of `block_size` bytes aligned to `alignment` (a power of two).
+        static pool make(usize block_size, usize alignment);
+
+        // A pool of blocks that hold one `T`.
+        template<type T>
+        static pool of();
+
+        // An allocator that takes its memory from this pool. It borrows the pool: a view, so
+        // every container using it is a view too and can't outlive the pool.
+        pool_allocator allocator();
+
+        // The size of one block in bytes.
+        usize block_size();
+
+        ~pool();
+    }
+
+    // Memory from a `std::pool`. A request that doesn't fit one block (larger, or aligned more
+    // strictly) goes to the global heap instead, so any type can use it.
+    view struct pool_allocator : std::allocator {
+        pool& source;
+
+        @std::inline_always
+        std::raw_ptr<mut u8> allocate(usize size, usize alignment) mut override;
+        @std::inline_always
         unsafe void free(std::raw_ptr<mut u8> block, usize size, usize alignment) mut override;
         unsafe std::raw_ptr<mut u8> reallocate(std::raw_ptr<mut u8> block, usize old_size, usize new_size, usize alignment) mut override;
     }
@@ -819,6 +855,7 @@ namespace std {
         static unique_ptr<T, A> make(T value);
 
         // Moves `value` into memory from `alloc`.
+        @std::inline_always
         static unique_ptr<T, A> make_in(T value, A alloc);
 
         T& operator*();

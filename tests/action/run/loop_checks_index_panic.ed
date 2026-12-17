@@ -1,0 +1,19 @@
+// RUN: edaxc run --mode=release %s
+// An index past the end inside a loop whose checks are tested before it: the checked loop runs
+// instead and panics at the index as before, after the rounds that were in range.
+import std;
+
+@std::inline_never
+i64 first(std::span<i32> data, usize n) {
+    mut i64 s = 0;
+    for (usize i : 0..n) { s += cast<i64>(data[i]); }
+    return s;
+}
+
+i32 main() {
+    mut std::darray<i32> data = default;
+    for (i32 i : 0..100) { data.push(i); }
+    std::println(f"{first(data.as_span(), 100)}");
+    std::println(f"{first(data.as_span(), 101)}");
+    return 0;
+}

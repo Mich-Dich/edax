@@ -37,7 +37,7 @@ i32 main() {
             usize a = cast<usize>(i % 4096) * 24;
             usize b = cast<usize>((i *% 2654435761) % 4096) * 24;
             i32 c = memcmp(rec.offset(a), rec.offset(b), 24);
-            if (c > 0) { order += 1; } else if (c < 0) { order -= 1; }
+            order += cast<i64>(c > 0) - cast<i64>(c < 0);
             lengths += cast<u64>(strlen(base.offset(starts[cast<usize>(i % 100000)])));
         }
     }

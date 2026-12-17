@@ -1,0 +1,43 @@
+// RUN: edaxc run --mode=release %s
+// A router with events of up to 8 plain bytes (carried inside the router's parcels) next to a
+// larger one (on the heap): every inbox gets every event of its type, a full inbox counts drops.
+import std;
+
+struct tick { u32 frame = 0; u16 part = 0; bool last = false; }
+struct moved { u64 who = 0; f64 x = 0.0; f64 y = 0.0; }
+
+i32 main() {
+    mut std::event::router r = std::event::router::make();
+    mut std::event::inbox<tick> a = r.subscribe<tick>(std::event::inbox_options{ .capacity = 64 });
+    mut std::event::inbox<tick> b = r.subscribe<tick>(std::event::inbox_options{ .capacity = 4 });
+    mut std::event::inbox<moved> c = r.subscribe<moved>(std::event::inbox_options{ .capacity = 64 });
+    mut std::event::inbox<u8> d = r.subscribe<u8>(std::event::inbox_options{ .capacity = 64 });
+    for (u32 frame : 0..3) {
+        for (u16 part : 0..6) {
+            r.post(tick{ .frame = frame, .part = part, .last = part == 5 });
+            if (part % 2 == 0) { r.post(moved{ .who = cast<u64>(frame) * 10 + cast<u64>(part), .x = 0.5, .y = -1.25 }); }
+            r.post(cast::truncate<u8>(frame * 6 + cast<u32>(part)));
+        }
+        r.post(-1.5f64);   // nobody listens
+        std::println(f"delivered {r.deliver()}");
+        mut u64 ticks = 0;
+        for (tick t : a) { ticks += cast<u64>(t.frame) * 100 + cast<u64>(t.part) + (if (t.last) { 1000 } else { 0 }); }
+        mut u64 few = 0;
+        for (tick t : b) { few += cast<u64>(t.part); }
+        mut f64 where = 0.0;
+        for (moved m : c) { where += cast::round<f64>(m.who) + m.x + m.y; }
+        mut u64 bytes = 0;
+        for (u8 v : d) { bytes += cast<u64>(v); }
+        std::println(f"{ticks} {few} {where} {bytes} dropped {b.dropped()}");
+    }
+    std::event::poster p = r.poster();
+    std::thread::handle<void> t = std::thread::spawn([move p]() {
+        for (u32 k : 0..20) { _ = p.post(tick{ .frame = 9, .part = cast::truncate<u16>(k) }); }
+    });
+    t.join();
+    std::println(f"delivered {r.deliver()}");
+    mut u64 late = 0;
+    for (tick e : a) { late += cast<u64>(e.part); }
+    std::println(f"{late}");
+    return 0;
+}

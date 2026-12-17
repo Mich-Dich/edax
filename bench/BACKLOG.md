@@ -46,7 +46,7 @@ Status: **done** (in `bench/edax` and `bench/cpp`, or `bench/compile` for the co
 | 35 | Memory and ownership | `shared_pointers` | shared_ptr clone/release | std::shared_ptr, boost::shared_ptr | done | 0.93x |  |
 | 36 | Memory and ownership | `frame_alloc` | small objects from an arena reset per frame | std::pmr::monotonic_buffer_resource, Boost.Pool | done | 1.31x |  |
 | 37 | Memory and ownership | `arena_alloc` | many small objects freed together | std::pmr::monotonic_buffer_resource | done | 0.32x (cloud) |  |
-| 38 | Memory and ownership | `pool_alloc` | fixed-size objects in random order | boost::pool | done | 2.48x (cloud) | std has no pool allocator |
+| 38 | Memory and ownership | `pool_alloc` | fixed-size objects in random order | boost::pool | done | 1.29x (cloud) | std::pool (new) with std::unique_ptr; was 3.04x (cloud) on the global heap |
 | 39 | Memory and ownership | `unique_ptr_tree` | build and destroy a binary tree | std::unique_ptr | done | 0.94x (cloud) |  |
 | 40 | Memory and ownership | `weak_pointers` | a cache with weak references | std::weak_ptr | done | 0.93x (cloud) |  |
 | 41 | Memory and ownership | `move_heavy` | moving darray<string> around | std::vector<std::string> | done | 0.95x (cloud) |  |
@@ -54,7 +54,7 @@ Status: **done** (in `bench/edax` and `bench/cpp`, or `bench/compile` for the co
 | 43 | Language features | `callbacks` | stored std::functions called | std::function, boost::function | done | 0.96x |  |
 | 44 | Language features | `virtual_calls` | interface dispatch through unique_ptr | C++ virtual through unique_ptr | done | 1.37x |  |
 | 45 | Language features | `variant_calls` | enum with payloads and match | std::variant, Boost.Variant2 | done | 0.99x |  |
-| 46 | Language features | `errors` | result and ? through three calls | exceptions, Boost.Outcome | done | 1.45x |  |
+| 46 | Language features | `errors` | result and ? through three calls | exceptions, Boost.Outcome | done | 1.14x (cloud) | a result chosen as one value is chosen per field, so the checks on the value are gone; was 1.39x (cloud) |
 | 47 | Language features | `checked_math` | arithmetic with overflow checks | __builtin_*_overflow, Boost.SafeNumerics | done | 0.65x |  |
 | 48 | Language features | `reflection` | generic code over fields | Boost.Describe | done | 1.11x |  |
 | 49 | Language features | `generators` | generator handing out values | C++20 coroutine, Boost.Coroutine2 | done | 0.82x |  |
@@ -68,9 +68,9 @@ Status: **done** (in `bench/edax` and `bench/cpp`, or `bench/compile` for the co
 | 57 | Language features | `bounds_checks_cost` | hot loops, checked vs @std::no_checks_left | vector::at, operator[] | done | 1.00x (cloud) |  |
 | 58 | Language features | `overflow_checks_cost` | integer-heavy code, checks vs wrapping ops | plain C++ | done | 1.04x (cloud) |  |
 | 59 | Language features | `simd_explicit` | f32x4/f32x8 kernels | std::experimental::simd, intrinsics | done | 1.04x (cloud) |  |
-| 60 | Language features | `auto_vectorize` | plain loops the compiler should vectorize | clang, GCC | done | 3.39x (cloud) | overflow and bounds checks keep the loop from vectorizing |
+| 60 | Language features | `auto_vectorize` | plain loops the compiler should vectorize | clang, GCC | done | 0.86x (cloud) | the loops run in a version whose checks are tested before or after the loop, which LLVM vectorizes; was 3.15x (cloud). The C++ side has the same overflow checks and stays scalar |
 | 61 | Language features | `coroutine_pipeline` | chained generators (filter, map, take) | std::generator, ranges | done | 0.79x (cloud) |  |
-| 62 | Language features | `recursion` | fib, Ackermann, tree walks | C++ | done | 5.87x (cloud) | GCC turns the recursive fib into a loop |
+| 62 | Language features | `recursion` | fib, Ackermann, tree walks | C++ | done | 3.10x (cloud) | GCC turns the recursive fib into a loop; clang++ needs 1.9x of g++'s time on the C++ file too |
 | 63 | Concurrency | `channels` | 2 producers through a bounded channel | mutex queue, Boost.Lockfree queue | done | 0.67x |  |
 | 64 | Concurrency | `spsc_ring` | wait-free single producer/consumer ring | Boost.Lockfree spsc_queue | done | 1.23x |  |
 | 65 | Concurrency | `mutex_contention` | 2 threads on one mutex | std::mutex, boost::mutex | done | 0.85x |  |
@@ -85,12 +85,12 @@ Status: **done** (in `bench/edax` and `bench/cpp`, or `bench/compile` for the co
 | 74 | Concurrency | `condition_variable_pingpong` | wake-up latency between two threads | std::condition_variable | done | 0.79x (cloud) |  |
 | 75 | Concurrency | `fiber_scheduler` | 100k fibers yielding to each other | Boost.Fiber | done | 2.63x (cloud) |  |
 | 76 | Concurrency | `thread_spawn` | create and join threads | std::thread | done | 1.06x (cloud) |  |
-| 77 | I/O and system | `logging` | std::log to a file sink | Boost.Log, std::format + fwrite | done | 5.02x |  |
-| 78 | I/O and system | `archive` | std::archive save and load | hand-written, Boost.Serialization | done | 1.78x |  |
+| 77 | I/O and system | `logging` | std::log to a file sink | Boost.Log, std::format + fwrite | done | 5.26x (cloud) | file streams copy a write as a block (15 % fewer instructions), but the time on the 2-core cloud machine rose from 0.39 s to 0.46 s: measure on the PC. 0.84x against Boost.Log |
+| 78 | I/O and system | `archive` | std::archive save and load | hand-written, Boost.Serialization | done | 1.94x (cloud) | the reader's and writer's small functions are inlined (27 % fewer instructions); 0.88x against Boost.Serialization. The format writes a name hash per field |
 | 79 | I/O and system | `file_read_big` | read a 1 GB file | std::ifstream, fread | done | 1.15x (cloud) | read_bytes reads straight into the array (it pushed byte by byte); was 2.6x |
 | 80 | I/O and system | `file_write_many` | 10k small files | std::filesystem, fwrite | done | 0.87x (cloud) |  |
 | 81 | I/O and system | `directory_walk` | walk a large tree | recursive_directory_iterator | done | 0.28x (cloud) |  |
-| 82 | I/O and system | `mmap_read` | memory-mapped reading (if supported) | mmap in C | done | 2.65x (cloud) |  |
+| 82 | I/O and system | `mmap_read` | memory-mapped reading (if supported) | mmap in C | done | 0.92x (cloud) | the checked sum of bytes is proved before the loop and vectorized; was 1.37x (cloud) |
 | 83 | I/O and system | `process_spawn` | start `true` 1000 times | posix_spawn, Boost.Process | done | 1.03x (cloud) |  |
 | 84 | I/O and system | `env_and_time` | now() 100M times | std::chrono::steady_clock | done | 0.91x (cloud) |  |
 | 85 | I/O and system | `hot_reload_swap` | time to reload a plugin | dlopen | blocked |  | needs a plugin build step that run.py doesn't have yet |
@@ -121,7 +121,7 @@ Status: **done** (in `bench/edax` and `bench/cpp`, or `bench/compile` for the co
 | 110 | Audio | `mixer_voices` | 256 voices: volume, pan, resampling (std::audio::mixer) | hand-written C++ DSP | done | 0.59x (cloud) | the C++ side does the same kind of DSP, not a port: output not compared |
 | 111 | Audio | `effects_chain` | reverb, low-pass, compressor (std::audio::effects) | hand-written C++ DSP | done | 0.63x (cloud) | the C++ side does the same kind of DSP, not a port: output not compared |
 | 112 | Audio | `spatial_audio` | HRTF and panning for 64 sources | hand-written C++ DSP | done | 0.41x (cloud) | the C++ side does the same kind of DSP, not a port: output not compared |
-| 113 | Audio | `synth_oscillators` | band-limited oscillators (std::audio::synth) | hand-written C++ DSP | done | 2.43x (cloud) | the C++ side does the same kind of DSP, not a port: output not compared |
+| 113 | Audio | `synth_oscillators` | band-limited oscillators (std::audio::synth) | hand-written C++ DSP | done | 2.69x (cloud) | the detune ratio is computed when the detune changes; left: f64 divisions per oscillator and envelope step in each frame. The C++ side does the same kind of DSP, not a port: output not compared |
 | 114 | Audio | `fft` | 1024- and 4096-point transforms | the same FFT in C++ | done | 1.40x (cloud) |  |
 | 115 | Audio | `wav_qoa_codecs` | QOA encode and decode | WAV and QOA (after qoa.h) in C++ | done | 1.15x (cloud) |  |
 | 116 | Engine-shaped workloads | `ecs` | ECS columns with lambdas per entity | std::vector columns | done | 1.49x |  |
@@ -135,7 +135,7 @@ Status: **done** (in `bench/edax` and `bench/cpp`, or `bench/compile` for the co
 | 124 | Engine-shaped workloads | `fsm_dispatch` | std::fsm, 10k state machines | the same data machine in C++, a switch | done | 1.18x (cloud) | `switch` (a machine written as code) is shown but not counted as the fastest |
 | 125 | Engine-shaped workloads | `asset_load` | load and parse a mixed asset pack (std::asset) | the same container format written in C++ | done | 2.16x (cloud) |  |
 | 126 | Engine-shaped workloads | `ui_layout` | lay out 10k widgets (std::ui) | - (Edax only) | done |  | Edax only: there to catch changes in std::ui's time |
-| 127 | Engine-shaped workloads | `event_queue_deferred` | queued and cross-thread events (std::event::router) | a mutex queue with deques, entt::dispatcher | done | 3.96x (cloud) | inboxes are single-producer rings, the router queues its own posts without a channel and drains posters with receive_all; was 9x. Left: a heap allocation per event and the posters' channel lock |
+| 127 | Engine-shaped workloads | `event_queue_deferred` | queued and cross-thread events (std::event::router) | a mutex queue with deques, entt::dispatcher | done | 1.95x (cloud) | events of up to 8 plain bytes travel inside the parcel (no heap block per event and inbox), the route of the last type is kept; was 5.79x (cloud). Left: 64-byte parcels, an atomic load and store per inbox and event |
 | 128 | Engine-shaped workloads | `frame_simulation` | ECS update, culling, sorting, command recording | the same frame in plain C++ | done | 0.71x (cloud) |  |
 | 129 | Compiler-side | `compile_time_script` | bench/compile_time.py: cold and warm builds | - | done (separate script) |  |  |
 | 130 | Compiler-side | `compile_hello` | cold and warm compile of a tiny program | g++ -O0 | done | 9.77x (cloud) | cold debug build |
@@ -152,15 +152,15 @@ Status: **done** (in `bench/edax` and `bench/cpp`, or `bench/compile` for the co
 | 141 | Language features | `distinct_types` | 20k bodies in distinct meters and speed types, 20000 steps | plain float | done | 0.81x (cloud) |  |
 | 142 | Language features | `option_niches` | 2M option<unique_ptr> and 4M option<nonzero<u32>>, 20 passes | std::optional; a nullable unique_ptr and 0 | done | 1.09x (cloud) |  |
 | 143 | Language features | `raw_pointers` | raw_ptr reads, writes and a strided gather over 4M u32, 50 passes | C pointers | done | 1.13x (cloud) |  |
-| 144 | Language features | `extern_c_calls` | 5M atol, 10M memcmp and 10M strlen calls through extern(c) | the same libc calls | done | 1.49x (cloud) |  |
+| 144 | Language features | `extern_c_calls` | 5M atol, 10M memcmp and 10M strlen calls through extern(c) | the same libc calls | done | 1.08x (cloud) | the memcmp result is tallied without a branch, as the C++ side does; was 1.67x (cloud). Left: atol is a call into libc, glibc's header makes it strtol |
 | 145 | Language features | `c_library_calls` | std::c_library: libm loaded at run time, 30M cos and hypot calls | dlopen + dlsym | done | 1.10x (cloud) |  |
 | 146 | Language features | `thread_locals_globals` | 4 threads, 60M calls each changing thread_local variables | thread_local | done | 0.95x (cloud) |  |
 | 147 | Language features | `resumable_await` | 1000 boxed resumables, 20000 awaits each, polled round-robin | C++20 coroutines | done | 0.73x (cloud) |  |
 | 148 | Language features | `small_floats` | f16 dot products of 1M pairs; 20M f8e4m3 and f8e5m2 round trips | _Float16; the f8 conversions by hand | done | 0.95x (cloud) |  |
 | 149 | Language features | `float128` | 3M f128 divisions and sqrt | __float128 + libquadmath | done | 1.03x (cloud) |  |
 | 150 | Language features | `bit_builtins` | count_ones, leading/trailing zeros, rotates on 50M values | <bit> | done | 0.88x (cloud) |  |
-| 151 | Language features | `integer_division` | 40M checked i64 divisions and remainders; u32 by constants | C++ (no checks) | done | 1.54x (cloud) |  |
-| 152 | Language features | `destructors_raii` | 100M objects with a destructor made and dropped; a darray of 1M cleared 30 times | C++ destructors | done | 1.78x (cloud) |  |
+| 151 | Language features | `integer_division` | 40M checked i64 divisions and remainders; u32 by constants | C++ (no checks) | done | 1.05x (cloud) | `a / d` and `a % d` share one divide; was 1.70x (cloud) |
+| 152 | Language features | `destructors_raii` | 100M objects with a destructor made and dropped; a darray of 1M cleared 30 times | C++ destructors | done | 1.21x (cloud) | a call that can only panic no longer makes the loop load and store the global the destructor adds to; was 1.80x (cloud) |
 | 153 | Language features | `span_slicing` | divide-and-conquer sums with split_at; 8-element windows with slice | std::span | done | 1.16x (cloud) |  |
 | 154 | Language features | `function_pointers` | 100M calls through a table of 8 std::fn_ptr | function pointers | done | 0.82x (cloud) |  |
 | 155 | Strings and text | `small_strings` | 5M strings of 1 to 22 letters built, compared, cloned (SSO) | std::string | done | 1.30x (cloud) |  |
@@ -250,7 +250,7 @@ Not timed, and why:
 Benchmarks that had to write the container in Edax themselves, because std has none (std now has
 `select_nth`/`partial_sort`, `hash_map::clone()` and zero padding `{x:02}`, which `top_k`,
 `hash_map_iterate` and `format_custom` found missing, and `std::deque` and `std::priority_queue`, which `deque_queue` and
-`priority_queue` use now):
+`priority_queue` use now, and `std::pool`, which `pool_alloc` uses now):
 
 - An inline-storage vector (`small_vector`)
 - A flat (sorted array) map (`flat_map`)
@@ -259,7 +259,6 @@ Benchmarks that had to write the container in Edax themselves, because std has n
 - Binary search on sorted spans: `lower_bound`, `upper_bound` (`binary_search`)
 - Set operations on sorted ranges (`set_operations`)
 - A linked list, intrusive or not (`lru_cache`)
-- A pool allocator (`pool_alloc`)
 - A bounding volume hierarchy (`bvh_build_and_query`)
 - An FFT (`fft`)
 - JSON, regular expressions and a copy-on-write buffer (`json_parse`, `json_write`, `regex`, `copy_on_write`: blocked)

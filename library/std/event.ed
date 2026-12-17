@@ -11,6 +11,7 @@ namespace std::event {
         u64                                                 key = 0;
         u64                                                 layout = 0;
         bool                                                request = false;
+        bool                                                in_place = false;   // `data` is the event itself (pack_routed): nothing to copy or free
         std::static_str                                     name = "";       // the type's, for messages
         std::raw_ptr<mut u8>                                data = nullptr;
         std::fn_ptr<void(std::raw_ptr<mut u8>)>             drop;
@@ -50,9 +51,60 @@ namespace std::event {
         }
     }
 
-    // The value of a parcel of `E` (the caller checked the type), freeing its memory.
+    // Whether a value of `E` is nothing but its bytes: a number, bool or char, or a struct of such
+    // fields (a struct has no destructor, and copying one copies its fields).
+    private template<type E>
+    compile_time bool plain() {
+        if compile_time (std::is_integer<E>() || std::is_float<E>() || std::is_same<E, bool>() || std::is_same<E, char>()) {
+            return true;
+        } else if compile_time (std::meta::is_struct<E>()) {
+            mut bool all = true;
+            for compile_time (std::meta::field f : std::meta::fields<E>()) {
+                compile_time type ft = f.type;
+                if (!std::event::plain<ft>()) { all = false; }
+            }
+            return all;
+        } else {
+            return false;
+        }
+    }
+
+    // Whether a router carries an event of `E` inside its parcel, in the 8 bytes of `data`,
+    // instead of in a block on the heap per event and per inbox.
+    private template<type E>
+    compile_time bool in_parcel() { return std::size_of<E>() <= 8 && std::align_of<E>() <= 8 && std::event::plain<E>(); }
+
+    // `pack` for a router's events: `data` is the event itself when it fits (see in_parcel), and
+    // then only `unpack` reads it.
+    private template<type E>
+    std::event::parcel pack_routed(E event) {
+        if compile_time (std::event::in_parcel<E>()) {
+            mut usize bits = 0;
+            unsafe { std::raw::write(cast::reinterpret<std::raw_ptr<mut E>>(mut &bits), move event); }
+            return std::event::parcel{
+                .key     = std::meta::type_id<E>(),
+                .layout  = std::meta::layout_hash<E>(),
+                .request = std::meta::has_annotation<std::event::request, E>(),
+                .in_place = true,
+                .name    = std::type_name<E>(),
+                .data    = unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(bits) },
+                .drop    = [](std::raw_ptr<mut u8> d) -> void { },
+                .copy    = [](std::raw_ptr<u8> d) -> std::raw_ptr<mut u8> {
+                    unsafe { return cast::reinterpret<std::raw_ptr<mut u8>>(cast::reinterpret<usize>(d)); }
+                },
+            };
+        } else {
+            return std::event::pack<E>(move event);
+        }
+    }
+
+    // The value of a router's parcel of `E` (the caller checked the type), freeing its memory.
     private template<type E>
     E unpack(std::event::parcel p) {
+        if compile_time (std::event::in_parcel<E>()) {
+            usize bits = unsafe { cast::reinterpret<usize>(p.data) };
+            unsafe { return std::raw::read(cast::reinterpret<std::raw_ptr<E>>(&bits)); }
+        }
         unsafe {
             E value = std::raw::read(cast::reinterpret<std::raw_ptr<mut E>>(p.data));
             std::raw::free(p.data);
@@ -393,7 +445,7 @@ namespace std::event {
                 else f"'{std::type_name<E>()}' goes through a router, maybe to another thread, so it must be std::sendable";
             compile_time check (std::implements<E, std::cloneable>())
                 else f"every inbox of '{std::type_name<E>()}' gets the event, so it must be a copy type or std::cloneable";
-            match (this.to.send(std::event::pack<E>(move event))) {
+            match (this.to.send(std::event::pack_routed<E>(move event))) {
                 std::ok(_) => { return std::ok(); },
                 std::error(p) => { return std::error(std::event::unpack<E>(p)); },
             }
@@ -417,6 +469,27 @@ namespace std::event {
         u64                         layout = 0;
         std::string                 name = default;     // a copy: the type's name may be in a plugin that goes away
         std::darray<std::event::sink> sinks = default;
+    }
+
+    // Hands `p` to every inbox of the route `r`, copies for all but the last. False when no inbox
+    // is left on the route: `p` is then still the caller's.
+    private bool hand_out(mut std::event::route& r, std::event::parcel p) {
+        mut bool gone = false;
+        for (std::event::sink& s : r.sinks) {
+            if (!s.alive->load(std::memory_order::acquire)) { gone = true; }
+        }
+        if (gone) { r.sinks.retain([](std::event::sink& s) -> bool { return s.alive->load(std::memory_order::acquire); }); }
+        usize count = r.sinks.length();
+        if (count == 0) { return false; }
+        for (usize i : 0..count) {
+            mut std::event::parcel one = p;
+            if (i + 1 < count && !p.in_place) { one.data = p.copy(p.data); }   // the last inbox gets the original
+            if (!r.sinks[i].to.push(one)) {
+                _ = r.sinks[i].drops->fetch_wrapping_add(1, std::memory_order::relaxed);
+                std::event::discard(one);
+            }
+        }
+        return true;
     }
 
     class router {
@@ -463,7 +536,7 @@ namespace std::event {
                 else f"'{std::type_name<E>()}' goes through a router, maybe to another thread, so it must be std::sendable";
             compile_time check (std::implements<E, std::cloneable>())
                 else f"every inbox of '{std::type_name<E>()}' gets the event, so it must be a copy type or std::cloneable";
-            this.local.push(std::event::pack<E>(move event));
+            this.local.push(std::event::pack_routed<E>(move event));
         }
 
         std::event::poster poster() { return std::event::poster{ .to = this.inbound.sender() }; }
@@ -516,10 +589,13 @@ namespace std::event {
         std::hash_map<u64, std::event::route>       routes = default;      // by type id
         u64                                         unclaimed_count = 0;
         u64                                         rejected_count = 0;
+        u64                                         last_key = 0;          // the route last delivered to, so a run of one type looks it up once
+        std::raw_ptr<mut std::event::route>         last_route = nullptr;  // (null after a change of `routes`, which may move them)
 
         // The route of `E`, made with this program's layout of `E` when it is new.
         template<type E>
         mut std::event::route& route_of() mut {
+            this.last_route = nullptr;
             return this.routes.get_or_insert(std::meta::type_id<E>(), std::event::route{ .layout = std::meta::layout_hash<E>(), .name = std::string::from(std::type_name<E>()) });
         }
 
@@ -540,6 +616,11 @@ namespace std::event {
 
         // Hands one posted event to every inbox of its type: copies for all but the last.
         void route_one(std::event::parcel p) mut {
+            if (this.last_route != nullptr && this.last_key == p.key) {
+                unsafe {
+                    if ((*this.last_route).layout == p.layout && std::event::hand_out(mut *this.last_route, p)) { return; }
+                }
+            }
             mut bool nobody = false;
             mut std::string name = default;
             match (this.routes.get_mut(p.key)) {
@@ -549,24 +630,11 @@ namespace std::event {
                         std::event::discard(p);
                         return;
                     }
-                    mut bool gone = false;
-                    for (std::event::sink& s : r.sinks) {
-                        if (!s.alive->load(std::memory_order::acquire)) { gone = true; }
-                    }
-                    if (gone) { r.sinks.retain([](std::event::sink& s) -> bool { return s.alive->load(std::memory_order::acquire); }); }
-                    usize count = r.sinks.length();
-                    if (count == 0) {
-                        nobody = true;
-                        name = r.name.clone();
-                    }
-                    for (usize i : 0..count) {
-                        mut std::event::parcel one = p;
-                        if (i + 1 < count) { one.data = p.copy(p.data); }   // the last inbox gets the original
-                        if (!r.sinks[i].to.push(one)) {
-                            _ = r.sinks[i].drops->fetch_wrapping_add(1, std::memory_order::relaxed);
-                            std::event::discard(one);
-                        }
-                    }
+                    this.last_key = p.key;       // the next event is likely of this type too
+                    unsafe { this.last_route = mut &r; }
+                    if (std::event::hand_out(mut r, p)) { return; }
+                    nobody = true;
+                    name = r.name.clone();
                 },
                 std::none => {
                     nobody = true;

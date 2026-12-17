@@ -306,7 +306,12 @@ namespace std::filesystem {
         }
 
         std::result<usize, std::io_error> write(std::span<u8> data) mut override {
-            for (u8 b : data) { this.pending.push(b); }
+            if (data.length() >= write_buffer) {   // as large as the buffer: straight to the file
+                this.drain()?;
+                this.put(data)?;
+                return std::ok(data.length());
+            }
+            this.pending.append(data);
             if (this.pending.length() >= write_buffer) { this.drain()?; }
             return std::ok(data.length());
         }
@@ -332,18 +337,21 @@ namespace std::filesystem {
 
         // Writes what is buffered.
         std::result<void, std::io_error> drain() mut {
+            if (this.pending.is_empty()) { return std::ok(); }
+            std::result<void, std::io_error> written = this.put(this.pending.as_span());
+            this.pending.clear();
+            return written;
+        }
+
+        // Writes `data` to the file, in as many calls as the system needs.
+        std::result<void, std::io_error> put(std::span<u8> data) {
             mut usize done = 0;
-            while (done < this.pending.length()) {
+            while (done < data.length()) {
                 mut isize n = 0;
-                unsafe { n = std::filesystem::write(this.fd, cast::reinterpret<std::raw_ptr<u8>>(&this.pending[0]).offset(done), this.pending.length() - done); }
-                if (n < 0) {
-                    std::io_error e = last_error();
-                    this.pending.clear();
-                    return std::error(e);
-                }
+                unsafe { n = std::filesystem::write(this.fd, data.as_ptr().offset(done), data.length() - done); }
+                if (n < 0) { return std::error(last_error()); }
                 done += cast::saturate<usize>(n);
             }
-            this.pending.clear();
             return std::ok();
         }
     }

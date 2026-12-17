@@ -176,7 +176,11 @@ namespace std::audio {
                 }
                 mut f32 x = this.first.next(hz, rate);
                 if (cents > 0.0) {
-                    x = 0.5 * (x + this.second.next(hz * (cents * 0.000577623).exp(), rate));
+                    if (cents != this.detune_cents) {   // the ratio only when the detune moved, not per frame
+                        this.detune_cents = cents;
+                        this.detune_ratio = (cents * 0.000577623).exp();
+                    }
+                    x = 0.5 * (x + this.second.next(hz * this.detune_ratio, rate));
                 }
                 samples[f] = x * this.loudness.next(rate) * v;
                 this.elapsed += 1;
@@ -198,6 +202,8 @@ namespace std::audio {
         biquad      filter;
         u32         sample_rate;
         u64         elapsed;        // frames made
+        f32         detune_cents = 0.0;   // the detune `detune_ratio` was computed for
+        f32         detune_ratio = 1.0;
         bool        released;       // the gate went off
     }
 

@@ -54,6 +54,7 @@ namespace std {
     // --- allocators ------------------------------------------------------------------------------
 
     // `n` values of T from `a`; panics when it is out of memory.
+    @std::inline_always
     private unsafe template<type T, type A>
     std::raw_ptr<mut T> allocate_in(mut A& a, usize n) {
         mut usize bytes = n * std::size_of<T>();
@@ -75,6 +76,7 @@ namespace std {
         return cast::reinterpret<std::raw_ptr<mut T>>(q);
     }
 
+    @std::inline_always
     private unsafe template<type T, type A>
     void free_in(mut A& a, std::raw_ptr<mut T> p, usize n) {
         mut usize bytes = n * std::size_of<T>();
@@ -327,7 +329,7 @@ namespace std {
             unsafe {
                 std::raw_ptr<mut arena_block> b = this.block;
                 usize address = cast::reinterpret<usize>((*b).base) + (*b).used;
-                usize padding = (alignment - address % alignment) % alignment;
+                usize padding = (0 -% address) & (alignment - 1);   // (alignments are powers of two)
                 if ((*b).used + padding + size > (*b).size) { return nullptr; }
                 std::raw_ptr<mut u8> p = (*b).base.offset((*b).used + padding);
                 (*b).used += padding + size;
@@ -346,6 +348,126 @@ namespace std {
             std::raw_ptr<mut u8> fresh = this.source.take(new_size, alignment);
             if (!fresh) { return nullptr; }
             std::raw::copy(fresh, block, old_size);
+            return fresh;
+        }
+    }
+
+    private struct block_pool {
+        std::raw_ptr<mut u8> free_head = nullptr;   // freed blocks; each starts with the address of the next
+        std::raw_ptr<mut u8> next = nullptr;        // the unused rest of the newest chunk
+        std::raw_ptr<mut u8> end = nullptr;
+        std::raw_ptr<mut u8> chunks = nullptr;      // the newest chunk; each starts with the address of the one before
+        usize block_size = 0;
+        usize alignment = 0;
+        usize chunk_blocks = 0;                     // blocks in the next chunk (doubles up to 64 KiB)
+    }
+
+    class pool {
+    public:
+        static pool make(usize block_size, usize alignment) {
+            run_time check (alignment > 0 && (alignment & (alignment - 1)) == 0) else f"pool alignment {alignment} is not a power of two";
+            usize align = alignment.max(8);
+            usize size = ((block_size.max(8) + align - 1) / align) * align;
+            unsafe {
+                std::raw_ptr<mut block_pool> state = std::raw::allocate<block_pool>(1);
+                std::raw::write(state, block_pool{ .block_size = size, .alignment = align, .chunk_blocks = (4096 / size).max(8) });
+                return pool{ .state = state };
+            }
+        }
+
+        template<type T>
+        static pool of() { return pool::make(std::size_of<T>(), std::align_of<T>()); }
+
+        pool_allocator allocator() { return pool_allocator{ .source = this }; }
+
+        usize block_size() {
+            unsafe { return (*this.state).block_size; }
+        }
+
+        ~pool() {
+            unsafe {
+                mut std::raw_ptr<mut u8> chunk = (*this.state).chunks;
+                while (chunk != nullptr) {
+                    std::raw_ptr<mut u8> before = cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::read(cast::reinterpret<std::raw_ptr<mut usize>>(chunk)));
+                    raw_heap_free(chunk);
+                    chunk = before;
+                }
+                std::raw::free(this.state);
+            }
+        }
+
+    private:
+        std::raw_ptr<mut block_pool> state;
+
+        // Whether a request is served by a block of the pool (the rest goes to the global heap).
+        @std::inline_always
+        bool fits(usize size, usize alignment) {
+            unsafe { return size <= (*this.state).block_size && alignment <= (*this.state).alignment; }
+        }
+
+        // One block: the last one freed, else the next of the newest chunk.
+        @std::inline_always
+        std::raw_ptr<mut u8> take() {
+            unsafe {
+                std::raw_ptr<mut block_pool> s = this.state;
+                std::raw_ptr<mut u8> p = (*s).free_head;
+                if (p != nullptr) {
+                    (*s).free_head = cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::read(cast::reinterpret<std::raw_ptr<mut usize>>(p)));
+                    return p;
+                }
+                if ((*s).next == (*s).end) { this.add_chunk(); }
+                std::raw_ptr<mut u8> fresh = (*s).next;
+                (*s).next = fresh.offset((*s).block_size);
+                return fresh;
+            }
+        }
+
+        @std::inline_always
+        unsafe void give(std::raw_ptr<mut u8> block) {
+            std::raw_ptr<mut block_pool> s = this.state;
+            std::raw::write(cast::reinterpret<std::raw_ptr<mut usize>>(block), cast::reinterpret<usize>((*s).free_head));
+            (*s).free_head = block;
+        }
+
+        // A new chunk from the global heap: a header as large as one alignment step (at least
+        // 8 bytes, holding the chunk before), then the blocks.
+        @std::inline_never
+        void add_chunk() {
+            unsafe {
+                std::raw_ptr<mut block_pool> s = this.state;
+                usize header = (*s).alignment;
+                usize blocks = (*s).chunk_blocks;
+                usize bytes = header + blocks * (*s).block_size;
+                std::raw_ptr<mut u8> chunk = if ((*s).alignment <= 16) { raw_heap_allocate(bytes) } else { raw_heap_allocate_aligned(bytes, (*s).alignment) };
+                std::raw::write(cast::reinterpret<std::raw_ptr<mut usize>>(chunk), cast::reinterpret<usize>((*s).chunks));
+                (*s).chunks = chunk;
+                (*s).next = chunk.offset(header);
+                (*s).end = chunk.offset(bytes);
+                if (blocks * (*s).block_size < 65536) { (*s).chunk_blocks = blocks * 2; }
+            }
+        }
+    }
+
+    struct pool_allocator {
+        std::raw_ptr<mut u8> allocate(usize size, usize alignment) mut override {
+            if (this.source.fits(size, alignment)) { return this.source.take(); }
+            if (alignment <= 16) { return raw_heap_allocate(size); }
+            return raw_heap_allocate_aligned(size, alignment);
+        }
+
+        unsafe void free(std::raw_ptr<mut u8> block, usize size, usize alignment) mut override {
+            if (this.source.fits(size, alignment)) {
+                this.source.give(block);
+            } else {
+                raw_heap_free(block);
+            }
+        }
+
+        unsafe std::raw_ptr<mut u8> reallocate(std::raw_ptr<mut u8> block, usize old_size, usize new_size, usize alignment) mut override {
+            if (this.source.fits(old_size, alignment) && this.source.fits(new_size, alignment)) { return block; }
+            std::raw_ptr<mut u8> fresh = this.allocate(new_size, alignment);
+            std::raw::copy(fresh, block, old_size.min(new_size));
+            this.free(block, old_size, alignment);
             return fresh;
         }
     }

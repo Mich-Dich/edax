@@ -1,0 +1,11 @@
+exit: 0
+--- stdout
+delivered 16
+1015 6 3.75 15 dropped 2
+delivered 16
+1615 6 33.75 51 dropped 4
+delivered 16
+2215 6 63.75 87 dropped 6
+delivered 20
+190
+--- stderr

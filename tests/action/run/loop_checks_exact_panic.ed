@@ -1,0 +1,21 @@
+// RUN: edaxc run --mode=release %s
+// A loop that only sums: its overflow check is tested when the loop is done, and the checked loop
+// then runs again, so the panic names the values of the round that overflowed.
+import std;
+
+@std::inline_never
+i64 squares(std::span<i32> data) {
+    mut i64 s = 0;
+    for (usize i : 0..data.length()) { s += cast<i64>(data[i] * data[i]); }
+    return s;
+}
+
+i32 main() {
+    mut std::darray<i32> data = default;
+    for (i32 i : 0..1000) { data.push(i * 7); }
+    std::println(f"{squares(data.as_span())}");
+    data[613] = 46341;
+    data[900] = 2000000000;
+    std::println(f"{squares(data.as_span())}");
+    return 0;
+}

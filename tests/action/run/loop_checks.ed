@@ -1,0 +1,134 @@
+// RUN: edaxc run --mode=release %s
+// Loops with index and overflow checks in their bodies (spec 34 §2c): a release build runs a
+// version with the checks tested before or after the loop, and must give what the checked loop gives.
+import std;
+
+@std::inline_never
+u64 sum_bytes(std::span<u8> data, u64 first) {
+    mut u64 s = first;
+    for (u8 b : data) { s += cast<u64>(b); }
+    return s;
+}
+
+@std::inline_never
+i64 sum_signed(std::span<i32> data, i64 first) {
+    mut i64 s = first;
+    for (usize i : 0..data.length()) { s += cast<i64>(data[i]); }
+    return s;
+}
+
+@std::inline_never
+i64 difference(std::span<i32> data, i64 first) {
+    mut i64 s = first;
+    for (usize i : 0..data.length()) { s -= cast<i64>(data[i]); }
+    return s;
+}
+
+@std::inline_never
+void scale_add(std::span<i32> a, std::span_mut<i32> b, usize n) {
+    for (usize i : 0..n) { b[i] = (a[i] * 3 + b[i]).clamp(-1000, 1000); }
+}
+
+@std::inline_never
+i64 squares(std::span<i32> data, usize n) {
+    mut i64 s = 0;
+    mut i32 lo = 1000000;
+    mut i32 hi = -1000000;
+    for (usize i : 0..n) {
+        lo = lo.min(data[i]);
+        hi = hi.max(data[i]);
+        s += cast<i64>(data[i] * data[i]);
+    }
+    return s + cast<i64>(lo) + cast<i64>(hi);
+}
+
+@std::inline_never
+void neighbours(std::span<u32> a, std::span_mut<u32> out) {
+    for (usize i : 0..out.length()) { out[i] = a[i] + a[i + 1] * 2; }
+}
+
+@std::inline_never
+u64 backwards(std::span<u16> data) {
+    mut u64 s = 7;
+    mut usize i = data.length();
+    while (i > 0) {
+        i -= 1;
+        s += cast<u64>(data[i]) * 3;
+    }
+    return s;
+}
+
+@std::inline_never
+void products(std::span<i32> a, std::span<i32> b, std::span_mut<i32> out) {
+    for (usize i : 0..out.length()) { out[i] = a[i] * b[i] - 1; }
+}
+
+@std::inline_never
+void wide(std::span<i64> a, std::span_mut<i64> out) {
+    for (usize i : 0..a.length()) { out[i] = a[i] * 5 + a[i] - 3; }
+}
+
+@std::inline_never
+u64 rows(std::span<u8> grid, usize width, usize height) {
+    mut u64 total = 0;
+    for (usize y : 0..height) {
+        mut u32 row = 0;
+        for (usize x : 0..width) { row += cast<u32>(grid[y * width + x]); }
+        total += cast<u64>(row) * cast<u64>(y + 1);
+    }
+    return total;
+}
+
+u64 checksum(std::span<i32> data) {
+    mut u64 h = 1469598103934665603;
+    for (i32 v : data) { h = (h ^ cast::truncate<u64>(cast<i64>(v))) *% 1099511628211; }
+    return h;
+}
+
+i32 main() {
+    mut std::darray<u8> bytes = default;
+    mut std::darray<i32> a = default;
+    mut std::darray<i32> b = default;
+    mut std::darray<u32> u = default;
+    mut std::darray<u16> w = default;
+    mut std::darray<i64> big = default;
+    mut u32 x = 2463534242;
+    for (usize i : 0..1003) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        bytes.push(cast::truncate<u8>(x));
+        a.push(cast::truncate<i32>(x % 2001) - 1000);
+        b.push(cast::truncate<i32>((x >> 11) % 2001) - 1000);
+        u.push(x % 100000);
+        w.push(cast::truncate<u16>(x >> 7));
+        big.push(cast<i64>(x) * 1000003 - 2000000000000000);
+    }
+    // sums: from small first values (tested before the loop) and from ones too close to the limit for that
+    std::println(f"{sum_bytes(bytes.as_span(), 0)} {sum_bytes(bytes.as_span(), 18446744073709000000)} {sum_bytes(bytes.as_span().slice(5, 5), 9)}");
+    std::println(f"{sum_signed(a.as_span(), -5)} {sum_signed(a.as_span(), 9223372036854000000)} {sum_signed(a.as_span(), -9223372036854000000)}");
+    std::println(f"{difference(a.as_span(), 11)} {difference(b.as_span().slice(0, 1), -4611686018427387905)}");
+    // stores, with lengths that are and aren't a multiple of the vector width
+    for (usize n : 0..9) {
+        scale_add(a.as_span(), b.as_mut_span(), n);
+    }
+    scale_add(a.as_span(), b.as_mut_span(), 1003);
+    scale_add(a.as_span().slice(1, 1003), b.as_mut_span(), 1001);
+    std::println(f"{checksum(b.as_span())} {squares(a.as_span(), 1003)} {squares(b.as_span(), 0)} {squares(b.as_span(), 3)}");
+    mut std::darray<u32> out = default;
+    out.resize(1002, 0);
+    neighbours(u.as_span(), out.as_mut_span());
+    mut u64 n_sum = 0;
+    for (u32 v : out) { n_sum += cast<u64>(v); }
+    std::println(f"{n_sum} {backwards(w.as_span())} {backwards(w.as_span().slice(3, 4))} {backwards(w.as_span().slice(3, 3))}");
+    mut std::darray<i32> p = default;
+    p.resize(1000, 0);
+    products(a.as_span(), b.as_span(), p.as_mut_span());
+    mut std::darray<i64> q = default;
+    q.resize(1003, 0);
+    wide(big.as_span(), q.as_mut_span());
+    mut i64 q_sum = 0;
+    for (i64 v : q) { q_sum +%= v; }
+    std::println(f"{checksum(p.as_span())} {q_sum} {rows(bytes.as_span(), 59, 17)} {rows(bytes.as_span(), 0, 17)} {rows(bytes.as_span(), 1003, 1)}");
+    return 0;
+}

@@ -1,0 +1,41 @@
+// RUN: edaxc run --mode=release %s
+// std::pool: blocks of one size handed out, given back in any order and handed out again; a
+// request that doesn't fit a block goes to the global heap.
+import std;
+
+struct node {
+    u64 id = 0;
+    std::array<u64, 5> payload = default;
+}
+
+struct wide {
+    std::array<u64, 32> values = default;
+}
+
+i32 main() {
+    std::pool nodes = std::pool::of<node>();
+    std::println(f"{nodes.block_size()}");
+    mut std::darray<std::unique_ptr<node, std::pool_allocator>> live = default;
+    for (u64 i : 0..5000) { live.push(std::unique_ptr<node, std::pool_allocator>::make_in(node{ .id = i }, nodes.allocator())); }
+    mut u32 x = 2463534242;
+    mut u64 sum = 0;
+    for (u64 i : 0..200000) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        usize slot = cast<usize>(x % 5000);
+        sum += live[slot]->id;
+        mut node fresh = node{ .id = 5000 + i };
+        fresh.payload[4] = i;
+        live[slot] = std::unique_ptr<node, std::pool_allocator>::make_in(fresh, nodes.allocator());
+    }
+    mut u64 left = 0;
+    for (std::unique_ptr<node, std::pool_allocator>& n : live) { left += n->id + n->payload[4]; }
+    std::println(f"{sum} {left}");
+    // larger than a block: from the heap, through the same allocator
+    std::unique_ptr<wide, std::pool_allocator> big = std::unique_ptr<wide, std::pool_allocator>::make_in(wide{}, nodes.allocator());
+    std::println(f"{big->values[31]}");
+    std::pool small = std::pool::make(3, 1);
+    std::println(f"{small.block_size()}");
+    return 0;
+}

@@ -277,6 +277,67 @@ Still open: `tree_map` (larger nodes for small keys, binary search for keys that
 (std::deque's 512-byte chunks hand the memory a pop frees straight to the next push, a ring comes back to it one lap
 later), `derive_hash`, `gap_buffer` (a block move in `darray`).
 
+## Checks out of loops, panics the optimizer can see through, a pool (2026-12-17)
+
+Cloud machine (2 cores), GCC 13.3 `-O2` for C++, best of 5 runs, seconds. The machine's times move by 20 to 40 %
+between runs; the ratios are from one run each.
+
+| benchmark | Edax before | Edax after | fastest C++ | Edax / C++ |
+|---|---|---|---|---|
+| auto_vectorize | 1.239 | 0.37 to 0.47 | 0.37 to 0.39 (with the same checks), 0.22 (unchecked) | 3.15x → 0.82x to 1.0x |
+| event_queue_deferred | 0.415 | 0.138 | 0.071 | 5.79x → 1.95x |
+| pool_alloc | 0.094 | 0.038 | 0.030 (`boost::pool`) | 3.04x → 1.29x |
+| destructors_raii | 0.251 | 0.165 | 0.136 | 1.80x → 1.21x |
+| integer_division | 0.210 | 0.131 | 0.124 | 1.70x → 1.05x |
+| extern_c_calls | 0.204 | 0.134 | 0.124 | 1.67x → 1.08x |
+| mmap_read | 0.386 | 0.249 | 0.272 | 1.37x → 0.92x |
+| errors | 0.022 | 0.018 | 0.016 (Boost.Outcome) | 1.39x → 1.14x |
+| archive | 0.111 | 0.110 | 0.057 (hand-written), 0.126 (Boost) | 2.18x → 1.94x (instructions: -27 %) |
+
+- **Loops with checks in two versions** (`LoopCheckVersioning` in `compiler/src/llvm_backend.cpp`, before the
+  vectorizer). An innermost loop whose only side exits are index checks against a length that doesn't change and
+  overflow checks gets a fast version without those exits: the index checks are tested once before the loop (the
+  largest index it reaches against the length), a checked sum of narrower values (`total += cast<u64>(byte)`) is
+  tested before the loop too (first value and number of rounds can't reach the type's limit), and every other
+  overflow check only records that it failed, tested when the loop is done. The fast version has one exit, so LLVM
+  vectorizes it. The loop as written stays as the checked version: it runs when a test before the loop fails (an
+  index out of bounds panics at the same round, with the same text), and it runs again from the start when a
+  recorded check failed and the loop stored nothing, so the panic names the values as before.
+  **A loop that stores can't run again**: its panic names the operation and the place, and says
+  `found when its loop was done, so the values are not known`. Nothing the fast version does can be seen before
+  the panic: the loop calls nothing, and a value from a failed check never reaches an address, a branch or a divisor
+  (such loops stay as they are).
+- **Panics the optimizer can see through** (`internalize_runtime`). In an optimized executable with nothing else
+  linked in, the runtime's `edax_...` functions become internal. A program that never calls `std::set_panic_hook`
+  then has no call through the hook in its panic path, and the panics a check calls are marked as what they are:
+  they read their arguments, print and end the process. A function that can only panic no longer makes its caller
+  load globals and fields again (`destructors_raii`: the counter the destructor adds to stays in a register).
+  A program with a hook is compiled as before.
+- **Small structs chosen or merged as one value** (`SplitAggregateChoices`): a `select` or `phi` of a whole
+  result, option or enum with payload that is only taken apart is made per field, so LLVM keeps what it knows
+  about the fields (`errors`: the overflow checks on a value known to be below 1024 are gone).
+- **`a % b` after `a / b`** is one divide on the CPU: the remainder of a signed division by -1 is skipped with a
+  branch instead of a changed divisor, so both operations have the same operands (`integer_division`).
+- **New `std::pool` and `std::pool_allocator`**: blocks of one size from chunks of the heap, the last one freed
+  handed out first (`std::unique_ptr<T, std::pool_allocator>::make_in(value, pool.allocator())`). `make_in` and the
+  pool's and arena's `allocate`/`free` are inlined; the arena's alignment no longer divides.
+- **`std::event::router`** carries events of up to 8 plain bytes (numbers, bools, chars, structs of them) inside its
+  parcels instead of in a heap block per event and per inbox, and keeps the route of the last event's type.
+  Left: a parcel is 64 bytes and every inbox costs an atomic load and store per event.
+- **`std::filesystem` streams** copy a write into their buffer as a block (it was pushed byte by byte), and a write
+  as large as the buffer goes straight to the file. `logging` runs 15 % fewer instructions, **but its time on the
+  2-core cloud machine went from 0.39 s to 0.46 s**: the log thread empties its queue sooner and the two threads
+  meet at the channel more often. To be measured on the PC; the log thread taking its commands in batches would be
+  the fix.
+- **`std::archive`**: the reader's and writer's small functions are inlined. **`std::audio::synth_voice`** computes
+  its detune ratio when the detune changes, not per frame (same samples).
+- `extern_c_calls` tallied the result of `memcmp` with an `if`/`else if` where the C++ side adds
+  `(c > 0) - (c < 0)`; the Edax side now does the same (the branch on random data was the difference).
+- Not changed, with causes: `recursion` (clang++ needs 1.9x of g++'s time on the C++ file too: GCC turns the
+  recursion into loops, and Edax's overflow check on `fib(n - 1) + fib(n - 2)` adds to it); `logging` against a
+  bare `fwrite` (a thread, a channel and a pattern per record; 0.84x against Boost.Log); `decode_jpeg` (needs an
+  integer SIMD IDCT); `synth_oscillators` (a division per oscillator and per envelope step in each frame, in f64).
+
 ## Debug builds of large modules (2026-12-16): units in parts, one text scan per trigger
 
 A program of 3000 functions in one 2.3 MB file (cloud machine, 2 cores, debug):

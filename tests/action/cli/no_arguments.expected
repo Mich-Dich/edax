@@ -70,6 +70,7 @@ options:
   --warn=ID=off|error|on            switch a warning of a check, e.g. --warn=gfx::deprecated=off
   -o FILE, --output=FILE            where 'build' writes the executable
   -DNAME=VALUE                      an option of build.ed
+  -D?NAME=VALUE                     the same, ignored when build.ed has no option NAME
   --list                            build: list build.ed' targets, modes and options
   --compile-commands                build: write compile_commands.json for the C/C++ targets
   --out-dir=DIR                     where a build.ed build goes (default: <root>/build)

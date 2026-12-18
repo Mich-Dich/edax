@@ -1,0 +1,9 @@
+// feature 01: `bit` is a keyword only as `bit(n)` or `bit<T>(n)`; anywhere else it is a name.
+u32 flags(u32 bit) {
+    u32 mask = bit<u32>(3) | bit(1);
+    mut u32 shifted = bit;
+    if (bit < 3) { shifted = 0; }
+    f32 x = 1.0;
+    u32 wrong = bit<u32>(x);           //~ error[E4013]: bit(n) takes the index of a bit
+    return mask | shifted;
+}

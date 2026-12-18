@@ -285,6 +285,7 @@ namespace std {
         bool is_empty();
 
         // Adds `value` at the end.
+        @std::inline_always
         void push(T value) mut;
 
         // Removes the last element and returns it, or `none` when empty.

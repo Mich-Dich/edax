@@ -1,0 +1,7 @@
+exit: 0
+--- stdout
+1770 selections, 0 wrong
+median key 4 tag 7
+largest 8 7 6
+0 3 5
+--- stderr

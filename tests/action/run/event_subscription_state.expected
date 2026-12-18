@@ -1,0 +1,8 @@
+exit: 0
+--- stdout
+active true true true
+pings 115 lasts 3
+active true false false
+pings 115 after the cancel
+connected true sum 9 dropped 0 rejected 0 unclaimed 0
+--- stderr

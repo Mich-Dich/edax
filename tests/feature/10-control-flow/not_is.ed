@@ -1,0 +1,17 @@
+// feature 34: `v !is p` is true when the value doesn't match: the branches of `is`, swapped.
+import std;
+
+i32 first_or(std::option<i32> o, i32 fallback) {
+    if (o !is std::some(v)) {
+        return fallback;
+    } else {
+        return v;                      // bound in the branch where it matched
+    }
+}
+
+void drain(mut std::option<i32> o) {
+    while (o !is std::none) {
+        o = std::none;
+    }
+    if (o !is std::some(_) && true) { }  //~ error[E2001]: '!is' takes no guard
+}

@@ -764,13 +764,13 @@ private:
                 note(d, std::format("'{}' refers into '{}' for the whole loop", l.var, root->name), l.span);
             }
         }
-        std::vector<std::string> changed;   // the fields changed, for a singleton's separate places
-        if (is_singleton(root)) {
+        std::vector<std::string> changed;   // the fields changed: different fields are separate places (spec 34)
+        {
             bool ended = false;
             if (const Expr* at = place ? place : place_) field_path(*at, changed, ended);
         }
         for (const Borrow& b : frame_.borrows) {
-            if (is_singleton(root) && !overlaps(b.path, changed)) continue;
+            if (!overlaps(b.path, changed)) continue;
             if (b.root == root && span.begin > b.decl.end && span.begin < b.live_end) {
                 Diagnostic& d = error(DiagCode::E5022, span,
                                       std::format("cannot {} '{}' while '{}' refers to it", action, root->name, b.ref->name),
@@ -877,6 +877,7 @@ private:
     // --- views that borrow (spec 12, 27) ----------------------------------------------------
 
     std::map<const Symbol*, int> holder_depth_;
+    std::set<const Symbol*>      loop_holders_;   // loop variables that borrow: their borrow ends with the loop
 
     // Whether destroying a value of `t` runs code (a destructor somewhere inside).
     bool drops(const Type* t, int depth = 0) {
@@ -1106,7 +1107,8 @@ private:
                     std::format("cannot {} '{}' while '{}' borrows it", action, what, v.holder->name), "still borrowed");
         std::string holder_type = v.holder->type ? types::to_string(types::strip_ref(v.holder->type)) : std::string();
         bool        joins       = holder_type.find("thread") != std::string::npos || holder_type.find("task") != std::string::npos;
-        note(d, !v.to_scope_end ? std::format("the borrow lasts until the last use of '{}'", v.holder->name)
+        note(d, loop_holders_.contains(v.holder) ? std::format("the borrow lasts until the loop over '{}' ends", what)
+                : !v.to_scope_end ? std::format("the borrow lasts until the last use of '{}'", v.holder->name)
                 : joins         ? std::format("the borrow lasts until '{}' is joined, consumed or destroyed", v.holder->name)
                                 : std::format("the borrow lasts until '{}' is destroyed or moved: put it in a block of its own", v.holder->name),
              v.at);
@@ -1150,11 +1152,11 @@ private:
                 if (t && t->is(Kind::reference) && v.init) {
                     if (const Symbol* root = root_of(*v.init); root && root != &this_root_) {
                         Borrow b{v.symbol, root, v.span, frame_.live_end[v.symbol]};
-                        if (is_singleton(root)) {
-                            bool ended = false;
-                            field_path(*v.init, b.path, ended);
-                            b.exclusive = t->is_mut;
-                        }
+                        // A reference to a field borrows that field only: `mut T& r = st.items[0];`
+                        // leaves `st.count` free (spec 34).
+                        bool ended = false;
+                        field_path(*v.init, b.path, ended);
+                        b.exclusive = t->is_mut;
                         frame_.borrows.push_back(std::move(b));
                     } else if (std::optional<Effect> place = singleton_place(*v.init)) {   // `mut renderer& r = renderer();`
                         frame_.borrows.push_back(Borrow{v.symbol, place->root, v.span, frame_.live_end[v.symbol], place->path, t->is_mut});
@@ -1367,6 +1369,7 @@ private:
             walk(*f.iterable);
             if (f.symbol && f.symbol->type && is_view(f.symbol->type)) {   // `for (std::span<mut T> part : list.as_mut_span().chunks(n))`
                 holder_depth_[f.symbol] = frame_.depth;
+                loop_holders_.insert(f.symbol);
                 hold(f.symbol, *f.iterable, f.iterable->span);
             }
             const Symbol* borrowed = nullptr;
@@ -1393,6 +1396,9 @@ private:
                 field_path(*f.iterable, loop_path_, ended);
             }
             walk_loop(nullptr, *f.body, f.symbol, borrowed, is_mut, e.span, f.name, false);
+            if (f.symbol) {   // the loop variable is gone after the loop, and so is what it borrowed
+                std::erase_if(frame_.views, [&](const ViewBorrow& v) { return v.holder == f.symbol; });
+            }
             return;
         }
         case ExprKind::return_: {

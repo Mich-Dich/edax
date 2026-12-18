@@ -1,0 +1,13 @@
+import counter;
+
+u32 peek(mut counter c) {
+    c.bump();                              //~ error[E4071]: 'counter::bump' is private to module 'counter'
+    return c.calls;                        //~ error[E4071]: 'counter::calls' is private to module 'counter'
+}
+
+i32 main() {
+    mut counter c = counter{ .total = 1 };
+    c.add(2);
+    u32 n = c.calls_so_far() + c.total;
+    return 0;
+}

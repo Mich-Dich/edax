@@ -1,0 +1,64 @@
+// RUN: edaxc run --mode=release %s
+// select_nth and partial_sort on std::darray and on a mutable span, with `<` and with a comparison,
+// checked against a full sort for many sizes and positions.
+import std;
+
+struct item {
+    u32 key;
+    u32 tag;
+}
+
+u32 next(mut u32& x) {
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    return x;
+}
+
+i32 main() {
+    mut u32 seed = 2463534242;
+    mut u32 wrong = 0;
+    mut u32 runs = 0;
+    for (usize n : 1..60) {
+        mut std::darray<u32> base = default;
+        for (usize i : 0..n) { base.push(next(mut seed) % 40); }
+        mut std::darray<u32> sorted = base.clone();
+        sorted.sort();
+        for (usize k : 0..n) {
+            mut std::darray<u32> a = base.clone();
+            a.select_nth(k);
+            if (a[k] != sorted[k]) { wrong += 1; }
+            for (usize i : 0..k) { if (a[i] > a[k]) { wrong += 1; } }
+            for (usize i : k..n) { if (a[i] < a[k]) { wrong += 1; } }
+
+            mut std::darray<u32> b = base.clone();
+            b.as_mut_span().select_nth_by(k, [](u32& x, u32& y) -> bool { return x > y; });
+            if (b[k] != sorted[n - 1 - k]) { wrong += 1; }
+
+            mut std::darray<u32> c = base.clone();
+            c.partial_sort(k + 1);
+            for (usize i : 0..k + 1) { if (c[i] != sorted[i]) { wrong += 1; } }
+            for (usize i : k + 1..n) { if (c[i] < c[k]) { wrong += 1; } }
+
+            mut std::darray<u32> d = base.clone();
+            d.as_mut_span().partial_sort_by(k + 1, [](u32& x, u32& y) -> bool { return x > y; });
+            for (usize i : 0..k + 1) { if (d[i] != sorted[n - 1 - i]) { wrong += 1; } }
+            runs += 1;
+        }
+    }
+    std::println(f"{runs} selections, {wrong} wrong");
+
+    mut std::darray<item> items = default;
+    for (u32 i : 0..9) { items.push(item{ .key = (i * 7) % 9, .tag = i }); }
+    items.select_nth_by(4, [](item& x, item& y) -> bool { return x.key < y.key; });
+    std::println(f"median key {items[4].key} tag {items[4].tag}");
+    items.partial_sort_by(3, [](item& x, item& y) -> bool { return x.key > y.key; });
+    std::println(f"largest {items[0].key} {items[1].key} {items[2].key}");
+    mut std::darray<u32> none = default;
+    none.partial_sort(0);
+    mut std::darray<u32> two = std::darray<u32>::from([5, 3]);
+    two.as_mut_span().partial_sort(2);
+    two.as_mut_span().select_nth(0);
+    std::println(f"{none.length()} {two[0]} {two[1]}");
+    return 0;
+}

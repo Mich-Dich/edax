@@ -341,7 +341,7 @@ namespace std::event {
     private class queue_writer : unsafe std::sendable {
     public:
         // False when the queue is full (the parcel was not taken).
-        bool push(std::event::parcel p) mut {
+        bool push(std::event::parcel& p) mut {
             unsafe {
                 std::raw_ptr<mut std::event::queue_state> s = this.state;
                 usize at = this.written;
@@ -473,7 +473,21 @@ namespace std::event {
 
     // Hands `p` to every inbox of the route `r`, copies for all but the last. False when no inbox
     // is left on the route: `p` is then still the caller's.
-    private bool hand_out(mut std::event::route& r, std::event::parcel p) {
+    private bool hand_out(mut std::event::route& r, std::event::parcel& p) {
+        if (p.in_place) {   // nothing to copy or free: one pass over the inboxes
+            mut bool gone = false;
+            mut bool taken = false;
+            for (mut std::event::sink& s : r.sinks) {
+                if (!s.alive->load(std::memory_order::acquire)) {
+                    gone = true;
+                    continue;
+                }
+                taken = true;
+                if (!s.to.push(p)) { _ = s.drops->fetch_wrapping_add(1, std::memory_order::relaxed); }
+            }
+            if (gone) { r.sinks.retain([](std::event::sink& s) -> bool { return s.alive->load(std::memory_order::acquire); }); }
+            return taken;
+        }
         mut bool gone = false;
         for (std::event::sink& s : r.sinks) {
             if (!s.alive->load(std::memory_order::acquire)) { gone = true; }
@@ -483,7 +497,7 @@ namespace std::event {
         if (count == 0) { return false; }
         for (usize i : 0..count) {
             mut std::event::parcel one = p;
-            if (i + 1 < count && !p.in_place) { one.data = p.copy(p.data); }   // the last inbox gets the original
+            if (i + 1 < count) { one.data = p.copy(p.data); }   // the last inbox gets the original
             if (!r.sinks[i].to.push(one)) {
                 _ = r.sinks[i].drops->fetch_wrapping_add(1, std::memory_order::relaxed);
                 std::event::discard(one);
@@ -589,13 +603,15 @@ namespace std::event {
         std::hash_map<u64, std::event::route>       routes = default;      // by type id
         u64                                         unclaimed_count = 0;
         u64                                         rejected_count = 0;
-        u64                                         last_key = 0;          // the route last delivered to, so a run of one type looks it up once
-        std::raw_ptr<mut std::event::route>         last_route = nullptr;  // (null after a change of `routes`, which may move them)
+        // The routes last delivered to (by four bits of the type's key), so the usual few event
+        // types are looked up once; null after a change of `routes`, which may move them.
+        std::array<u64, 4>                                 last_keys = default;
+        std::array<std::raw_ptr<mut std::event::route>, 4> last_routes = default;
 
         // The route of `E`, made with this program's layout of `E` when it is new.
         template<type E>
         mut std::event::route& route_of() mut {
-            this.last_route = nullptr;
+            this.last_routes = default;
             return this.routes.get_or_insert(std::meta::type_id<E>(), std::event::route{ .layout = std::meta::layout_hash<E>(), .name = std::string::from(std::type_name<E>()) });
         }
 
@@ -615,10 +631,12 @@ namespace std::event {
         }
 
         // Hands one posted event to every inbox of its type: copies for all but the last.
-        void route_one(std::event::parcel p) mut {
-            if (this.last_route != nullptr && this.last_key == p.key) {
+        void route_one(std::event::parcel& p) mut {
+            usize remembered = cast::truncate<usize>(p.key >> 7) & 3;
+            if (this.last_routes[remembered] != nullptr && this.last_keys[remembered] == p.key) {
                 unsafe {
-                    if ((*this.last_route).layout == p.layout && std::event::hand_out(mut *this.last_route, p)) { return; }
+                    std::raw_ptr<mut std::event::route> r = this.last_routes[remembered];
+                    if ((*r).layout == p.layout && std::event::hand_out(mut *r, p)) { return; }
                 }
             }
             mut bool nobody = false;
@@ -630,8 +648,8 @@ namespace std::event {
                         std::event::discard(p);
                         return;
                     }
-                    this.last_key = p.key;       // the next event is likely of this type too
-                    unsafe { this.last_route = mut &r; }
+                    this.last_keys[remembered] = p.key;       // the next event of this type finds its route here
+                    unsafe { this.last_routes[remembered] = mut &r; }
                     if (std::event::hand_out(mut r, p)) { return; }
                     nobody = true;
                     name = r.name.clone();

@@ -1,0 +1,15 @@
+// RUN: edaxc run --mode=release %s
+// A check that fails inside a function whose calls to itself were replaced by its body: the panic
+// names the same place and values as the plain recursion.
+import std;
+
+u32 fib(u32 n) {
+    if (n < 2) { return n; }
+    return fib(n - 1) + fib(n - 2);
+}
+
+i32 main() {
+    std::println(f"{fib(40)}");
+    std::println(f"{fib(48)}");
+    return 0;
+}

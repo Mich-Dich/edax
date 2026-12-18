@@ -1,0 +1,17 @@
+exit: 0
+--- stdout
+seed stays true
+combine: order matters true repeatable true changes true
+part: an integer as it is true, text by its hash true
+pairs true true
+bytes true true true true
+try while locked: true
+try when free: 5
+stage 2
+received 5: 99 0 16 length 6, then 0
+bounded 2 1 2
+6ba7b812-9dad-11d1-80b4-00c04fd430c8 6ba7b814-9dad-11d1-80b4-00c04fd430c8
+1447fa61-5277-5fef-a9b3-fbc6e44f4af3 ae714a4a-0643-51b7-8c11-e3f51e468885
+killed true
+success false exited false again false
+--- stderr

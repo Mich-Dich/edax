@@ -1,0 +1,37 @@
+// feature 12/34: a local reference to a field borrows that field only, and a loop's borrow ends with
+// the loop, also when the loop variable is a reference to a type with a destructor.
+import std;
+
+struct thing {
+    std::darray<i32> items = default;
+    i32 count = 0;
+}
+
+void fields(mut thing st) {
+    mut i32& first = st.items[0];
+    st.count += 1;                     // another field: free
+    first = 2;
+    mut std::darray<i32>& items = st.items;
+    items.push(1);
+    st.count = 2;
+    items.push(2);
+}
+
+void same_field(mut thing st) {
+    mut i32& first = st.items[0];
+    st.items.push(1);                  //~ error[E5022]: while 'first' refers to it
+    first = 2;
+    i32& count = st.count;
+    st = thing{};                      //~ error[E5022]: while 'count' refers to it
+    i32 seen = count;
+}
+
+void after_loop(mut std::darray<thing> list) {
+    for (mut thing& t : list.as_mut_span()) {
+        t.count += 1;
+    }
+    list.push(thing{});                // the loop is over
+    for (mut thing& t : list.as_mut_span()) {
+        list.push(thing{});            //~ error[E5023]: already borrowed mutably by 't'
+    }
+}

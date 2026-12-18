@@ -62,6 +62,12 @@ while (queue.pop() is std::some(job)) {
 ```
 - `value is pattern` is a `match` with one arm: the pattern syntax is the same (see `match` below). `&& condition` after the pattern is the arm's guard and may use the bound names.
 - `if (v is p) { a } else { b }` means `match (v) { p => { a }, _ => { b } }`, and `while (v is p) { body }` loops until the value no longer matches. `break` and `continue` work as in any `while`.
+- `!is` is the opposite: `if (v !is p) { a } else { b }` means `match (v) { p => { b }, _ => { a } }`, and `while (v !is p) { body }` loops while the value doesn't match. Names it binds exist in the `else` branch only; it takes no guard.
+```edax
+if (lookup(name) !is std::some(entry)) {
+    return std::error(not_found);
+}
+```
 - The names bound by the pattern exist only in the branch (or loop body). `is` is not an operator: it is written only as the whole condition of `if` and `while`, and not after `if compile_time`.
 
 ### `for`: range-based only

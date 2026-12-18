@@ -1,0 +1,24 @@
+// feature 18: a function named without calling it is a lambda that calls it, with its parameter and
+// result types: it converts to std::function and std::fn_ptr like that lambda.
+import std;
+
+struct point { i32 x = 0; }
+
+i32 twice(i32 v) { return v * 2; }
+void shout(std::string text) { }
+void bump(mut point& p) { p.x += 1; }
+i32 over(i32 a) { return a; }
+i32 over(f32 a) { return 0; }
+template<type T>
+T same(T v) { return v; }
+
+i32 call(std::fn_ptr<i32(i32)> f) { return f(1); }
+
+void use() {
+    auto t = twice;
+    std::function<void(std::string)> s = shout;
+    std::function<void(mut point&)> b = bump;
+    i32 r = call(twice) + t(2);
+    auto o = over;                     //~ error[E4073]: 'over' is a function; call it
+    auto g = same;                     //~ error
+}

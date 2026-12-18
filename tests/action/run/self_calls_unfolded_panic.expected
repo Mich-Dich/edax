@@ -1,0 +1,5 @@
+exit: 134
+--- stdout
+102334155
+--- stderr
+tests/action/run/self_calls_unfolded_panic.ed:8:12: panic in fib: integer overflow in 'fib(n - 1) + fib(n - 2)' (u32): 2971215073 + 1836311903

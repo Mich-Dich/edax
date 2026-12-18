@@ -1,0 +1,47 @@
+// RUN: edaxc run --mode=release %s
+// std::geometry::depth_pyramid::build for even, odd and one-texel-wide images: every texel of a
+// level is the farthest of the texels under it (the last row and column take the odd one left over).
+import std;
+import std::geometry;
+
+u64 wrong_texels(u32 width, u32 height, usize given) {
+    mut std::darray<f32> depth = default;
+    mut u32 seed = width * 7919 + height;
+    for (usize i : 0..given) {
+        seed = seed *% 1664525 +% 1013904223;
+        depth.push(cast::round<f32>(seed >> 8) / 16777216.0);
+    }
+    std::geometry::depth_pyramid p = std::geometry::depth_pyramid::build(depth.as_span(), width, height);
+    mut u64 wrong = 0;
+    for (u32 y : 0..p.level_height(0)) {
+        for (u32 x : 0..p.level_width(0)) {
+            usize i = cast<usize>(y) * cast<usize>(width) + cast<usize>(x);
+            f32 expected = if (i < given) { depth[i] } else { 1.0 };
+            if (p.at(0, x, y) != expected) { wrong += 1; }
+        }
+    }
+    for (u32 level : 1..p.levels) {
+        u32 sw = p.level_width(level - 1);
+        u32 sh = p.level_height(level - 1);
+        u32 lw = p.level_width(level);
+        u32 lh = p.level_height(level);
+        for (u32 y : 0..lh) {
+            for (u32 x : 0..lw) {
+                u32 x1 = if (x == lw - 1) { sw - 1 } else { (x * 2 + 1).min(sw - 1) };
+                u32 y1 = if (y == lh - 1) { sh - 1 } else { (y * 2 + 1).min(sh - 1) };
+                mut f32 far = 0.0;
+                for (u32 sy : (y * 2).min(sh - 1)..y1 + 1) {
+                    for (u32 sx : (x * 2).min(sw - 1)..x1 + 1) { far = far.max(p.at(level - 1, sx, sy)); }
+                }
+                if (p.at(level, x, y) != far) { wrong += 1; }
+            }
+        }
+    }
+    return wrong + cast<u64>(p.levels) * 1000000;
+}
+
+i32 main() {
+    std::println(f"{wrong_texels(64, 64, 4096)} {wrong_texels(63, 65, 4095)} {wrong_texels(1, 1, 1)} {wrong_texels(1, 37, 37)} {wrong_texels(37, 1, 37)}");
+    std::println(f"{wrong_texels(100, 3, 300)} {wrong_texels(7, 5, 35)} {wrong_texels(8, 8, 20)} {wrong_texels(5, 4, 0)} {wrong_texels(1920, 1080, 2073600)}");
+    return 0;
+}

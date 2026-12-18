@@ -280,7 +280,7 @@ namespace std::graphics::vulkan {
         }
 
         std::result<u64, std::string> submit() mut {
-            if (pool == 0) {
+            if (this.pool == 0) {
                 return std::ok(gpu.submitted());
             }
             i32 ended = unsafe { gpu.vk().vkEndCommandBuffer(command_buffer) };
@@ -289,9 +289,9 @@ namespace std::graphics::vulkan {
             }
             // Retired before the submit, so they go once it has finished.
             staged.clear();
-            gpu.retire(retired_kind::command_pool, pool, allocation{});
+            gpu.retire(retired_kind::command_pool, this.pool, allocation{});
             u64 cmd = command_buffer;
-            pool = 0;
+            this.pool = 0;
             command_buffer = 0;
             std::array<u64, 1> buffers = [cmd];
             std::darray<semaphore_use> none = default;
@@ -309,9 +309,9 @@ namespace std::graphics::vulkan {
         }
 
         ~uploader() {
-            if (pool != 0) {
+            if (this.pool != 0) {
                 staged.clear();
-                gpu.retire(retired_kind::command_pool, pool, allocation{});
+                gpu.retire(retired_kind::command_pool, this.pool, allocation{});
             }
         }
 
@@ -323,15 +323,15 @@ namespace std::graphics::vulkan {
 
         // The batch's command buffer, begun.
         u64 recording() mut {
-            if (pool != 0) {
+            if (this.pool != 0) {
                 return command_buffer;
             }
             VkCommandPoolCreateInfo pool_info = VkCommandPoolCreateInfo{
                 .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT, .queueFamilyIndex = gpu.info().queue_family };
             unsafe {
-                _ = gpu.vk().vkCreateCommandPool(gpu.handle(), &pool_info, nullptr, mut &pool);
+                _ = gpu.vk().vkCreateCommandPool(gpu.handle(), &pool_info, nullptr, mut &this.pool);
                 VkCommandBufferAllocateInfo alloc = VkCommandBufferAllocateInfo{
-                    .commandPool = pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1 };
+                    .commandPool = this.pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1 };
                 _ = gpu.vk().vkAllocateCommandBuffers(gpu.handle(), &alloc, mut &command_buffer);
                 VkCommandBufferBeginInfo begin = VkCommandBufferBeginInfo{ .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
                 _ = gpu.vk().vkBeginCommandBuffer(command_buffer, &begin);

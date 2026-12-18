@@ -29,7 +29,7 @@ A project is built by **`build.ed`**, a Edax file at the project root. It descri
 
 ### Command line
 ```
-edaxc build [--mode=<mode>] [--target=<platform>] [-D<option>=<value>] [<target>...]
+edaxc build [--mode=<mode>] [--target=<platform>] [-D<option>=<value>] [-D?<option>=<value>] [<target>...]
 edaxc run   [--mode=<mode>] <target> [-- <program args>]
 edaxc test  [--mode=<mode>] [<test>...]
 edaxc build --list            # targets, modes and options with their help text
@@ -113,7 +113,7 @@ namespace build {
 ```
 - Build modes are described in [Build Modes](build-modes.md).
 - **A setting is a declared name**, a `compile_time std::build::setting<T>` constant. `T` is `bool`, an integer type, `std::static_str` or a simple enum. A misspelled setting is an unknown name on both sides, the build script and the code.
-- **Options** make a setting configurable on the command line: `g.option(vulkan_validation, default, help)` reads `-Dvulkan_validation=true` (the setting's name, without its namespace) and returns the value.
+- **Options** make a setting configurable on the command line: `g.option(vulkan_validation, default, help)` reads `-Dvulkan_validation=true` (the setting's name, without its namespace) and returns the value. An option the `build.ed` doesn't have is an error; `-D?name=value` gives it only to a `build.ed` that has it and is ignored otherwise (a tool building projects of several versions: an editor passing `-D?engine=...`).
 - **Code reads a setting** with its `compile_time` methods:
   ```edax
   // in app's code

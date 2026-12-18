@@ -3545,8 +3545,8 @@ private:
         case SymbolKind::function:
         case SymbolKind::method:
             note(error(DiagCode::E4073, pe.span, std::format("'{}' is a function; call it", s->name), "not called"),
-                 std::format("write '{0}(...)'; a function is not a value: to pass it on, wrap it in a lambda, "
-                             "'[](...) {{ {0}(...); }}'",
+                 std::format("'{0}' has several overloads or is a template (or has implicit or compile_time parameters): "
+                             "wrap the one you mean in a lambda, '[](...) {{ {0}(...); }}'",
                              ast::to_string(pe.path)));
             return set(pe, tc_.error());
         default: return set(pe, tc_.error());
@@ -3949,6 +3949,12 @@ private:
     void check_bit_index(Expr& operand, const Type* t) {
         const Type* n = operand.type ? operand.type : infer(operand);
         if (n->is_untyped()) settle(operand, tc_.builtin("u32"));
+        if (const Type* index = types::strip_ref(operand.type); index && !index->is_unknown() && !index->is_integer()) {
+            note(error(DiagCode::E4013, operand.span, std::format("bit(n) takes the index of a bit, an integer, not {}", quoted(index)),
+                       "not an integer"),
+                 "bit(n) is the value with only bit n set (1 << n); to see a float's bits use std::bit_cast<u32>(x)");
+            return;
+        }
         if (operand.kind == ExprKind::int_literal && t->is_integer()) {
             u128 v = operand.as<LiteralExpr>().int_value;
             if (v >= static_cast<u128>(t->bits)) {
@@ -5960,6 +5966,9 @@ private:
                         callee.type    = ft;
                         return infer_closure_call(c, ft, args);
                     }
+                }
+                if (!other && is_std_text(t)) {   // `text.rfind("/")` on a std::string: the std::str method on its text
+                    if (const Type* r = infer_str_method(c, me, name, args)) return r;
                 }
                 if (other) {
                     error(DiagCode::E4033, me.name.span, std::format("'{}' is a field, not a method", name), "not callable");

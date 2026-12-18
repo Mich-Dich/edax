@@ -88,7 +88,7 @@ TEST_CASE("lexer: every keyword and built-in type is recognized") {
                                   "move", "this", "compile_time", "run_time", "deduce",
                                   "if", "else", "for", "while", "break", "continue", "return",
                                   "match", "true", "false", "nullptr", "default", "auto", "cast",
-                                  "bit", "unsafe", "bool", "char", "void", "never", "i8", "i16",
+                                  "unsafe", "bool", "char", "void", "never", "i8", "i16",
                                   "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64",
                                   "u128", "usize", "f32", "f64"}) {
         Lexed l{std::string(word)};
@@ -101,6 +101,11 @@ TEST_CASE("lexer: removed keywords are plain identifiers") {
     // Spec 01: const, fn, consteval, impl, in, null, runtime were removed.
     CHECK_EQ(kinds("const fn consteval impl in null runtime"),
              std::string("identifier identifier identifier identifier identifier identifier identifier"));
+}
+
+TEST_CASE("lexer: 'bit' is contextual") {
+    // `bit(n)` and `bit<T>(n)` are expressions; anywhere else `bit` is a name (`u32 bit = 3;`).
+    CHECK_EQ(kinds("bit"), std::string("identifier"));
 }
 
 TEST_CASE("lexer: 'open' is contextual") {

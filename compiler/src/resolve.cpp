@@ -737,6 +737,8 @@ private:
                     symbol_of_[mem.get()] = s;
                 } else if (!is_struct && access == Access::private_) {
                     add_member(m, type, *mem, false);
+                } else if (type->kind == SymbolKind::struct_ && cands.empty()) {   // a struct's own helper: private
+                    if (Symbol* sym = add_member(m, type, *mem, false)) sym->access = Access::private_;
                 } else if (!cands.empty()) {
                     Diagnostic& e = error(DiagCode::E3014, mem->name_span,
                                           std::format("'{}::{}{}' does not match its header declaration",
@@ -748,17 +750,24 @@ private:
                     Diagnostic& e = error(DiagCode::E3015, mem->name_span,
                                           std::format("'{}::{}' is not declared in the header", type->name, mem->name),
                                           "not in the .edh");
-                    note(e, is_struct ? "declare every method of a struct in its .edh block"
+                    note(e, is_struct ? "declare every method of an interface in its .edh block"
                                       : "declare it under 'public:' in the .edh, or move it under 'private:'");
                 }
                 continue;
             }
             // Fields.
-            if (is_struct) {
+            if (type->kind == SymbolKind::struct_ && cands.empty()) {   // the struct's private state (spec 05)
+                if (Symbol* sym = add_member(m, type, *mem, false)) sym->access = Access::private_;
+            } else if (type->kind == SymbolKind::struct_) {
+                note(error(DiagCode::E3010, mem->name_span,
+                           std::format("field '{}::{}' is already declared in the header", type->name, mem->name),
+                           "declared again"),
+                     "header declaration here", cands.front()->span);
+            } else if (is_struct) {
                 note(error(DiagCode::E3016, mem->name_span,
-                           std::format("struct '{}' cannot add field '{}' in its .ed block", type->name, mem->name),
+                           std::format("interface '{}' cannot add field '{}' in its .ed block", type->name, mem->name),
                            "new field"),
-                     "all fields of a struct are declared in the header");
+                     "an interface has no fields");
             } else if (access == Access::private_) {
                 add_member(m, type, *mem, false);
             } else if (!cands.empty()) {
@@ -3045,6 +3054,7 @@ private:
         switch (t.kind) {
         case TypeKind::named: {
             auto& nt  = t.as<NamedType>();
+            if (nt.pre_resolved) return;
             if (nt.is_generator) {   // `generator<T>`: a generator's own state type (functions/generators.md)
                 resolve_type(*nt.path.segments[0].template_args[0].type);
                 nt.symbol = nullptr;
@@ -3189,6 +3199,100 @@ private:
             if (ExprPtr member = implicit_member(p->as<PathExpr>())) p = std::move(member);
         }
         resolve_expr(*p, flags);
+        if (p->kind == ExprKind::path && !flags.is_callee && !keep_function_names_) {
+            if (ExprPtr lambda = function_value(p)) {
+                p = std::move(lambda);
+                resolve_expr(*p, flags);
+            }
+        }
+    }
+
+    // A function named without calling it (`apply(add_one, 2)`): a lambda that calls it,
+    // `[]($0, $1) { return add_one($0, $1); }`, with the function's own parameter and result types.
+    // It goes wherever a lambda goes: a std::function, a std::fn_ptr, an `auto` local. `p` is left as it
+    // is (null returned) when the name can't stand for one function: overloads, a template,
+    // `implicit`, `compile_time` or pack parameters; the checker reports those.
+    ExprPtr function_value(ExprPtr& p) {
+        PathExpr& pe = p->as<PathExpr>();
+        Symbol*   s  = pe.symbol;
+        if (!s || !s->decl) return nullptr;
+        const FunctionDecl* f = s->function();
+        if (!f) return nullptr;
+        bool free_function = s->kind == SymbolKind::function;
+        bool static_method = s->kind == SymbolKind::method && f->is_static && s->parent && !(s->parent->decl && s->parent->decl->is_template);
+        if ((!free_function && !static_method) || s->decl->is_template || f->is_compile_time) return nullptr;
+        for (const Param& prm : f->params) {
+            if (prm.is_implicit || prm.is_compile_time || prm.is_pack || !prm.type) return nullptr;
+        }
+        std::size_t overloads = 0;
+        if (free_function) {
+            for (const Module* m : visible_modules()) {
+                auto it = m->items.find(s->key());
+                if (it == m->items.end()) continue;
+                for (const Symbol* o : it->second) overloads += o->kind == SymbolKind::function ? 1 : 0;
+            }
+        } else if (auto it = s->parent->members.find(s->name); it != s->parent->members.end()) {
+            overloads = it->second.size();
+        }
+        if (overloads != 1) return nullptr;
+        Span sp     = pe.span;
+        auto lambda = std::make_unique<LambdaExpr>(sp);
+        auto call   = std::make_unique<CallExpr>(sp, std::move(p));
+        for (std::size_t i = 0; i < f->params.size(); ++i) {
+            const Param& prm = f->params[i];
+            Param        np;
+            np.type = foreign_type(*prm.type, s);
+            np.name = "$" + std::to_string(i);
+            np.span = sp;
+            Path path;
+            path.span = sp;
+            path.segments.push_back(PathSegment{.name = np.name, .span = sp});
+            ExprPtr arg = std::make_unique<PathExpr>(sp, std::move(path));
+            if (prm.type->kind == TypeKind::reference) {
+                if (prm.type->as<ReferenceType>().is_mut) arg = std::make_unique<UnaryExpr>(sp, UnaryOp::mut_marker, std::move(arg));
+            } else {
+                arg = std::make_unique<UnaryExpr>(sp, UnaryOp::move, std::move(arg));   // a by-value parameter moves on
+            }
+            call->args.push_back(std::move(arg));
+            lambda->params.push_back(std::move(np));
+        }
+        bool returns = f->result && !(f->result->kind == TypeKind::named && f->result->as<NamedType>().path.segments.size() == 1 &&
+                                      f->result->as<NamedType>().path.segments[0].name == "void");
+        if (f->result) lambda->result = foreign_type(*f->result, s);
+        lambda->body = std::make_unique<BlockExpr>(sp);
+        ExprPtr body = returns ? ExprPtr(std::make_unique<ReturnExpr>(sp, std::move(call))) : ExprPtr(std::move(call));
+        lambda->body->statements.push_back(std::make_unique<ExprStmt>(sp, std::move(body)));
+        return lambda;
+    }
+
+    // A copy of `t`, a type in the declaration of `owner`, resolved where `owner` is declared and kept so.
+    TypePtr foreign_type(const TypeExpr& t, const Symbol* owner) {
+        ast::Cloner cloner([](const Symbol&) -> Symbol* { return nullptr; });
+        TypePtr     out   = cloner.type(t);
+        Module*     saved = std::exchange(module_, owner->module ? owner->module : module_);
+        std::string ns    = std::exchange(ns_, owner->ns);
+        resolve_type(*out);
+        module_ = saved;
+        ns_     = std::move(ns);
+        mark_resolved(*out);
+        return out;
+    }
+
+    static void mark_resolved(TypeExpr& t) {
+        switch (t.kind) {
+        case TypeKind::named: t.as<NamedType>().pre_resolved = true; return;
+        case TypeKind::reference: mark_resolved(*t.as<ReferenceType>().inner); return;
+        case TypeKind::function: {
+            auto& f = t.as<FunctionType>();
+            if (f.result) mark_resolved(*f.result);
+            for (TypePtr& prm : f.params) mark_resolved(*prm);
+            return;
+        }
+        case TypeKind::tuple:
+            for (TypePtr& e : t.as<TupleType>().elements) mark_resolved(*e);
+            return;
+        default: return;
+        }
     }
 
     // The member a bare name in a method names, as `this.name`; null when the name isn't one
@@ -3277,7 +3381,13 @@ private:
                      "'mut x' marks a call argument passed as a mutable reference, or a match subject; "
                      "'mut &x' takes a mutable pointer");
             }
-            resolve_expr(u.operand);
+            if ((u.op == UnaryOp::address_of || u.op == UnaryOp::address_of_mut) && u.operand->kind == ExprKind::path) {
+                bool saved = std::exchange(keep_function_names_, true);   // `&f`: the function itself, not a lambda
+                resolve_expr(u.operand);
+                keep_function_names_ = saved;
+            } else {
+                resolve_expr(u.operand);
+            }
             if (u.op == UnaryOp::move) check_move(*u.operand);
             return;
         }
@@ -3691,6 +3801,7 @@ private:
     std::map<const Decl*, GeneratedOrigin> generated_;      // generated members → where their code is written
     std::set<const TypeExpr*>             pre_resolved_;    // generated interfaces, resolved where written
     std::string                           ns_;              // namespace of the code being resolved
+    bool                                  keep_function_names_ = false;   // resolving the operand of `&`
     std::set<std::string>                 clash_reported_;  // E3065 once per name
     std::set<const Symbol*>               mismatched_;     // header functions with a mismatching definition
     std::multimap<std::string, Span>      declared_later_;   // locals of the current function   // "std not imported" once per file

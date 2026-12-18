@@ -1,0 +1,24 @@
+// RUN: edaxc run %s
+// A function named without calling it is passed like a lambda that calls it.
+import std;
+
+struct point { i32 x = 0; }
+
+i32 twice(i32 v) { return v * 2; }
+void shout(std::string text) { std::println(f"shout: {text}"); }
+void bump(mut point& p) { p.x += 1; }
+
+i32 apply(std::function<i32(i32)> f, i32 v) { return f(v); }
+i32 call(std::fn_ptr<i32(i32)> f, i32 v) { return f(v); }
+
+i32 main() {
+    auto t = twice;
+    std::function<void(std::string)> s = shout;
+    s(std::string::from("moved in"));
+    mut point p = point{};
+    std::function<void(mut point&)> b = bump;
+    b(mut p);
+    b(mut p);
+    std::println(f"{t(1)} {apply(twice, 3)} {call(twice, 4)} {p.x}");
+    return 0;
+}

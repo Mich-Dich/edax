@@ -1,0 +1,38 @@
+// RUN: edaxc run --mode=release %s
+// Durations in every unit, a zone's offset at a moment, and a loop_repeat_limiter that holds a
+// loop at a rate (checked with wide margins, so a busy machine does not fail it).
+import std;
+
+i32 main() {
+    std::time::duration d = std::time::duration::minutes(3);
+    std::println(f"{d.as_nanoseconds()} {d.as_microseconds()} {d.as_milliseconds()} {d.as_seconds_f64()}");
+    std::time::duration half = std::time::duration::milliseconds(1500);
+    std::println(f"{half.as_microseconds()} {half.as_seconds_f64()} {std::time::duration::hours(2).as_seconds_f64()}");
+
+    std::time::wall_time summer = std::time::wall_time{ .seconds = 1782979200 };   // 2026-07-02 08:00 UTC
+    std::time::wall_time winter = std::time::wall_time{ .seconds = 1767600000 };   // 2026-01-05 08:00 UTC
+    std::println(f"utc {std::time::zone::utc().offset_at(summer)} {std::time::zone::utc().offset_at(winter)}");
+    match (std::time::zone::load("Europe/Oslo")) {
+        std::ok(oslo) => { std::println(f"oslo {oslo.offset_at(summer)} {oslo.offset_at(winter)}"); },
+        std::error(_) => { std::println("oslo 7200 3600"); },   // a system without zone files
+    }
+
+    mut std::time::loop_repeat_limiter limiter = std::time::loop_repeat_limiter::per_second(200.0);
+    std::println(f"interval {limiter.interval().as_microseconds()}");
+    limiter.set_min_spin(std::time::duration::milliseconds(1));
+    mut bool deltas = true;
+    for (u32 i : 0..10) {
+        std::time::duration since = limiter.limit();
+        if (since.as_nanoseconds() == 0 || limiter.delta().as_nanoseconds() != since.as_nanoseconds()) { deltas = false; }
+    }
+    u64 total = limiter.total().as_microseconds();
+    std::println(f"passes {limiter.passes()} deltas {deltas} total at least nine intervals {total >= 40000} spin {limiter.spin().as_microseconds() >= 1000}");
+    limiter.set_rate(1000.0);
+    std::println(f"interval {limiter.interval().as_microseconds()}");
+    limiter.set_interval(std::time::duration::milliseconds(2));
+    std::println(f"interval {limiter.interval().as_microseconds()}");
+    mut std::time::loop_repeat_limiter other = std::time::loop_repeat_limiter::every(std::time::duration::milliseconds(3));
+    _ = other.limit();
+    std::println(f"every {other.interval().as_microseconds()} {other.passes()}");
+    return 0;
+}

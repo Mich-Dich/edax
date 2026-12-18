@@ -41,6 +41,9 @@ std::static_str d = "config.toml";                 // OK: can be stored in a str
 | `length()`, `is_empty()` | Length in bytes (`usize`), `bool` |
 | `starts_with(s)`, `ends_with(s)`, `contains(s)` | `bool` |
 | `find(s)` | `std::option<usize>`: byte offset of the first match |
+| `rfind(s)` | `std::option<usize>`: byte offset of the last match (an empty `s` is found at the end) |
+| `to_upper()`, `to_lower()` | `std::string`: a copy with the ASCII letters changed; other characters stay as they are |
+| `chars()` | `std::darray<char>`: the characters (Unicode code points) of the UTF-8 text |
 | `slice(from, to)` | `std::str` of the bytes `from..to`; panics if out of range or not on a character boundary |
 | `trim()` | `std::str` without leading and trailing whitespace |
 | `split(c)` | `std::darray<std::str>` of the parts between `c` (a view: it borrows the text) |

@@ -39,6 +39,7 @@ Requirements: a C++20 compiler; optionally `libabsl-dev`, `libboost-dev`, `libjp
 |---|---|
 | `hash_int` | `hash_map<u64, u64>`: 2M inserts, 4M lookups (half hits), 1M removes |
 | `hash_words` | `hash_map<string, u32>`: count 2M words drawn from 50k distinct ones |
+| `hash_text_lengths` | `std::hash` of text: 20M keys of 8 bytes, 8M of 24 and 2M of 200 (C++: `std::hash<std::string_view>`, another hash function: output not compared) |
 | `small_vector` | 200k lists of 0–12 `u32` (most within 8), built and summed, 20 rounds; Edax: an inline-storage list written in the benchmark (C++: `std::vector`, `boost::container::small_vector<_, 8>`, `absl::InlinedVector<_, 8>`) |
 | `deque_queue` | 30M pushes at the back, 2 of 3 followed by a pop at the front; Edax: a growable ring on a `darray` (C++: `std::deque`, `boost::circular_buffer_space_optimized`) |
 | `priority_queue` | Dijkstra on a 1000x1000 grid, weights 1–9, lazy deletion; Edax: a binary heap on a `darray` (C++: `std::priority_queue`, `boost::heap::d_ary_heap` with 4 children) |
@@ -49,6 +50,7 @@ Requirements: a C++20 compiler; optionally `libabsl-dev`, `libboost-dev`, `libjp
 | `bitset_sieve` | `std::bitset<1 << 22>`: the sieve of Eratosthenes 30 times, 10M random tests (C++: `std::bitset`, `boost::dynamic_bitset`) |
 | `stable_sort_records` | `darray::sort_by_key` of 2M 32-byte records by a key with 1000 values, 3 times (C++: `std::stable_sort`, `boost::sort::spinsort`) |
 | `top_k` | the 100 largest of 10M, 5 times; Edax: `darray::partial_sort_by` (C++: `std::nth_element`; `partial`: `std::partial_sort`) |
+| `select_median` | the median of 2M numbers, 20 times (`darray::select_nth`), and the record with the median key among 1M, 10 times (`select_nth_by`) (C++: `std::nth_element`) |
 | `binary_search` | 5M lower-bound searches in 1M sorted `u32`; Edax: branch-free search written in the benchmark (C++: `std::lower_bound`) |
 | `set_operations` | union and intersection of two sorted arrays of 5M, 4 times; Edax: merges written in the benchmark (C++: `std::set_union`, `std::set_intersection`) |
 | `handles` | `std::handle_pool`: 1M inserts, half removed, 500k more, 10M lookups (a third stale) (C++: a slot map written by hand) |
@@ -92,6 +94,7 @@ Requirements: a C++20 compiler; optionally `libabsl-dev`, `libboost-dev`, `libjp
 | `arena_alloc` | 1M strings of 8 to 64 bytes copied into a std::arena (std::string_with<std::arena_allocator>) per round, summed, then the arena reset: 20 rounds. (C++: `cpp/arena_alloc.cpp`) |
 | `asset_load` | std::asset: 300 meshes (3000 vertex floats and 3000 indices each), 300 materials and 300 props that reference one of each are written by one registry, then a fresh registry loads every prop and resolves its mesh and material 5 times. The checksum is computed from the loaded values. (C++: `cpp/asset_load.cpp`) |
 | `atomic_counter` | 4 threads adding 5M each to one shared std::atomic (contended), then to one counter each on its own cache line (std::cache_aligned), summed. (C++: `cpp/atomic_counter.cpp`) |
+| `atomic_compare_exchange` | 4 threads adding 1..2M each to one std::atomic with a `compare_exchange_weak` loop, then 2M `exchange` each through one slot (C++: `std::atomic`) |
 | `auto_vectorize` | Plain loops a compiler should vectorize: scale-and-add, clamp, min/max and a sum of squares over 4M i32, 50 passes, written as ordinary indexed loops. (C++: `cpp/auto_vectorize.cpp`, `cpp/auto_vectorize.unchecked.cpp`) |
 | `bounds_checks_cost` | Indexing in hot loops with Edax's bounds checks on (the default): a 3-tap filter and a gather through an index array over 4M floats, 50 passes. C++: operator[] (no checks) and vector::at. (C++: `cpp/bounds_checks_cost.at.cpp`, `cpp/bounds_checks_cost.cpp`) |
 | `bvh_build_and_query` | A bounding volume hierarchy over 100k random triangles (median split on the longest axis, 4 triangles per leaf), built 3 times, then 200k rays traced to their nearest hit with std::math::intersect_triangle. Edax's std has no BVH, so it is written here. (C++: `cpp/bvh_build_and_query.cpp`) |
@@ -185,6 +188,7 @@ Requirements: a C++20 compiler; optionally `libabsl-dev`, `libboost-dev`, `libjp
 | `parallel_algorithms` | std::parallel on a thread pool of every core: transform of 10M i64, find, any and all, and a sort_by_key, 5 rounds. (C++: `cpp/parallel_algorithms.cpp`) |
 | `parameter_packs` | Parameter packs: a variadic template that mixes a hash from values of different types, expanded with `for compile_time` over the pack, called 20M times with 4 and with 6 values. (C++: `cpp/parameter_packs.cpp`) |
 | `path_ops` | std::filesystem::path: 300k paths joined from parts with `/` (some with `.` and `..`), then their parent, file name, stem and extension, a changed extension and the normalized form. (C++: `cpp/path_ops.cpp`) |
+| `path_normalize` | std::filesystem::path: 600k paths with `.`, `..` and doubled separators, `normalized()` and `file_name()` (C++: `lexically_normal`, `filename`) |
 | `raw_pointers` | Raw pointers in `unsafe`: 50 passes over 4M u32 through std::raw_ptr (read with offset, write through a second pointer), and a strided gather. (C++: `cpp/raw_pointers.cpp`) |
 | `render_graph` | std::graphics::graph: 30000 frames of a render graph of 30 to 36 passes (a shadow pass, chains of compute passes on mip levels, a history texture, a tonemap to the swapchain), compiled into barriers and memory aliasing and then run. The shape changes every frame, so nothing is reused. There is no C++ version: it is here so that changes elsewhere show up in its time. |
 | `resumable_await` | Resumable functions: 1000 workers, each awaiting 20000 countdowns (0 to 2 polls of waiting each) and summing their values, polled round-robin until all are done. They are kept as std::boxed_awaitable (on the heap, like a C++ coroutine frame). (C++: `cpp/resumable_await.cpp`) |
@@ -276,6 +280,104 @@ Cloud machine (2 cores, noisy: ratios move by about 0.05 between runs), GCC 13.3
 Still open: `tree_map` (larger nodes for small keys, binary search for keys that are expensive to compare), `deque_queue`
 (std::deque's 512-byte chunks hand the memory a pop frees straight to the next push, a ring comes back to it one lap
 later), `derive_hash`, `gap_buffer` (a block move in `darray`).
+
+## Four benchmarks and eleven tests for parts nothing timed or tested (2026-12-18)
+
+A list of every public function of the core std headers was compared with the text of 94 run tests and the
+benchmarks; functions that none of them names got tests (`tests/action/run`): `atomic_operations`,
+`select_and_partial_sort`, `core_hash_locks_and_drains`, `time_durations_and_limiter`, `env_variables_and_terminal`,
+`archive_sections`, `thread_identity`, `event_subscription_state`, `math_colors_rects_projections`,
+`filesystem_paths_and_reads`, `reallocate_and_drain`. The benchmarks below time four of those parts.
+Cloud machine (2 cores), GCC 13.3 `-O2`, seconds, best of 3.
+
+| benchmark | Edax | C++ | Edax / C++ |
+|---|---|---|---|
+| select_median | 0.472 | 0.443 | 1.07x |
+| atomic_compare_exchange | 0.47 to 0.48 | 0.35 to 0.55 | 0.87x to 1.33x (4 threads on 2 cores: the C++ time moves with the scheduler) |
+| hash_text_lengths | 0.110 | 0.116 | 0.95x |
+| path_normalize | 0.351 | 0.652 | 0.54x |
+
+## Recursion unfolded, log texts handed back, channels without a division, oscillator steps kept (2026-12-18)
+
+Cloud machine (2 cores), GCC 13.3 `-O2` for C++, seconds, both columns from full runs of `run.py` on the same day
+(the "before" run on a slower hour of the machine: the instruction counts are the firmer numbers).
+
+| benchmark | Edax before | Edax after | fastest C++ | Edax / C++ | instructions |
+|---|---|---|---|---|---|
+| recursion | 0.048 | 0.022 | 0.013 | 3.09x → 1.66x | 490M → 351M (C++ 227M) |
+| logging | 0.577 | 0.217 | 0.090 (format + fwrite), 0.548 (Boost.Log) | 5.54x → 2.42x, 0.40x of Boost.Log | no measure here: two threads that wait for each other |
+| synth_oscillators | 0.522 | 0.252 | 0.163 | 3.29x → 1.55x | 4.78B → 4.30B (C++ 2.66B) |
+| event_queue_deferred | 0.214 | 0.097 | 0.056 | 2.55x → 1.73x | routing: 602M → 379M |
+| auto_vectorize | 1.076 | 1.259 | 1.499 (same checks), 0.712 (unchecked) | 0.88x → 0.84x | 4.84B, unchanged (C++ 5.59B) |
+
+- **A small function that calls itself gets its own body in place of those calls** (new pass `UnfoldSelfCalls`, after
+  the inliner; LLVM's inliner never inlines a function into itself, GCC does). The body grows by one copy per call
+  and round, up to three rounds and 320 instructions, so `fib` pays for a call every third level. Functions with
+  more than 64 bytes of locals, `@std::inline_never` functions and functions of more than 160 instructions stay as
+  they are. Panics are those of the plain recursion (same place, same values). With a budget of 1280 instructions
+  the benchmark runs in 0.019 s; the gain did not seem worth four times the code.
+- **`std::log` hands the texts of written records back to the threads that log.** A text longer than a short string
+  was allocated on the logging thread and freed on the log thread, which made the allocator take its slow path for
+  nearly every record (half of the benchmark's time). The log thread now collects 64 written texts and passes them
+  back; the next record on a logging thread frees them there. `send` also reads the count of dropped records before
+  it writes to it.
+- **Bounded channels** find a slot with a mask when the capacity is a power of two (it was a division per send and
+  per receive), `receive` passes the option on that the take made, and the small parts are inlined. `spsc_ring` runs
+  2 % fewer instructions.
+- **`std::audio::oscillator::next_step(step)`** with `oscillator::step(hertz, rate)`: a voice computes the two phase
+  steps when pitch or detune moved, not two f64 divisions per frame. The samples are the same bit for bit.
+  The C++ side has no smoothed parameters and a computed envelope, so the rest of the distance is work the
+  benchmark's two sides don't share.
+- **`std::event::router`** borrows a parcel on its way to the inboxes (it was copied per level: 64 bytes), hands a
+  parcel that holds its event in place to the inboxes in one pass, and keeps the routes of the last four event
+  types (it was one, and the benchmark posts two types in turn).
+- `auto_vectorize` was not changed: against C++ with the same checks it is ahead; against unchecked C++ it needs
+  1.8x the time, which is what the overflow tests cost in SSE2 (no 32-bit min/max and no 32x32 → 64 multiply per
+  lane before SSE4.1).
+- Left: `logging` copies the 200-byte command about 13 times between the logging call and the sink (20 % of its
+  instructions); `recursion`'s checked `fib(n - 1) + fib(n - 2)` cannot become a loop with a running sum the way
+  clang does it for the unchecked sum.
+
+## References LLVM may read early, headers and numbers that don't alias, QOI and pyramids through pointers (2026-12-18)
+
+Cloud machine (2 cores), GCC 13.3 `-O2` for C++, seconds. The machine was 20 % slower than the day before and moved by
+as much between runs, so instruction counts (`valgrind --tool=callgrind`) are given where the times don't settle it.
+
+| benchmark | Edax before | Edax after | fastest C++ | Edax / C++ |
+|---|---|---|---|---|
+| depth_pyramid | 0.260 | 0.052 | 0.160 to 0.189 | 1.35x → 0.3x |
+| qoi_encode_decode | 0.677 | 0.41 to 0.44 | 0.44 to 0.46 | 1.57x → 0.9x to 1.0x |
+| frame_alloc | 0.057 | 0.033 to 0.043 | 0.041 to 0.046 | 1.29x → 0.8x to 0.95x (instructions: 940M → 800M, C++ 820M) |
+| fft | 0.30 | 0.29 | 0.22 | 1.4x → 1.3x (instructions: 5.59B → 5.20B, C++ 3.16B) |
+| event_queue_deferred | - | - | - | instructions: 1.14B → 1.03B |
+| wav_qoa_codecs | - | - | - | instructions: 11.8B → 11.3B |
+| fsm_dispatch | - | - | - | instructions: 932M → 847M |
+| gap_buffer | - | - | - | instructions: 764M → 706M (C++ 524M) |
+
+- **`std::darray::push` is inlined and its growth is not** (`grow` was meant to be out of line and was inlined into
+  `push`, which made `push` too large to inline: the QOI encoder called it per byte, 2 of its 5.3 billion instructions).
+- **`std::image` QOI**: the decoder writes a pixel as one 32-bit value into reserved room, the encoder reads pixels as
+  32-bit values and writes into room for the largest possible file (5 bytes per pixel). Same bytes as before.
+- **`std::geometry::depth_pyramid::build`** copies the image as one block and reads and writes the levels through
+  pointers, with the 2 x 2 case of a texel that isn't in the last row or column written out. Same values (new test
+  `depth_pyramid_sizes` compares every texel for nine sizes).
+- **`std::arena`**: the allocation path has one overflow-free form (`start > size || bytes > size - start`).
+- **References tell LLVM that their object is there** (`add_alias_attributes`): a `T&` parameter and `this` are
+  `nonnull`, `dereferenceable(size of T)` and aligned. LLVM may then read a field before the code does, which is what
+  lets a length or buffer address that is read behind a check of a loop move in front of the loop.
+- **A darray's three words and numbers in buffers don't alias** (`add_buffer_tags`): loads and stores of a
+  `std::darray`'s buffer address, count and room carry the type tag `header`; loads and stores through a reference
+  that `darray<T>`, `span<T>` or `span_mut<T>` handed out for an integer or float `T` carry `number`. A loop that
+  stores numbers no longer loads the lengths of the containers it reads again after every store.
+- **`LoopCheckVersioning`** also takes an index that grows by any step that doesn't change in the loop
+  (`data[k * stride]`), and unsigned sums and products of values that grow evenly with the rounds
+  (`row * columns + column`, `start + k + half`): tested once before the loop at the last round.
+- Looked at and left: `fiber_scheduler` (switching is level: 100M instructions against Boost.Context's 85M; the time
+  is three system calls per fiber for the stack with its guard page, where Boost's `fixedsize_stack` is a `malloc`),
+  `ecs_structural_changes` (tables against the C++ side's plain arrays; level with EnTT), `gap_buffer` (8 % fewer instructions from the
+  tags, 706M against the C++ side's 524M; what its byte loops still read again per round was not looked at), `fft` (the
+  butterfly loop is versioned now, but its loops are short at the small sizes and pay the tests before them; GCC also
+  vectorizes it), `ray_triangle` (8 % more instructions, same time: LLVM reads early instead of branching).
 
 ## Checks out of loops, panics the optimizer can see through, a pool (2026-12-17)
 

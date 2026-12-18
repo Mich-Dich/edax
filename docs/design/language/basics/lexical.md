@@ -36,7 +36,7 @@ public  protected  private  static  extern
 mut  move  this
 compile_time  run_time  deduce  thread_local
 if  else  for  while  break  continue  return  match
-true  false  nullptr  default  auto  cast  bit  unsafe
+true  false  nullptr  default  auto  cast  unsafe
 ```
 **Contextual keywords** are keywords only in one position and ordinary names everywhere else:
 
@@ -48,6 +48,7 @@ true  false  nullptr  default  auto  cast  bit  unsafe
 | `annotation` | directly before `(` at the top of a declaration (`annotation(std::meta::target::field) struct range`) | [Annotations](../compile-time/annotations.md) |
 | `distinct` | directly before `type` (`distinct type meters = f32;`) | [Templates](../compile-time/templates.md) |
 | `union` | directly before a name and `{` (`union bits { ... }`) | [Memory layout](../user-types/layout.md) |
+| `bit` | at the start of an expression, directly before `(` or `<T>(` (`bit(3)`, `bit<u8>(7)`); `u32 bit = 2;` is a name | [Operators](operators.md) |
 | `implement` | at the start of a declaration (`implement I for T { ... }`) | [Templates](../compile-time/templates.md) |
 | `is` | after the value in an `if` or `while` condition (`if (x is std::some(v))`) | [Control flow](control-flow.md) |
 | `implicit` | directly before a parameter's type (`implicit std::call_site where`) | [Functions](../functions/functions.md) |

@@ -140,7 +140,6 @@ bool starts_expression(TokenKind k) {
     case TokenKind::kw_if:
     case TokenKind::kw_match:
     case TokenKind::kw_cast:
-    case TokenKind::kw_bit:
     case TokenKind::kw_move:
     case TokenKind::kw_mut:
     case TokenKind::kw_unsafe:
@@ -1319,8 +1318,8 @@ private:
         advance();
         if (ctx == MemberContext::struct_) {
             report(DiagCode::E2021, from(label), "structs have no access sections",
-                   "everything in a struct is public")
-                .notes.push_back(Note{"use a 'class' for hidden state", std::nullopt});
+                   "a struct's header is all public")
+                .notes.push_back(Note{"a struct's private fields and methods go in its block in the .ed, without a section", std::nullopt});
         } else if (ctx == MemberContext::interface) {
             report(DiagCode::E2001, from(label), "interfaces have no access sections", "remove this");
         }
@@ -2505,6 +2504,7 @@ private:
         ExprPtr    value;
         PatternPtr pattern;
         ExprPtr    guard;
+        bool       negated = false;   // `v !is p`: true when `v` does not match
     };
 
     IsCondition parse_condition_with_is(std::string_view construct) {
@@ -2517,6 +2517,21 @@ private:
                 out.value   = std::move(cond);
                 out.pattern = parse_pattern();
                 if (accept(TokenKind::amp_amp)) out.guard = parse_expr();
+                expect_close(TokenKind::r_paren, open);
+                return out;
+            }
+            if (at(TokenKind::bang) && peek(1).kind == TokenKind::identifier && peek(1).text == "is") {   // `v !is p`
+                advance();
+                advance();
+                out.value   = std::move(cond);
+                out.pattern = parse_pattern();
+                out.negated = true;
+                if (at(TokenKind::amp_amp)) {
+                    report(DiagCode::E2001, cur().span, "'!is' takes no guard: the body runs when the value doesn't match",
+                           "a guard");
+                    advance();
+                    parse_expr();
+                }
                 expect_close(TokenKind::r_paren, open);
                 return out;
             }
@@ -2534,7 +2549,25 @@ private:
     }
 
     // `if (v is p) { a } else { b }` is `match (v) { p => { a }, _ => { b } }`.
+    // `if (v !is p) { a } else { b }` is `match (v) { p => { b }, _ => { a } }`.
     ExprPtr if_is(Span start, IsCondition c, BlockPtr then_block, ExprPtr else_branch) {
+        if (c.negated) {
+            ExprPtr matched = else_branch ? std::move(else_branch) : ExprPtr(std::make_unique<BlockExpr>(start));
+            auto    m       = std::make_unique<MatchExpr>(start);
+            m->scrutinee    = std::move(c.value);
+            MatchArm yes;
+            yes.span    = c.pattern->span;
+            yes.pattern = std::move(c.pattern);
+            yes.body    = std::move(matched);
+            MatchArm no;
+            no.span    = start;
+            no.pattern = std::make_unique<SimplePattern>(PatternKind::wildcard, start);
+            no.body    = std::move(then_block);
+            m->arms.push_back(std::move(yes));
+            m->arms.push_back(std::move(no));
+            m->span = from(start);
+            return m;
+        }
         auto m       = std::make_unique<MatchExpr>(start);
         m->scrutinee = std::move(c.value);
         MatchArm yes;
@@ -3241,7 +3274,6 @@ private:
         case TokenKind::kw_if: return parse_if(/*as_value=*/true);
         case TokenKind::kw_match: return parse_match();
         case TokenKind::kw_cast: return parse_cast();
-        case TokenKind::kw_bit: return parse_bit();
         case TokenKind::underscore:
             fail(DiagCode::E2029, cur().span, "'_' is not a value",
                  "'_' only works in patterns and in '_ = expr;'");
@@ -3252,6 +3284,7 @@ private:
                 ExprPtr value = parse_expr();
                 return std::make_unique<YieldExpr>(from(start), std::move(value));
             }
+            if (is_word(cur(), "bit") && starts_bit_expression()) return parse_bit();
             Path path = parse_expr_path(false);
             if (at(TokenKind::l_brace)) {
                 auto type = std::make_unique<NamedType>(path.span, std::move(path));
@@ -3410,6 +3443,20 @@ private:
         expect_close(TokenKind::r_paren, open);
         node->span = from(start);
         return node;
+    }
+
+    // `bit(x)` or `bit<T>(x)`, at the cursor: `bit` is a contextual keyword, so a local named `bit`
+    // (`bit < 3`, `bit = 2`) stays a name.
+    bool starts_bit_expression() {
+        if (peek(1).kind == TokenKind::l_paren) return true;
+        if (peek(1).kind != TokenKind::less) return false;
+        return lookahead([&] {
+            advance();
+            advance();
+            parse_type({});
+            expect_template_close();
+            return at(TokenKind::l_paren);
+        });
     }
 
     ExprPtr parse_bit() {

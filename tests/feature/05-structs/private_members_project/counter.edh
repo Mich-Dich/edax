@@ -1,0 +1,7 @@
+// A struct's header shows its public fields and methods; its block in the .ed adds private ones.
+struct counter {
+    u32 total = 0;
+
+    void add(u32 n) mut;
+    u32 calls_so_far();
+}

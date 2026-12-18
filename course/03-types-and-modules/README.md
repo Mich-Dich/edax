@@ -14,8 +14,8 @@ Examples are in [`examples/`](examples); `python3 course/check.py 3 --examples` 
 
 | | `struct` | `class` |
 |---|---|---|
-| Meant for | plain data: everything is visible | an object that guards its own state |
-| Access | everything public, no labels | `public:` / `protected:` / `private:` |
+| Meant for | plain data: what the header shows is public | an object that guards its own state |
+| Access | no labels: the header's members are public, the ones only the `.ed` adds are private | `public:` / `protected:` / `private:` |
 | Inheritance | none (it may implement interfaces, lesson 5) | single inheritance, `virtual` (lesson 5) |
 | Destructor | none | `~name()` |
 | Copy type (lesson 2) | if all its fields are | if all its fields are **and** it has no destructor |
@@ -160,7 +160,7 @@ Read it piece by piece:
 | What | In the `.edh` | In the `.ed` |
 |---|---|---|
 | a free function | its declaration, ending in `;` | its body, once |
-| a `struct` | **all** fields (with defaults) and the method declarations | a `struct price { ... }` block with **only the method bodies**: no fields |
+| a `struct` | its public fields (with defaults) and the method declarations | a `struct price { ... }` block with the method bodies, and any private fields and helper methods (no label) |
 | a `class` | the `public:` and `protected:` members and the destructor, as declarations | a `class stock { ... }` block: the bodies of those methods, then `private:` with the private fields and methods |
 | a helper nobody else may use | nothing | the item, marked `private` |
 
@@ -168,7 +168,7 @@ So the `.ed`'s blocks reopen the types the header declared, and fill in what's m
 
 | Mistake | Error |
 |---|---|
-| repeating a struct field in the `.ed` | `error[E3016]: struct 'price' cannot add field 'cents' in its .ed block` |
+| repeating a struct field in the `.ed` | `error[E3010]: field 'price::cents' is already declared in the header` |
 | repeating a method declaration (no body) in the `.ed` | `error[E3013]: 'stock::length' is declared again in the .ed, without a body` |
 | leaving a header method without a body | `error[E3013]: 'vec2::cross' is declared in the header but never defined` |
 | a new public method only in the `.ed` | `error[E3015]: 'stock::extra' is not declared in the header` |
@@ -176,7 +176,7 @@ So the `.ed`'s blocks reopen the types the header declared, and fill in what's m
 
 More rules worth knowing:
 - Method bodies are written **only** inside the type's block. There is no out-of-line `void stock::add(...) { }`.
-- **Private fields live only in the `.ed`**, yet importers still know the class's size, because the compiler reads both files. You get encapsulation without the PIMPL idiom, and changing a private field doesn't require changing the header.
+- **Private fields live only in the `.ed`**, for classes and structs alike (a struct's private fields outside its module always take their defaults), yet importers still know the type's size, because the compiler reads both files. You get encapsulation without the PIMPL idiom, and changing a private field doesn't require changing the header.
 - A header never contains bodies (except `= default` operators) and never contains `check`s.
 - Imports form an acyclic graph. Inside a module, declaration order doesn't matter: `total()` can call `sum_of`, which is written below it.
 

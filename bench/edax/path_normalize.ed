@@ -1,0 +1,27 @@
+// std::filesystem::path: 600k paths built from parts with `.`, `..` and doubled separators,
+// normalized, and their file names and lengths summed.
+import std;
+
+i32 main() {
+    std::array<std::str, 8> parts = ["assets", "textures", ".", "..", "models", "ship", "level_one", "cache"];
+    mut u32 x = 2463534242;
+    mut u64 lengths = 0;
+    mut u64 names = 0;
+    for (u32 i : 0..600000) {
+        mut std::string text = std::string::from("/game");
+        for (u32 k : 0..8) {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            text.push_str(if (x % 16 == 0) { "//" } else { "/" });
+            text.push_str(parts[cast<usize>((x >> 8) % 8)]);
+        }
+        text.push_str("/file.bin");
+        std::filesystem::path p = std::filesystem::path::from(text.as_str());
+        std::filesystem::path n = p.normalized();
+        lengths += cast<u64>(n.as_str().length());
+        names += cast<u64>(n.file_name().length());
+    }
+    std::println(f"{lengths} {names}");
+    return 0;
+}

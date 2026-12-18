@@ -41,6 +41,11 @@
 #include "llvm/IR/DiagnosticInfo.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/Transforms/Utils/Cloning.h"
+#include "llvm/Transforms/Scalar/EarlyCSE.h"
+#include "llvm/Transforms/Scalar/GVN.h"
+#include "llvm/Transforms/Scalar/SROA.h"
+#include "llvm/Transforms/Scalar/SimplifyCFG.h"
+#include "llvm/Transforms/Scalar/TailRecursionElimination.h"
 #include "llvm/Transforms/Utils/ModuleUtils.h"
 #include "llvm/Bitcode/BitcodeWriter.h"
 #include "llvm/IRReader/IRReader.h"
@@ -1424,7 +1429,10 @@ private:
             }
         }
         add_alias_attributes(s, *f, fn);
-        if (borrows_from_this(s, *f)) fn->addFnAttr("edax-borrows-this");
+        if (borrows_from_this(s, *f)) {
+            fn->addFnAttr("edax-borrows-this");
+            if (number_buffer_element(s, *f)) fn->addFnAttr("edax-number-buffer");
+        }
         if (has_run_time_entry_checks(s)) fn->addFnAttr("edax-name", display_name(s));   // edaxc explain-checks
         fns_[s] = fn;
         queue_.push_back(s);
@@ -1508,18 +1516,35 @@ private:
                 fn->addParamAttr(i, llvm::Attribute::ReadOnly);
             }
         };
+        // A reference is the address of a live object for the whole call (Ownership), so LLVM may
+        // read through it before the code does: a field read that sits behind a check of a loop
+        // can then move in front of the loop. (Not for functions C calls.)
+        auto live = [&](unsigned i, const types::Type* object) {
+            if (f.is_extern || i >= fn->arg_size() || !fn->getArg(i)->getType()->isPointerTy()) return;
+            llvm::Type* type = lower_type(object);
+            if (!type || !type->isSized()) return;
+            std::uint64_t bytes = mod_->getDataLayout().getTypeAllocSize(type).getFixedValue();
+            if (bytes == 0) return;
+            fn->addParamAttr(i, llvm::Attribute::NonNull);
+            fn->addParamAttr(i, llvm::Attribute::getWithDereferenceableBytes(ctx_, bytes));
+            fn->addParamAttr(i, llvm::Attribute::getWithAlignment(ctx_, mod_->getDataLayout().getABITypeAlign(type)));
+        };
         if (has_self(s)) {
             if (!f.is_destructor && !f.is_move && s->parent && is_struct_symbol(s->parent)) {
                 types::Type self{};
                 self.kind   = Kind::user;
                 self.symbol = s->parent;
                 if (f.is_mut || is_frozen_symbol(s->parent)) mark(0, &self, f.is_mut);
+                live(0, &self);
             }
             index = 1;
         }
         for (const Param& p : f.params) {
             const types::Type* t = tc_.lower(*p.type, subst);
-            if (t && t->is(Kind::reference) && t->inner && !is_interface(t->inner)) mark(index, t->inner, t->is_mut);
+            if (t && t->is(Kind::reference) && t->inner && !is_interface(t->inner)) {
+                mark(index, t->inner, t->is_mut);
+                live(index, t->inner);
+            }
             if (t && !t->is(Kind::reference)) mark_span(fn, index, t);
             ++index;
         }
@@ -1540,6 +1565,108 @@ private:
             return;
         }
         fn->addParamAttr(i, llvm::Attribute::get(ctx_, "edax-span", span_params_[fn][i] ? "mut" : "read"));
+    }
+
+    // The std type a method belongs to when that is an instance of std::`name`, else null.
+    static const Symbol* std_owner(const Symbol* s, std::string_view name) {
+        const Symbol* owner = s ? s->parent : nullptr;
+        if (!owner || !owner->template_of || !owner->template_of->module) return nullptr;
+        return owner->template_of->name == name && owner->template_of->module->name == "std" ? owner : nullptr;
+    }
+
+    // Whether the result of the method `s` is a reference to a number in a buffer of numbers:
+    // `T&` from a std::darray<T>, std::span<T> or std::span_mut<T> with T an integer or float.
+    bool number_buffer_element(const Symbol* s, const FunctionDecl& f) {
+        const Symbol* owner = std_owner(s, "darray");
+        if (!owner) owner = std_owner(s, "span");
+        if (!owner) owner = std_owner(s, "span_mut");
+        if (!owner || owner->template_args.empty() || !f.result) return false;
+        const types::Type* element = owner->template_args[0];
+        const types::Type* r       = tc_.lower(*f.result, sema::substitution_of(s));
+        if (!element || !(element->is(Kind::int_) || element->is(Kind::float_))) return false;
+        return r && r->is(Kind::reference) && r->inner && r->inner->kind == element->kind;
+    }
+
+    // Spec 34 §1b: the three words of a std::darray (its buffer's address, count and room) are
+    // never inside a buffer of numbers, and a number in such a buffer is never one of those words.
+    // LLVM is told with two type tags that don't alias each other: `header` on every load and store
+    // of one of those three words (in the darray's methods and where their checks are made in the
+    // caller), `number` on the loads and stores through a reference that
+    // darray<T>, span<T> or span_mut<T> handed out for T an integer or float. A loop that stores
+    // numbers then keeps the lengths and addresses of the containers it reads in registers; they
+    // were loaded again after every store, which also kept the index checks from leaving the
+    // loop. Everything else carries no tag and may alias both. (Unsafe code that builds a darray
+    // inside a buffer of numbers must not reach it through `[]` of that buffer.)
+    void add_buffer_tags(llvm::Function* fn, const Symbol* s) {
+        if (!alias_attributes_) return;
+        llvm::MDBuilder md(ctx_);
+        llvm::MDNode*   root = md.createTBAARoot("edax buffers");
+        auto tag = [&](const char* name) {
+            llvm::MDNode* type = md.createTBAAScalarTypeNode(name, root);
+            return md.createTBAAStructTagNode(type, type, 0);
+        };
+        (void)s;
+        // One of a darray's first three words: field 0, 1 or 2 of a struct the generator made for a std::darray.
+        auto header_word = [](llvm::Value* v) {
+            auto* g = llvm::dyn_cast<llvm::GetElementPtrInst>(v);
+            auto* type = g ? llvm::dyn_cast<llvm::StructType>(g->getSourceElementType()) : nullptr;
+            if (!type || !type->hasName() || !type->getName().starts_with("darray.") || type->getNumElements() < 3 || g->getNumIndices() != 2) return false;
+            if (!type->getElementType(0)->isPointerTy() || !type->getElementType(1)->isIntegerTy(64) || !type->getElementType(2)->isIntegerTy(64)) return false;
+            auto* first = llvm::dyn_cast<llvm::ConstantInt>(g->getOperand(1));
+            auto* field = llvm::dyn_cast<llvm::ConstantInt>(g->getOperand(2));
+            return first && first->isZero() && field && field->getZExtValue() <= 2;
+        };
+        // Where an address comes from: a darray's word, or a reference handed out by a buffer of numbers.
+        enum class From { other, self, number };
+        std::function<From(llvm::Value*, int)> from = [&](llvm::Value* v, int depth) -> From {
+            if (!v || depth > 8) return From::other;
+            if (depth == 0 && header_word(v)) return From::self;
+            if (llvm::isa<llvm::GetElementPtrInst>(v)) return From::other;
+            if (auto* call = llvm::dyn_cast<llvm::CallInst>(v)) {
+                llvm::Function* callee = call->getCalledFunction();
+                return callee && callee->hasFnAttribute("edax-number-buffer") ? From::number : From::other;
+            }
+            if (auto* ld = llvm::dyn_cast<llvm::LoadInst>(v)) {   // a local reference's slot: whatever is stored in it is such a reference
+                auto* slot = llvm::dyn_cast<llvm::AllocaInst>(ld->getPointerOperand());
+                if (!slot || !ld->getType()->isPointerTy()) return From::other;
+                bool any = false;
+                for (llvm::User* u : slot->users()) {
+                    if (auto* st = llvm::dyn_cast<llvm::StoreInst>(u)) {
+                        if (st->getPointerOperand() != slot || from(st->getValueOperand(), depth + 1) != From::number) return From::other;
+                        any = true;
+                    } else if (!llvm::isa<llvm::LoadInst>(u) && !llvm::isa<llvm::DbgInfoIntrinsic>(u)) {
+                        return From::other;
+                    }
+                }
+                return any ? From::number : From::other;
+            }
+            return From::other;
+        };
+        llvm::MDNode* header = nullptr;
+        llvm::MDNode* number = nullptr;
+        for (llvm::BasicBlock& bb : *fn) {
+            for (llvm::Instruction& in : bb) {
+                llvm::Value* address = nullptr;
+                llvm::Type*  type = nullptr;
+                if (auto* ld = llvm::dyn_cast<llvm::LoadInst>(&in)) {
+                    address = ld->getPointerOperand();
+                    type = ld->getType();
+                } else if (auto* st = llvm::dyn_cast<llvm::StoreInst>(&in)) {
+                    address = st->getPointerOperand();
+                    type = st->getValueOperand()->getType();
+                }
+                if (!address || llvm::isa<llvm::AllocaInst>(address)) continue;
+                switch (from(address, 0)) {
+                case From::self:   // one word of the darray: an address or an integer
+                    if (type->isPointerTy() || type->isIntegerTy()) in.setMetadata(llvm::LLVMContext::MD_tbaa, header ? header : header = tag("header"));
+                    break;
+                case From::number:
+                    if (type->isIntegerTy() || type->isFloatingPointTy()) in.setMetadata(llvm::LLVMContext::MD_tbaa, number ? number : number = tag("number"));
+                    break;
+                case From::other: break;
+                }
+            }
+        }
     }
 
     // A method whose result is a reference into `this`: it takes no other reference (spec 34 §1:
@@ -2193,6 +2320,7 @@ private:
             gen_eir_body(*lowered, fn, nullptr, &l);
             scopes_.clear();
             add_alias_scopes(fn);
+            add_buffer_tags(fn, nullptr);
         } catch (const Unsupported&) {
         }
     }
@@ -2369,6 +2497,7 @@ private:
             scopes_.clear();
             record_frame(fn, s, *f->body);
             add_alias_scopes(fn);
+            add_buffer_tags(fn, s);
         } catch (const Unsupported&) {
             // Reported. The function keeps a partial body; the module is discarded.
         }
@@ -9404,6 +9533,7 @@ struct LoopCheckVersioning : llvm::PassInfoMixin<LoopCheckVersioning> {
         const llvm::SCEVAddRecExpr*    index = nullptr;
         llvm::Value*                   length = nullptr;
         bool                           down = false;         // the index counts down
+        bool                           strided = false;      // the index grows by a step other than 1
         bool                           after_exit = false;   // tested after the loop's own exit test: one round fewer
     };
     struct OverflowCheck {
@@ -9412,6 +9542,7 @@ struct LoopCheckVersioning : llvm::PassInfoMixin<LoopCheckVersioning> {
         llvm::BasicBlock*    trap = nullptr;
         llvm::PHINode*       sum = nullptr;   // a sum over the loop: proved before it
         llvm::APInt          rounds;          // ... for up to this many rounds
+        bool                 steady = false;  // of values that grow evenly with the rounds: tested before the loop at the last round
     };
     struct Plan {
         llvm::BasicBlock*          counted = nullptr;   // the block with the loop's own exit
@@ -9615,10 +9746,11 @@ struct LoopCheckVersioning : llvm::PassInfoMixin<LoopCheckVersioning> {
                 auto* rec = llvm::dyn_cast<llvm::SCEVAddRecExpr>(se.getSCEV(index));
                 if (!rec || rec->getLoop() != &l || !rec->isAffine()) return false;
                 auto* step = llvm::dyn_cast<llvm::SCEVConstant>(rec->getStepRecurrence(se));
-                if (!step) return false;
-                bool up = step->getValue()->isOne();
-                if (fails == llvm::ICmpInst::ICMP_EQ ? !(up && rec->getStart()->isZero()) : !(up || step->getValue()->isMinusOne())) return false;
-                check = {br, rec, length, !up, !dt.dominates(br->getParent(), p.counted)};
+                bool  one = step && step->getValue()->isOne();
+                bool  down = step && step->getValue()->isMinusOne();
+                if (fails == llvm::ICmpInst::ICMP_EQ && !(one && rec->getStart()->isZero())) return false;
+                if (index->getType()->getIntegerBitWidth() > 64) return false;
+                check = {br, rec, length, down, !one && !down, !dt.dominates(br->getParent(), p.counted)};
                 return true;
             };
             bool found = false;
@@ -9739,9 +9871,26 @@ struct LoopCheckVersioning : llvm::PassInfoMixin<LoopCheckVersioning> {
                 if (in && l.contains(in) && in != &phi) return std::nullopt;
             }
         }
+        // An unsigned sum or product of values that each stay the same or grow by a fixed step per
+        // round is largest in the last round: one test there, before the loop, covers every round.
+        auto evenly = [&](llvm::Value* v) {
+            const llvm::SCEV* e = se.getSCEV(v);
+            if (se.isLoopInvariant(e, &l)) return true;
+            auto* rec = llvm::dyn_cast<llvm::SCEVAddRecExpr>(e);
+            return rec && rec->getLoop() == &l && rec->isAffine();
+        };
+        for (OverflowCheck& c : p.overflow) {
+            llvm::Intrinsic::ID id = c.op->getIntrinsicID();
+            unsigned            bits = c.op->getArgOperand(0)->getType()->getIntegerBitWidth();
+            if (!c.sum && (id == llvm::Intrinsic::uadd_with_overflow || id == llvm::Intrinsic::umul_with_overflow) && bits <= 64 && bits >= count_bits &&
+                evenly(c.op->getArgOperand(0)) && evenly(c.op->getArgOperand(1))) {
+                c.steady = true;
+            }
+        }
         for (const OverflowCheck& c : p.overflow) {
-            if (!c.sum && !can_detect(c.op)) return std::nullopt;
-            if (!c.sum && p.stores && !panic_call(c.trap)) return std::nullopt;
+            if (c.sum || c.steady) continue;
+            if (!can_detect(c.op)) return std::nullopt;
+            if (p.stores && !panic_call(c.trap)) return std::nullopt;
         }
 
         // A value of a check that failed (and whatever is computed from it, also through memory)
@@ -9752,7 +9901,7 @@ struct LoopCheckVersioning : llvm::PassInfoMixin<LoopCheckVersioning> {
             if (l.contains(in) && tainted.insert(in).second) work.push_back(in);
         };
         for (const OverflowCheck& c : p.overflow) {
-            if (!c.sum) taint(c.op);
+            if (!c.sum && !c.steady) taint(c.op);
         }
         bool memory = false;
         while (!work.empty()) {
@@ -9825,25 +9974,71 @@ struct LoopCheckVersioning : llvm::PassInfoMixin<LoopCheckVersioning> {
         ir.CreateUnreachable();
     }
 
-    static void version(llvm::Function& fn, llvm::Loop& l, Plan& p, llvm::LoopInfo& li, llvm::DominatorTree& dt, llvm::ScalarEvolution& se) {
+    static bool version(llvm::Function& fn, llvm::Loop& l, Plan& p, llvm::LoopInfo& li, llvm::DominatorTree& dt, llvm::ScalarEvolution& se) {
         llvm::LLVMContext& ctx = fn.getContext();
         std::string        name = l.getHeader()->getName().str();
+#if LLVM_VERSION_MAJOR >= 22
+        llvm::SCEVExpander expander(se, "edax.checks");
+#else
+        llvm::SCEVExpander expander(se, fn.getParent()->getDataLayout(), "edax.checks");
+#endif
+        // Everything the tests before the loop compute must be safe to compute there.
+        auto safe = [&](const llvm::SCEV* e) {
+            auto* rec = llvm::dyn_cast<llvm::SCEVAddRecExpr>(e);
+            if (rec && rec->getLoop() == &l) return expander.isSafeToExpand(rec->getStart()) && expander.isSafeToExpand(rec->getStepRecurrence(se));
+            return expander.isSafeToExpand(e);
+        };
+        if (!safe(p.count)) return false;
+        for (const BoundsCheck& b : p.bounds) {
+            if (!safe(b.index)) return false;
+        }
+        for (const OverflowCheck& c : p.overflow) {
+            if (c.steady && (!safe(se.getSCEV(c.op->getArgOperand(0))) || !safe(se.getSCEV(c.op->getArgOperand(1))))) return false;
+        }
+        // (the expressions, before the loop gets its exit values merged and SCEV forgets them)
+        struct Steady {
+            const llvm::SCEV* a;
+            const llvm::SCEV* b;
+            bool              multiply;
+        };
+        std::vector<Steady> steady;
+        for (const OverflowCheck& c : p.overflow) {
+            if (c.steady) steady.push_back({se.getSCEV(c.op->getArgOperand(0)), se.getSCEV(c.op->getArgOperand(1)), is_multiply(c.op->getIntrinsicID())});
+        }
         llvm::formLCSSA(l, dt, &li, &se);
         llvm::BasicBlock* entry = l.getLoopPreheader();
         llvm::BasicBlock* checked = llvm::SplitBlock(entry, entry->getTerminator(), &dt, &li, nullptr, name + ".checked");
 
         // The tests before the loop.
         llvm::IRBuilder<> ir(entry->getTerminator());
-#if LLVM_VERSION_MAJOR >= 22
-        llvm::SCEVExpander expander(se, "edax.checks");
-#else
-        llvm::SCEVExpander expander(se, fn.getParent()->getDataLayout(), "edax.checks");
-#endif
         llvm::Value* count = expander.expandCodeFor(p.count, p.count->getType(), entry->getTerminator());
         llvm::Value* fits = ir.getTrue();
+        // An unsigned operation that must not overflow: its result, with `fits` false when it did.
+        auto exact = [&](llvm::Intrinsic::ID id, llvm::Value* a, llvm::Value* b) {
+            llvm::Value* both = ir.CreateBinaryIntrinsic(id, a, b);
+            fits = ir.CreateAnd(fits, ir.CreateNot(ir.CreateExtractValue(both, 1)));
+            return ir.CreateExtractValue(both, 0);
+        };
+        // The value of `e` in round `rounds`, when it got there without wrapping around.
+        auto in_round = [&](const llvm::SCEV* e, llvm::Value* rounds) -> llvm::Value* {
+            llvm::Type* type = e->getType();
+            auto*       rec = llvm::dyn_cast<llvm::SCEVAddRecExpr>(e);
+            ir.SetInsertPoint(entry->getTerminator());
+            if (!rec || rec->getLoop() != &l) return expander.expandCodeFor(e, type, entry->getTerminator());
+            llvm::Value* start = expander.expandCodeFor(rec->getStart(), type, entry->getTerminator());
+            llvm::Value* step = expander.expandCodeFor(rec->getStepRecurrence(se), type, entry->getTerminator());
+            ir.SetInsertPoint(entry->getTerminator());
+            return exact(llvm::Intrinsic::uadd_with_overflow, start, exact(llvm::Intrinsic::umul_with_overflow, step, ir.CreateZExt(rounds, type)));
+        };
+        for (const Steady& c : steady) {
+            llvm::Value* a = in_round(c.a, count);
+            llvm::Value* b = in_round(c.b, count);
+            (void)exact(c.multiply ? llvm::Intrinsic::umul_with_overflow : llvm::Intrinsic::uadd_with_overflow, a, b);
+        }
         for (const BoundsCheck& b : p.bounds) {
             llvm::Type*  type = b.index->getType();
             llvm::Value* start = expander.expandCodeFor(b.index->getStart(), type, entry->getTerminator());
+            ir.SetInsertPoint(entry->getTerminator());
             llvm::Value* rounds = ir.CreateZExt(count, type);
             llvm::Value* none = ir.getFalse();
             if (b.after_exit) {   // the last round leaves before the check
@@ -9851,7 +10046,13 @@ struct LoopCheckVersioning : llvm::PassInfoMixin<LoopCheckVersioning> {
                 rounds = ir.CreateSub(rounds, llvm::ConstantInt::get(type, 1));
             }
             llvm::Value* ok = nullptr;
-            if (b.down) {
+            if (b.strided) {   // the index of the last round, reached without wrapping, is the largest
+                llvm::Value* before = fits;
+                fits = ir.getTrue();
+                llvm::Value* last = in_round(b.index, rounds);
+                ok = ir.CreateAnd(fits, ir.CreateICmpULT(last, b.length));
+                fits = before;
+            } else if (b.down) {
                 ok = ir.CreateAnd(ir.CreateICmpULE(rounds, start), ir.CreateICmpULT(start, b.length));
             } else {
                 llvm::Value* last = ir.CreateAdd(start, rounds);
@@ -9912,7 +10113,10 @@ struct LoopCheckVersioning : llvm::PassInfoMixin<LoopCheckVersioning> {
             llvm::IRBuilder<> at(op);
             llvm::Value*      value = nullptr;
             llvm::Value*      overflow = at.getFalse();
-            if (c.sum) {
+            if (c.steady) {
+                value = is_multiply(op->getIntrinsicID()) ? at.CreateMul(op->getArgOperand(0), op->getArgOperand(1), "", true)
+                                                          : at.CreateAdd(op->getArgOperand(0), op->getArgOperand(1), "", true);
+            } else if (c.sum) {
                 bool sgn = is_signed(op->getIntrinsicID());
                 bool sub = op->getIntrinsicID() == llvm::Intrinsic::ssub_with_overflow;
                 value = sub ? at.CreateSub(op->getArgOperand(0), op->getArgOperand(1), "", !sgn, sgn) : at.CreateAdd(op->getArgOperand(0), op->getArgOperand(1), "", !sgn, sgn);
@@ -9967,6 +10171,7 @@ struct LoopCheckVersioning : llvm::PassInfoMixin<LoopCheckVersioning> {
         dt.recalculate(fn);
         se.forgetLoop(&l);
         if (llvm::Loop* parent = l.getParentLoop()) se.forgetLoop(parent);
+        return true;
     }
 
     llvm::PreservedAnalyses run(llvm::Function& fn, llvm::FunctionAnalysisManager& fam) {
@@ -9980,10 +10185,105 @@ struct LoopCheckVersioning : llvm::PassInfoMixin<LoopCheckVersioning> {
         }
         bool changed = false;
         for (llvm::Loop* l : innermost) {
-            if (std::optional<Plan> p = plan(*l, dt, se)) {
-                version(fn, *l, *p, li, dt, se);
-                changed = true;
+            if (std::optional<Plan> p = plan(*l, dt, se)) changed |= version(fn, *l, *p, li, dt, se);
+        }
+        return changed ? llvm::PreservedAnalyses::none() : llvm::PreservedAnalyses::all();
+    }
+};
+
+// A small function that calls itself gets its own body in place of those calls, so a walk down a
+// tree or a recursive sum pays for a call every second or third level instead of every level
+// (LLVM's inliner never inlines a function that calls itself). The body grows by one copy per
+// call and round; `room` instructions is where it stops, and functions with more than a few
+// words of locals stay as they are, because every level's frame grows by the copies' locals.
+struct UnfoldSelfCalls : llvm::PassInfoMixin<UnfoldSelfCalls> {
+    static constexpr unsigned room = 320;
+    static constexpr uint64_t local_bytes = 64;
+
+    static std::vector<llvm::CallBase*> self_calls(llvm::Function& fn) {
+        std::vector<llvm::CallBase*> calls;
+        for (llvm::BasicBlock& bb : fn) {
+            for (llvm::Instruction& in : bb) {
+                auto* call = llvm::dyn_cast<llvm::CallInst>(&in);
+                if (call && call->getCalledFunction() == &fn && !call->isMustTailCall() && !call->isNoInline()) { calls.push_back(call); }
             }
+        }
+        return calls;
+    }
+
+    // The instructions of `fn`, or 0 when it is not a function to unfold.
+    static unsigned weight(llvm::Function& fn) {
+        if (fn.isDeclaration() || fn.isVarArg() || fn.isPresplitCoroutine() || fn.hasFnAttribute(llvm::Attribute::NoInline) ||
+            fn.hasFnAttribute(llvm::Attribute::OptimizeNone) || fn.hasFnAttribute(llvm::Attribute::MinSize) ||
+            fn.hasFnAttribute(llvm::Attribute::Naked) || fn.hasFnAttribute(llvm::Attribute::ReturnsTwice)) {
+            return 0;
+        }
+        const llvm::DataLayout& layout = fn.getParent()->getDataLayout();
+        unsigned count = 0;
+        uint64_t locals = 0;
+        for (llvm::BasicBlock& bb : fn) {
+            if (bb.isEHPad() || llvm::isa<llvm::IndirectBrInst>(bb.getTerminator()) || llvm::isa<llvm::InvokeInst>(bb.getTerminator())) { return 0; }
+            for (llvm::Instruction& in : bb) {
+                if (in.isDebugOrPseudoInst() || in.isLifetimeStartOrEnd()) { continue; }
+                if (auto* slot = llvm::dyn_cast<llvm::AllocaInst>(&in)) {
+                    std::optional<llvm::TypeSize> size = slot->getAllocationSize(layout);
+                    if (!slot->isStaticAlloca() || !size || size->isScalable()) { return 0; }
+                    locals += size->getFixedValue();
+                }
+                count += 1;
+            }
+        }
+        return locals > local_bytes ? 0 : count;
+    }
+
+    static bool unfold(llvm::Function& fn) {
+        unsigned body = weight(fn);
+        if (body == 0 || body > room / 2 || self_calls(fn).empty()) { return false; }
+        // The calls are redirected to a copy of the body as it is now and that copy is inlined, so
+        // each round adds the first body and not the grown one.
+        llvm::ValueToValueMapTy map;
+        llvm::Function* copy = llvm::CloneFunction(&fn, map);
+        copy->setLinkage(llvm::GlobalValue::InternalLinkage);
+        copy->setComdat(nullptr);
+        bool changed = false;
+        unsigned size = body;
+        for (unsigned round = 0; round < 3; round += 1) {
+            std::vector<llvm::CallBase*> calls = self_calls(fn);
+            if (calls.empty() || size + calls.size() * body > room) { break; }
+            for (llvm::CallBase* call : calls) {
+                call->setCalledFunction(copy);
+                llvm::InlineFunctionInfo info;
+                if (llvm::InlineFunction(*call, info).isSuccess()) {
+                    size += body;
+                    changed = true;
+                } else {
+                    call->setCalledFunction(&fn);
+                }
+            }
+        }
+        copy->eraseFromParent();
+        return changed;
+    }
+
+    llvm::PreservedAnalyses run(llvm::Module& m, llvm::ModuleAnalysisManager& mam) {
+        llvm::FunctionAnalysisManager& fam = mam.getResult<llvm::FunctionAnalysisManagerModuleProxy>(m).getManager();
+        std::vector<llvm::Function*> fns;
+        for (llvm::Function& fn : m) { fns.push_back(&fn); }
+        bool changed = false;
+        for (llvm::Function* fn : fns) {
+            if (!unfold(*fn)) { continue; }
+            changed = true;
+            fam.invalidate(*fn, llvm::PreservedAnalyses::none());
+            llvm::FunctionPassManager tidy;
+            tidy.addPass(llvm::SROAPass(llvm::SROAOptions::ModifyCFG));
+            tidy.addPass(llvm::EarlyCSEPass(true));
+            tidy.addPass(llvm::InstCombinePass());
+            tidy.addPass(llvm::SimplifyCFGPass());
+            tidy.addPass(llvm::TailCallElimPass());
+            tidy.addPass(llvm::GVNPass());
+            tidy.addPass(llvm::InstCombinePass());
+            tidy.addPass(llvm::SimplifyCFGPass());
+            tidy.run(*fn, fam);
         }
         return changed ? llvm::PreservedAnalyses::none() : llvm::PreservedAnalyses::all();
     }
@@ -10084,6 +10384,7 @@ void register_edax_passes(llvm::PassBuilder& pb) {
         fpm.addPass(SpanAliasScopes());
     });
     pb.registerPeepholeEPCallback([](llvm::FunctionPassManager& fpm, llvm::OptimizationLevel) { fpm.addPass(SplitAggregateChoices()); });
+    pb.registerOptimizerEarlyEPCallback([](llvm::ModulePassManager& mpm, llvm::OptimizationLevel) { mpm.addPass(UnfoldSelfCalls()); });
     pb.registerVectorizerStartEPCallback([](llvm::FunctionPassManager& fpm, llvm::OptimizationLevel) {
         fpm.addPass(ConditionalStoreSelect());
         fpm.addPass(llvm::InstCombinePass());

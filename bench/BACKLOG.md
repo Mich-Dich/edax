@@ -29,7 +29,7 @@ Status: **done** (in `bench/edax` and `bench/cpp`, or `bench/compile` for the co
 | 18 | Containers and algorithms | `set_operations` | union and intersection of sorted ranges | std::set_union, std::set_intersection | done | 0.50x | Edax: merges written in the benchmark (std has none) |
 | 19 | Containers and algorithms | `handles` | generational handle pool: insert, remove, lookup | hand-written C++ slot map | done | 1.05x (cloud) | the value sits in its slot (one place in memory per lookup, not two); was 1.48x |
 | 20 | Containers and algorithms | `lru_cache` | LRU cache (list + hash map) | std::list + unordered_map, boost::intrusive::list + unordered_flat_map | done | 1.10x | Edax: array-backed list written in the benchmark (std has no linked list) |
-| 21 | Containers and algorithms | `gap_buffer` | text-editor inserts at a wandering cursor | gap buffer on std::vector | done | 1.18x | written in the benchmark in both languages |
+| 21 | Containers and algorithms | `gap_buffer` | text-editor inserts at a wandering cursor | gap buffer on std::vector | done | 1.15x (cloud) | 8 % fewer instructions since headers and numbers don't alias (706M against the C++ side's 524M); the rest was not looked at |
 | 22 | Strings and text | `string_build` | appends and many short strings | std::string, Boost | done | 0.72x |  |
 | 23 | Strings and text | `text_parse` | split a CSV text, parse numbers | std::string_view + from_chars, Boost | done | 0.97x |  |
 | 24 | Strings and text | `format` | f-strings with int, float, hex | std::format, boost::format | done | 0.44x |  |
@@ -44,7 +44,7 @@ Status: **done** (in `bench/edax` and `bench/cpp`, or `bench/compile` for the co
 | 33 | Strings and text | `regex` | pattern matching (if Edax gets one) | std::regex, Boost.Regex | blocked |  | std has no regular expressions yet |
 | 34 | Strings and text | `case_convert` | ASCII and Unicode to-lower | ICU, a hand-written loop | done | 0.50x (cloud) |  |
 | 35 | Memory and ownership | `shared_pointers` | shared_ptr clone/release | std::shared_ptr, boost::shared_ptr | done | 0.93x |  |
-| 36 | Memory and ownership | `frame_alloc` | small objects from an arena reset per frame | std::pmr::monotonic_buffer_resource, Boost.Pool | done | 1.31x |  |
+| 36 | Memory and ownership | `frame_alloc` | small objects from an arena reset per frame | std::pmr::monotonic_buffer_resource, Boost.Pool | done | 0.8x to 0.95x (cloud) | the arena's allocation path lost two overflow tests; was 1.29x (cloud) |
 | 37 | Memory and ownership | `arena_alloc` | many small objects freed together | std::pmr::monotonic_buffer_resource | done | 0.32x (cloud) |  |
 | 38 | Memory and ownership | `pool_alloc` | fixed-size objects in random order | boost::pool | done | 1.29x (cloud) | std::pool (new) with std::unique_ptr; was 3.04x (cloud) on the global heap |
 | 39 | Memory and ownership | `unique_ptr_tree` | build and destroy a binary tree | std::unique_ptr | done | 0.94x (cloud) |  |
@@ -70,7 +70,7 @@ Status: **done** (in `bench/edax` and `bench/cpp`, or `bench/compile` for the co
 | 59 | Language features | `simd_explicit` | f32x4/f32x8 kernels | std::experimental::simd, intrinsics | done | 1.04x (cloud) |  |
 | 60 | Language features | `auto_vectorize` | plain loops the compiler should vectorize | clang, GCC | done | 0.86x (cloud) | the loops run in a version whose checks are tested before or after the loop, which LLVM vectorizes; was 3.15x (cloud). The C++ side has the same overflow checks and stays scalar |
 | 61 | Language features | `coroutine_pipeline` | chained generators (filter, map, take) | std::generator, ranges | done | 0.79x (cloud) |  |
-| 62 | Language features | `recursion` | fib, Ackermann, tree walks | C++ | done | 3.10x (cloud) | GCC turns the recursive fib into a loop; clang++ needs 1.9x of g++'s time on the C++ file too |
+| 62 | Language features | `recursion` | fib, Ackermann, tree walks | C++ | done | 1.66x (cloud) | small functions that call themselves get their body in place of the calls (pass `UnfoldSelfCalls`, up to 320 instructions); was 3.10x (cloud). Left: GCC unfolds further, and the checked sum in `fib` cannot become a running sum |
 | 63 | Concurrency | `channels` | 2 producers through a bounded channel | mutex queue, Boost.Lockfree queue | done | 0.67x |  |
 | 64 | Concurrency | `spsc_ring` | wait-free single producer/consumer ring | Boost.Lockfree spsc_queue | done | 1.23x |  |
 | 65 | Concurrency | `mutex_contention` | 2 threads on one mutex | std::mutex, boost::mutex | done | 0.85x |  |
@@ -83,9 +83,9 @@ Status: **done** (in `bench/edax` and `bench/cpp`, or `bench/compile` for the co
 | 72 | Concurrency | `parallel_reduce` | reductions on all cores | TBB, OpenMP | done | 1.27x (cloud) |  |
 | 73 | Concurrency | `task_graph` | dependent tasks (a frame job system) | TBB flow graph, Taskflow | done | 1.97x (cloud) |  |
 | 74 | Concurrency | `condition_variable_pingpong` | wake-up latency between two threads | std::condition_variable | done | 0.79x (cloud) |  |
-| 75 | Concurrency | `fiber_scheduler` | 100k fibers yielding to each other | Boost.Fiber | done | 2.63x (cloud) |  |
+| 75 | Concurrency | `fiber_scheduler` | 100k fibers yielding to each other | Boost.Fiber | done | 1.9x (cloud) | switching is level in instructions (100M against Boost.Context's 85M); the time is mmap, mprotect and munmap per fiber stack (guard page) where Boost's fixedsize_stack is a malloc |
 | 76 | Concurrency | `thread_spawn` | create and join threads | std::thread | done | 1.06x (cloud) |  |
-| 77 | I/O and system | `logging` | std::log to a file sink | Boost.Log, std::format + fwrite | done | 5.26x (cloud) | file streams copy a write as a block (15 % fewer instructions), but the time on the 2-core cloud machine rose from 0.39 s to 0.46 s: measure on the PC. 0.84x against Boost.Log |
+| 77 | I/O and system | `logging` | std::log to a file sink | Boost.Log, std::format + fwrite | done | 2.42x (cloud) | the log thread hands written texts back to the logging threads (no free across threads), channels index with a mask; was 5.54x (cloud). 0.40x against Boost.Log. Left: the command is copied about 13 times per record |
 | 78 | I/O and system | `archive` | std::archive save and load | hand-written, Boost.Serialization | done | 1.94x (cloud) | the reader's and writer's small functions are inlined (27 % fewer instructions); 0.88x against Boost.Serialization. The format writes a name hash per field |
 | 79 | I/O and system | `file_read_big` | read a 1 GB file | std::ifstream, fread | done | 1.15x (cloud) | read_bytes reads straight into the array (it pushed byte by byte); was 2.6x |
 | 80 | I/O and system | `file_write_many` | 10k small files | std::filesystem, fwrite | done | 0.87x (cloud) |  |
@@ -112,7 +112,7 @@ Status: **done** (in `bench/edax` and `bench/cpp`, or `bench/compile` for the co
 | 101 | Math, geometry and graphics | `pack_unpack` | half floats, octahedral normals (std::math::pack) | GLM packing | done | 0.82x (cloud) |  |
 | 102 | Math, geometry and graphics | `image_resize` | bilinear and Lanczos | stb_image_resize | done | 0.89x (cloud) |  |
 | 103 | Math, geometry and graphics | `image_encode_png` | PNG encoding | libpng, stb_image_write | done | 0.41x (cloud) |  |
-| 104 | Math, geometry and graphics | `qoi_encode_decode` | QOI both ways | QOI written in C++ | done | 1.57x (cloud) |  |
+| 104 | Math, geometry and graphics | `qoi_encode_decode` | QOI both ways | QOI written in C++ | done | 0.9x to 1.0x (cloud) | darray::push is inlined (its growth isn't), and the codec reads and writes pixels as 32-bit values into reserved room; was 1.57x (cloud) |
 | 105 | Math, geometry and graphics | `color_convert` | sRGB to linear and back (and a LUT) | hand-written C++ | done | 1.00x (cloud) |  |
 | 106 | Audio | `decode_flac` | FLAC decode | libFLAC | done |  |  |
 | 107 | Audio | `decode_mp3` | MP3 decode | libmpg123 | done |  |  |
@@ -121,8 +121,8 @@ Status: **done** (in `bench/edax` and `bench/cpp`, or `bench/compile` for the co
 | 110 | Audio | `mixer_voices` | 256 voices: volume, pan, resampling (std::audio::mixer) | hand-written C++ DSP | done | 0.59x (cloud) | the C++ side does the same kind of DSP, not a port: output not compared |
 | 111 | Audio | `effects_chain` | reverb, low-pass, compressor (std::audio::effects) | hand-written C++ DSP | done | 0.63x (cloud) | the C++ side does the same kind of DSP, not a port: output not compared |
 | 112 | Audio | `spatial_audio` | HRTF and panning for 64 sources | hand-written C++ DSP | done | 0.41x (cloud) | the C++ side does the same kind of DSP, not a port: output not compared |
-| 113 | Audio | `synth_oscillators` | band-limited oscillators (std::audio::synth) | hand-written C++ DSP | done | 2.69x (cloud) | the detune ratio is computed when the detune changes; left: f64 divisions per oscillator and envelope step in each frame. The C++ side does the same kind of DSP, not a port: output not compared |
-| 114 | Audio | `fft` | 1024- and 4096-point transforms | the same FFT in C++ | done | 1.40x (cloud) |  |
+| 113 | Audio | `synth_oscillators` | band-limited oscillators (std::audio::synth) | hand-written C++ DSP | done | 1.55x (cloud) | the detune ratio and both phase steps are computed when pitch or detune changes (`oscillator::next_step`); was 3.29x (cloud). The C++ side does the same kind of DSP without smoothed parameters, not a port: output not compared |
+| 114 | Audio | `fft` | 1024- and 4096-point transforms | the same FFT in C++ | done | 1.3x (cloud) | lengths stay in registers (references are dereferenceable, headers and numbers don't alias) and the butterfly loop is versioned: 7 % fewer instructions. Left: the tests before the short loops of the small sizes; GCC vectorizes the butterflies |
 | 115 | Audio | `wav_qoa_codecs` | QOA encode and decode | WAV and QOA (after qoa.h) in C++ | done | 1.15x (cloud) |  |
 | 116 | Engine-shaped workloads | `ecs` | ECS columns with lambdas per entity | std::vector columns | done | 1.49x |  |
 | 117 | Engine-shaped workloads | `ecs_soa` | ECS with one column per field | hand-written columns | done | 0.94x |  |
@@ -135,7 +135,7 @@ Status: **done** (in `bench/edax` and `bench/cpp`, or `bench/compile` for the co
 | 124 | Engine-shaped workloads | `fsm_dispatch` | std::fsm, 10k state machines | the same data machine in C++, a switch | done | 1.18x (cloud) | `switch` (a machine written as code) is shown but not counted as the fastest |
 | 125 | Engine-shaped workloads | `asset_load` | load and parse a mixed asset pack (std::asset) | the same container format written in C++ | done | 2.16x (cloud) |  |
 | 126 | Engine-shaped workloads | `ui_layout` | lay out 10k widgets (std::ui) | - (Edax only) | done |  | Edax only: there to catch changes in std::ui's time |
-| 127 | Engine-shaped workloads | `event_queue_deferred` | queued and cross-thread events (std::event::router) | a mutex queue with deques, entt::dispatcher | done | 1.95x (cloud) | events of up to 8 plain bytes travel inside the parcel (no heap block per event and inbox), the route of the last type is kept; was 5.79x (cloud). Left: 64-byte parcels, an atomic load and store per inbox and event |
+| 127 | Engine-shaped workloads | `event_queue_deferred` | queued and cross-thread events (std::event::router) | a mutex queue with deques, entt::dispatcher | done | 1.73x (cloud) | events of up to 8 plain bytes travel inside the parcel (no heap block per event and inbox), parcels are borrowed on the way to the inboxes, the routes of the last four types are kept; was 5.79x (cloud). Left: 64-byte parcels, an atomic load and store per inbox and event |
 | 128 | Engine-shaped workloads | `frame_simulation` | ECS update, culling, sorting, command recording | the same frame in plain C++ | done | 0.71x (cloud) |  |
 | 129 | Compiler-side | `compile_time_script` | bench/compile_time.py: cold and warm builds | - | done (separate script) |  |  |
 | 130 | Compiler-side | `compile_hello` | cold and warm compile of a tiny program | g++ -O0 | done | 9.77x (cloud) | cold debug build |
@@ -178,12 +178,16 @@ Status: **done** (in `bench/edax` and `bench/cpp`, or `bench/compile` for the co
 | 167 | I/O and system | `trace_zones` | std::trace: 5M zones recorded and collected, 5M while off | a hand-written zone recorder | done | 1.03x (cloud) |  |
 | 168 | Math, geometry and graphics | `decode_jpeg` | std::image::decode of a 1920x1080 JPEG, 20 times (time only) | libjpeg-turbo, stb_image | done | 3.72x (cloud) | Huffman codes through a 9-bit table, n bits at a time, an IDCT that skips zero rows; was 7.8x. libjpeg-turbo uses an integer SIMD IDCT |
 | 169 | Math, geometry and graphics | `zlib_inflate` | std::image::inflate_zlib of 24 MB of text, 5 times | zlib | done | 0.99x (cloud) |  |
-| 170 | Math, geometry and graphics | `depth_pyramid` | std::geometry::depth_pyramid of a 1920x1080 depth buffer, 30 times | the same pyramid in C++ | done | 1.85x (cloud) | build reads the level below directly (at() walked every level per texel); was 2.9x |
+| 170 | Math, geometry and graphics | `depth_pyramid` | std::geometry::depth_pyramid of a 1920x1080 depth buffer, 30 times | the same pyramid in C++ | done | 0.3x (cloud) | the image is copied as a block and the levels are read and written through pointers; was 1.35x (cloud) |
 | 171 | Math, geometry and graphics | `font_raster` | std::text::font: 62 glyphs as distance fields at 4 sizes, advance and kerning (time only) | stb_truetype | done | 0.99x (cloud) |  |
 | 172 | Math, geometry and graphics | `render_graph` | std::graphics::graph: 30000 frames of 30 to 36 passes compiled and run | - (Edax only) | done |  |  |
 | 173 | Math, geometry and graphics | `spirv_reflect` | std::graphics::spirv: two shaders read and reflected 50k times | - (Edax only) | done |  |  |
 | 174 | Engine-shaped workloads | `ui_nodes` | std::ui::nodes: 30 frames of a 300-node editor | - (Edax only) | done |  |  |
 | 175 | Compiler-side | `compile_time_eval` | cold build of compile/time_eval.ed: a sieve, 4096 xorshift values, a CRC table at compile time | g++ -O0 with constexpr | done | 4.65x (cloud) |  |
+| 176 | Containers and algorithms | `select_median` | the median of 2M numbers and of 1M records by key | std::nth_element | done | 1.07x (cloud) | darray::select_nth, select_nth_by |
+| 177 | Strings and text | `hash_text_lengths` | std::hash of text of 8, 24 and 200 bytes | std::hash<std::string_view> | done | 0.95x (cloud) | two hash functions: output not compared |
+| 178 | Concurrency | `atomic_compare_exchange` | compare-exchange loops and exchange from 4 threads | std::atomic | done | 0.87x to 1.33x (cloud) | 4 threads on 2 cores: measure on the PC |
+| 179 | I/O and system | `path_normalize` | 600k paths normalized, their file names | std::filesystem::path::lexically_normal | done | 0.54x (cloud) |  |
 
 ## Coverage
 
@@ -223,12 +227,12 @@ Every part of the language and of std, and the benchmarks that time it.
 | darray, array, bitset, span | `vec_push_sum`, `darray_ops`, `small_vector`, `bitset_sieve`, `span_slicing` |
 | string, str, format | `string_build`, `small_strings`, `string_ops`, `string_find`, `string_split_join`, `case_convert`, `utf8_decode`, `format`, `format_custom`, `number_format`, `number_parse`, `text_parse` |
 | hash_map, tree_map | `hash_int`, `hash_words`, `hash_map_erase`, `hash_map_big_values`, `hash_set_strings`, `hash_map_iterate`, `derive_hash`, `tree_map`, `lru_cache` |
-| sort, sort_by_key, algorithms | `sort`, `sort_by_key`, `stable_sort_records`, `sort_strings`, `top_k`, `set_operations`, `binary_search` |
+| sort, sort_by_key, algorithms | `sort`, `sort_by_key`, `stable_sort_records`, `sort_strings`, `top_k`, `set_operations`, `binary_search`, `select_median` |
 | handle_pool, versioned, uuid | `handles`, `versioned_reads`, `uuid_ops` |
 | Allocators, arena, smart pointers | `arena_alloc`, `frame_alloc`, `pool_alloc`, `shared_pointers`, `weak_pointers`, `unique_ptr_tree` |
 | thread, atomic, mutex, rw_mutex, condition, channel, thread_pool, parallel | `atomic_counter`, `mutex_contention`, `rw_lock`, `condition_variable_pingpong`, `channels`, `mpmc_queue`, `spsc_ring`, `thread_spawn`, `thread_pool`, `parallel_for`, `parallel_reduce`, `parallel_sort`, `parallel_algorithms`, `task_graph` |
 | fiber | `fibers`, `fiber_scheduler` |
-| filesystem, process, env, time | `file_read_big`, `file_write_many`, `directory_walk`, `mmap_read`, `path_ops`, `process_spawn`, `env_and_time`, `time_zones_civil` |
+| filesystem, process, env, time | `file_read_big`, `file_write_many`, `directory_walk`, `mmap_read`, `path_ops`, `path_normalize`, `process_spawn`, `env_and_time`, `time_zones_civil` |
 | args, archive, log, trace | `arguments`, `archive`, `logging`, `trace_zones` |
 | asset, event, fsm, ecs | `asset_load`, `events`, `event_queue_deferred`, `fsm_dispatch`, `ecs`, `ecs_soa`, `ecs_world`, `ecs_queries_mixed`, `ecs_structural_changes`, `frame_simulation` |
 | math, math::noise, math::ease, math::pack, math::random | `math_scene`, `matrix_multiply`, `quaternion_slerp`, `ray_triangle`, `frustum_culling`, `noise_generation`, `easing_curves`, `pack_unpack`, `random`, `bvh_build_and_query`, `collision_broadphase`, `mesh_processing`, `scene_graph_update` |

@@ -1,0 +1,62 @@
+// RUN: edaxc run --mode=release %s
+// reallocate on the global, arena and pool allocators keeps the bytes of a block that grows or
+// shrinks; darray::drain hands the elements out as values and destroys the ones a break leaves.
+import std;
+
+class tracked {
+public:
+    u32 id;
+    static tracked make(u32 id) { return tracked{ .id = id }; }
+    ~tracked() { std::println(f"destroyed {this.id}"); }
+}
+
+template<type A>
+unsafe bool keeps(mut A& a, usize from, usize to) {
+    std::raw_ptr<mut u8> block = a.allocate(from, 8);
+    if (block == nullptr) { return false; }
+    for (usize i : 0..from) { std::raw::write(block.offset(i), cast::truncate<u8>(i * 7 + 1)); }
+    std::raw_ptr<mut u8> moved = a.reallocate(block, from, to, 8);
+    if (moved == nullptr) {
+        a.free(block, from, 8);
+        return false;
+    }
+    usize kept = if (from < to) { from } else { to };
+    mut bool same = true;
+    for (usize i : 0..kept) { if (std::raw::read(moved.offset(i)) != cast::truncate<u8>(i * 7 + 1)) { same = false; } }
+    for (usize i : kept..to) { std::raw::write(moved.offset(i), 255); }
+    a.free(moved, to, 8);
+    return same;
+}
+
+i32 main() {
+    unsafe {
+        mut std::global_allocator g = default;
+        std::println(f"global grow {keeps(mut g, 24, 4000)} shrink {keeps(mut g, 4000, 16)} same {keeps(mut g, 64, 64)}");
+        std::arena frame = std::arena::make(65536);
+        mut std::arena_allocator in_frame = frame.allocator();
+        std::println(f"arena grow {keeps(mut in_frame, 24, 4000)} shrink {keeps(mut in_frame, 4000, 16)} again {keeps(mut in_frame, 100, 300)}");
+        std::pool blocks = std::pool::make(64, 8);
+        mut std::pool_allocator in_pool = blocks.allocator();
+        std::println(f"pool within a block {keeps(mut in_pool, 24, 64)} past a block {keeps(mut in_pool, 64, 400)} shrink {keeps(mut in_pool, 400, 32)}");
+    }
+
+    mut std::darray<std::string> words = default;
+    words.push(std::string::from("one"));
+    words.push(std::string::from("two"));
+    words.push(std::string::from("three"));
+    mut std::string joined = default;
+    for (std::string w : std::take(mut words).drain()) {
+        joined.push_str(w.as_str());
+        joined.push_str(" ");
+    }
+    std::println(f"{joined}| {words.length()} left");
+
+    mut std::darray<tracked> items = default;
+    for (u32 i : 0..4) { items.push(tracked::make(i)); }
+    for (tracked t : items.drain()) {
+        std::println(f"took {t.id}");
+        if (t.id == 1) { break; }
+    }
+    std::println("after the loop");
+    return 0;
+}

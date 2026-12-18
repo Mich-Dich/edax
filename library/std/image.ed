@@ -889,11 +889,14 @@ namespace std::image {
         }
         usize count = cast<usize>(width) * cast<usize>(height);
         mut std::darray<u8> out = std::darray<u8>::with_capacity(count * 4);
+        // A pixel is written as one 32-bit value (r in the lowest byte), into room reserved above.
+        std::raw_ptr<mut u32> pixels = unsafe { cast::reinterpret<std::raw_ptr<mut u32>>(out.as_mut_ptr()) };
         mut std::array<u32, 64> seen = default;
         mut u8 r = 0;
         mut u8 g = 0;
         mut u8 b = 0;
         mut u8 a = 255;
+        mut u32 packed = 0xff000000;
         mut usize at = 14;
         mut usize run = 0;
         usize end = file.length() - 8;
@@ -937,86 +940,108 @@ namespace std::image {
                 } else {
                     run = cast<usize>(op & 0x3f);
                 }
-                seen[qoi_hash(r, g, b, a)] = cast<u32>(r) | (cast<u32>(g) << 8) | (cast<u32>(b) << 16) | (cast<u32>(a) << 24);
+                packed = cast<u32>(r) | (cast<u32>(g) << 8) | (cast<u32>(b) << 16) | (cast<u32>(a) << 24);
+                seen[qoi_hash(r, g, b, a)] = packed;
             }
-            out.push(r);
-            out.push(g);
-            out.push(b);
-            out.push(a);
+            unsafe { *pixels.offset(i) = packed; }
         }
+        unsafe { out.set_length(count * 4); }
         return std::ok(rgba8{ .width = width, .height = height, .pixels = move out });
     }
 
     std::darray<u8> encode_qoi(rgba8& image) {
-        mut std::darray<u8> out = std::darray<u8>::from([0x71, 0x6f, 0x69, 0x66]);
-        push_be32(mut out, image.width);
-        push_be32(mut out, image.height);
-        out.push(4);
-        out.push(0);
-        mut std::array<u32, 64> seen = default;
-        mut u8 pr = 0;
-        mut u8 pg = 0;
-        mut u8 pb = 0;
-        mut u8 pa = 255;
-        mut u8 run = 0;
         usize count = cast<usize>(image.width) * cast<usize>(image.height);
+        run_time check (image.pixels.length() >= count * 4) else f"std::image::encode_qoi: {image.pixels.length()} bytes of pixels for {image.width} x {image.height}";
+        // Room for the largest file there can be (5 bytes per pixel), written through a pointer:
+        // no test for room per byte.
+        mut std::darray<u8> out = std::darray<u8>::with_capacity(14 + count * 5 + 8);
+        std::raw_ptr<mut u8> to = unsafe { out.as_mut_ptr() };
+        std::raw_ptr<u32> pixels = unsafe { cast::reinterpret<std::raw_ptr<u32>>(image.pixels.as_span().as_ptr()) };
+        mut usize n = 0;
+        unsafe {
+            *to.offset(0) = 0x71;
+            *to.offset(1) = 0x6f;
+            *to.offset(2) = 0x69;
+            *to.offset(3) = 0x66;
+            *to.offset(4) = cast::truncate<u8>(image.width >> 24);
+            *to.offset(5) = cast::truncate<u8>(image.width >> 16);
+            *to.offset(6) = cast::truncate<u8>(image.width >> 8);
+            *to.offset(7) = cast::truncate<u8>(image.width);
+            *to.offset(8) = cast::truncate<u8>(image.height >> 24);
+            *to.offset(9) = cast::truncate<u8>(image.height >> 16);
+            *to.offset(10) = cast::truncate<u8>(image.height >> 8);
+            *to.offset(11) = cast::truncate<u8>(image.height);
+            *to.offset(12) = 4;
+            *to.offset(13) = 0;
+        }
+        n = 14;
+        mut std::array<u32, 64> seen = default;
+        mut u32 before = 0xff000000;   // the pixel before: r in the lowest byte, a in the highest
+        mut u8 run = 0;
         for (usize i : 0..count) {
-            u8 r = image.pixels[i * 4];
-            u8 g = image.pixels[i * 4 + 1];
-            u8 b = image.pixels[i * 4 + 2];
-            u8 a = image.pixels[i * 4 + 3];
-            if (r == pr && g == pg && b == pb && a == pa) {
+            u32 packed = unsafe { *pixels.offset(i) };
+            if (packed == before) {
                 run += 1;
                 if (run == 62 || i + 1 == count) {
-                    out.push(0xc0 | (run - 1));
+                    unsafe { *to.offset(n) = 0xc0 | (run - 1); }
+                    n += 1;
                     run = 0;
                 }
                 continue;
             }
             if (run > 0) {
-                out.push(0xc0 | (run - 1));
+                unsafe { *to.offset(n) = 0xc0 | (run - 1); }
+                n += 1;
                 run = 0;
             }
-            u32 packed = cast<u32>(r) | (cast<u32>(g) << 8) | (cast<u32>(b) << 16) | (cast<u32>(a) << 24);
+            u8 r = cast::truncate<u8>(packed);
+            u8 g = cast::truncate<u8>(packed >> 8);
+            u8 b = cast::truncate<u8>(packed >> 16);
+            u8 a = cast::truncate<u8>(packed >> 24);
             usize h = qoi_hash(r, g, b, a);
-            if (seen[h] == packed) {
-                out.push(cast::truncate<u8>(h));
-            } else {
-                seen[h] = packed;
-                if (a == pa) {
-                    i32 dr = cast<i32>(cast::truncate<i8>(r -% pr));
-                    i32 dg = cast<i32>(cast::truncate<i8>(g -% pg));
-                    i32 db = cast<i32>(cast::truncate<i8>(b -% pb));
-                    i32 dr_dg = dr - dg;
-                    i32 db_dg = db - dg;
-                    if (dr > -3 && dr < 2 && dg > -3 && dg < 2 && db > -3 && db < 2) {
-                        out.push(cast::truncate<u8>(0x40 | ((dr + 2) << 4) | ((dg + 2) << 2) | (db + 2)));
-                    } else if (dr_dg > -9 && dr_dg < 8 && dg > -33 && dg < 32 && db_dg > -9 && db_dg < 8) {
-                        out.push(cast::truncate<u8>(0x80 | (dg + 32)));
-                        out.push(cast::truncate<u8>(((dr_dg + 8) << 4) | (db_dg + 8)));
-                    } else {
-                        out.push(0xfe);
-                        out.push(r);
-                        out.push(g);
-                        out.push(b);
-                    }
+            unsafe {
+                if (seen[h] == packed) {
+                    *to.offset(n) = cast::truncate<u8>(h);
+                    n += 1;
                 } else {
-                    out.push(0xff);
-                    out.push(r);
-                    out.push(g);
-                    out.push(b);
-                    out.push(a);
+                    seen[h] = packed;
+                    if (a == cast::truncate<u8>(before >> 24)) {
+                        i32 dr = cast<i32>(cast::truncate<i8>(r -% cast::truncate<u8>(before)));
+                        i32 dg = cast<i32>(cast::truncate<i8>(g -% cast::truncate<u8>(before >> 8)));
+                        i32 db = cast<i32>(cast::truncate<i8>(b -% cast::truncate<u8>(before >> 16)));
+                        i32 dr_dg = dr - dg;
+                        i32 db_dg = db - dg;
+                        if (dr > -3 && dr < 2 && dg > -3 && dg < 2 && db > -3 && db < 2) {
+                            *to.offset(n) = cast::truncate<u8>(0x40 | ((dr + 2) << 4) | ((dg + 2) << 2) | (db + 2));
+                            n += 1;
+                        } else if (dr_dg > -9 && dr_dg < 8 && dg > -33 && dg < 32 && db_dg > -9 && db_dg < 8) {
+                            *to.offset(n) = cast::truncate<u8>(0x80 | (dg + 32));
+                            *to.offset(n + 1) = cast::truncate<u8>(((dr_dg + 8) << 4) | (db_dg + 8));
+                            n += 2;
+                        } else {
+                            *to.offset(n) = 0xfe;
+                            *to.offset(n + 1) = r;
+                            *to.offset(n + 2) = g;
+                            *to.offset(n + 3) = b;
+                            n += 4;
+                        }
+                    } else {
+                        *to.offset(n) = 0xff;
+                        *to.offset(n + 1) = r;
+                        *to.offset(n + 2) = g;
+                        *to.offset(n + 3) = b;
+                        *to.offset(n + 4) = a;
+                        n += 5;
+                    }
                 }
             }
-            pr = r;
-            pg = g;
-            pb = b;
-            pa = a;
+            before = packed;
         }
-        for (u32 i : 0..7) {
-            out.push(0);
+        unsafe {
+            for (usize i : 0..7) { *to.offset(n + i) = 0; }
+            *to.offset(n + 7) = 1;
+            out.set_length(n + 8);
         }
-        out.push(1);
         return out;
     }
     // ---- JPEG (baseline, ITU T.81) -------------------------------------------------------------------

@@ -1,0 +1,14 @@
+exit: 0
+--- stdout
+54 bytes
+u8 200 sections 2 remaining 49
+inner 1234567890123 inside at end true
+inner past the end: true
+outer at end false
+skipped 3 of its bytes, first 1
+after 77 at end true remaining 0
+past the end: u8 true u64 true section true
+fresh 3 4 true 'start' 9
+supports true true false
+hash true true true
+--- stderr

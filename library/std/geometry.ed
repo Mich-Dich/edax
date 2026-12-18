@@ -291,10 +291,15 @@ namespace std::geometry {
                 count += 1;
             }
             p.levels = count;
-            for (u32 y : 0..p.height) {
-                for (u32 x : 0..p.width) {
-                    usize i = cast<usize>(y) * cast<usize>(width) + cast<usize>(x);
-                    p.depths.push(if (i < depth.length()) { depth[i] } else { 1.0 });
+            usize texels = cast<usize>(p.width) * cast<usize>(p.height);
+            if (p.width == width && p.height == height && depth.length() >= texels) {
+                p.depths.append(depth.slice(0, texels));   // the usual case: the whole image as one block
+            } else {
+                for (u32 y : 0..p.height) {
+                    for (u32 x : 0..p.width) {
+                        usize i = cast<usize>(y) * cast<usize>(width) + cast<usize>(x);
+                        p.depths.push(if (i < depth.length()) { depth[i] } else { 1.0 });
+                    }
                 }
             }
             mut usize source = 0;                   // where the level below starts in `depths`
@@ -303,19 +308,45 @@ namespace std::geometry {
             for (u32 level : 1..count) {
                 u32 lw = ((sw + 1) / 2).max(1);
                 u32 lh = ((sh + 1) / 2).max(1);
-                p.depths.reserve(p.depths.length() + cast<usize>(lw) * cast<usize>(lh));
-                for (u32 y : 0..lh) {
-                    for (u32 x : 0..lw) {
-                        // the texels under it; the last row and column take the odd one left over
-                        u32 x1 = if (x == lw - 1) { sw - 1 } else { (x * 2 + 1).min(sw - 1) };
-                        u32 y1 = if (y == lh - 1) { sh - 1 } else { (y * 2 + 1).min(sh - 1) };
-                        mut f32 far = 0.0;
-                        for (u32 sy : (y * 2).min(sh - 1)..y1 + 1) {
-                            usize row = source + cast<usize>(sy) * cast<usize>(sw);
-                            for (u32 sx : (x * 2).min(sw - 1)..x1 + 1) { far = far.max(p.depths[row + cast<usize>(sx)]); }
+                usize made = p.depths.length();
+                p.depths.reserve(made + cast<usize>(lw) * cast<usize>(lh));
+                // Read and written through pointers: every index is inside the level below
+                // (`source`, sw x sh) or the room reserved for this one.
+                unsafe {
+                    std::raw_ptr<mut f32> below = p.depths.as_mut_ptr().offset(source);
+                    std::raw_ptr<mut f32> out = p.depths.as_mut_ptr().offset(made);
+                    for (u32 y : 0..lh) {
+                        std::raw_ptr<mut f32> out_row = out.offset(cast<usize>(y) * cast<usize>(lw));
+                        mut u32 x = 0;
+                        if (y + 1 < lh) {
+                            // two whole rows below: every texel but the row's last covers exactly 2 x 2
+                            std::raw_ptr<mut f32> upper = below.offset(cast<usize>(y) * 2 * cast<usize>(sw));
+                            std::raw_ptr<mut f32> lower = upper.offset(cast<usize>(sw));
+                            while (x + 1 < lw) {
+                                usize sx = cast<usize>(x) * 2;
+                                mut f32 far = 0.0;
+                                far = far.max(*upper.offset(sx));
+                                far = far.max(*upper.offset(sx + 1));
+                                far = far.max(*lower.offset(sx));
+                                far = far.max(*lower.offset(sx + 1));
+                                *out_row.offset(cast<usize>(x)) = far;
+                                x += 1;
+                            }
                         }
-                        p.depths.push(far);
+                        while (x < lw) {
+                            // the texels under it; the last row and column take the odd one left over
+                            u32 x1 = if (x == lw - 1) { sw - 1 } else { (x * 2 + 1).min(sw - 1) };
+                            u32 y1 = if (y == lh - 1) { sh - 1 } else { (y * 2 + 1).min(sh - 1) };
+                            mut f32 far = 0.0;
+                            for (u32 sy : (y * 2).min(sh - 1)..y1 + 1) {
+                                std::raw_ptr<mut f32> row = below.offset(cast<usize>(sy) * cast<usize>(sw));
+                                for (u32 sx : (x * 2).min(sw - 1)..x1 + 1) { far = far.max(*row.offset(cast<usize>(sx))); }
+                            }
+                            *out_row.offset(cast<usize>(x)) = far;
+                            x += 1;
+                        }
                     }
+                    p.depths.set_length(made + cast<usize>(lw) * cast<usize>(lh));
                 }
                 source += cast<usize>(sw) * cast<usize>(sh);
                 sw = lw;

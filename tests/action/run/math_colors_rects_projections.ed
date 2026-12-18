@@ -1,0 +1,80 @@
+// RUN: edaxc run --mode=release %s
+// The parts of std::math the other tests don't reach: colors (hex with alpha, luminance, lighter,
+// the sRGB curve), rectangles, squared distances and comparisons per component, matrices from
+// rows, the right-handed zero-to-one projections, random points, three easing curves and swizzles.
+import std;
+namespace m = std::math;
+
+f32 rounded(f32 v) { return (v * 10000.0).round() / 10000.0 + 0.0; }
+m::vec4 rounded4(m::vec4 v) { return m::vec4::make(rounded(v.x), rounded(v.y), rounded(v.z), rounded(v.w)); }
+
+i32 main() {
+    m::color c = m::color::hex_alpha(0x4080C0FF);
+    m::color half = m::color::hex_alpha(0xFF000080);
+    std::println(f"{rounded(c.r)} {rounded(c.g)} {rounded(c.b)} {c.a} {rounded(half.a)} {half == m::color::rgba8(255, 0, 0, 128)}");
+    m::color clear = m::color::transparent();
+    std::println(f"{clear.a} {m::color::hex(0xFFFFFF).with_alpha(0.25).a} {m::color::hex(0xFFFFFF).with_alpha(0.25).r}");
+    std::println(f"{rounded(m::color::hex(0x000000).luminance())} {rounded(m::color::hex(0xFFFFFF).luminance())} {rounded(m::color::rgb8(255, 0, 0).luminance())} {rounded(m::color::rgb8(0, 255, 0).luminance())}");
+    m::color grey = m::color::rgb8(128, 128, 128);
+    std::println(f"lighter {grey.lighter(0.2).luminance() > grey.luminance()} darker {grey.lighter(-0.2).luminance() < grey.luminance()} clamped {rounded(grey.lighter(5.0).luminance())} {rounded(grey.lighter(-5.0).luminance())}");
+    std::println(f"{rounded(m::srgb_to_linear(0.5))} {rounded(m::linear_to_srgb(m::srgb_to_linear(0.5)))} {m::srgb_to_linear(0.0)} {rounded(m::linear_to_srgb(1.0))} {rounded(m::srgb_to_linear(0.04))}");
+
+    m::rect r = m::rect::at(m::vec2::make(10.0, 20.0), m::vec2::make(30.0, 40.0));
+    m::rect far = m::rect::from_corners(m::vec2::make(100.0, 90.0), m::vec2::make(80.0, 70.0));
+    std::println(f"{r.bottom()} {r.origin()} {far.origin()} {far.bottom()}");
+    m::rect both = r.united(far);
+    std::println(f"{both.x} {both.y} {both.width} {both.height}");
+    m::rect grown = r.expanded(5.0);
+    m::rect moved = r.translated(m::vec2::make(-10.0, 1.0));
+    std::println(f"{grown.x} {grown.y} {grown.width} {grown.height} {moved.x} {moved.y} {moved.width} {moved.height}");
+
+    m::vec3 a = m::vec3::make(1.0, 2.0, 3.0);
+    m::vec3 b = m::vec3::make(4.0, 2.0, 1.0);
+    std::println(f"{m::distance_squared(a, b)} {m::distance_squared(m::vec2::make(0.0, 0.0), m::vec2::make(3.0, 4.0))} {m::distance_squared(m::vec4::splat(1.0), m::vec4::splat(3.0))}");
+    std::println(f"{m::greater_than(a, b)} {m::less_than_equal(a, b)} {m::greater_than(m::vec2::make(1.0, 5.0), m::vec2::make(1.0, 4.0))} {m::less_than_equal(m::vec4::splat(2.0), m::vec4::make(1.0, 2.0, 3.0, 4.0))}");
+
+    m::mat2 two = m::mat2::from_rows(m::vec2::make(1.0, 2.0), m::vec2::make(3.0, 4.0));
+    m::mat3 three = m::mat3::from_rows(m::vec3::make(1.0, 2.0, 3.0), m::vec3::make(4.0, 5.0, 6.0), m::vec3::make(7.0, 8.0, 9.0));
+    m::mat4 four = m::mat4::from_rows(m::vec4::make(1.0, 2.0, 3.0, 4.0), m::vec4::make(5.0, 6.0, 7.0, 8.0), m::vec4::make(9.0, 10.0, 11.0, 12.0), m::vec4::make(13.0, 14.0, 15.0, 16.0));
+    std::println(f"{two.row(1)} {two[0]} {three.row(2)} {three[1]} {four.row(3)} {four[0]}");
+
+    m::mat4 view = m::look_at_rh(m::vec3::make(0.0, 0.0, 5.0), m::vec3::zero(), m::vec3::unit_y());
+    std::println(f"{rounded4(view * m::vec4::make(0.0, 0.0, 0.0, 1.0))} {rounded4(view * m::vec4::make(1.0, 2.0, 5.0, 1.0))}");
+    m::mat4 flat = m::ortho_rh_zo(-2.0, 2.0, -1.0, 1.0, 1.0, 11.0);
+    std::println(f"{rounded4(flat * m::vec4::make(2.0, 1.0, -1.0, 1.0))} {rounded4(flat * m::vec4::make(-2.0, -1.0, -11.0, 1.0))}");
+    m::mat4 lens = m::perspective_rh_zo(m::deg(90.0), 2.0, 1.0, 11.0);
+    m::vec4 near = lens * m::vec4::make(0.0, 0.0, -1.0, 1.0);
+    m::vec4 back = lens * m::vec4::make(0.0, 0.0, -11.0, 1.0);
+    m::vec4 side = lens * m::vec4::make(2.0, 1.0, -1.0, 1.0);
+    std::println(f"{rounded(near.z / near.w)} {rounded(back.z / back.w)} {rounded(side.x / side.w)} {rounded(m::abs(side.y / side.w))}");
+
+    m::transform spun = m::transform::from_rotation(m::quat::from_axis_angle(m::vec3::unit_z(), m::deg(90.0)));
+    m::vec3 turned = spun.rotation * m::vec3::unit_x();
+    std::println(f"{rounded(turned.x)} {rounded(turned.y)} {rounded(turned.z)} {spun.translation} {spun.scale}");
+
+    mut m::random rng = m::random::make(42);
+    mut m::random same = m::random::make(42);
+    mut bool equal = true;
+    mut bool in_range = true;
+    mut bool on = true;
+    mut bool inside = true;
+    for (u32 i : 0..2000) {
+        if (rng.next_u64() != same.next_u64()) { equal = false; }
+        f64 u = rng.unit_f64();
+        _ = same.unit_f64();
+        if (u < 0.0 || u >= 1.0) { in_range = false; }
+        m::vec3 p = rng.on_sphere();
+        _ = same.on_sphere();
+        if (m::abs(m::length(p) - 1.0) > 0.001) { on = false; }
+        m::vec2 d = rng.in_disc();
+        _ = same.in_disc();
+        if (m::length(d) > 1.0001) { inside = false; }
+    }
+    std::println(f"random: repeatable {equal} unit {in_range} sphere {on} disc {inside} other seed differs {m::random::make(43).next_u64() != m::random::make(42).next_u64()}");
+
+    std::println(f"{m::ease::out_quart(0.0)} {m::ease::out_quart(0.5)} {m::ease::out_quart(1.0)} {m::ease::in_out_quart(0.25)} {m::ease::in_out_quart(0.5)} {m::ease::in_out_quart(0.75)} {m::ease::in_quint(0.5)} {m::ease::in_quint(1.0)}");
+
+    m::vec4 v = m::vec4::make(1.0, 2.0, 3.0, 4.0);
+    std::println(f"{a.xzy()} {a.yxz()} {a.zy()} {v.wzyx()} {v.xw()} {v.zwx()} {v.yzwx()} {v.wxyz()} {v.zy()} {v.xyw()} {v.wzx()} {v.yxzw()}");
+    return 0;
+}

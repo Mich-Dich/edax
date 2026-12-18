@@ -1,0 +1,34 @@
+// RUN: edaxc run --mode=release %s
+// Thread ids and names, yielding, and a detached thread that outlives its handle.
+import std;
+
+static std::atomic<u32> finished = default;
+
+i32 main() {
+    u64 mine = std::thread::current_id();
+    std::println(f"same id twice: {mine == std::thread::current_id()}");
+    std::thread::set_current_name("main-test");
+    std::println(f"name '{std::thread::current_name()}'");
+
+    std::thread::handle<u64> other = std::thread::spawn([]() -> u64 {
+        std::thread::set_current_name("worker-one");
+        for (u32 i : 0..100) { std::thread::yield_now(); }
+        bool named = std::thread::current_name().as_str() == "worker-one";
+        return if (named) { std::thread::current_id() } else { 0 };
+    });
+    u64 theirs = other.join();
+    std::println(f"worker has another id: {theirs != 0 && theirs != mine}, main keeps its name: {std::thread::current_name().as_str() == "main-test"}");
+
+    std::thread::handle<void> loose = std::thread::spawn([]() {
+        std::thread::sleep(std::time::duration::milliseconds(20));
+        finished.store(1, std::memory_order::release);
+    });
+    loose.detach();
+    mut u32 waited = 0;
+    while (finished.load(std::memory_order::acquire) == 0 && waited < 5000) {
+        std::thread::sleep(std::time::duration::milliseconds(1));
+        waited += 1;
+    }
+    std::println(f"detached thread finished: {finished.load(std::memory_order::acquire) == 1}, after the detach returned: {waited > 0}");
+    return 0;
+}

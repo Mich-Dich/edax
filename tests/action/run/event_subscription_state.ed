@@ -1,0 +1,44 @@
+// RUN: edaxc run --mode=release %s
+// What a subscription and an inbox say about themselves: active until cancelled, until a `once`
+// handler ran, or until the handler removed itself; an inbox of a router is connected.
+import std;
+
+struct state { u32 pings = 0; u32 lasts = 0; }
+struct ping { u32 n; }
+struct note { u32 n; }
+
+i32 main() {
+    mut state s = state{};
+    mut std::event::bus<state> events = std::event::bus<state>::make(std::event::bus_options{});
+    std::event::subscription plain = events.subscribe<ping>([](mut ping& e, mut std::event::dispatch<state>& d) -> std::event::flow {
+        d.context().pings += e.n;
+        return std::event::flow::pass;
+    });
+    std::event::subscription once = events.subscribe<ping>(std::event::subscribe_options{ .once = true },
+        [](mut ping& e, mut std::event::dispatch<state>& d) -> std::event::flow {
+            d.context().pings += 100;
+            return std::event::flow::pass;
+        });
+    std::event::subscription until_three = events.subscribe<ping>([](mut ping& e, mut std::event::dispatch<state>& d) -> std::event::flow {
+        d.context().lasts += 1;
+        if (e.n == 3) { d.unsubscribe_self(); }
+        return std::event::flow::pass;
+    });
+    std::println(f"active {plain.is_active()} {once.is_active()} {until_three.is_active()}");
+    for (u32 n : 1..6) { _ = events.send(mut s, ping{ .n = n }); }
+    std::println(f"pings {s.pings} lasts {s.lasts}");
+    std::println(f"active {plain.is_active()} {once.is_active()} {until_three.is_active()}");
+    plain.cancel();
+    _ = events.send(mut s, ping{ .n = 1000 });
+    std::println(f"pings {s.pings} after the cancel");
+
+    mut std::event::router router = std::event::router::make();
+    mut std::event::inbox<note> notes = router.subscribe<note>(std::event::inbox_options{});
+    router.post(note{ .n = 4 });
+    router.post(note{ .n = 5 });
+    _ = router.deliver();
+    mut u32 sum = 0;
+    for (note n : notes) { sum += n.n; }
+    std::println(f"connected {notes.is_connected()} sum {sum} dropped {notes.dropped()} rejected {router.rejected()} unclaimed {router.unclaimed()}");
+    return 0;
+}

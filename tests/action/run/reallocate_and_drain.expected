@@ -1,0 +1,14 @@
+exit: 0
+--- stdout
+global grow true shrink true same true
+arena grow true shrink true again true
+pool within a block true past a block true shrink true
+one two three | 0 left
+took 0
+destroyed 0
+took 1
+destroyed 1
+destroyed 2
+destroyed 3
+after the loop
+--- stderr

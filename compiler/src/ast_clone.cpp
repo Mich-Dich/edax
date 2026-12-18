@@ -76,6 +76,7 @@ TypePtr Cloner::type(const TypeExpr& t) {
         out->symbol       = ref(n.symbol);
         out->is_generator = n.is_generator;
         out->is_resumable = n.is_resumable;
+        out->pre_resolved = n.pre_resolved;
         out->generator_fn = n.generator_fn;   // an instance's is set when it is resolved
         return out;
     }

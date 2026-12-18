@@ -1,0 +1,11 @@
+exit: 0
+--- stdout
+PATH is set, empty: false
+unset: true
+empty name: true
+output a terminal: false
+error a terminal: false
+size known: false
+80x24
+arguments: 1
+--- stderr

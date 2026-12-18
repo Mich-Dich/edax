@@ -1,0 +1,30 @@
+// std::atomic under contention: 4 threads each add 1..2M to one counter with a compare-exchange
+// loop, then each swaps a value through one slot 2M times with exchange.
+import std;
+
+static std::atomic<u64> counter = default;
+static std::atomic<u64> slot = default;
+
+i32 main() {
+    mut std::darray<std::thread::handle<u64>> workers = default;
+    for (u64 t : 0..4) {
+        workers.push(std::thread::spawn([t]() -> u64 {
+            for (u64 i : 1..2000001) {
+                mut u64 seen = counter.load(std::memory_order::relaxed);
+                while (true) {
+                    match (counter.compare_exchange_weak(seen, seen + i, std::memory_order::release, std::memory_order::relaxed)) {
+                        std::ok(_) => { break; },
+                        std::error(actual) => { seen = actual; },
+                    }
+                }
+            }
+            mut u64 held = t + 1;
+            for (u64 i : 0..2000000) { held = slot.exchange(held, std::memory_order::acquire_release); }
+            return held;
+        }));
+    }
+    mut u64 held = 0;
+    for (std::thread::handle<u64> w : move workers) { held += w.join(); }
+    std::println(f"{counter.load(std::memory_order::acquire)} {held + slot.load(std::memory_order::acquire)}");
+    return 0;
+}

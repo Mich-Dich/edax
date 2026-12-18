@@ -1,0 +1,7 @@
+exit: 0
+--- stdout
+same id twice: true
+name 'main-test'
+worker has another id: true, main keeps its name: true
+detached thread finished: true, after the detach returned: true
+--- stderr

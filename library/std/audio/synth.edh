@@ -52,6 +52,13 @@ namespace std::audio {
 
         // The next sample (-1..1) at `hertz` for `rate` samples a second.
         f32 next(f32 hertz, u32 rate) mut;
+
+        // The part of a cycle one sample moves on at `hertz` for `rate` samples a second (at most half).
+        static f64 step(f32 hertz, u32 rate);
+
+        // `next` for a caller that keeps the step while the pitch stays the same.
+        @std::inline_always
+        f32 next_step(f64 step) mut;
     }
 
     // Where an envelope is.

@@ -1,0 +1,7 @@
+exit: 0
+--- stdout
+11 true 28
+GRüßE, WELT! grüße, welt!
+12 bytes 14
+mixed case 9
+--- stderr

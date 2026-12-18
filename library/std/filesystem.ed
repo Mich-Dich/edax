@@ -1461,6 +1461,21 @@ namespace std::filesystem {
             }
         }
 
+        std::result<void, std::io_error> remove_all(path& p) {
+            if (this.is_directory(p) && !this.is_link(p)) {
+                std::darray<entry> below = this.list(p)?;
+                for (entry& e : below) {
+                    path child = p / e.name.as_str();
+                    if (e.is_directory()) {
+                        this.remove_all(child)?;
+                    } else {
+                        this.remove(child)?;
+                    }
+                }
+            }
+            return this.remove(p);
+        }
+
         std::result<std::file, std::io_error> open(path& p, open_mode mode) {
             resolution r = resolve(this.id, p);
             if (mode == open_mode::read) {
@@ -1751,6 +1766,8 @@ namespace std::filesystem {
     std::result<void, std::io_error> rename(path& from, path& to, implicit compile_time std::call_site where) { return table_at(where)?.rename(from, to); }
 
     std::result<void, std::io_error> remove(path& p, implicit compile_time std::call_site where) { return table_at(where)?.remove(p); }
+
+    std::result<void, std::io_error> remove_all(path& p, implicit compile_time std::call_site where) { return table_at(where)?.remove_all(p); }
 
     std::result<mapped, std::io_error> map(path& p, implicit compile_time std::call_site where) { return table_at(where)?.map(p); }
 

@@ -21,7 +21,7 @@ import geometry;            // ./geometry.edh
 | Item | `.edh` | `.ed` |
 |---|---|---|
 | Function | Declaration `T f(...);` | Definition with body |
-| Struct | All fields + method declarations | `struct` block with method bodies only (no new fields) |
+| Struct | Public fields + method declarations | `struct` block: method bodies + private fields and methods (no section) |
 | Class | `public:` / `protected:` members, destructor declaration | `class` block: method bodies + `private:` members |
 | Enum | Complete | - |
 | Interface | Complete, with method declarations | `interface` block with the bodies of default methods only |
@@ -32,13 +32,13 @@ import geometry;            // ./geometry.edh
 
 **Headers never contain function bodies.** Headers never contain `check`s either: checks are written only in the `.ed` (see [Checks](../errors/checks.md)). **Method bodies are only ever defined inside the `class`/`struct` block in the `.ed`.** There are no out-of-line `void test::f() { }` definitions.
 
-### Class merge rules
+### Class and struct merge rules
 | Situation | Result |
 |---|---|
 | Header declares `void f();`, source defines it in the class block | ✓ Merged |
 | Header declares `void f();`, source never defines it | Error (at compile time of the source) |
 | Source defines a `public`/`protected` member the header doesn't declare | Error |
-| Source adds `private:` methods or fields | ✓ Allowed |
+| Source adds `private:` methods or fields (a struct: any field or method the header doesn't declare, private without a section) | ✓ Allowed |
 | Header contains `private:` | Error |
 | Source signature differs from header (including `mut`) | Error |
 

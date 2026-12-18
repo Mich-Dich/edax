@@ -121,7 +121,7 @@ namespace std::graphics::vulkan {
         }
 
         ~bindless() {
-            gpu.retire(retired_kind::descriptor_pool, pool, allocation{});
+            gpu.retire(retired_kind::descriptor_pool, this.pool, allocation{});
             gpu.retire(retired_kind::descriptor_set_layout, vk_layout, allocation{});
         }
 

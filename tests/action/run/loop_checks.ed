@@ -79,6 +79,31 @@ u64 rows(std::span<u8> grid, usize width, usize height) {
     return total;
 }
 
+@std::inline_never
+u64 every(std::span<u32> data, usize stride, usize count) {
+    mut u64 s = 0;
+    for (usize k : 0..count) { s += cast<u64>(data[k * stride]); }
+    return s;
+}
+
+@std::inline_never
+u64 grid_sum(std::span<u8> cells, usize columns, usize row, usize from, usize to) {
+    mut u64 s = 0;
+    for (usize column : from..to) { s += cast<u64>(cells[row * columns + column]); }
+    return s;
+}
+
+@std::inline_never
+void butterflies(std::span_mut<i64> values, usize start, usize half) {
+    for (usize k : 0..half) {
+        usize a = start + k;
+        usize b = a + half;
+        i64 low = values[a];
+        values[a] = low +% values[b];
+        values[b] = low -% values[b];
+    }
+}
+
 u64 checksum(std::span<i32> data) {
     mut u64 h = 1469598103934665603;
     for (i32 v : data) { h = (h ^ cast::truncate<u64>(cast<i64>(v))) *% 1099511628211; }
@@ -130,5 +155,14 @@ i32 main() {
     mut i64 q_sum = 0;
     for (i64 v : q) { q_sum +%= v; }
     std::println(f"{checksum(p.as_span())} {q_sum} {rows(bytes.as_span(), 59, 17)} {rows(bytes.as_span(), 0, 17)} {rows(bytes.as_span(), 1003, 1)}");
+    // indices that grow by a step, or start at an offset, known only at run time
+    std::println(f"{every(u.as_span(), 1, 1003)} {every(u.as_span(), 7, 144)} {every(u.as_span(), 1002, 2)} {every(u.as_span(), 0, 50)} {every(u.as_span(), 9, 0)}");
+    std::println(f"{grid_sum(bytes.as_span(), 59, 16, 0, 59)} {grid_sum(bytes.as_span(), 59, 3, 10, 11)} {grid_sum(bytes.as_span(), 17, 58, 0, 17)} {grid_sum(bytes.as_span(), 59, 16, 5, 5)}");
+    butterflies(q.as_mut_span(), 0, 501);
+    butterflies(q.as_mut_span(), 3, 500);
+    butterflies(q.as_mut_span(), 1001, 1);
+    mut i64 b_sum = 0;
+    for (i64 v : q) { b_sum = b_sum *% 31 +% v; }
+    std::println(f"{b_sum}");
     return 0;
 }

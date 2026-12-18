@@ -1,0 +1,50 @@
+// RUN: edaxc run --mode=release %s
+// std::atomic beyond load and add: store, exchange, both compare-exchanges, the bit operations and
+// the wrapping subtraction; then a counter that four threads raise with a compare-exchange loop.
+import std;
+
+static std::atomic<u64> shared = default;
+
+i32 main() {
+    std::atomic<u32> a = default;
+    a.store(40, std::memory_order::release);
+    std::println(f"store {a.load(std::memory_order::acquire)}");
+    std::println(f"exchange {a.exchange(7, std::memory_order::sequentially_consistent)} {a.load(std::memory_order::relaxed)}");
+    match (a.compare_exchange(7, 9, std::memory_order::sequentially_consistent, std::memory_order::relaxed)) {
+        std::ok(old) => { std::println(f"swapped, was {old}"); },
+        std::error(actual) => { std::println(f"kept {actual}"); },
+    }
+    match (a.compare_exchange(7, 11, std::memory_order::sequentially_consistent, std::memory_order::relaxed)) {
+        std::ok(old) => { std::println(f"swapped, was {old}"); },
+        std::error(actual) => { std::println(f"kept {actual}"); },
+    }
+    std::println(f"and {a.fetch_and(12, std::memory_order::relaxed)} {a.load(std::memory_order::relaxed)}");
+    std::println(f"or {a.fetch_or(3, std::memory_order::relaxed)} {a.load(std::memory_order::relaxed)}");
+    std::println(f"xor {a.fetch_xor(5, std::memory_order::relaxed)} {a.load(std::memory_order::relaxed)}");
+    std::println(f"sub {a.fetch_wrapping_sub(15, std::memory_order::relaxed)} {a.load(std::memory_order::relaxed)}");
+    std::atomic_fence(std::memory_order::sequentially_consistent);
+
+    mut std::darray<std::thread::handle<u32>> workers = default;
+    for (u32 t : 0..4) {
+        workers.push(std::thread::spawn([t]() -> u32 {
+            mut u32 retries = 0;
+            for (u64 i : 0..20000) {
+                mut u64 seen = shared.load(std::memory_order::relaxed);
+                while (true) {
+                    match (shared.compare_exchange_weak(seen, seen + cast<u64>(t) + 1, std::memory_order::release, std::memory_order::relaxed)) {
+                        std::ok(_) => { break; },
+                        std::error(actual) => {
+                            seen = actual;
+                            retries += 1;
+                        },
+                    }
+                }
+            }
+            return retries;
+        }));
+    }
+    mut u64 retried = 0;
+    for (std::thread::handle<u32> w : move workers) { retried += cast<u64>(w.join()); }
+    std::println(f"sum {shared.load(std::memory_order::acquire)} retried at most the tries {retried <= 1000000000}");
+    return 0;
+}

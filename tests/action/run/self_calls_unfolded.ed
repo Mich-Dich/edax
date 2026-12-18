@@ -1,0 +1,71 @@
+// RUN: edaxc run --mode=release %s
+// Small functions that call themselves get their body in place of the calls (several levels per
+// call); the results are those of the plain recursion, also for depths that end inside a copy.
+import std;
+
+u64 fib(u32 n) {
+    if (n < 2) { return cast<u64>(n); }
+    return fib(n - 1) + fib(n - 2);
+}
+
+u64 ackermann(u64 m, u64 n) {
+    if (m == 0) { return n + 1; }
+    if (n == 0) { return ackermann(m - 1, 1); }
+    return ackermann(m - 1, ackermann(m, n - 1));
+}
+
+struct node {
+    i32 value;
+    i32 left;
+    i32 right;
+}
+
+i64 sum(std::span<node> nodes, i32 at, u32 depth) {
+    if (at < 0) { return 0; }
+    node n = nodes[cast::truncate<usize>(at)];
+    return cast<i64>(n.value) * cast<i64>(depth) + sum(nodes, n.left, depth + 1) + sum(nodes, n.right, depth + 1);
+}
+
+u32 collatz(u64 n, u32 steps) {
+    if (n == 1) { return steps; }
+    if (n % 2 == 0) { return collatz(n / 2, steps + 1); }
+    return collatz(n * 3 + 1, steps + 1);
+}
+
+void digits(u64 n, mut std::darray<u8>& out) {
+    if (n >= 10) { digits(n / 10, mut out); }
+    out.push(cast::truncate<u8>(n % 10));
+}
+
+bool even(u32 n) {
+    if (n == 0) { return true; }
+    return odd(n - 1);
+}
+
+bool odd(u32 n) {
+    if (n == 0) { return false; }
+    return even(n - 1);
+}
+
+i32 main() {
+    for (u32 n : 0..12) { std::print(f"{fib(n)} "); }
+    std::println(f"{fib(27)}");
+    for (u64 n : 0..9) { std::print(f"{ackermann(2, n)} "); }
+    std::println(f"{ackermann(3, 5)}");
+    mut std::darray<node> nodes = default;
+    for (i32 i : 0..200) {
+        i32 l = i * 2 + 1;
+        i32 r = i * 3 + 2;
+        nodes.push(node{ .value = i * 7 - 300, .left = if (l < 200) { l } else { -1 }, .right = if (r < 200 && r % 5 != 0) { r } else { -1 } });
+    }
+    std::println(f"{sum(nodes.as_span(), 0, 1)} {sum(nodes.as_span(), 199, 1)} {sum(nodes.as_span(), -1, 1)}");
+    std::println(f"{collatz(1, 0)} {collatz(2, 0)} {collatz(27, 0)} {collatz(97, 0)}");
+    mut std::darray<u8> text = default;
+    digits(0, mut text);
+    digits(7, mut text);
+    digits(18446744073709551615, mut text);
+    for (usize i : 0..text.length()) { std::print(f"{text[i]}"); }
+    std::println("");
+    std::println(f"{even(0)} {even(7)} {odd(7)} {even(10)}");
+    return 0;
+}

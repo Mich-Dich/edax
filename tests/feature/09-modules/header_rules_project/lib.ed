@@ -4,9 +4,9 @@ u64 wrong_return(u32 x) { return 0; }  //~ error[E3014]: return type 'u32' vs 'u
 u32 not_in_header() { return 0; }      //~ error[E3017]: not declared in the header
 
 struct data {
-    u32 b = 0;                         //~ error[E3016]: cannot add field 'b'
-    u32 size() { return this.a; }
-    u32 extra() { return 0; }          //~ error[E3015]: not declared in the header
+    u32 b = 0;                         // a field the header doesn't show: private to the module
+    u32 size() { return this.a + extra(); }
+    u32 extra() { return b; }          // a private method
 }
 
 class box {

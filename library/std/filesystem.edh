@@ -393,6 +393,9 @@ namespace std::filesystem {
         std::result<void, std::io_error> rename(path& from, path& to);
         // Removes a file or an empty directory.
         std::result<void, std::io_error> remove(path& p);
+        // Removes `p` and, when it is a directory, everything below it first. Links are removed, not
+        // followed. A missing `p` is `not_found`.
+        std::result<void, std::io_error> remove_all(path& p);
         // Opens a file (what `std::file::open`, `create` and `append` use).
         std::result<std::file, std::io_error> open(path& p, open_mode mode);
         // The file's bytes in memory, without copying when its source holds them (archives) or
@@ -442,6 +445,7 @@ namespace std::filesystem {
     std::result<void, std::io_error> create_directories(path& dir, implicit compile_time std::call_site where);
     std::result<void, std::io_error> rename(path& from, path& to, implicit compile_time std::call_site where);
     std::result<void, std::io_error> remove(path& p, implicit compile_time std::call_site where);
+    std::result<void, std::io_error> remove_all(path& p, implicit compile_time std::call_site where);
     std::result<mapped, std::io_error> map(path& p, implicit compile_time std::call_site where);
     std::result<watcher, std::io_error> watch(path& directory, implicit compile_time std::call_site where);
     std::option<path> os_path(path& p, implicit compile_time std::call_site where);

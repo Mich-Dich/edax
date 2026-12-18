@@ -1,0 +1,60 @@
+// RUN: edaxc run --mode=release %s
+// The archive's plain reads and writes: sections a reader can skip or enter, a patched length,
+// reads past the end, fresh values, and the name hash (FNV-1a) at compile time and at run time.
+import std;
+
+struct point {
+    i32 x = 3;
+    i32 y = 4;
+}
+
+struct holder {
+    std::option<u32> maybe = std::none;
+    std::string name = std::string::from("start");
+    u8 small = 9;
+}
+
+compile_time u64 hashed = std::archive::name_hash("position");
+
+i32 main() {
+    mut std::archive::writer w = std::archive::writer::make();
+    w.write_u8(200);
+    usize count_at = w.bytes().length();
+    w.write_u32(0);
+    usize first = w.begin_section();
+    w.write_u64(1234567890123);
+    w.write_text("inside");
+    w.end_section(first);
+    usize second = w.begin_section();
+    w.write_u8(1);
+    w.write_u8(2);
+    w.write_u8(3);
+    w.end_section(second);
+    w.write_u64(77);
+    w.patch_u32(count_at, 2);
+    std::darray<u8> bytes = w.finish();
+    std::println(f"{bytes.length()} bytes");
+
+    mut std::archive::reader r = std::archive::reader::of(bytes.as_span());
+    std::println(f"u8 {r.read_u8().expect("u8")} sections {r.read_u32().expect("u32")} remaining {r.remaining()}");
+    {
+        mut std::archive::reader inner = r.read_section().expect("first section");
+        std::println(f"inner {inner.read_u64().expect("u64")} {inner.read_text().expect("text")} at end {inner.at_end()}");
+        std::println(f"inner past the end: {inner.read_u8().is_error()}");
+    }
+    std::println(f"outer at end {r.at_end()}");
+    {
+        mut std::archive::reader skipped = r.read_section().expect("second section");
+        std::println(f"skipped {skipped.remaining()} of its bytes, first {skipped.read_u8().expect("u8")}");
+    }
+    std::println(f"after {r.read_u64().expect("u64")} at end {r.at_end()} remaining {r.remaining()}");
+    std::println(f"past the end: u8 {r.read_u8().is_error()} u64 {r.read_u64().is_error()} section {r.read_section().is_error()}");
+
+    point p = std::archive::fresh<point>();
+    holder h = std::archive::fresh<holder>();
+    std::println(f"fresh {p.x} {p.y} {h.maybe.is_none()} '{h.name}' {h.small}");
+    std::println(f"supports {std::archive::supports<point>()} {std::archive::supports<holder>()} {std::archive::supports<std::raw_ptr<u8>>()}");
+    std::str name = "position";
+    std::println(f"hash {hashed == std::archive::name_hash(name)} {std::archive::name_hash("") == 14695981039346656037} {std::archive::name_hash("a") == 12638187200555641996}");
+    return 0;
+}

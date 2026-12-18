@@ -1,0 +1,12 @@
+exit: 0
+--- stdout
+store 40
+exchange 40 7
+swapped, was 7
+kept 9
+and 9 8
+or 8 11
+xor 11 14
+sub 14 4294967295
+sum 200000 retried at most the tries true
+--- stderr

@@ -39,8 +39,8 @@ Either a header declaration has no body in the `.ed`, or the `.ed` **repeats** t
 ## E3015 not declared in the header
 A public method or field that only the `.ed` has. Declare it in the `.edh`, or move it under `private:`. [Lesson 3](03-types-and-modules/README.md#2-modules-edh-and-ed)
 
-## E3016 struct cannot add field in its .ed block
-A struct's fields are all in the header. The `.ed`'s `struct` block only holds method bodies. [Lesson 3](03-types-and-modules/README.md#2-modules-edh-and-ed)
+## E3016 an interface or implementation block cannot add fields
+An interface has no fields, and an `implement ... for` block adds methods only. (A struct's `.ed` block may add private fields.) [Lesson 3](03-types-and-modules/README.md#2-modules-edh-and-ed)
 
 ## E3017 function is not declared in the header
 A helper function in a module's `.ed`. Mark it `private` (module-local), or declare it in the `.edh`. [Lesson 3](03-types-and-modules/README.md#2-modules-edh-and-ed)
@@ -122,7 +122,7 @@ Often a C++ name: the note says the Edax one (`length`, `push`, `is_empty`, `get
 Reading a class's private field from another module. [Lesson 3](03-types-and-modules/README.md#privacy)
 
 ## E4073 is a function; call it
-A function name used as a value. Wrap it in a lambda: `[](u32 v) { shout(v); }`. [Lesson 7](07-lambdas/README.md#a-functions-name-is-not-a-value)
+A function name used as a value that names several functions (overloads) or a template. Wrap the one you mean in a lambda: `[](u32 v) { shout(v); }`. A name meaning one function is a value by itself. [Lesson 7](07-lambdas/README.md#a-functions-name-is-not-a-value)
 
 ## E4090 cast may lose data
 `cast<f64>(some_i64)`: say how, with `cast::round`, `cast::truncate`, `cast::saturate` or `cast::checked`. [Lesson 1](01-basics/README.md#casts-say-what-they-may-lose)

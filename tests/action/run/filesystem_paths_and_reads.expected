@@ -1,0 +1,23 @@
+exit: 0
+--- stdout
+'logs/app.log' name 'app.log' absolute false normalized 'logs/app.log'
+'/var/log/' name '' absolute true normalized '/var/log'
+'a/./b//c/../d' name 'd' absolute false normalized 'a/b/d'
+'../x/../../y' name 'y' absolute false normalized '../../y'
+'/a/../../b' name 'b' absolute true normalized '/b'
+'plain' name 'plain' absolute false normalized 'plain'
+'' name '' absolute false normalized ''
+'./' name '' absolute false normalized ''
+before: false
+made: true true true false
+read_at 6 108 101 then past the end 0
+read_all 43 again 0
+line 0: 'first line'
+line 1: 'second line'
+line 2: ''
+line 3: 'last without an end'
+link target absolute true named like a program true
+a file is no link: true missing: true
+after: false, a missing tree is an error: true
+true edax-test-app true edax-test-app true
+--- stderr

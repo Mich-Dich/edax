@@ -133,6 +133,7 @@ constexpr std::string_view usage_text =
     "  --warn=ID=off|error|on            switch a warning of a check, e.g. --warn=gfx::deprecated=off\n"
     "  -o FILE, --output=FILE            where 'build' writes the executable\n"
     "  -DNAME=VALUE                      an option of build.ed\n"
+    "  -D?NAME=VALUE                     the same, ignored when build.ed has no option NAME\n"
     "  --list                            build: list build.ed' targets, modes and options\n"
     "  --compile-commands                build: write compile_commands.json for the C/C++ targets\n"
     "  --out-dir=DIR                     where a build.ed build goes (default: <root>/build)\n"
@@ -174,6 +175,7 @@ struct Options {
     std::map<std::string, std::string> warn;  // --warn=gfx::deprecated=off|error|on (spec 23)
     std::vector<std::string> targets;         // build.ed targets named on the command line
     std::map<std::string, std::string> defines;   // -Dname=value (spec 25)
+    std::set<std::string> optional_defines;   // the names given as -D?name=value: fine when build.ed lacks them
     bool             list = false;             // build --list
     bool             compile_commands = false; // build --compile-commands
     bool             project = false;          // the command works on build.ed
@@ -320,10 +322,15 @@ std::optional<ExitCode> parse_options(std::span<const std::string_view> args, Op
             continue;
         }
         if (builds && arg.starts_with("-D")) {
-            std::string_view spec = arg.substr(2);
-            std::size_t      eq   = spec.find('=');
+            std::string_view spec     = arg.substr(2);
+            bool             optional = spec.starts_with("?");
+            if (optional) spec.remove_prefix(1);
+            std::size_t eq = spec.find('=');
             if (eq == std::string_view::npos || eq == 0) return usage_error(s, std::format("'-D' takes name=value, not '{}'", spec));
-            opts.defines[std::string(spec.substr(0, eq))] = std::string(spec.substr(eq + 1));
+            std::string name(spec.substr(0, eq));
+            opts.defines[name] = std::string(spec.substr(eq + 1));
+            if (optional) opts.optional_defines.insert(name);
+            else opts.optional_defines.erase(name);
             continue;
         }
         if (builds && arg.starts_with("--bin-dir=")) {
@@ -3248,7 +3255,10 @@ ExitCode run_project(const Options& opts, DriverStreams& s) {
     for (const auto& [name, value] : opts.defines) {
         bool known = false;
         for (const ct::BuildOption& o : graph.options) known = known || o.name == name;
-        if (!known) return usage_error(s, std::format("build.ed has no option '{}' (edaxc build --list)", name));
+        if (!known && !opts.optional_defines.contains(name)) {   // -D?name=value: fine when build.ed doesn't take it
+            return usage_error(s, std::format("build.ed has no option '{}' (edaxc build --list); "
+                                              "'-D?{}=...' passes it only to a build.ed that has it", name, name));
+        }
     }
 
     auto kind_name = [](ct::BuildTarget::Kind k) { return target_kind_text(k); };

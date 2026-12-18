@@ -1,0 +1,12 @@
+exit: 0
+--- stdout
+180000000000 180000000 180000 180.0
+1500000 1.5 7200.0
+utc 0 0
+oslo 7200 3600
+interval 5000
+passes 10 deltas true total at least nine intervals true spin true
+interval 1000
+interval 2000
+every 3000 1
+--- stderr

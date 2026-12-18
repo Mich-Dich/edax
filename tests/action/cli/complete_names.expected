@@ -2,7 +2,6 @@ exit: 0
 --- stdout
 abstract	keyword		
 auto	keyword		
-bit	keyword		
 bool	keyword		
 break	keyword		
 c	local	shapes::circle c	

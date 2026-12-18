@@ -1,0 +1,15 @@
+// RUN: edaxc run %s
+// std::str's rfind, to_upper, to_lower and chars.
+import std;
+
+i32 main() {
+    std::str path = "assets/boat/sailboat.gpgraph";
+    std::println(f"{path.rfind("/").value_or(0)} {path.rfind("x").is_none()} {path.rfind("").value_or(0)}");
+    std::str text = "Grüße, Welt!";
+    std::println(f"{text.to_upper()} {text.to_lower()}");
+    std::darray<char> chars = text.chars();
+    std::println(f"{chars.length()} bytes {text.length()}");
+    std::string owned = std::string::from("Mixed Case");
+    std::println(f"{owned.to_lower()} {owned.rfind("e").value_or(0)}");
+    return 0;
+}

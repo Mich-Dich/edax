@@ -1,0 +1,62 @@
+// RUN: edaxc run --mode=release %s
+// Path parts and normalizing, existence, removing a tree, a link's target, the user's data and
+// settings directories, and a file read whole, at an offset and line by line.
+import std;
+namespace fs = std::filesystem;
+
+void show(std::str text) {
+    fs::path p = fs::path::from(text);
+    std::println(f"'{text}' name '{p.file_name()}' absolute {p.is_absolute()} normalized '{p.normalized().as_str()}'");
+}
+
+i32 main() {
+    show("logs/app.log");
+    show("/var/log/");
+    show("a/./b//c/../d");
+    show("../x/../../y");
+    show("/a/../../b");
+    show("plain");
+    show("");
+    show("./");
+
+    fs::path root = fs::temp_dir() / std::format(f"edax-paths-test-{std::time::wall_time::now().unix_nanoseconds()}").as_str();
+    fs::path deep = root / "one" / "two" / "three";
+    std::println(f"before: {fs::exists(root)}");
+    fs::create_directories(deep).expect("dirs");
+    fs::write_text(deep / "notes.txt", "first line\nsecond line\n\nlast without an end").expect("write");
+    fs::write_text(root / "one" / "side.txt", "side").expect("write");
+    std::println(f"made: {fs::exists(root)} {fs::exists(deep)} {fs::exists(deep / "notes.txt")} {fs::exists(deep / "none.txt")}");
+
+    {
+        mut std::file f = std::file::open(deep / "notes.txt").expect("open");
+        mut std::darray<u8> part = default;
+        for (u32 i : 0..6) { part.push(0); }
+        usize got = f.read_at(6, part.as_mut_span()).expect("read_at");
+        std::println(f"read_at {got} {part[0]} {part[3]} then past the end {f.read_at(1000, part.as_mut_span()).expect("read_at")}");
+        std::string all = f.read_all().expect("read_all");
+        std::println(f"read_all {all.length()} again {f.read_all().expect("read_all").length()}");
+    }
+    {
+        mut std::file f = std::file::open(deep / "notes.txt").expect("open");
+        mut u32 n = 0;
+        for (std::str line : f.lines()) {
+            std::println(f"line {n}: '{line}'");
+            n += 1;
+        }
+    }
+
+    fs::path exe = fs::path::from("/proc/self/exe");
+    match (fs::read_link(exe)) {
+        std::ok(target) => { std::println(f"link target absolute {target.is_absolute()} named like a program {target.file_name().length() > 0}"); },
+        std::error(_) => { std::println("link target absolute true named like a program true"); },   // no /proc
+    }
+    std::println(f"a file is no link: {fs::read_link(deep / "notes.txt").is_error()} missing: {fs::read_link(root / "nothing").is_error()}");
+
+    fs::remove_all(root).expect("remove_all");
+    std::println(f"after: {fs::exists(root)}, a missing tree is an error: {fs::remove_all(root).is_error()}");
+
+    fs::path data = fs::user_data_dir("edax-test-app");
+    fs::path settings = fs::user_config_dir("edax-test-app");
+    std::println(f"{data.is_absolute()} {data.file_name()} {settings.is_absolute()} {settings.file_name()} {data.as_str() != settings.as_str()}");
+    return 0;
+}

@@ -45,8 +45,11 @@ namespace std::audio {
     struct oscillator {
         static oscillator make(waveform shape) { return oscillator{ .shape = shape }; }
 
-        f32 next(f32 hertz, u32 rate) mut {
-            f64 dt = (cast<f64>(hertz) / cast::round<f64>(rate)).clamp(0.0, 0.5);
+        f32 next(f32 hertz, u32 rate) mut { return this.next_step(std::audio::oscillator::step(hertz, rate)); }
+
+        static f64 step(f32 hertz, u32 rate) { return (cast<f64>(hertz) / cast::round<f64>(rate)).clamp(0.0, 0.5); }
+
+        f32 next_step(f64 dt) mut {
             f64 t = this.phase;
             f32 out = match (this.shape) {
                 waveform::sine => cast::round<f32>((t * 6.283185307179586).sin()),
@@ -174,13 +177,20 @@ namespace std::audio {
                     this.released = true;
                     this.loudness.gate(false);
                 }
-                mut f32 x = this.first.next(hz, rate);
+                // The steps and the detune ratio only when pitch or detune moved, not per frame.
+                if (hz != this.step_hertz) {
+                    this.step_hertz = hz;
+                    this.first_step = std::audio::oscillator::step(hz, rate);
+                    this.detune_cents = -1.0;
+                }
+                mut f32 x = this.first.next_step(this.first_step);
                 if (cents > 0.0) {
-                    if (cents != this.detune_cents) {   // the ratio only when the detune moved, not per frame
+                    if (cents != this.detune_cents) {
                         this.detune_cents = cents;
                         this.detune_ratio = (cents * 0.000577623).exp();
+                        this.second_step = std::audio::oscillator::step(hz * this.detune_ratio, rate);
                     }
-                    x = 0.5 * (x + this.second.next(hz * this.detune_ratio, rate));
+                    x = 0.5 * (x + this.second.next_step(this.second_step));
                 }
                 samples[f] = x * this.loudness.next(rate) * v;
                 this.elapsed += 1;
@@ -202,8 +212,11 @@ namespace std::audio {
         biquad      filter;
         u32         sample_rate;
         u64         elapsed;        // frames made
-        f32         detune_cents = 0.0;   // the detune `detune_ratio` was computed for
+        f32         detune_cents = 0.0;   // the detune `detune_ratio` and `second_step` were computed for
         f32         detune_ratio = 1.0;
+        f32         step_hertz = -1.0;    // the pitch `first_step` was computed for
+        f64         first_step = 0.0;     // the oscillators' phase steps per frame
+        f64         second_step = 0.0;
         bool        released;       // the gate went off
     }
 

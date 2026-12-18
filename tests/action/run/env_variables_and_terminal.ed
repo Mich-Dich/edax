@@ -1,0 +1,20 @@
+// RUN: edaxc run --mode=release %s
+// std::env: a variable that is set, one that is not, and the output streams, which are pipes
+// under the test runner (no terminal, no terminal size).
+import std;
+
+i32 main() {
+    match (std::env::variable("PATH")) {
+        std::some(text) => { std::println(f"PATH is set, empty: {text.length() == 0}"); },
+        std::none => { std::println("PATH is not set"); },
+    }
+    std::println(f"unset: {std::env::variable("EDAX_TEST_NO_SUCH_VARIABLE_81726").is_none()}");
+    std::println(f"empty name: {std::env::variable("").is_none()}");
+    std::println(f"output a terminal: {std::env::is_terminal(std::env::stream::output)}");
+    std::println(f"error a terminal: {std::env::is_terminal(std::env::stream::error)}");
+    std::println(f"size known: {std::env::output_terminal_size().is_some()}");
+    std::env::terminal_size fallback = default;
+    std::println(f"{fallback.columns}x{fallback.rows}");
+    std::println(f"arguments: {std::env::raw_args().length()}");
+    return 0;
+}

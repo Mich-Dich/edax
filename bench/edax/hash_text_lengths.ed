@@ -1,0 +1,33 @@
+// std::hash of text at three lengths: 20M keys of 8 bytes, 8M of 24 and 2M of 200, cut from one
+// buffer at changing offsets (what a hash_map<std::string, ...> pays per lookup before it probes).
+import std;
+
+i32 main() {
+    mut std::string text = std::string::with_capacity(70000);
+    std::str letters = "abcdefghijklmnopqrstuvwxyz";
+    mut u32 x = 2463534242;
+    for (u32 i : 0..65536 + 256) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        usize k = cast<usize>(x % 26);
+        text.push_str(letters.slice(k, k + 1));
+    }
+    std::str all = text.as_str();
+    mut u64 sum = 0;
+    mut usize at = 0;
+    for (u32 i : 0..20000000) {
+        sum +%= std::hash(all.slice(at, at + 8));
+        at = (at + 13) & 65535;
+    }
+    for (u32 i : 0..8000000) {
+        sum +%= std::hash(all.slice(at, at + 24));
+        at = (at + 29) & 65535;
+    }
+    for (u32 i : 0..2000000) {
+        sum +%= std::hash(all.slice(at, at + 200));
+        at = (at + 211) & 65535;
+    }
+    std::println(f"{sum != 0}");
+    return 0;
+}

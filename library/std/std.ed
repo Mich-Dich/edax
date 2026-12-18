@@ -328,12 +328,13 @@ namespace std {
         std::raw_ptr<mut u8> take(usize size, usize alignment) {
             unsafe {
                 std::raw_ptr<mut arena_block> b = this.block;
-                usize address = cast::reinterpret<usize>((*b).base) + (*b).used;
-                usize padding = (0 -% address) & (alignment - 1);   // (alignments are powers of two)
-                if ((*b).used + padding + size > (*b).size) { return nullptr; }
-                std::raw_ptr<mut u8> p = (*b).base.offset((*b).used + padding);
-                (*b).used += padding + size;
-                return p;
+                usize taken = (*b).used;
+                usize address = cast::reinterpret<usize>((*b).base) +% taken;
+                // (alignments are powers of two; `start` can't wrap: used <= size, the padding is below the alignment)
+                usize start = taken +% ((0 -% address) & (alignment -% 1));
+                if (start > (*b).size || size > (*b).size - start) { return nullptr; }
+                (*b).used = start +% size;
+                return (*b).base.offset(start);
             }
         }
     }
@@ -851,6 +852,7 @@ namespace std {
         A alloc = default;
 
         // Doubles the room (the slow path of push, kept out of line).
+        @std::inline_never
         void grow() mut {
             mut usize next = 4;
             if (this.room > 0) { next = this.room * 2; }
@@ -1763,6 +1765,76 @@ namespace std {
             if (hit == nullptr) { return std::none; }
             return std::some(cast::reinterpret<usize>(hit) - cast::reinterpret<usize>(base));
         }
+    }
+
+    // `text.rfind(needle)`: where the last `needle` in `text` starts; an empty needle is found at the end.
+    private std::option<usize> str_rfind(std::str text, std::str needle) {
+        if (needle.length() > text.length()) { return std::none; }
+        if (needle.is_empty()) { return std::some(text.length()); }
+        mut usize at = text.length() - needle.length() + 1;
+        while (at > 0) {
+            at -= 1;
+            if (str_slice(text, at, at + needle.length()) == needle) { return std::some(at); }
+        }
+        return std::none;
+    }
+
+    // The text with the ASCII letters `from` to `to` (bytes) made capitals (`up`) or small letters; every
+    // other character is copied as it is.
+    private std::string shift_ascii_letters(std::str text, u8 from, u8 to, bool up) {
+        mut std::string out = default;
+        out.reserve(text.length());
+        mut usize start = 0;
+        for (usize at : 0..text.length()) {
+            u8 b = byte_at(text, at);
+            if (b >= from && b <= to) {
+                out.push_str(str_slice(text, start, at));
+                u32 moved = if (up) { cast<u32>(b) - 32 } else { cast<u32>(b) + 32 };
+                out.push(cast::checked<char>(moved).value_or('?'));
+                start = at + 1;
+            }
+        }
+        out.push_str(str_slice(text, start, text.length()));
+        return out;
+    }
+
+    // `text.to_upper()`: a copy with the ASCII letters a-z in capitals; other characters stay as they are.
+    private std::string str_to_upper(std::str text) { return shift_ascii_letters(text, 97, 122, true); }
+
+    // `text.to_lower()`: a copy with the ASCII letters A-Z in small letters; other characters stay as they are.
+    private std::string str_to_lower(std::str text) { return shift_ascii_letters(text, 65, 90, false); }
+
+    // `text.chars()`: the characters (Unicode code points) of the UTF-8 text, in order. A sequence cut
+    // off at the end of the text is U+FFFD.
+    private std::darray<char> str_chars(std::str text) {
+        mut std::darray<char> out = default;
+        usize n = text.length();
+        mut usize at = 0;
+        while (at < n) {
+            u8 lead = byte_at(text, at);
+            mut u32 code = cast<u32>(lead);
+            mut usize width = 1;
+            if (lead >= 240) {
+                width = 4;
+                code = cast<u32>(lead & 7);
+            } else if (lead >= 224) {
+                width = 3;
+                code = cast<u32>(lead & 15);
+            } else if (lead >= 192) {
+                width = 2;
+                code = cast<u32>(lead & 31);
+            }
+            if (at + width > n) {
+                out.push('\u{fffd}');
+                break;
+            }
+            for (usize k : 1..width) {
+                code = (code << 6) | cast<u32>(byte_at(text, at + k) & 63);
+            }
+            out.push(cast::checked<char>(code).value_or('\u{fffd}'));
+            at += width;
+        }
+        return out;
     }
 
     private bool str_contains(std::str text, std::str needle) {
@@ -4563,7 +4635,15 @@ namespace std {
         std::raw::free(s);
     }
 
+    // The slot of position `pos` in a ring of `cap` slots (without a division when `cap` is a power of two).
+    @std::inline_always
+    private usize ring_slot(usize pos, usize cap) {
+        if ((cap & (cap -% 1)) == 0) { return pos & (cap -% 1); }
+        return pos % cap;
+    }
+
     // Puts `value` in if there is room: `none` when it did, otherwise the value comes back.
+    @std::inline_always
     private unsafe template<type T>
     std::option<T> put_value(std::raw_ptr<mut channel_state<T>> s, T value) {
         if (!(*s).bounded) {
@@ -4579,7 +4659,7 @@ namespace std {
         usize cap = (*s).capacity;
         mut usize pos = (*(*s).send_at).load(std::memory_order::relaxed);
         while (true) {
-            std::raw_ptr<mut usize> turn = (*s).turns.offset(pos % cap);
+            std::raw_ptr<mut usize> turn = (*s).turns.offset(ring_slot(pos, cap));
             usize t = std::raw::atomic_load(turn, std::memory_order::acquire);
             if (t == 2 * pos) {   // the slot waits for this position's sender
                 // Sequentially consistent: a receiver going to sleep counts itself in, then looks at
@@ -4587,7 +4667,7 @@ namespace std {
                 match ((*(*s).send_at).compare_exchange_weak(pos, pos + 1, std::memory_order::sequentially_consistent, std::memory_order::relaxed)) {
                     std::ok(_) => {
                         u32 sleepers = std::raw::atomic_load(&(*s).waiting_items.value, std::memory_order::sequentially_consistent);
-                        std::raw::write((*s).values.offset(pos % cap), move value);
+                        std::raw::write((*s).values.offset(ring_slot(pos, cap)), move value);
                         std::raw::atomic_store(turn, 2 * pos + 1, std::memory_order::release);
                         if (sleepers != 0) { wake_one(&(*s).items.value); }
                         return std::none;
@@ -4604,6 +4684,7 @@ namespace std {
     }
 
     // Takes the next value out, or `none` when the queue is empty.
+    @std::inline_always
     private unsafe template<type T>
     std::option<T> take_value(std::raw_ptr<mut channel_state<T>> s) {
         if (!(*s).bounded) {
@@ -4622,16 +4703,16 @@ namespace std {
         usize cap = (*s).capacity;
         mut usize pos = (*(*s).receive_at).load(std::memory_order::relaxed);
         while (true) {
-            std::raw_ptr<mut usize> turn = (*s).turns.offset(pos % cap);
+            std::raw_ptr<mut usize> turn = (*s).turns.offset(ring_slot(pos, cap));
             usize t = std::raw::atomic_load(turn, std::memory_order::acquire);
             if (t == 2 * pos + 1) {   // a sender filled the slot for this position
                 match ((*(*s).receive_at).compare_exchange_weak(pos, pos + 1, std::memory_order::sequentially_consistent, std::memory_order::relaxed)) {
                     std::ok(_) => {   // (the same pairing with sleeping senders, `room_coming`)
                         u32 sleepers = std::raw::atomic_load(&(*s).waiting_room.value, std::memory_order::sequentially_consistent);
-                        T out = std::raw::read((*s).values.offset(pos % cap));
+                        std::option<T> out = std::some(std::raw::read((*s).values.offset(ring_slot(pos, cap))));
                         std::raw::atomic_store(turn, 2 * (pos + cap), std::memory_order::release);
                         if (sleepers != 0) { wake_one(&(*s).room.value); }
-                        return std::some(move out);
+                        return out;
                     },
                     std::error(now) => { pos = now; },
                 }
@@ -4811,18 +4892,11 @@ namespace std {
                 std::raw_ptr<mut channel_state<T>> s = this.state;
                 mut u32 tries = 0;
                 while (true) {
-                    match (take_value(s)) {
-                        std::some(v) => {
-                            return std::some(move v);
-                        },
-                        std::none => { },
-                    }
+                    std::option<T> got = take_value(s);
+                    if (got.is_some()) { return got; }
                     if ((*s).closed.load(std::memory_order::acquire) != 0) {
                         // Closed: what was sent before the close is still delivered.
-                        match (take_value(s)) {
-                            std::some(v) => { return std::some(move v); },
-                            std::none => { return std::none; },
-                        }
+                        return take_value(s);
                     }
                     if (tries < channel_spins) {   // empty: spin a little before sleeping
                         tries += 1;
@@ -4831,12 +4905,10 @@ namespace std {
                     }
                     u32 seen = std::raw::atomic_load(&(*s).items.value, std::memory_order::sequentially_consistent);
                     _ = std::raw::atomic_fetch_add(&(*s).waiting_items.value, 1, std::memory_order::sequentially_consistent);
-                    match (take_value(s)) {
-                        std::some(v) => {
-                            _ = std::raw::atomic_fetch_sub(&(*s).waiting_items.value, 1, std::memory_order::relaxed);
-                            return std::some(move v);
-                        },
-                        std::none => { },
+                    std::option<T> late = take_value(s);
+                    if (late.is_some()) {
+                        _ = std::raw::atomic_fetch_sub(&(*s).waiting_items.value, 1, std::memory_order::relaxed);
+                        return late;
                     }
                     if ((*s).closed.load(std::memory_order::sequentially_consistent) == 0 && !value_coming(s)) { std::raw::futex_wait(&(*s).items.value, seen); }
                     _ = std::raw::atomic_fetch_sub(&(*s).waiting_items.value, 1, std::memory_order::relaxed);

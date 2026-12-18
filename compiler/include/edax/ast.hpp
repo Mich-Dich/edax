@@ -142,6 +142,9 @@ struct NamedType : TypeExpr {
     SymbolRef symbol = nullptr;   // the type (struct/class/enum/interface/template parameter)
     // `generator<T>` as a function's result (functions/generators.md): the unnamed type of that
     // generator's state, which the template argument T is the type of the values of.
+    // Resolved already, in another module's context (a function's parameter type copied into the lambda
+    // that stands for the function used as a value): not looked up again.
+    bool pre_resolved = false;
     bool is_generator = false;
     bool is_resumable = false;          // `resumable<T>` (is_generator too): the state of a resumable function, T its result
     SymbolRef generator_fn = nullptr;   // that function (set by the resolver)

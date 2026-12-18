@@ -1,0 +1,19 @@
+// RUN: edaxc run --mode=release %s
+// An index that grows by a step known only at run time: the test before the loop finds that
+// the last round is past the end, the checked loop runs and panics at the first index out of bounds.
+import std;
+
+@std::inline_never
+u64 every(std::span<u32> data, usize stride, usize count) {
+    mut u64 s = 0;
+    for (usize k : 0..count) { s += cast<u64>(data[k * stride]); }
+    return s;
+}
+
+i32 main() {
+    mut std::darray<u32> data = default;
+    for (u32 i : 0..100) { data.push(i); }
+    std::println(f"{every(data.as_span(), 9, 12)}");
+    std::println(f"{every(data.as_span(), 9, 13)}");
+    return 0;
+}

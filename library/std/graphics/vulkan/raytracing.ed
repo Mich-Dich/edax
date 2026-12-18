@@ -326,10 +326,10 @@ namespace std::graphics::vulkan {
         void write(u64 command_buffer, std::span<u64> structures) mut {
             u32 count = cast::truncate<u32>(structures.length()).min(capacity);
             unsafe {
-                gpu.vk().vkCmdResetQueryPool(command_buffer, pool, 0, capacity);
+                gpu.vk().vkCmdResetQueryPool(command_buffer, this.pool, 0, capacity);
                 if (count > 0) {
                     gpu.vk().vkCmdWriteAccelerationStructuresPropertiesKHR(command_buffer, count, structures.as_ptr(),
-                        VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR, pool, 0);
+                        VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR, this.pool, 0);
                 }
             }
             written = count;
@@ -342,7 +342,7 @@ namespace std::graphics::vulkan {
             mut std::darray<u64> sizes = default;
             sizes.resize(cast<usize>(written), 0);
             i32 r = unsafe {
-                gpu.vk().vkGetQueryPoolResults(gpu.handle(), pool, 0, written, cast<usize>(written) * 8,
+                gpu.vk().vkGetQueryPoolResults(gpu.handle(), this.pool, 0, written, cast<usize>(written) * 8,
                     cast::reinterpret<std::raw_ptr<mut u8>>(mut &sizes[0]), 8, VK_QUERY_RESULT_64_BIT)
             };
             if (r != VK_SUCCESS) {
@@ -352,7 +352,7 @@ namespace std::graphics::vulkan {
         }
 
         ~compaction_queries() {
-            gpu.retire(retired_kind::query_pool, pool, allocation{});
+            gpu.retire(retired_kind::query_pool, this.pool, allocation{});
         }
 
     private:

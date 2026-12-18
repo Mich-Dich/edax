@@ -1,7 +1,8 @@
-// A function's name is not a value.
+// A function's name is a lambda, unless it names several functions.
 import std;
 
 void shout(u32 v) { std::println(f"{v}"); }
+void shout(std::str s) { std::println(s); }
 
 i32 main() {
     std::fn_ptr<void(u32)> f = shout;           //~ error[E4073]

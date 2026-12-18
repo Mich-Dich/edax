@@ -70,7 +70,7 @@ E3012  error    private items do not belong in a header
 E3013  error    declared but never defined
 E3014  error    definition does not match the header declaration
 E3015  error    public member is not declared in the header
-E3016  error    a struct's source block cannot add fields
+E3016  error    an interface or an implementation block cannot add fields
 E3017  error    item not declared in the header must be 'private'
 E3018  error    enums and interfaces are complete in the header
 E3019  error    checks are written in the .ed, not in a header

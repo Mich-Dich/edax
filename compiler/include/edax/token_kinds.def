@@ -49,7 +49,7 @@ EDAX_KEYWORD(thread_local)
 EDAX_KEYWORD(if)           EDAX_KEYWORD(else)      EDAX_KEYWORD(for)       EDAX_KEYWORD(while)
 EDAX_KEYWORD(break)        EDAX_KEYWORD(continue)  EDAX_KEYWORD(return)    EDAX_KEYWORD(match)
 EDAX_KEYWORD(true)         EDAX_KEYWORD(false)     EDAX_KEYWORD(nullptr)   EDAX_KEYWORD(default)
-EDAX_KEYWORD(auto)         EDAX_KEYWORD(cast)      EDAX_KEYWORD(bit)       EDAX_KEYWORD(unsafe)
+EDAX_KEYWORD(auto)         EDAX_KEYWORD(cast)      EDAX_KEYWORD(unsafe)
 
 // --- built-in type names (reserved like keywords) -------------------------------------------
 EDAX_TYPE_KEYWORD(bool)    EDAX_TYPE_KEYWORD(char) EDAX_TYPE_KEYWORD(void) EDAX_TYPE_KEYWORD(never)

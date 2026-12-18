@@ -61,6 +61,10 @@ namespace std::log {
         std::atomic<u32>                       users;     // threads sending right now
         std::log::when_full                    when_full;
         std::atomic<u64>                       dropped;   // records a full queue dropped
+        // The message texts the log thread is done with: the threads that log free them (see hand_back).
+        std::atomic<u32>                       spare_lock;    // guards `spares`
+        std::atomic<u32>                       spare_count;   // its length, read without the lock
+        std::darray<std::string>               spares = default;
     }
 
     // The lowest level any sink takes: calls below it don't even format their message.
@@ -385,7 +389,38 @@ namespace std::log {
         }
     }
 
+    // The log thread gives the texts of written messages back instead of freeing them: a block
+    // freed on the thread that allocated it is the next block that thread gets, while one freed
+    // on the log thread comes back through the allocator's lock, which the two threads then
+    // fight over for every record. Called by the log thread with the texts it has collected;
+    // when nobody has fetched the last ones yet, it frees these itself.
+    private void hand_back(mut std::darray<std::string>& used) {
+        std::raw_ptr<mut std::log::shared> s = active.load(std::memory_order::sequentially_consistent);
+        if (s) {
+            unsafe {
+                while ((*s).spare_lock.compare_exchange_weak(0, 1, std::memory_order::acquire, std::memory_order::relaxed).is_error()) { std::raw::spin_hint(); }
+                if ((*s).spares.is_empty()) {
+                    std::swap(mut (*s).spares, mut used);
+                    (*s).spare_count.store(cast::truncate<u32>((*s).spares.length()), std::memory_order::relaxed);
+                }
+                (*s).spare_lock.store(0, std::memory_order::release);
+            }
+        }
+        used.clear();
+    }
+
+    // A logging thread frees the texts the log thread gave back.
+    @std::inline_never
+    private unsafe void free_spares(std::raw_ptr<mut std::log::shared> s) {
+        mut std::darray<std::string> mine = default;
+        while ((*s).spare_lock.compare_exchange_weak(0, 1, std::memory_order::acquire, std::memory_order::relaxed).is_error()) { std::raw::spin_hint(); }
+        std::swap(mut (*s).spares, mut mine);
+        (*s).spare_count.store(0, std::memory_order::relaxed);
+        (*s).spare_lock.store(0, std::memory_order::release);
+    }
+
     private unsafe void send(std::raw_ptr<mut std::log::shared> s, std::log::entry e) {
+        if ((*s).spare_count.load(std::memory_order::relaxed) != 0) { std::log::free_spares(s); }
         if ((*s).when_full == std::log::when_full::drop && cast<u8>(e.lvl) < cast<u8>(std::log::level::error)) {
             std::result<void, std::send_error<std::log::command>> r = (*s).sender.try_send(std::log::command::write(move e));
             if (r.is_error()) {
@@ -395,6 +430,7 @@ namespace std::log {
         } else {
             _ = (*s).sender.send(std::log::command::write(move e));
         }
+        if ((*s).dropped.load(std::memory_order::relaxed) == 0) { return; }
         u64 lost = (*s).dropped.exchange(0, std::memory_order::relaxed);
         if (lost > 0) {
             _ = (*s).sender.send(std::log::command::write(std::log::note(std::log::level::warn, std::format(f"[std::log] {lost} messages dropped"))));
@@ -1252,6 +1288,7 @@ namespace std::log {
         mut std::darray<std::log::slot>  sinks = default;
         mut std::darray<std::log::entry> backlog = default;   // what arrived while there was no sink
         mut std::string                  line = default;
+        mut std::darray<std::string>     used = default;      // texts of written messages, on their way back (hand_back)
         // The live lines (std::log::status) wait at most this long between two redraws.
         std::time::duration              redraw_interval = std::time::duration::milliseconds(50);
         mut std::option<std::darray<std::string>> pending = std::none;   // lines not drawn yet
@@ -1300,6 +1337,9 @@ namespace std::log {
                         for (mut std::log::slot& s : sinks) {
                             std::log::write_to(mut s, e, mut line);
                         }
+                        mut std::log::entry written = move e;
+                        used.push(std::take(mut written.message));
+                        if (used.length() >= 64) { std::log::hand_back(mut used); }
                     }
                 },
                 std::log::command::add(s) => {
@@ -1509,6 +1549,8 @@ namespace std::log {
                 .users = default,
                 .when_full = o.when_full,
                 .dropped = default,
+                .spare_lock = default,
+                .spare_count = default,
             });
         }
         // The early entries go first; the lock keeps new ones from passing them.

@@ -1,0 +1,4 @@
+exit: 0
+--- stdout
+15000 lines, 0 wrong, 5000 5000 5000
+--- stderr

@@ -1,0 +1,5 @@
+exit: 0
+--- stdout
+shout: moved in
+2 6 8 2
+--- stderr

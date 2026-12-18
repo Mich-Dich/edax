@@ -1,0 +1,12 @@
+struct counter {
+    u32 calls = 0;                     // private: only this module reaches it
+
+    void add(u32 n) mut {
+        total += n;
+        bump();
+    }
+
+    u32 calls_so_far() { return calls; }
+
+    void bump() mut { calls += 1; }    // a private method
+}

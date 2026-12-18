@@ -78,19 +78,21 @@ Example: [`err_view_lambda.ed`](examples/err_view_lambda.ed).
 - `std::function<void(), std::sendable>` adds a bound: it only accepts lambdas that may be sent to another thread (lesson 10).
 - A field holding a callable is called like a method: `on_click(n)`, `handlers[i](v)`.
 
-### A function's name is not a value
+### A function's name is a lambda
 
 ```edax
-std::fn_ptr<void(u32)> f = shout;                      // ERROR E4073
-std::fn_ptr<void(u32)> f = [](u32 v) { shout(v); };    // OK: a capture-less lambda converts
+std::fn_ptr<void(u32)> f = shout;                      // OK: the lambda [](u32 v) { shout(v); }
+std::fn_ptr<void(u32)> g = [](u32 v) { shout(v); };    // the same, written out
 ```
 
-```
-error[E4073]: 'shout' is a function; call it
-  = note: write 'shout(...)'; a function is not a value: to pass it on, wrap it in a lambda, '[](...) { shout(...); }'
-```
+A function named without calling it stands for a lambda that calls it, with the function's own parameter and result types, so it goes wherever that lambda goes: a `std::fn_ptr`, a `std::function`, an `auto` local, an algorithm. The lambda is free: it's inlined.
 
-Overloaded functions have no single address, and a name that is sometimes a call and sometimes a pointer is a C-ism Edax drops. The wrapping lambda is free: it's inlined.
+It works when the name means exactly one function. An overloaded function, a template, or one with `implicit` or `compile_time` parameters has no single lambda, and you write the one you mean:
+
+```
+error[E4073]: 'over' is a function; call it
+  = note: 'over' has several overloads or is a template (or has implicit or compile_time parameters): wrap the one you mean in a lambda, '[](...) { over(...); }'
+```
 
 Examples: [`callables.ed`](examples/callables.ed), [`err_fn_name.ed`](examples/err_fn_name.ed), [`err_captures.ed`](examples/err_captures.ed).
 

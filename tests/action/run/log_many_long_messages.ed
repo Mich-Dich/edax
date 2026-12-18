@@ -1,0 +1,47 @@
+// RUN: edaxc run --mode=release %s
+// Many records whose text is too long for a short string, from three threads: every one arrives
+// whole, in each thread's order (the log thread hands the texts back to the logging threads).
+import std;
+
+i32 main() {
+    std::filesystem::path p = std::filesystem::path::from("/tmp/edax_log_many_long_messages.txt");
+    {
+        mut std::log::session log = std::log::start(std::log::options{ .queue_capacity = 256 });
+        std::file out = std::file::create(p).expect("create");
+        _ = log.add(std::log::writer_sink::make(move out, std::log::writer_options{ .banners = false }),
+                    std::log::sink_options{ .pattern = std::log::pattern{ .text = "{message}" } });
+        mut std::darray<std::thread::handle<void>> workers = default;
+        for (u32 t : 1..3) {
+            workers.push(std::thread::spawn([t]() {
+                for (u32 i : 0..5000) { std::log::error(f"worker {t} wrote line {i} with some more text to make it long"); }
+            }));
+        }
+        for (u32 i : 0..5000) { std::log::error(f"worker 0 wrote line {i} with some more text to make it long"); }
+        for (std::thread::handle<void> w : move workers) { w.join(); }
+    }
+    std::darray<u8> text = std::filesystem::read_bytes(p).expect("read");
+    std::filesystem::remove(p).expect("remove");
+    // every line: "worker T wrote line I with ..."; I counts up per worker
+    mut std::array<u32, 3> next = default;
+    mut u32 lines = 0;
+    mut u32 wrong = 0;
+    mut usize at = 0;
+    while (at < text.length()) {
+        mut usize end = at;
+        while (end < text.length() && text[end] != 10) { end += 1; }
+        usize worker = cast<usize>(text[at + 7] - 48);
+        mut u32 number = 0;
+        mut usize digits = at + 20;
+        while (digits < end && text[digits] >= 48 && text[digits] <= 57) {
+            number = number * 10 + cast<u32>(text[digits] - 48);
+            digits += 1;
+        }
+        // "worker T wrote line " is 20 bytes, " with some more text to make it long" 36
+        if (number != next[worker] || end - digits != 36 || text[at] != 119 || text[end - 1] != 103) { wrong += 1; }
+        next[worker] += 1;
+        lines += 1;
+        at = end + 1;
+    }
+    std::println(f"{lines} lines, {wrong} wrong, {next[0]} {next[1]} {next[2]}");
+    return 0;
+}

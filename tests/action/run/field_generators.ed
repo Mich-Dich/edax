@@ -23,7 +23,6 @@ struct moving {
 
 class body {
     u32 secret = 0;
-public:
     f32 mass = 1.0;
 }
 

@@ -273,10 +273,10 @@ std::exit_code mix_groove(std::audio::system& audio, settings& options) {
     mix.set_bus_volume(std::audio::bus::master(), options.volume * 2.5, 0.0);
     // a room for the melody, an echo on the hi-hat, the music a little lower while the melody plays,
     // and a limiter so that the whole never clips
-    _ = mix.add_effect(melody, std::unique_ptr<std::audio::reverb>::make(std::audio::reverb::make(1.6, 0.3)));
+    mix.add_effect(melody, std::unique_ptr<std::audio::reverb>::make(std::audio::reverb::make(1.6, 0.3)));
     std::audio::effect_id echo = mix.add_effect(drums, std::unique_ptr<std::audio::delay>::make(std::audio::delay::make(0.375, 0.35, 0.25)));
     mix.set_ducking(music, std::audio::ducking{ .key = melody, .depth = -6.0, .threshold = -30.0 });
-    _ = mix.add_effect(std::audio::bus::master(), std::unique_ptr<std::audio::limiter>::make(std::audio::limiter::make(-1.0)));
+    mix.add_effect(std::audio::bus::master(), std::unique_ptr<std::audio::limiter>::make(std::audio::limiter::make(-1.0)));
 
     std::shared_ptr<std::audio::sound> pluck = synthesized(1, 0.6, [](f32 t, u32 c) {
         f32 w = 6.2831853 * 220.0 * t;
@@ -320,10 +320,10 @@ std::exit_code mix_groove(std::audio::system& audio, settings& options) {
     std::array<f32, 8> steps = [1.0, 1.189207, 1.33484, 1.498307, 1.781797, 1.498307, 1.33484, 1.189207];
     for (u64 k : 0..32) {
         f32 pan = if (k % 2 == 0) { -0.4 } else { 0.4 };
-        _ = mix.play(hat, std::audio::voice_options{ .bus = drums, .pan = pan, .volume = if (k % 4 == 2) { 1.0 } else { 0.5 },
+        mix.play(hat, std::audio::voice_options{ .bus = drums, .pan = pan, .volume = if (k % 4 == 2) { 1.0 } else { 0.5 },
             .at = std::some(start + k * half_beat) });
         if (k % 2 == 0) {
-            _ = mix.play(pluck, std::audio::voice_options{ .bus = melody, .pitch = steps[cast::truncate<usize>((k / 2) % 8)],
+            mix.play(pluck, std::audio::voice_options{ .bus = melody, .pitch = steps[cast::truncate<usize>((k / 2) % 8)],
                 .pan = cast::round<f32>((k / 2) % 8) / 4.0 - 0.875, .at = std::some(start + k * half_beat) });
         }
     }
@@ -378,7 +378,7 @@ std::exit_code play_synth(std::audio::system& audio, settings& options) {
         },
     };
     mix.set_bus_volume(std::audio::bus::master(), options.volume * 2.5, 0.0);
-    _ = mix.add_effect(std::audio::bus::master(), std::unique_ptr<std::audio::limiter>::make(std::audio::limiter::make(-1.0)));
+    mix.add_effect(std::audio::bus::master(), std::unique_ptr<std::audio::limiter>::make(std::audio::limiter::make(-1.0)));
     std::audio::voice motor = mix.play_generator(std::unique_ptr<std::audio::engine>::make(std::audio::engine::make(4)),
         std::audio::voice_options{ .fade_in = 0.5, .emitter = std::some(std::audio::emitter{ .position = std::math::vec3<f64>::make(0.0, 0.0, -4.0) }) });
     std::audio::voice air = mix.play_generator(std::unique_ptr<std::audio::wind>::make(std::audio::wind::make(0.4, 1)),
@@ -401,7 +401,7 @@ std::exit_code play_synth(std::audio::system& audio, settings& options) {
             note.loudness = std::audio::envelope::make(0.005, 0.08, 0.5, 0.15);
             note.cutoff = std::audio::parameter::of(2500.0);
             note.volume = std::audio::parameter::of(0.25);
-            _ = mix.play_generator(std::unique_ptr<std::audio::synth_voice>::make(move note), std::audio::voice_options{ .pan = if (tick % 4 == 0) { -0.4 } else { 0.4 } });
+            mix.play_generator(std::unique_ptr<std::audio::synth_voice>::make(move note), std::audio::voice_options{ .pan = if (tick % 4 == 0) { -0.4 } else { 0.4 } });
         }
         std::thread::sleep(std::time::duration::milliseconds(250));
     }

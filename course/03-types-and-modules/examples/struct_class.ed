@@ -11,7 +11,6 @@ struct vec2 {
 }
 
 class counter {
-public:
     // No constructors: a static factory method builds the value.
     static counter named(std::str name) { return counter{ .label = std::string::from(name) }; }
 
@@ -20,7 +19,6 @@ public:
     std::str name() { return label; }
     ~counter() { std::println(f"{label} counted {hits}"); }
 
-private:
     std::string label;
     u32 hits = 0;
 }

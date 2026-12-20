@@ -53,7 +53,7 @@ f32 sum = w.to_f32() + g.to_f32();             // accumulate in f32
 | `std::bit_cast<T>(x)` | The bits of `x` as a `T` of the same size; both plain bits (see [Memory Layout](../../language/user-types/layout.md)) |
 | `std::padding<N>` | `N` bytes of explicit padding in a struct: zero, never read |
 | `std::nonzero<T>` | An integer that is never 0, so `std::option<std::nonzero<T>>` is the size of `T`. `nonzero<T>::make(v)` checks `v`, `nonzero<T>::of(v)` gives `none` for 0, `.get()` reads it |
-| `@std::never_zero` | On an integer or pointer field: a promise that it is never 0 in a live value, so options of the type need no tag (see [Memory Layout](../../language/user-types/layout.md)) |
+| `unsafe @std::never_zero` | On an integer or pointer field: a promise that it is never 0 in a live value, so options of the type need no tag (see [Memory Layout](../../language/user-types/layout.md)) |
 
 ### Bits
 `std::trailing_zeros(x)`, `std::leading_zeros(x)`, `std::count_ones(x)` (all `u32`), `std::rotate_left(x, n)`, `std::rotate_right(x, n)`: on any integer type, one machine instruction each. `bit(n)` is a language expression (see [Operators](../../language/basics/operators.md)).
@@ -66,6 +66,28 @@ f32 sum = w.to_f32() + g.to_f32();             // accumulate in f32
 ### Ordering and sorting
 - `std::ordering` is the enum `less`, `equal`, `greater` returned by `operator<=>` (see [Operators](../../language/basics/operators.md)).
 - `std::sort_order::ascending` / `descending` choose the direction of `sort_by_key` (see [Sequences: `std::darray`, `std::array`, `std::span`, `std::bitset`](../containers/sequences.md)).
+
+### Type-erased references
+`std::any_ref` and `std::any_mut` are a reference to a value whose type is known only at run time, together with the type's `std::meta::type_id`. They replace `std::raw_ptr<void>` plus a type id in registries of callbacks (an inspector that draws any component, a settings table, an input action):
+```edax
+std::fn_ptr<void(std::any_mut, std::ecs::entity)> draw = ...;
+draw(std::any_mut::of(mut world), e);
+
+void draw_health(std::any_mut target, std::ecs::entity e) {
+    mut health& h = target.get<health>().expect("registered for health");
+    ...
+}
+```
+| Call | Result |
+|---|---|
+| `std::any_ref::of(x)` / `std::any_mut::of(mut x)` | Erases the type of `x` |
+| `a.get<T>()` | `std::option<T&>` (`std::option<mut T&>` for `any_mut`): the value if it is a `T`, else `none` |
+| `a.is<T>()` | Whether the value is a `T` |
+| `a.type_id()` | The value's `std::meta::type_id` |
+| `m.as_ref()` | An `any_ref` to the same value |
+
+- Both are `view` classes: they follow the rules of references, so they can't outlive the value or be stored in a field (see [Ownership, Copies, Moves and References](../../language/memory/ownership-and-references.md)).
+- Everything is checked: a wrong `T` gives `none`, never a reinterpreted value. No `unsafe` is needed.
 
 ### Structural interfaces
 | Interface | Implemented by |

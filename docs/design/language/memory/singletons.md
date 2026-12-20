@@ -15,7 +15,7 @@ singleton library_table libraries;                              // made with def
 singleton counters      stats = counters{ .limit = 64 };      // or with an initializer
 ```
 - `singleton` is a contextual keyword, allowed only at module level. It can't be combined with `static`, `thread_local`, `compile_time` or `mut`. A singleton is always writable (the checker decides *when*, below).
-- The initializer runs **at run time, before `main`**, so it may allocate, open files or call any function. Without one, the type's default is used.
+- The initializer runs **at run time, before `main`**, so it may allocate, open files or call any function. Without one, the type's default is used. Singletons are the only run-time initialization before `main`: `static` and `compile_time` initializers are evaluated at compile time.
 - **Order:** singletons are made in import order (a module after the modules it imports), and within a module in the order they are written. They are destroyed **after `main` returns, in the reverse order**. A shared library makes its singletons when it is loaded and destroys them when it is unloaded. Every singleton exists, also one no code names: its initializer and destructor run.
 - `private singleton T name;` in a module's source keeps it to that module: only the module's functions reach it.
 - A plugin has singletons of its own (below, "Plugins").
@@ -90,7 +90,6 @@ Some resources may not be destroyed when the program stops using them, because w
 ```edax
 @std::must_consume
 class device_buffer {
-public:
     u64 id = 0;
     void destroy() move { }
 }

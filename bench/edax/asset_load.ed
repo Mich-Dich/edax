@@ -61,7 +61,7 @@ i32 main() {
             std::asset::ref<material> look = assets.add(material{ .name = std::string::from(std::format(f"material {i}").as_str()),
                 .r = k / 300.0, .g = 1.0 - k / 300.0, .b = 0.5, .roughness = (k % 10.0) / 10.0 },
                 std::format(f"materials/c{i}.bmat").as_str(), "").expect("material");
-            _ = assets.add(prop{ .shape = move shape, .look = move look, .scale = 1.0 + k * 0.01 },
+            assets.add(prop{ .shape = move shape, .look = move look, .scale = 1.0 + k * 0.01 },
                 std::format(f"props/p{i}.bprop").as_str(), "").expect("prop");
         }
         std::darray<std::asset::failure> failed = assets.save_edited();

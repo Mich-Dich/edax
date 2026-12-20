@@ -81,6 +81,7 @@ EDAX_DIAG(E2037, error,   "implicit parameters come after every ordinary paramet
 EDAX_DIAG(E2038, error,   "a file annotation stands after the imports and before the first declaration")
 EDAX_DIAG(E2039, error,   "'else' after something that isn't a call")
 EDAX_DIAG(E2040, error,   "these string literals can't be joined")
+EDAX_DIAG(E2041, error,   "'&x' is not an expression: a raw address is 'std::raw::address_of(x)'")
 
 // --- modules and names ----------------------------------------------------------------------
 EDAX_DIAG(E3001, error,   "cannot find module")
@@ -210,6 +211,7 @@ EDAX_DIAG(E4230, error,   "a value that can't be moved to another thread")
 EDAX_DIAG(E4231, error,   "a value that can't be shared between threads")
 EDAX_DIAG(E4232, error,   "a thread-safety promise ('unsafe std::sendable') is not allowed here")
 EDAX_DIAG(E4233, error,   "a plugin's singleton is used by code the program may run at any time")
+EDAX_DIAG(E4234, error,   "an unchecked layout promise ('@std::never_zero') needs 'unsafe'")
 EDAX_DIAG(E4240, error,   "an annotation's field has a type that compile-time code can't hold")
 EDAX_DIAG(E4250, error,   "the type of an implicit parameter must implement std::implicit<T>")
 EDAX_DIAG(E4251, error,   "an f-string hole can't change anything (it may never be evaluated)")
@@ -247,3 +249,5 @@ EDAX_DIAG(W1001, warning, "'/*' inside a block comment (block comments do not ne
 EDAX_DIAG(W4001, warning, "unreachable match arm")
 EDAX_DIAG(W4002, warning, "implicit allocation of std::string from a string literal")
 EDAX_DIAG(W4210, warning, "warning from a compile_time check")
+EDAX_DIAG(W4232, warning, "an 'unsafe' thread-safety promise the compiler can prove")
+EDAX_DIAG(W4151, warning, "'_ =' discards a result nothing requires to be used")

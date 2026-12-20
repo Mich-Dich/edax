@@ -12,7 +12,6 @@ namespace shop {
 
     // The class's block holds the public method bodies, then the private part.
     class stock {
-    public:
         static stock make() { return stock{}; }   // every field has a default
 
         void add(std::str name, price p) mut {
@@ -26,7 +25,6 @@ namespace shop {
 
         ~stock() { std::println(f"stock of {length()} items closed"); }
 
-    private:
         std::darray<std::string> names = default;
         std::darray<price>       prices = default;
     }

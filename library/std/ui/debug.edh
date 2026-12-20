@@ -60,8 +60,7 @@ namespace std::ui::debug {
     }
 
     // The panel's end of a log_sink: copies of it read the same lines from any thread.
-    class log_feed : unsafe std::sendable, unsafe std::shareable {
-    public:
+    class log_feed {
         // The lines kept, oldest first (a copy, taken under the lock).
         std::darray<log_line> snapshot();
         // The numbers of lines of each level (indexed by the level) since the program started.
@@ -75,7 +74,6 @@ namespace std::ui::debug {
 
     // A std::log sink that keeps the newest lines for log_view.
     class log_sink : std::log::sink {
-    public:
         // A sink keeping `capacity` lines and the feed the panel reads them from.
         static (std::unique_ptr<log_sink>, log_feed) create(usize capacity);
         bool colored() override;

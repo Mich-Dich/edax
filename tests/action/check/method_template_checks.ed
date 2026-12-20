@@ -7,7 +7,7 @@ struct box {
     template<type F>
     void run(F g) {
         compile_time check (std::returns<F, bool>()) else "run needs a callable returning bool";
-        _ = g();
+        g();
     }
 }
 

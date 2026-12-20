@@ -16,7 +16,7 @@ i32 main() {
     write_notes(notes).expect("can't write");
 
     mut std::file more = std::file::append(notes).expect("can't append");
-    _ = more.write("third line\n").expect("can't write");
+    more.write("third line\n").expect("can't write");
     more.flush().expect("can't flush");
 
     mut std::file input = std::file::open(notes).expect("can't open");

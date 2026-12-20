@@ -14,7 +14,7 @@ i32 main() {
         x ^= x >> 7;
         x ^= x << 17;
         usize slot = i % window;
-        if (i >= window) { _ = m.remove(recent[slot]); }
+        if (i >= window) { m.remove(recent[slot]); }
         m.insert(x, cast<u64>(i));
         recent[slot] = x;
         if (m.contains(recent[(i * 7) % window])) { hits += 1; }

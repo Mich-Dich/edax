@@ -184,9 +184,9 @@ namespace std::windowing {
             return;
         }
         if ((*p).blank_cursor != 0) {
-            _ = (*p).x.XFreeCursor((*p).display, (*p).blank_cursor);
+            (*p).x.XFreeCursor((*p).display, (*p).blank_cursor);
         }
-        _ = (*p).x.XCloseDisplay((*p).display);
+        (*p).x.XCloseDisplay((*p).display);
         match ((*p).gl) {
             std::some(gl) => x11::close_library(gl.lib),
             std::none     => {},
@@ -222,10 +222,10 @@ namespace std::windowing {
         mut i32 x = 0;
         mut i32 y = 0;
         mut u64 child = 0;
-        _ = (*p).x.XTranslateCoordinates((*p).display, (*s).handle, (*p).root, cast::saturate<i32>(at.x), cast::saturate<i32>(at.y),
-                                         mut &x, mut &y, mut &child);
+        (*p).x.XTranslateCoordinates((*p).display, (*s).handle, (*p).root, cast::saturate<i32>(at.x), cast::saturate<i32>(at.y),
+                                         std::raw::address_of(mut x), std::raw::address_of(mut y), std::raw::address_of(mut child));
         // The press that started the drag grabbed the pointer for this window: give it to the window manager.
-        _ = (*p).x.XUngrabPointer((*p).display, 0);
+        (*p).x.XUngrabPointer((*p).display, 0);
         mut x11::x_event e = default;
         x11::set_event_i32(mut e, 0, x11::client_message);
         x11::set_event_i32(mut e, 16, 1);                        // send_event
@@ -237,8 +237,8 @@ namespace std::windowing {
         x11::set_event_i64(mut e, 72, direction);
         x11::set_event_i64(mut e, 80, 1);                        // the left button
         x11::set_event_i64(mut e, 88, 1);                        // source: an application
-        _ = (*p).x.XSendEvent((*p).display, (*p).root, 0, x11::substructure_notify_mask | x11::substructure_redirect_mask, mut &e);
-        _ = (*p).x.XFlush((*p).display);
+        (*p).x.XSendEvent((*p).display, (*p).root, 0, x11::substructure_notify_mask | x11::substructure_redirect_mask, std::raw::address_of(mut e));
+        (*p).x.XFlush((*p).display);
     }
 
 
@@ -282,7 +282,7 @@ namespace std::windowing {
     // Runs after a call that may fail with an X error: waits until the server answered, then
     // returns whether it reported an error since `clear_x_error()`.
     private unsafe bool x_failed(std::raw_ptr<mut platform_state> p) {
-        _ = (*p).x.XSync((*p).display, 0);
+        (*p).x.XSync((*p).display, 0);
         return last_x_error.load(std::memory_order::relaxed) != 0;
     }
 
@@ -306,7 +306,7 @@ namespace std::windowing {
         };
         mut i32 major = 0;
         mut i32 minor = 0;
-        if (f.glXQueryVersion((*p).display, mut &major, mut &minor) == 0 || (major == 1 && minor < 3)) {
+        if (f.glXQueryVersion((*p).display, std::raw::address_of(mut major), std::raw::address_of(mut minor)) == 0 || (major == 1 && minor < 3)) {
             x11::close_library(lib);
             return std::error(error::opengl_unavailable);       // GLX 1.3 is needed for FB configs
         }
@@ -362,7 +362,7 @@ namespace std::windowing {
             return std::version{ .major = 1 };
         }
         mut u32 packed = 0;
-        if (cast::reinterpret<std::fn_ptr<i32(std::raw_ptr<mut u32>)>>(enumerate)(mut &packed) != 0) {
+        if (cast::reinterpret<std::fn_ptr<i32(std::raw_ptr<mut u32>)>>(enumerate)(std::raw::address_of(mut packed)) != 0) {
             return std::version{ .major = 1 };
         }
         return std::version{ .major = (packed >> 22) & 0x7F, .minor = (packed >> 12) & 0x3FF, .patch = packed & 0xFFF };
@@ -396,29 +396,29 @@ namespace std::windowing {
         ];
         mut i32 count = 0;
         std::raw_ptr<mut std::raw_ptr<mut u8>> configs =
-            f.glXChooseFBConfig(display, (*p).screen, cast::reinterpret<std::raw_ptr<i32>>(&attributes), mut &count);
+            f.glXChooseFBConfig(display, (*p).screen, cast::reinterpret<std::raw_ptr<i32>>(std::raw::address_of(attributes)), std::raw::address_of(mut count));
         if (!configs || count < 1) {
-            if (configs) { _ = (*p).x.XFree(cast::reinterpret<std::raw_ptr<mut u8>>(configs)); }
+            if (configs) { (*p).x.XFree(cast::reinterpret<std::raw_ptr<mut u8>>(configs)); }
             return std::error(error::opengl_unavailable);
         }
         std::raw_ptr<mut u8> fbconfig = *configs;
-        _ = (*p).x.XFree(cast::reinterpret<std::raw_ptr<mut u8>>(configs));
+        (*p).x.XFree(cast::reinterpret<std::raw_ptr<mut u8>>(configs));
         std::raw_ptr<mut u8> visual_info = f.glXGetVisualFromFBConfig(display, fbconfig);
         if (!visual_info) {
             return std::error(error::opengl_unavailable);
         }
 
         std::array<i32, 5> pbuffer_attributes = [x11::glx_pbuffer_width, 1, x11::glx_pbuffer_height, 1, 0];
-        u64 pbuffer = f.glXCreatePbuffer(display, fbconfig, cast::reinterpret<std::raw_ptr<i32>>(&pbuffer_attributes));
+        u64 pbuffer = f.glXCreatePbuffer(display, fbconfig, cast::reinterpret<std::raw_ptr<i32>>(std::raw::address_of(pbuffer_attributes)));
 
         std::array<i32, 9> context_attributes = context_attributes_of(c);
         clear_x_error();
         std::raw_ptr<mut u8> context = create(display, fbconfig, nullptr, 1,
-                                              cast::reinterpret<std::raw_ptr<i32>>(&context_attributes));
+                                              cast::reinterpret<std::raw_ptr<i32>>(std::raw::address_of(context_attributes)));
         if (x_failed(p) || !context) {
             if (context) { f.glXDestroyContext(display, context); }
             f.glXDestroyPbuffer(display, pbuffer);
-            _ = (*p).x.XFree(visual_info);
+            (*p).x.XFree(visual_info);
             return std::error(error::version_unavailable);
         }
 
@@ -467,13 +467,13 @@ namespace std::windowing {
         std::raw_ptr<mut platform_state> p = (*g).platform;
         x11::glx f = gl_of(p).f;
         if ((*p).current_context == (*g).context) {
-            _ = f.glXMakeContextCurrent((*p).display, 0, 0, nullptr);
+            f.glXMakeContextCurrent((*p).display, 0, 0, nullptr);
             (*p).current_context = nullptr;
             (*p).current_drawable = 0;
         }
         f.glXDestroyContext((*p).display, (*g).context);
         f.glXDestroyPbuffer((*p).display, (*g).pbuffer);
-        _ = (*p).x.XFree((*g).visual_info);
+        (*p).x.XFree((*g).visual_info);
         (*p).groups.retain([g](std::raw_ptr<mut group_state>& other) { return other != g; });
         std::raw::drop(g);
         std::raw::free(g);
@@ -489,7 +489,7 @@ namespace std::windowing {
     private unsafe void make_current(std::raw_ptr<mut platform_state> p, std::raw_ptr<mut u8> context, u64 drawable) {
         (*p).context_in_use = true;
         if ((*p).current_context != context || (*p).current_drawable != drawable) {
-            _ = gl_of(p).f.glXMakeContextCurrent((*p).display, drawable, drawable, context);
+            gl_of(p).f.glXMakeContextCurrent((*p).display, drawable, drawable, context);
             (*p).current_context = context;
             (*p).current_drawable = drawable;
         }
@@ -506,7 +506,6 @@ namespace std::windowing {
 
     namespace opengl {
         class share_group {
-        public:
             u32 id() { unsafe { return (*this.group).id; } }
             opengl::config config() { unsafe { return (*this.group).config; } }
             share_group clone() {
@@ -525,13 +524,11 @@ namespace std::windowing {
             ~share_group() {
                 unsafe { release_group(this.group); }
             }
-        private:
             std::raw_ptr<mut group_state> group;
             std::thread_bound thread = default;
         }
 
         view class frame {
-        public:
             std::windowing::window& window() { return this.owner; }
             std::windowing::size framebuffer_size() { return this.owner.framebuffer_size(); }
             std::option<std::raw_ptr<u8>> proc_address(std::str name) override {
@@ -551,20 +548,17 @@ namespace std::windowing {
                     (*s).needs_draw = false;
                 }
             }
-        private:
             mut gl_window&                 owner;
             std::raw_ptr<mut window_state> state;
         }
 
         view class current {
-        public:
             std::option<std::raw_ptr<u8>> proc_address(std::str name) override {
                 unsafe { return gl_proc_address(this.platform, name); }
             }
             ~current() {
                 unsafe { (*this.platform).context_in_use = false; }
             }
-        private:
             std::raw_ptr<mut platform_state> platform;
             mut share_group&                 owner;
         }
@@ -574,7 +568,6 @@ namespace std::windowing {
 
     namespace vulkan {
         class loader {
-        public:
             std::option<std::raw_ptr<u8>> proc_address(std::str name) override {
                 unsafe {
                     std::fn_ptr<std::raw_ptr<u8>(u64, std::raw_ptr<u8>)> get = vulkan_get(this.platform);
@@ -598,7 +591,6 @@ namespace std::windowing {
             ~loader() {
                 unsafe { release_platform(this.platform); }
             }
-        private:
             std::raw_ptr<mut platform_state> platform;
             std::thread_bound thread = default;
         }
@@ -611,7 +603,6 @@ namespace std::windowing {
     }
 
     open class window {
-    public:
         u32 id() { unsafe { return (*this.state).id; } }
         std::option<std::graphics::api> graphics() { unsafe { return (*this.state).graphics; } }
         native_handle native() {
@@ -665,10 +656,10 @@ namespace std::windowing {
                 std::raw_ptr<mut window_state> s = this.state;
                 std::raw_ptr<mut platform_state> p = (*s).platform;
                 std::string name = c_text(title);
-                _ = (*p).x.XStoreName((*p).display, (*s).handle, name.as_str().as_ptr());
-                _ = (*p).x.XChangeProperty((*p).display, (*s).handle, (*p).atom.net_wm_name, (*p).atom.utf8_string, 8, 0,
+                (*p).x.XStoreName((*p).display, (*s).handle, name.as_str().as_ptr());
+                (*p).x.XChangeProperty((*p).display, (*s).handle, (*p).atom.net_wm_name, (*p).atom.utf8_string, 8, 0,
                                            title.as_ptr(), cast::truncate<i32>(title.length()));
-                _ = (*p).x.XFlush((*p).display);
+                (*p).x.XFlush((*p).display);
             }
         }
 
@@ -689,10 +680,10 @@ namespace std::windowing {
             unsafe {
                 std::raw_ptr<mut window_state> s = this.state;
                 std::raw_ptr<mut platform_state> p = (*s).platform;
-                _ = (*p).x.XChangeProperty((*p).display, (*s).handle, (*p).atom.net_wm_icon, x11::xa_cardinal, 32, 0,
-                                           cast::reinterpret<std::raw_ptr<u8>>(&data[0]),
+                (*p).x.XChangeProperty((*p).display, (*s).handle, (*p).atom.net_wm_icon, x11::xa_cardinal, 32, 0,
+                                           cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(data[0])),
                                            cast::truncate<i32>(data.length()));
-                _ = (*p).x.XFlush((*p).display);
+                (*p).x.XFlush((*p).display);
             }
         }
 
@@ -703,10 +694,10 @@ namespace std::windowing {
                 cursor_mode before = (*s).cursor_mode;
                 (*s).cursor_mode = new_mode;
                 if (before == cursor_mode::captured && new_mode != cursor_mode::captured) {
-                    _ = (*p).x.XUngrabPointer((*p).display, 0);
+                    (*p).x.XUngrabPointer((*p).display, 0);
                     // the pointer waited in the middle: back to where it was taken
                     position back = (*s).captured_from;
-                    _ = (*p).x.XWarpPointer((*p).display, 0, (*s).handle, 0, 0, 0, 0,
+                    (*p).x.XWarpPointer((*p).display, 0, (*s).handle, 0, 0, 0, 0,
                                             cast::truncate<i32>(back.x), cast::truncate<i32>(back.y));
                     (*s).virtual_cursor = back;
                     (*s).input.record_cursor(back);
@@ -714,18 +705,18 @@ namespace std::windowing {
                 match (new_mode) {
                     cursor_mode::normal => {
                         if ((*s).cursor != 0) {
-                            _ = (*p).x.XDefineCursor((*p).display, (*s).handle, (*s).cursor);
+                            (*p).x.XDefineCursor((*p).display, (*s).handle, (*s).cursor);
                         } else {
-                            _ = (*p).x.XUndefineCursor((*p).display, (*s).handle);
+                            (*p).x.XUndefineCursor((*p).display, (*s).handle);
                         }
                     },
                     cursor_mode::hidden => {
-                        _ = (*p).x.XDefineCursor((*p).display, (*s).handle, (*p).blank_cursor);
+                        (*p).x.XDefineCursor((*p).display, (*s).handle, (*p).blank_cursor);
                     },
                     cursor_mode::captured => {
-                        _ = (*p).x.XDefineCursor((*p).display, (*s).handle, (*p).blank_cursor);
+                        (*p).x.XDefineCursor((*p).display, (*s).handle, (*p).blank_cursor);
                         i64 masks = x11::button_press_mask | x11::button_release_mask | x11::pointer_motion_mask;
-                        _ = (*p).x.XGrabPointer((*p).display, (*s).handle, 1, cast::truncate<u32>(masks), 1, 1,
+                        (*p).x.XGrabPointer((*p).display, (*s).handle, 1, cast::truncate<u32>(masks), 1, 1,
                                                 (*s).handle, (*p).blank_cursor, 0);
                         if (before != cursor_mode::captured) {
                             (*s).virtual_cursor = (*s).input.cursor();
@@ -734,7 +725,7 @@ namespace std::windowing {
                         center_cursor(s);
                     },
                 }
-                _ = (*p).x.XFlush((*p).display);
+                (*p).x.XFlush((*p).display);
             }
         }
 
@@ -753,12 +744,12 @@ namespace std::windowing {
                 std::raw_ptr<mut window_state> s = this.state;
                 std::raw_ptr<mut platform_state> p = (*s).platform;
                 if ((*s).cursor != 0) {
-                    _ = (*p).x.XFreeCursor((*p).display, (*s).cursor);
+                    (*p).x.XFreeCursor((*p).display, (*s).cursor);
                 }
                 (*s).cursor = (*p).x.XCreateFontCursor((*p).display, font_shape);
                 if ((*s).cursor_mode == cursor_mode::normal) {
-                    _ = (*p).x.XDefineCursor((*p).display, (*s).handle, (*s).cursor);
-                    _ = (*p).x.XFlush((*p).display);
+                    (*p).x.XDefineCursor((*p).display, (*s).handle, (*s).cursor);
+                    (*p).x.XFlush((*p).display);
                 }
             }
         }
@@ -791,8 +782,8 @@ namespace std::windowing {
         void show() mut {
             unsafe {
                 std::raw_ptr<mut platform_state> p = (*this.state).platform;
-                _ = (*p).x.XMapWindow((*p).display, (*this.state).handle);
-                _ = (*p).x.XFlush((*p).display);
+                (*p).x.XMapWindow((*p).display, (*this.state).handle);
+                (*p).x.XFlush((*p).display);
                 (*this.state).visible = true;
             }
         }
@@ -800,8 +791,8 @@ namespace std::windowing {
         void hide() mut {
             unsafe {
                 std::raw_ptr<mut platform_state> p = (*this.state).platform;
-                _ = (*p).x.XUnmapWindow((*p).display, (*this.state).handle);
-                _ = (*p).x.XFlush((*p).display);
+                (*p).x.XUnmapWindow((*p).display, (*this.state).handle);
+                (*p).x.XFlush((*p).display);
                 (*this.state).visible = false;
             }
         }
@@ -809,8 +800,8 @@ namespace std::windowing {
         void minimize() mut {
             unsafe {
                 std::raw_ptr<mut platform_state> p = (*this.state).platform;
-                _ = (*p).x.XIconifyWindow((*p).display, (*this.state).handle, (*p).screen);
-                _ = (*p).x.XFlush((*p).display);
+                (*p).x.XIconifyWindow((*p).display, (*this.state).handle, (*p).screen);
+                (*p).x.XFlush((*p).display);
             }
         }
 
@@ -845,9 +836,9 @@ namespace std::windowing {
                 std::raw_ptr<mut platform_state> p = (*this.state).platform;
                 // _MOTIF_WM_HINTS: flags = decorations, decorations = all or none.
                 std::array<i64, 5> motif = [2, 0, if (decorated) { 1 } else { 0 }, 0, 0];
-                _ = (*p).x.XChangeProperty((*p).display, (*this.state).handle, (*p).atom.motif_wm_hints, (*p).atom.motif_wm_hints, 32, 0,
-                                           cast::reinterpret<std::raw_ptr<u8>>(&motif), 5);
-                _ = (*p).x.XFlush((*p).display);
+                (*p).x.XChangeProperty((*p).display, (*this.state).handle, (*p).atom.motif_wm_hints, (*p).atom.motif_wm_hints, 32, 0,
+                                           cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(motif)), 5);
+                (*p).x.XFlush((*p).display);
             }
         }
 
@@ -868,16 +859,16 @@ namespace std::windowing {
         void set_size(std::windowing::size new_size) mut {
             unsafe {
                 std::raw_ptr<mut platform_state> p = (*this.state).platform;
-                _ = (*p).x.XResizeWindow((*p).display, (*this.state).handle, new_size.width, new_size.height);
-                _ = (*p).x.XFlush((*p).display);
+                (*p).x.XResizeWindow((*p).display, (*this.state).handle, new_size.width, new_size.height);
+                (*p).x.XFlush((*p).display);
             }
         }
 
         void set_position(std::windowing::point new_position) mut {
             unsafe {
                 std::raw_ptr<mut platform_state> p = (*this.state).platform;
-                _ = (*p).x.XMoveWindow((*p).display, (*this.state).handle, new_position.x, new_position.y);
-                _ = (*p).x.XFlush((*p).display);
+                (*p).x.XMoveWindow((*p).display, (*this.state).handle, new_position.x, new_position.y);
+                (*p).x.XFlush((*p).display);
             }
         }
 
@@ -888,13 +879,11 @@ namespace std::windowing {
         ~window() {
             unsafe { destroy_window(this.state); }
         }
-    private:
         std::raw_ptr<mut window_state> state;
         std::thread_bound thread = default;
     }
 
     class gl_window : window {
-    public:
         opengl::frame begin_frame() mut {
             run_time(std::build::mode::debug) check (context_free(unsafe { (*this.state).platform }))
                 else "std::windowing: a frame (or a share group's current context) is still alive; finish it before starting another";
@@ -929,7 +918,6 @@ namespace std::windowing {
     }
 
     class vulkan_window : window {
-    public:
         unsafe std::result<u64, i32> create_surface(u64 instance) mut {
             std::raw_ptr<mut window_state> s = this.state;
             std::raw_ptr<mut platform_state> p = (*s).platform;
@@ -945,7 +933,7 @@ namespace std::windowing {
                 .window  = (*s).handle,
             };
             mut u64 handle_out = 0;
-            i32 result = cast::reinterpret<std::fn_ptr<i32(u64, std::raw_ptr<x11::xlib_surface_create_info>, std::raw_ptr<u8>, std::raw_ptr<mut u64>)>>(create)(instance, &info, nullptr, mut &handle_out);
+            i32 result = cast::reinterpret<std::fn_ptr<i32(u64, std::raw_ptr<x11::xlib_surface_create_info>, std::raw_ptr<u8>, std::raw_ptr<mut u64>)>>(create)(instance, std::raw::address_of(info), nullptr, std::raw::address_of(mut handle_out));
             if (result != 0) {
                 return std::error(result);
             }
@@ -986,8 +974,8 @@ namespace std::windowing {
         x11::set_event_i64(mut e, 56, if (add) { 1 } else { 0 });    // _NET_WM_STATE_ADD / REMOVE
         x11::set_event_u64(mut e, 64, property);
         x11::set_event_i64(mut e, 80, 1);                        // source: an application
-        _ = (*p).x.XSendEvent((*p).display, (*p).root, 0, x11::substructure_notify_mask | x11::substructure_redirect_mask, mut &e);
-        _ = (*p).x.XFlush((*p).display);
+        (*p).x.XSendEvent((*p).display, (*p).root, 0, x11::substructure_notify_mask | x11::substructure_redirect_mask, std::raw::address_of(mut e));
+        (*p).x.XFlush((*p).display);
     }
 
     // Adds or removes two _NET_WM_STATE properties at once (maximized: vertical and horizontal).
@@ -1003,8 +991,8 @@ namespace std::windowing {
         x11::set_event_u64(mut e, 64, first);
         x11::set_event_u64(mut e, 72, second);
         x11::set_event_i64(mut e, 80, 1);
-        _ = (*p).x.XSendEvent((*p).display, (*p).root, 0, x11::substructure_notify_mask | x11::substructure_redirect_mask, mut &e);
-        _ = (*p).x.XFlush((*p).display);
+        (*p).x.XSendEvent((*p).display, (*p).root, 0, x11::substructure_notify_mask | x11::substructure_redirect_mask, std::raw::address_of(mut e));
+        (*p).x.XFlush((*p).display);
     }
 
     // Which monitor a fullscreen window covers: moved onto it (window managers fullscreen a window
@@ -1014,7 +1002,7 @@ namespace std::windowing {
         std::raw_ptr<mut platform_state> p = (*s).platform;
         for (std::windowing::monitor& m : randr_monitors(p)) {
             if (m.id == monitor) {
-                _ = (*p).x.XMoveWindow((*p).display, (*s).handle, m.area.origin.x, m.area.origin.y);
+                (*p).x.XMoveWindow((*p).display, (*s).handle, m.area.origin.x, m.area.origin.y);
             }
         }
         mut x11::x_event e = default;
@@ -1029,7 +1017,7 @@ namespace std::windowing {
         x11::set_event_i64(mut e, 72, index);
         x11::set_event_i64(mut e, 80, index);
         x11::set_event_i64(mut e, 88, 1);       // source: an application
-        _ = (*p).x.XSendEvent((*p).display, (*p).root, 0, x11::substructure_notify_mask | x11::substructure_redirect_mask, mut &e);
+        (*p).x.XSendEvent((*p).display, (*p).root, 0, x11::substructure_notify_mask | x11::substructure_redirect_mask, std::raw::address_of(mut e));
     }
 
     // The monitors XRandR reports, the primary first; empty without XRandR. A monitor's id is its
@@ -1042,7 +1030,7 @@ namespace std::windowing {
             std::none        => { return out; },
         };
         mut i32 count = 0;
-        std::raw_ptr<mut x11::monitor_info> list = r.XRRGetMonitors((*p).display, (*p).root, 1, mut &count);
+        std::raw_ptr<mut x11::monitor_info> list = r.XRRGetMonitors((*p).display, (*p).root, 1, std::raw::address_of(mut count));
         if (!list) {
             return out;
         }
@@ -1057,7 +1045,7 @@ namespace std::windowing {
                     mut usize n = 0;
                     while (*text.offset(n) != 0) { n += 1; }
                     name = std::string::from(std::raw::str_from(text, n));
-                    _ = (*p).x.XFree(text);
+                    (*p).x.XFree(text);
                 }
             }
             mut u32 refresh = 0;
@@ -1116,7 +1104,7 @@ namespace std::windowing {
         mut u64 after = 0;
         mut std::raw_ptr<mut u8> data = nullptr;
         i32 status = (*p).x.XGetWindowProperty((*p).display, (*p).root, property, 0, 1024, 0, x11::xa_cardinal,
-                                               mut &actual_type, mut &actual_format, mut &count, mut &after, mut &data);
+                                               std::raw::address_of(mut actual_type), std::raw::address_of(mut actual_format), std::raw::address_of(mut count), std::raw::address_of(mut after), std::raw::address_of(mut data));
         if (status != 0 || !data) {
             return out;
         }
@@ -1126,7 +1114,7 @@ namespace std::windowing {
                 out.push(*items.offset(k));
             }
         }
-        _ = (*p).x.XFree(data);
+        (*p).x.XFree(data);
         return out;
     }
 
@@ -1160,7 +1148,7 @@ namespace std::windowing {
         std::raw_ptr<mut platform_state> p = (*s).platform;
         i32 cx = cast::truncate<i32>((*s).extent.width / 2);
         i32 cy = cast::truncate<i32>((*s).extent.height / 2);
-        _ = (*p).x.XWarpPointer((*p).display, 0, (*s).handle, 0, 0, 0, 0, cx, cy);
+        (*p).x.XWarpPointer((*p).display, 0, (*s).handle, 0, 0, 0, 0, cx, cy);
     }
 
     private unsafe void destroy_window(std::raw_ptr<mut window_state> s) {
@@ -1170,7 +1158,7 @@ namespace std::windowing {
         if ((*s).context) {
             x11::glx f = gl_of(p).f;
             if ((*p).current_context == (*s).context) {
-                _ = f.glXMakeContextCurrent(display, 0, 0, nullptr);
+                f.glXMakeContextCurrent(display, 0, 0, nullptr);
                 (*p).current_context = nullptr;
                 (*p).current_drawable = 0;
             }
@@ -1182,16 +1170,16 @@ namespace std::windowing {
             std::none          => {},
         }
         if ((*s).cursor_mode == cursor_mode::captured) {
-            _ = (*p).x.XUngrabPointer(display, 0);
+            (*p).x.XUngrabPointer(display, 0);
         }
         if ((*s).cursor != 0) {
-            _ = (*p).x.XFreeCursor(display, (*s).cursor);
+            (*p).x.XFreeCursor(display, (*s).cursor);
         }
-        _ = (*p).x.XDestroyWindow(display, (*s).handle);
+        (*p).x.XDestroyWindow(display, (*s).handle);
         if ((*s).colormap != 0) {
-            _ = (*p).x.XFreeColormap(display, (*s).colormap);
+            (*p).x.XFreeColormap(display, (*s).colormap);
         }
-        _ = (*p).x.XFlush(display);
+        (*p).x.XFlush(display);
         (*p).windows.retain([s](std::raw_ptr<mut window_state>& other) { return other != s; });
         std::raw_ptr<mut group_state> group = (*s).group;
         std::raw::drop(s);
@@ -1238,18 +1226,18 @@ namespace std::windowing {
         point at = config.position.value_or(point{});
         clear_x_error();
         u64 handle = (*p).x.XCreateWindow(display, (*p).root, at.x, at.y, config.size.width, config.size.height, 0,
-                                         depth, 1, visual, value_mask, mut &attributes);
+                                         depth, 1, visual, value_mask, std::raw::address_of(mut attributes));
         if (handle == 0 || x_failed(p)) {
-            if (colormap != 0) { _ = (*p).x.XFreeColormap(display, colormap); }
+            if (colormap != 0) { (*p).x.XFreeColormap(display, colormap); }
             return std::error(error::window_creation_failed);
         }
 
         // The window manager's side: the close button, the title, the size rules, the owner.
         mut u64 delete_atom = (*p).atom.wm_delete_window;
-        _ = (*p).x.XSetWMProtocols(display, handle, mut &delete_atom, 1);
+        (*p).x.XSetWMProtocols(display, handle, std::raw::address_of(mut delete_atom), 1);
         std::string title = c_text(config.title);
-        _ = (*p).x.XStoreName(display, handle, title.as_str().as_ptr());
-        _ = (*p).x.XChangeProperty(display, handle, (*p).atom.net_wm_name, (*p).atom.utf8_string, 8, 0,
+        (*p).x.XStoreName(display, handle, title.as_str().as_ptr());
+        (*p).x.XChangeProperty(display, handle, (*p).atom.net_wm_name, (*p).atom.utf8_string, 8, 0,
                                    config.title.as_ptr(), cast::truncate<i32>(config.title.length()));
         // WM_NORMAL_HINTS: 18 values; flags: USPosition 1, PMinSize 16, PMaxSize 32.
         mut std::array<i64, 18> hints = default;
@@ -1263,21 +1251,21 @@ namespace std::windowing {
             hints[7] = cast<i64>(config.size.width);
             hints[8] = cast<i64>(config.size.height);
         }
-        _ = (*p).x.XChangeProperty(display, handle, (*p).atom.wm_normal_hints, (*p).atom.wm_size_hints, 32, 0,
-                                   cast::reinterpret<std::raw_ptr<u8>>(&hints), 18);
+        (*p).x.XChangeProperty(display, handle, (*p).atom.wm_normal_hints, (*p).atom.wm_size_hints, 32, 0,
+                                   cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(hints)), 18);
         if (!config.decorated) {
             // _MOTIF_WM_HINTS: flags = decorations, decorations = none.
             std::array<i64, 5> motif = [2, 0, 0, 0, 0];
-            _ = (*p).x.XChangeProperty(display, handle, (*p).atom.motif_wm_hints, (*p).atom.motif_wm_hints, 32, 0,
-                                       cast::reinterpret<std::raw_ptr<u8>>(&motif), 5);
+            (*p).x.XChangeProperty(display, handle, (*p).atom.motif_wm_hints, (*p).atom.motif_wm_hints, 32, 0,
+                                       cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(motif)), 5);
         }
         match (config.kind) {
             window_kind::normal => {},
             window_kind::tool(owner) => {
                 set_owner(p, handle, owner);
                 mut u64 utility = (*p).atom.net_wm_window_type_utility;
-                _ = (*p).x.XChangeProperty(display, handle, (*p).atom.net_wm_window_type, x11::xa_atom, 32, 0,
-                                           cast::reinterpret<std::raw_ptr<u8>>(mut &utility), 1);
+                (*p).x.XChangeProperty(display, handle, (*p).atom.net_wm_window_type, x11::xa_atom, 32, 0,
+                                           cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(mut utility)), 1);
             },
             window_kind::popup(owner) => set_owner(p, handle, owner),
         }
@@ -1296,17 +1284,17 @@ namespace std::windowing {
         (*p).next_window_id += 1;
         (*p).windows.push(s);
         if (config.visible) {
-            _ = (*p).x.XMapWindow(display, handle);
+            (*p).x.XMapWindow(display, handle);
             (*s).visible = true;
         }
-        _ = (*p).x.XFlush(display);
+        (*p).x.XFlush(display);
         return std::ok(s);
     }
 
     private unsafe void set_owner(std::raw_ptr<mut platform_state> p, u64 handle, u32 owner) {
         for (std::raw_ptr<mut window_state> other : (*p).windows) {
             if ((*other).id == owner) {
-                _ = (*p).x.XSetTransientForHint((*p).display, handle, (*other).handle);
+                (*p).x.XSetTransientForHint((*p).display, handle, (*other).handle);
             }
         }
     }
@@ -1366,8 +1354,8 @@ namespace std::windowing {
                 // The text the key types, after the layout (shift, dead keys are not composed yet).
                 mut std::raw::array<u8, 16> buffer = default;
                 mut u64 typed_keysym = 0;
-                _ = (*p).x.XLookupString(mut &e, cast::reinterpret<std::raw_ptr<mut u8>>(mut &buffer), 16,
-                                         mut &typed_keysym, nullptr);
+                (*p).x.XLookupString(std::raw::address_of(mut e), cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut buffer)), 16,
+                                         std::raw::address_of(mut typed_keysym), nullptr);
                 if (!mods.control && !mods.alt) {
                     match (x11::char_of_keysym(typed_keysym)) {
                         std::some(c) => {
@@ -1390,6 +1378,8 @@ namespace std::windowing {
             (*s).input.record_desktop_cursor(position_of(x11::event_i32(e, 72), x11::event_i32(e, 76)));
             position at = position_of(x11::event_i32(e, 64), x11::event_i32(e, 68));
             std::windowing::modifiers mods = modifiers_of(state);
+            // what a click holds, as X says it: also when the modifier went down while another window had the keys
+            (*s).input.record_modifiers(mods, (state & x11::lock_mask) != 0, (state & x11::mod2_mask) != 0);
             if (kind == x11::button_press && button >= 4 && button <= 7) {
                 // Wheel steps are buttons 4-7, pressed only.
                 position delta = match (button) {
@@ -1483,7 +1473,7 @@ namespace std::windowing {
             mut i32 x = 0;
             mut i32 y = 0;
             mut u64 child = 0;
-            _ = (*p).x.XTranslateCoordinates((*p).display, (*s).handle, (*p).root, 0, 0, mut &x, mut &y, mut &child);
+            (*p).x.XTranslateCoordinates((*p).display, (*s).handle, (*p).root, 0, 0, std::raw::address_of(mut x), std::raw::address_of(mut y), std::raw::address_of(mut child));
             point origin = point{ .x = x, .y = y };
             if (origin != (*s).origin) {
                 (*s).origin = origin;
@@ -1522,25 +1512,24 @@ namespace std::windowing {
     private unsafe void read_events(std::raw_ptr<mut platform_state> p) {
         mut x11::x_event e = default;
         while ((*p).x.XPending((*p).display) > 0) {
-            _ = (*p).x.XNextEvent((*p).display, mut &e);
+            (*p).x.XNextEvent((*p).display, std::raw::address_of(mut e));
             handle_event(p, mut e);
         }
     }
 
     // Waits until the X connection has something to read, or `timeout_ms` passed (-1: forever).
     private unsafe void wait_for_events(std::raw_ptr<mut platform_state> p, i32 timeout_ms) {
-        _ = (*p).x.XFlush((*p).display);
+        (*p).x.XFlush((*p).display);
         if ((*p).x.XPending((*p).display) > 0) {
             return;
         }
         mut poll_fd fd = poll_fd{ .fd = (*p).x.XConnectionNumber((*p).display), .events = 1 };   // POLLIN
-        _ = poll(mut &fd, 1, timeout_ms);
+        poll(std::raw::address_of(mut fd), 1, timeout_ms);
     }
 
     // ---- the system -----------------------------------------------------------------------------------
 
     class system {
-    public:
         static std::result<system, error> start() {
             if (platform_alive.exchange(true, std::memory_order::acquire_release)) {
                 return std::error(error::already_started);
@@ -1567,8 +1556,8 @@ namespace std::windowing {
                     platform_alive.store(false, std::memory_order::release);
                     return std::error(error::no_display);
                 }
-                _ = x.XSetErrorHandler(error_handler());
-                _ = x.XkbSetDetectableAutoRepeat(display, 1, nullptr);   // repeats without fake releases
+                x.XSetErrorHandler(error_handler());
+                x.XkbSetDetectableAutoRepeat(display, 1, nullptr);   // repeats without fake releases
                 i32 screen = x.XDefaultScreen(display);
 
                 std::raw_ptr<mut platform_state> p = std::raw::allocate<platform_state>(1);
@@ -1609,10 +1598,10 @@ namespace std::windowing {
                 (*p).content_scale = read_content_scale(p);
                 // An invisible cursor for cursor_mode::hidden and ::captured: a 1x1 empty bitmap.
                 mut std::raw::array<u8, 1> empty = default;
-                u64 pixmap = x.XCreateBitmapFromData(display, (*p).root, cast::reinterpret<std::raw_ptr<u8>>(&empty), 1, 1);
+                u64 pixmap = x.XCreateBitmapFromData(display, (*p).root, cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(empty)), 1, 1);
                 mut x11::color black = default;
-                (*p).blank_cursor = x.XCreatePixmapCursor(display, pixmap, pixmap, mut &black, mut &black, 0, 0);
-                _ = x.XFreePixmap(display, pixmap);
+                (*p).blank_cursor = x.XCreatePixmapCursor(display, pixmap, pixmap, std::raw::address_of(mut black), std::raw::address_of(mut black), 0, 0);
+                x.XFreePixmap(display, pixmap);
                 return std::ok(system{ .connection = p });
             }
         }
@@ -1715,7 +1704,7 @@ namespace std::windowing {
                 clear_x_error();
                 std::fn_ptr<std::raw_ptr<mut u8>(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>, std::raw_ptr<mut u8>, i32, std::raw_ptr<i32>)> create = gl_of(p).create_context;
                 (*s).context = create((*p).display, (*group).fbconfig, (*group).context, 1,
-                                                       cast::reinterpret<std::raw_ptr<i32>>(&attributes));
+                                                       cast::reinterpret<std::raw_ptr<i32>>(std::raw::address_of(attributes)));
                 if (x_failed(p) || !(*s).context) {
                     destroy_window(s);                       // releases the group too
                     return std::error(error::version_unavailable);
@@ -1786,7 +1775,6 @@ namespace std::windowing {
         ~system() {
             unsafe { release_platform(this.connection); }
         }
-    private:
         std::raw_ptr<mut platform_state> connection;
         std::thread_bound thread = default;
     }
@@ -1894,7 +1882,6 @@ namespace std::windowing {
     }
 
     class file_dialog {
-    public:
         static file_dialog show(dialog_options options) {
             std::darray<std::process::command> commands = dialog_commands(options.kind, options.title, options.start, options.filter,
                                                                          options.filters, options.multiple);
@@ -1929,7 +1916,6 @@ namespace std::windowing {
             };
         }
 
-    private:
         std::channel_receiver<dialog_answer> incoming;
         std::option<dialog_answer>           done = std::none;
     }

@@ -162,7 +162,6 @@ namespace std::asset {
     // ---- the file ---------------------------------------------------------------------------------------
 
     class writer {
-    public:
         static std::asset::writer make() { return std::asset::writer{}; }
 
         static std::asset::writer reporting_to(std::shared_ptr<std::mutex<std::asset::import_progress>> progress) {
@@ -217,7 +216,6 @@ namespace std::asset {
             return std::asset::file_bytes(file_header, this.parts.as_span());
         }
 
-    private:
         std::asset::header head = default;
         std::darray<std::asset::chunk> parts = default;
         std::option<std::shared_ptr<std::mutex<std::asset::import_progress>>> reports = std::none;
@@ -226,7 +224,6 @@ namespace std::asset {
     // ---- factories on other threads -----------------------------------------------------------------
 
     class factory_ref {
-    public:
         std::result<std::darray<std::asset::source_fact>, std::asset::failure> inspect(std::filesystem::path& source,
                                                                                        std::str kind) {
             mut std::mutex_guard<std::asset::factory_cell> g = (*this.cell).lock();
@@ -247,13 +244,11 @@ namespace std::asset {
 
         factory_ref clone() { return std::asset::factory_ref{ .cell = this.cell.clone() }; }
 
-    private:
         std::shared_ptr<std::mutex<std::asset::factory_cell>> cell =
             std::shared_ptr<std::mutex<std::asset::factory_cell>>::make(std::mutex<std::asset::factory_cell>::make(std::asset::factory_cell{}));
     }
 
     class import_job {
-    public:
         void run() mut {
             mut std::asset::writer out = std::asset::writer::reporting_to(this.shared.clone());
             out.report(0.0, "Reading");
@@ -285,7 +280,6 @@ namespace std::asset {
 
         std::str kind() { return this.kind_name.as_str(); }
 
-    private:
         std::string from = default;
         std::string kind_name = default;
         std::string to = default;
@@ -301,7 +295,6 @@ namespace std::asset {
     }
 
     class reader {
-    public:
         static std::result<std::asset::reader, std::asset::failure> parse(std::span<u8> bytes) {
             mut std::archive::reader r = std::archive::reader::of(bytes);
             std::asset::header head = std::asset::reader::read_head(mut r)?;
@@ -356,7 +349,6 @@ namespace std::asset {
             return std::none;
         }
 
-    private:
         std::asset::header head;
         std::darray<std::asset::chunk> parts;
 
@@ -383,7 +375,6 @@ namespace std::asset {
 
     template<type T>
     class ref {
-    public:
         static std::asset::ref<T> to(std::uuid asset, std::str path) {
             return std::asset::ref<T>{ .target = asset, .where = std::string::from(path) };
         }
@@ -428,7 +419,6 @@ namespace std::asset {
             return std::ok();
         }
 
-    private:
         std::uuid target = default;
         std::string where = default;
         std::option<std::shared_ptr<std::asset::token>> share = std::none;
@@ -437,7 +427,6 @@ namespace std::asset {
     // ---- loading ----------------------------------------------------------------------------------------
 
     class load_context {
-    public:
         std::asset::header& header() { return this.head; }
 
         std::str path() { return this.where.as_str(); }
@@ -459,7 +448,6 @@ namespace std::asset {
                                              .where = std::string::from(where) };
         }
 
-    private:
         std::raw_ptr<mut std::asset::registry> owner;
         usize slot;
         std::asset::header head;
@@ -622,7 +610,6 @@ namespace std::asset {
     // ---- the registry ----------------------------------------------------------------------------------
 
     class registry {
-    public:
         static std::result<std::asset::registry, std::asset::failure> make(std::filesystem::path root, bool watch) {
             match (std::filesystem::create_directories(root)) {
                 std::ok(_) => {},
@@ -635,7 +622,7 @@ namespace std::asset {
                     std::error(_) => {},
                 }
             }
-            _ = made.refresh();
+            made.refresh();
             return std::ok(move made);
         }
 
@@ -730,7 +717,7 @@ namespace std::asset {
         }
 
         std::darray<std::asset::import_choice> imports_for(std::filesystem::path& source) {
-            std::string ext = std::asset::lower(source.extension());
+            std::string ext = source.extension().to_lower();
             mut std::darray<std::asset::import_choice> out = default;
             for (usize i : 0..this.factory_list.length()) {
                 for (std::asset::binding& b : this.factory_list[i].bindings) {
@@ -767,7 +754,7 @@ namespace std::asset {
                         }
                     }
                     if (!known) {
-                        out.push(std::asset::binding{ .extension = std::asset::lower(b.extension.as_str()),
+                        out.push(std::asset::binding{ .extension = b.extension.as_str().to_lower(),
                                                       .kind = b.kind.clone() });
                     }
                 }
@@ -797,7 +784,7 @@ namespace std::asset {
             std::string path = match (this.path_of(asset)) {
                 std::some(p) => move p,
                 std::none => {
-                    _ = this.refresh();                            // moved or added outside the program
+                    this.refresh();                            // moved or added outside the program
                     match (this.path_of(asset)) {
                         std::some(p) => move p,
                         std::none => return std::error(std::asset::failure::of(std::asset::error::not_found, asset.to_text().as_str())),
@@ -1358,7 +1345,6 @@ namespace std::asset {
             for (std::asset::kind_entry& k : this.kind_list) { (k.drop_handler)(k.handler); }
         }
 
-    private:
         std::filesystem::path content;
         std::option<std::filesystem::watcher> watcher = std::none;
         std::darray<std::asset::kind_entry> kind_list = default;
@@ -1552,13 +1538,13 @@ namespace std::asset {
             }
             this.loading.push(asset);
             this.slots[at].depends_on.clear();
-            mut std::asset::load_context ctx = std::asset::load_context::make(unsafe { cast::reinterpret<std::raw_ptr<mut std::asset::registry>>(&this) },
+            mut std::asset::load_context ctx = std::asset::load_context::make(unsafe { cast::reinterpret<std::raw_ptr<mut std::asset::registry>>(std::raw::address_of(this)) },
                 at, file.header().clone(), this.slots[at].path.as_str());
             std::asset::kind_entry& kind = this.kind_list[k];
             std::result<std::raw_ptr<mut u8>, std::asset::failure> made = unsafe {
-                (kind.load)(kind.handler, cast::reinterpret<std::raw_ptr<mut u8>>(&file), cast::reinterpret<std::raw_ptr<mut u8>>(&ctx))
+                (kind.load)(kind.handler, cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(file)), cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(ctx)))
             };
-            _ = this.loading.pop();
+            this.loading.pop();
             return made;
         }
 
@@ -1574,7 +1560,7 @@ namespace std::asset {
             std::asset::kind_entry& kind = this.kind_list[k];
             unsafe {
                 (kind.save)(kind.handler, cast::reinterpret<std::raw_ptr<u8>>(this.slots[at].value),
-                    cast::reinterpret<std::raw_ptr<mut u8>>(&out))?;
+                    cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(out)))?;
             }
             mut std::asset::header head = this.slots[at].header.clone();
             head.kind_version = kind.version;
@@ -1693,16 +1679,6 @@ namespace std::asset {
 
     // ---- helpers that need the types above ---------------------------------------------------------------
 
-    // ASCII letters in lower case
-    private std::string lower(std::str text) {
-        mut std::string out = default;
-        for (usize i : 0..text.length()) {
-            u8 c = text.byte(i);
-            if (c >= 65 && c <= 90) { out.push_str("abcdefghijklmnopqrstuvwxyz".slice(cast<usize>(c - 65), cast<usize>(c - 64))); }
-            else { out.push_str(text.slice(i, i + 1)); }
-        }
-        return out;
-    }
 
     // `path` (under `from`) moved to `to`
     private std::string moved(std::str path, std::str from, std::str to) {

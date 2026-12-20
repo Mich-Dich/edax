@@ -1,22 +1,42 @@
 # Classes
 
-A `class` provides **encapsulation**: hidden state, invariants and resource ownership. Inheritance is covered in 07, and the header/source merge in 09.
+A `class` provides **encapsulation**: hidden state, invariants and resource ownership. Inheritance is covered in [Inheritance and Interfaces](inheritance-and-interfaces.md), and the header/source merge in [Headers, Sources and Modules](../organization/modules.md).
 
 ## Rules
 
-### Access sections
-C++-style labels: `public:`, `protected:`, `private:`. Public and protected members are declared in the `.edh`; private members exist only in the `.ed` (see [Headers, Sources and Modules](../organization/modules.md)).
+### Access
+A class follows the privacy rule of [Structs](structs.md): **what the `.edh` declares is public; members only the class's `.ed` block declares are private to the module** (see [Headers, Sources and Modules](../organization/modules.md)). A class written only in a `.ed` (a program's main file, a test) has no header, so all its members are public there.
+
+The one label is **`protected:`**: the members after it can be used by the class's module and by derived classes, nobody else. A protected member is part of what derived classes see, so it is declared in the `.edh`. `public:` may follow a protected section to end it; anywhere else it is an error (E2021), and so is `private:` (E2021: private members are the ones the header leaves out).
+
+```edax
+// shape.edh
+open class shape {
+    f32 area();                  // public
+protected:
+    f32 scale = 1.0;             // derived classes may use it
+public:
+    std::str name();             // public again
+}
+```
+
+A class differs from a struct in exactly three ways:
+
+| | `struct` | `class` |
+|---|---|---|
+| Destructor | no | may have one |
+| Inheritance | can't be derived from, can't derive | `open class` may be derived from (see [Inheritance and Interfaces](inheritance-and-interfaces.md)) |
+| `protected:` section | no | yes |
 
 ### Methods and `this`
 - `this` is an implicit, immutable reference to the object.
 - **Inside a method, a member is named by its bare name**: `value` is `this.value`, `helper()` is `this.helper()`. Members inherited from a base class count too (its public and protected ones). `this.value` is still allowed and means the same; `this` itself is how the object is passed on (`register(this)`).
   ```edax
   class polygon {
-  public:
       void add(vec2 p) mut { points.push(p); }
       usize corners() { return points.length(); }
       std::str name() { return label; }
-  private:
+
       std::string       label;
       std::darray<vec2> points = default;
   }
@@ -54,7 +74,6 @@ C++-style labels: `public:`, `protected:`, `private:`. Public and protected memb
 A struct, class, enum or interface may be declared **inside** a struct or class. It is a member of the outer type and is named through it:
 ```edax
 class thread_pool {
-public:
     struct options {
         usize threads;
         std::static_str name = "pool";
@@ -64,7 +83,7 @@ public:
 
 std::thread_pool::options cfg = std::thread_pool::options{ .threads = 8 };
 ```
-- The access section decides who can name it: a nested type under `private:` is visible only inside the outer type's module (see [Headers, Sources and Modules](../organization/modules.md)).
+- Access decides who can name it: a nested type that only the `.ed` declares is visible only inside the outer type's module (see [Headers, Sources and Modules](../organization/modules.md)).
 - A nested type is an ordinary type: it has no hidden link to an object of the outer type, and it may use the outer type's private members, like any member.
 - A template's nested types are per instance: `std::thread_pool::task<R>` is a nested template.
 
@@ -78,7 +97,6 @@ std::thread_pool::options cfg = std::thread_pool::options{ .threads = 8 };
 // counter.edh
 namespace counting {
     class counter {
-    public:
         u32  get();
         void inc() mut;
         static counter starting_at(u32 value);
@@ -91,7 +109,6 @@ namespace counting {
 // counter.ed
 namespace counting {
     class counter {
-    public:
         u32 get() {
             return value;
         }
@@ -104,8 +121,8 @@ namespace counting {
         ~counter() {
             std::println(f"counter dropped at {value}");
         }
-    private:
-        u32 value = 0;
+
+        u32 value = 0;                            // private: not in the header
     }
 }
 ```
@@ -123,6 +140,7 @@ std::exit_code main() {
 ```
 
 ## Rationale
+- **The struct privacy rule, plus `protected:`:** one rule for every type means a header always shows exactly what its users may touch, and the `.ed` holds the rest; nobody has to remember which of `public:` or `private:` a class starts with. `protected:` stays because it is a third audience (derived classes) that the header-or-not split can't express, and only classes have derived classes.
 - **Trailing `mut`:** it works like C++'s trailing `const`, but inverted to match immutable-by-default. The marker is on the declaration, so it shows up in the header where users of the class read it.
 - **Bare member names, no shadowing:** `this.` on every member access is noise that C++ programmers don't write. Because no local or parameter may take a member's name, and a name that is both a member and a namespace item must be written out, a bare name in a method still means exactly one thing; you never have to look further than the class to tell a member from a local. The cost: a method's parameters can't reuse field names (`set_size(size new_size)`), and a base class that adds a public member can break a derived method that uses the name for a local - loudly, never by changing what the code means.
 - **Bitwise moves only:** moving can never run user code or fail, so `move` costs exactly what it looks like. The trade-off is that a type can't hold a pointer into itself; such structures use indices or a heap allocation.

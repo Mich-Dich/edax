@@ -142,6 +142,7 @@ The plain names are **right-handed with clip-space depth from 0 to 1**: Vulkan, 
 | `value(p)`, `perlin(p)`, `simplex(p)` | About -1 to 1, for a `vec2` or `vec3`; one feature per unit |
 | `worley(p)` | The distance to the nearest feature point (cells, cracks) |
 | `fbm(p, octaves)`, `fbm(p, octaves, lacunarity, gain, seed)` | Layered Perlin noise: terrain, clouds |
+| `perlin(x, y, seed)`, `perlin(x, y, z, seed)`, `fbm(x, y, octaves, lacunarity, gain, seed)`, `fbm(x, y, z, ...)` | Eight points at once: `x`, `y` (and `z`) are `f32x8`, lane k is one point. The same values as the `f32` functions, bit for bit, for filling grids (height maps, distance fields) |
 | `hash(x)`, `hash(x, y, seed)`, `hash(x, y, z, seed)`, `unit(h)` | A well-mixed `u32`, and a hash as a number in [0, 1) |
 
 - Every function takes an optional `seed` and is a pure function of its input: the same value on every machine and thread, in any order, so a world can be generated in pieces.

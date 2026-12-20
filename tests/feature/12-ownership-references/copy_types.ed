@@ -4,7 +4,6 @@ import std;
 struct point { f64 x = 0.0; f64 y = 0.0; }          // copy: all fields are copy types
 struct named { std::string name; }                  // owning: has a std::string
 class handle {
-public:
     ~handle() { }                                   // a destructor: never a copy type
 }
 enum shape : u8 { circle(f64), label(std::string) } // owning payload

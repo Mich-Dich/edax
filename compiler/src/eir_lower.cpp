@@ -856,6 +856,44 @@ private:
         }
     }
 
+    // Whether every value `e` can give (each branch of an `if` or `match`, a block's tail) names an
+    // object that outlives the statement. A branch that makes a new value keeps it in a temporary of
+    // that branch, dropped when the branch ends, so lending its address would leave it dangling.
+    bool arms_name_places(const Expr& e) {
+        if (e.type && e.type->is(Kind::never)) return true;   // `return`, `break`: no value to lend
+        switch (e.kind) {
+        case ExprKind::block: {
+            const auto& b = e.as<BlockExpr>();
+            return b.tail && arms_name_places(*b.tail);
+        }
+        case ExprKind::if_: {
+            const auto& i = e.as<IfExpr>();
+            if (i.is_compile_time) {
+                if (i.taken == 0) return arms_name_places(*i.then_block);
+                if (i.taken == 1) return i.else_branch && arms_name_places(*i.else_branch);
+                return false;
+            }
+            return i.else_branch && arms_name_places(*i.then_block) && arms_name_places(*i.else_branch);
+        }
+        case ExprKind::match:
+            for (const MatchArm& a : e.as<MatchExpr>().arms) {
+                if (!arms_name_places(*a.body)) return false;
+            }
+            return true;
+        case ExprKind::member: {   // a field of a temporary goes with the temporary
+            const auto& m = e.as<MemberExpr>();
+            return m.deref_symbol || m.arrow || arms_name_places(*m.object);
+        }
+        case ExprKind::unary:
+            if (e.as<UnaryExpr>().op == UnaryOp::mut_marker) return arms_name_places(*e.as<UnaryExpr>().operand);
+            return is_place(e);
+        case ExprKind::return_:
+        case ExprKind::break_:
+        case ExprKind::continue_: return true;
+        default: return is_place(e);
+        }
+    }
+
     // The place `e` denotes, or nothing when it isn't one (then nothing was emitted). A reference
     // variable and `this` denote the object they refer to; a call that returns a reference denotes
     // the object it returned (the call is made here, its address kept in a temporary).
@@ -1086,7 +1124,7 @@ private:
             close_scope();
             return o;
         }
-        if ((e.kind == ExprKind::if_ || e.kind == ExprKind::match) && e.type) {
+        if ((e.kind == ExprKind::if_ || e.kind == ExprKind::match) && e.type && arms_name_places(e)) {
             // each branch stores the address of the place it names; the reference is through that local
             if (e.conversion != Expr::Conversion::none) fail(e.span, "implicit conversions");
             const types::Type* object = types::strip_ref(e.type);

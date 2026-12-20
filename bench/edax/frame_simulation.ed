@@ -22,7 +22,7 @@ i32 main() {
             seed = seed *% 1664525 +% 1013904223;
             r[k] = cast::round<f32>(seed >> 8) / 16777216.0;
         }
-        _ = w.spawn(transform{ .position = m::vec3::make(r[0] * 200.0 - 100.0, r[1] * 20.0 - 10.0, r[2] * 200.0 - 100.0) },
+        w.spawn(transform{ .position = m::vec3::make(r[0] * 200.0 - 100.0, r[1] * 20.0 - 10.0, r[2] * 200.0 - 100.0) },
             velocity{ .value = m::vec3::make(r[3] - 0.5, 0.0, r[4] - 0.5) }, bounds{ .extent = 0.5 + r[5] },
             renderable{ .material = (seed >> 8) % 64, .id = i });
     }

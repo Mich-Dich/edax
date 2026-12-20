@@ -10,13 +10,14 @@ struct data {
 }
 
 class box {
-public:
     u32 get() { return this.secret; }
     void set(u32 v) { this.secret = v; }   //~ error[E3014]: does not match
-    u32 added() { return 1; }          //~ error[E3015]
-private:
+    u32 added() { return 1; }          // only in the .ed: private, like a struct's helper
     u32 secret = 0;
     u32 helper() { return 2; }
+    u32 shielded() { return 3; }       // the header's protected method
+protected:
+    u32 also_shielded() { return 4; }  //~ error[E3015]
 }
 
 enum color : u8 { red, green }         //~ error[E3018]: already complete in the header

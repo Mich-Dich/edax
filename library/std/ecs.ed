@@ -381,7 +381,6 @@ namespace std::ecs {
     }
 
     class commands {
-    public:
         static commands make() { return commands{}; }
 
         std::ecs::entity create() mut {
@@ -453,7 +452,6 @@ namespace std::ecs {
             unsafe { free_block(this.memory); }
         }
 
-    private:
         std::darray<command> list = default;
         std::darray<component_info> infos = default;
         block memory = default;
@@ -597,15 +595,14 @@ namespace std::ecs {
     // ---- the world -------------------------------------------------------------------------------
 
     class world {
-    public:
         static world make() {
             mut world w = world{};
             w.tables.push(table{});   // the table of entities without components
             // the world's own component types, with the code of whoever made the world (not a plugin's
             // that happens to use them first)
-            _ = w.component<std::ecs::parent>();
-            _ = w.component<std::ecs::children>();
-            _ = w.component<std::ecs::stored_components>();
+            w.component<std::ecs::parent>();
+            w.component<std::ecs::children>();
+            w.component<std::ecs::stored_components>();
             return w;
         }
 
@@ -646,7 +643,7 @@ namespace std::ecs {
                         std::some(save) => {
                             out.write_u64(info.persist_hash);
                             usize section = out.begin_section();
-                            unsafe { save(at, cast::reinterpret<std::raw_ptr<mut u8>>(mut &out)); }
+                            unsafe { save(at, cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut out))); }
                             out.end_section(section);
                             written += 1;
                         },
@@ -671,7 +668,7 @@ namespace std::ecs {
         std::result<std::ecs::load_report, std::archive::error> load_entities_in_place(mut std::archive::reader& in,
                                                                                     std::span<std::ecs::moved_entity> renamed) mut {
             mut entity_remap map = entity_remap{ .keep = true };
-            for (std::ecs::moved_entity m : renamed) { _ = map.to.insert(handle_key(m.from), m.to); }
+            for (std::ecs::moved_entity m : renamed) { map.to.insert(handle_key(m.from), m.to); }
             return this.load_with(mut in, move map);
         }
 
@@ -681,7 +678,7 @@ namespace std::ecs {
             // the saved values, loaded into a world of their own, then moved over one by one
             mut std::ecs::world loaded = std::ecs::world::make();
             for (component_info& info : this.components) {
-                if (!info.forgotten) { _ = loaded.register(info); }
+                if (!info.forgotten) { loaded.register(info); }
             }
             // handles to `e` itself stay `e`
             mut std::darray<std::ecs::moved_entity> names = std::darray<std::ecs::moved_entity>::from(renamed);
@@ -720,7 +717,7 @@ namespace std::ecs {
         std::ecs::world empty_like() mut {
             mut std::ecs::world made = std::ecs::world::make();
             for (component_info& info : this.components) {
-                if (!info.forgotten) { _ = made.register(info); }
+                if (!info.forgotten) { made.register(info); }
             }
             return made;
         }
@@ -747,7 +744,7 @@ namespace std::ecs {
                 match (info.save) {
                     std::some(save) => {
                         mut std::archive::writer w = std::archive::writer::make();
-                        unsafe { save(at, cast::reinterpret<std::raw_ptr<mut u8>>(mut &w)); }
+                        unsafe { save(at, cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut w))); }
                         out.push(std::ecs::stored_component{ .name_hash = info.persist_hash, .bytes = w.finish() });
                     },
                     std::none => {},
@@ -772,7 +769,7 @@ namespace std::ecs {
                     component_info info = this.components[cast<usize>(c)];
                     mut std::archive::reader in = std::archive::reader::of(value.bytes.as_span());
                     block memory = unsafe { allocate_block(info.size.max(1), info.align) };
-                    bool ok = unsafe { info.load.expect("loadable")(memory.data, cast::reinterpret<std::raw_ptr<mut u8>>(mut &in)) };
+                    bool ok = unsafe { info.load.expect("loadable")(memory.data, cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut in))) };
                     if (!ok) {
                         unsafe {
                             info.drop(memory.data, 1);
@@ -781,9 +778,9 @@ namespace std::ecs {
                         return std::error(std::archive::error::malformed);
                     }
                     mut entity_remap map = entity_remap{};
-                    for (std::ecs::moved_entity m : renamed) { _ = map.to.insert(handle_key(m.from), m.to); }
+                    for (std::ecs::moved_entity m : renamed) { map.to.insert(handle_key(m.from), m.to); }
                     match (info.remap) {
-                        std::some(remap) => unsafe { remap(memory.data, cast::reinterpret<std::raw_ptr<u8>>(&map)); },
+                        std::some(remap) => unsafe { remap(memory.data, cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(map))); },
                         std::none => {},
                     }
                     unsafe {
@@ -920,7 +917,7 @@ namespace std::ecs {
                     match (if (info.transient) { std::none } else { info.save }) {
                         std::some(save) => {
                             mut std::archive::writer w = std::archive::writer::make();
-                            unsafe { save(this.address(e, info.id), cast::reinterpret<std::raw_ptr<mut u8>>(mut &w)); }
+                            unsafe { save(this.address(e, info.id), cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut w))); }
                             std::ecs::stored_component kept = std::ecs::stored_component{ .name_hash = info.persist_hash, .bytes = w.finish() };
                             match (this.find_mut<std::ecs::stored_components>(e)) {
                                 std::some(stored) => { stored.list.push(move kept); },
@@ -1209,7 +1206,7 @@ namespace std::ecs {
             probe_shared_call<F>(fn);
             u32 q = this.query_of<F>(f);
             if compile_time (!per_entity<F>()) {
-                unsafe { this.run_once<F>(mut *cast::reinterpret<std::raw_ptr<mut F>>(&fn), nullptr, nullptr); }
+                unsafe { this.run_once<F>(mut *cast::reinterpret<std::raw_ptr<mut F>>(std::raw::address_of(fn)), nullptr, nullptr); }
                 return;
             }
             u32 since = this.since_of(q);
@@ -1217,11 +1214,11 @@ namespace std::ecs {
             this.split(mut items, 0, q, chunk_rows);
             if (items.is_empty()) { return; }
             if (items.length() == 1) {
-                unsafe { this.run_rows<F>(mut *cast::reinterpret<std::raw_ptr<mut F>>(&fn), q, items[0].match, items[0].from, items[0].to, nullptr, since, nullptr); }
+                unsafe { this.run_rows<F>(mut *cast::reinterpret<std::raw_ptr<mut F>>(std::raw::address_of(fn)), q, items[0].match, items[0].from, items[0].to, nullptr, since, nullptr); }
                 return;
             }
-            std::raw_ptr<u8> body = unsafe { cast::reinterpret<std::raw_ptr<u8>>(&fn) };
-            stage_context ctx = stage_context{ .world = mut &this, .items = items.as_span().as_ptr(), .body = body, .query = q, .since = since };
+            std::raw_ptr<u8> body = unsafe { cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(fn)) };
+            stage_context ctx = stage_context{ .world = std::raw::address_of(mut this), .items = items.as_span().as_ptr(), .body = body, .query = q, .since = since };
             pool.for_index_chunks(items.length(), 1, [&ctx](usize from, usize to) {
                 unsafe {
                     for (usize i : from..to) {
@@ -1345,7 +1342,7 @@ namespace std::ecs {
             for (usize i : 0..this.records.length()) {
                 record r = this.records[i];
                 if (r.table == no_index || r.touched <= since) { continue; }
-                _ = seen.insert(cast::truncate<u32>(i), true);
+                seen.insert(cast::truncate<u32>(i), true);
                 out.push(std::ecs::entity{ .index = cast::truncate<u32>(i), .generation = r.generation });
             }
             // changes through each and each_table (tracked columns only)
@@ -1357,7 +1354,7 @@ namespace std::ecs {
                         if (changed <= since) { continue; }
                         std::ecs::entity e = tb.entities[row];
                         if (seen.contains(e.index)) { continue; }
-                        _ = seen.insert(e.index, true);
+                        seen.insert(e.index, true);
                         out.push(e);
                     }
                 }
@@ -1403,7 +1400,7 @@ namespace std::ecs {
                         component_info info = c.infos[k.info];
                         match (info.emit) {
                             std::some(emit) => {
-                                unsafe { emit(cast::reinterpret<std::raw_ptr<mut u8>>(mut &this), c.memory.data.offset(k.offset)); }
+                                unsafe { emit(cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut this)), c.memory.data.offset(k.offset)); }
                             },
                             std::none => {},
                         }
@@ -1594,7 +1591,7 @@ namespace std::ecs {
         }
 
         void run(std::static_str schedule, std::thread_pool& pool) mut {
-            this.run_schedule(schedule, std::some(&pool));
+            this.run_schedule(schedule, std::some(std::raw::address_of(pool)));
         }
 
         void run(std::static_str schedule) mut {
@@ -1638,7 +1635,6 @@ namespace std::ecs {
             }
         }
 
-    private:
         // par_each in tasks of `rows` entities
         template<type F : std::shareable>
         void par_each_split(std::thread_pool& pool, std::ecs::filter& f, usize rows, F fn) mut {
@@ -1646,7 +1642,7 @@ namespace std::ecs {
             probe_shared_call<F>(fn);
             u32 q = this.query_of<F>(f);
             if compile_time (!per_entity<F>()) {
-                unsafe { this.run_once<F>(mut *cast::reinterpret<std::raw_ptr<mut F>>(&fn), nullptr, nullptr); }
+                unsafe { this.run_once<F>(mut *cast::reinterpret<std::raw_ptr<mut F>>(std::raw::address_of(fn)), nullptr, nullptr); }
                 return;
             }
             u32 since = this.since_of(q);
@@ -1654,11 +1650,11 @@ namespace std::ecs {
             this.split(mut items, 0, q, rows);
             if (items.is_empty()) { return; }
             if (items.length() == 1) {
-                unsafe { this.run_rows<F>(mut *cast::reinterpret<std::raw_ptr<mut F>>(&fn), q, items[0].match, items[0].from, items[0].to, nullptr, since, nullptr); }
+                unsafe { this.run_rows<F>(mut *cast::reinterpret<std::raw_ptr<mut F>>(std::raw::address_of(fn)), q, items[0].match, items[0].from, items[0].to, nullptr, since, nullptr); }
                 return;
             }
-            std::raw_ptr<u8> body = unsafe { cast::reinterpret<std::raw_ptr<u8>>(&fn) };
-            stage_context ctx = stage_context{ .world = mut &this, .items = items.as_span().as_ptr(), .body = body, .query = q, .since = since };
+            std::raw_ptr<u8> body = unsafe { cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(fn)) };
+            stage_context ctx = stage_context{ .world = std::raw::address_of(mut this), .items = items.as_span().as_ptr(), .body = body, .query = q, .since = since };
             pool.for_index_chunks(items.length(), 1, [&ctx](usize from, usize to) {
                 unsafe {
                     for (usize i : from..to) {
@@ -1715,7 +1711,7 @@ namespace std::ecs {
                             component_info info = this.components[cast<usize>(c)];
                             if (contains_component(values, c)) { continue; }
                             block memory = unsafe { allocate_block(info.size.max(1), info.align) };
-                            bool ok = unsafe { info.load.expect("loadable")(memory.data, cast::reinterpret<std::raw_ptr<mut u8>>(mut &part)) };
+                            bool ok = unsafe { info.load.expect("loadable")(memory.data, cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut part))) };
                             values.push(pending_value{ .component = c, .memory = memory });
                             if (!ok) { failed = true; }
                         },
@@ -1749,7 +1745,7 @@ namespace std::ecs {
                     this.stamp(t, col, row, true);
                 }
                 // a handle given already (load_entities_in_place's renamed) keeps where it points
-                if (!map.to.contains(handle_key(old))) { _ = map.to.insert(handle_key(old), e); }
+                if (!map.to.contains(handle_key(old))) { map.to.insert(handle_key(old), e); }
                 report.entities.push(std::ecs::moved_entity{ .from = old, .to = e });
             }
             this.remap_all(report.entities.as_span(), map);
@@ -1822,7 +1818,7 @@ namespace std::ecs {
             mut std::hash_map<u64, u32> out = std::hash_map<u64, u32>::with_capacity(this.components.length());
             for (usize c : 0..this.components.length()) {
                 component_info& info = this.components[c];
-                if (info.load.is_some() && !info.forgotten) { _ = out.insert(info.persist_hash, cast::truncate<u32>(c)); }
+                if (info.load.is_some() && !info.forgotten) { out.insert(info.persist_hash, cast::truncate<u32>(c)); }
             }
             return out;
         }
@@ -1861,7 +1857,7 @@ namespace std::ecs {
                     mut std::archive::reader in = std::archive::reader::of(bytes.as_span());
                     unsafe {
                         block memory = allocate_block(info.size.max(1), info.align);
-                        _ = load(memory.data, cast::reinterpret<std::raw_ptr<mut u8>>(mut &in));
+                        load(memory.data, cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut in)));
                         this.add_raw(e, info, memory.data);
                         free_block(memory);
                     }
@@ -1882,7 +1878,7 @@ namespace std::ecs {
                     column c = this.tables[cast<usize>(r.table)].columns[k];
                     match (this.components[cast<usize>(c.component)].remap) {
                         std::some(remap) => {
-                            unsafe { remap(c.values.data.offset(cast<usize>(r.row) * c.size), cast::reinterpret<std::raw_ptr<u8>>(&map)); }
+                            unsafe { remap(c.values.data.offset(cast<usize>(r.row) * c.size), cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(map))); }
                         },
                         std::none => { },
                     }
@@ -2019,7 +2015,7 @@ namespace std::ecs {
                     if (info.tracked) { this.note_removed(c, e); }
                     unsafe { info.drop(this.cell(r.table, col, cast<usize>(r.row)), 1); }
                     u32 to = this.table_without(r.table, c);
-                    _ = this.move_to(e, to, c);
+                    this.move_to(e, to, c);
                 },
                 std::none => {},
             }
@@ -2163,7 +2159,7 @@ namespace std::ecs {
                 tb.entities[row] = moved;
                 this.records[cast<usize>(moved.index)].row = cast::truncate<u32>(row);
             }
-            _ = this.tables[cast<usize>(t)].entities.pop();
+            this.tables[cast<usize>(t)].entities.pop();
         }
 
         // Moves the entity's values to table `to`; the value of component `dropped` was dropped
@@ -2211,7 +2207,7 @@ namespace std::ecs {
                         h = std::hash_combine(h, std::meta::type_id<t>());
                     }
                 } else if compile_time (is_component<pt>()) {
-                    _ = this.component<pt>();
+                    this.component<pt>();
                     h = std::hash_combine(h, std::meta::type_id<pt>());
                 }
             }
@@ -2364,7 +2360,7 @@ namespace std::ecs {
                         at[p.index] = cast::reinterpret<std::raw_ptr<mut u8>>(cmds);
                     } else if compile_time (is_events_type<t>()) {
                         compile_time type ev = std::meta::template_args<t>()[0];
-                        at[p.index] = cast::reinterpret<std::raw_ptr<mut u8>>(mut &views[p.index]);
+                        at[p.index] = cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut views[p.index]));
                         this.event_view<ev>(at[p.index], if (cursors != nullptr) { cursors.offset(p.index) } else { cursors });
                     } else if compile_time (std::meta::has_annotation<std::ecs::resource, t>()) {
                         at[p.index] = this.resource_memory(std::meta::type_id<t>(), std::type_name<t>());
@@ -2419,7 +2415,7 @@ namespace std::ecs {
                         cols[p.index] = cast::reinterpret<std::raw_ptr<mut u8>>(cmds);
                     } else if compile_time (is_events_type<t>()) {
                         compile_time type ev = std::meta::template_args<t>()[0];
-                        cols[p.index] = cast::reinterpret<std::raw_ptr<mut u8>>(mut &views[p.index]);
+                        cols[p.index] = cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut views[p.index]));
                         this.event_view<ev>(cols[p.index], if (cursors != nullptr) { cursors.offset(p.index) } else { cursors });
                     } else if compile_time (std::meta::has_annotation<std::ecs::resource, t>()) {
                         cols[p.index] = this.resource_memory(std::meta::type_id<t>(), std::type_name<t>());
@@ -2430,7 +2426,7 @@ namespace std::ecs {
                             if (c.tracked) {
                                 marks[p.index] = cast::reinterpret<std::raw_ptr<mut u32>>(c.changed.data);
                                 // rows that pass are marked now (threads running other rows write the same tick)
-                                if (from < to) { *cast::reinterpret<std::raw_ptr<mut u32>>(&c.latest) = this.now; }
+                                if (from < to) { *cast::reinterpret<std::raw_ptr<mut u32>>(std::raw::address_of(c.latest)) = this.now; }
                             }
                         }
                         term += 1;
@@ -2508,7 +2504,7 @@ namespace std::ecs {
                         if compile_time (is_mut_span<t>()) {
                             if (c.tracked) {
                                 std::raw_ptr<mut u32> mk = cast::reinterpret<std::raw_ptr<mut u32>>(c.changed.data);
-                                if (rows > 0) { *cast::reinterpret<std::raw_ptr<mut u32>>(&c.latest) = tick_now; }
+                                if (rows > 0) { *cast::reinterpret<std::raw_ptr<mut u32>>(std::raw::address_of(c.latest)) = tick_now; }
                                 for (usize i : 0..rows) {
                                     *mk.offset(i) = tick_now;
                                 }
@@ -2625,7 +2621,7 @@ namespace std::ecs {
                 for (u32 s : stage) {
                     unsafe {
                         system_record& rec = this.systems[cast<usize>(s)];
-                        u32 q = rec.prepare(cast::reinterpret<std::raw_ptr<mut u8>>(mut &this), &rec.filter);
+                        u32 q = rec.prepare(cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut this)), std::raw::address_of(rec.filter));
                         this.systems[cast<usize>(s)].query = q;
                     }
                     if (this.systems[cast<usize>(s)].sequential) {
@@ -2634,7 +2630,7 @@ namespace std::ecs {
                         this.split(mut items, s, this.systems[cast<usize>(s)].query, chunk_rows);
                     }
                 }
-                stage_context ctx = stage_context{ .world = mut &this, .items = items.as_span().as_ptr() };
+                stage_context ctx = stage_context{ .world = std::raw::address_of(mut this), .items = items.as_span().as_ptr() };
                 match (pool) {
                     std::some(p) => {
                         if (items.length() > 1) {
@@ -2657,12 +2653,12 @@ namespace std::ecs {
                 for (u32 s : stage) {
                     unsafe {
                         mut system_record& rec = this.systems[cast<usize>(s)];
-                        rec.seen(cast::reinterpret<std::raw_ptr<mut u8>>(mut &this), cast::reinterpret<std::raw_ptr<mut u64>>(mut &rec.cursors[0]));
+                        rec.seen(cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut this)), cast::reinterpret<std::raw_ptr<mut u64>>(std::raw::address_of(mut rec.cursors[0])));
                     }
                 }
                 for (u32 s : stage) {
                     unsafe {
-                        std::raw_ptr<mut std::ecs::commands> cmds = cast::reinterpret<std::raw_ptr<mut std::ecs::commands>>(&*this.systems[cast<usize>(s)].commands);
+                        std::raw_ptr<mut std::ecs::commands> cmds = cast::reinterpret<std::raw_ptr<mut std::ecs::commands>>(std::raw::address_of(*this.systems[cast<usize>(s)].commands));
                         this.apply(mut *cmds);
                     }
                     this.systems[cast<usize>(s)].last_run = this.now;
@@ -2675,7 +2671,7 @@ namespace std::ecs {
             system_record& s = this.systems[cast<usize>(it.system)];
             std::trace::zone traced = std::trace::begin_named(s.name);
             u32 since = s.last_run;
-            s.run(s.body, cast::reinterpret<std::raw_ptr<mut u8>>(&this), s.query, it.match, it.from, it.to, cast::reinterpret<std::raw_ptr<mut std::ecs::commands>>(&*s.commands), since, s.cursors.as_span().as_ptr());
+            s.run(s.body, cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(this)), s.query, it.match, it.from, it.to, cast::reinterpret<std::raw_ptr<mut std::ecs::commands>>(std::raw::address_of(*s.commands)), since, s.cursors.as_span().as_ptr());
         }
     }
 

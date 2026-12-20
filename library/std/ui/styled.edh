@@ -138,7 +138,7 @@ namespace std::ui::styled {
     // ---- text ---------------------------------------------------------------------------------------
 
     // Capitals in the mono face, letter-spaced: labels, section markers, data. Write the text with
-    // std::ui::upper.
+    // to_upper().
     std::ui::text_style caps(std::ui::color c);
     // The mono face at `size`.
     std::ui::text_style mono(f32 size, std::ui::color c);

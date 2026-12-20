@@ -5,7 +5,8 @@
 // the lines of the targets still running are live: rewritten in place under what is finished.
 // Everything also goes to build/<mode>/.edax/logs/build.log.
 //
-// The reporter is thread-safe: C/C++ units finish on worker threads.
+// The reporter is thread-safe: targets are built at the same time, and their units finish on
+// worker threads.
 
 #include <chrono>
 #include <condition_variable>
@@ -88,6 +89,9 @@ public:
     void        unit_done(std::size_t item, std::size_t unit, bool ok = true);
     // A unit that needed no work (an up-to-date object).
     void        unit_up_to_date(std::size_t item, std::size_t unit);
+    // How far a running unit got, for units made of parts (the link compiles the program's
+    // units): `done` of `total`. Shown with the unit's name and counted in the bar.
+    void        unit_progress(std::size_t item, std::size_t unit, std::size_t done, std::size_t total);
     void        add_diagnostics(std::size_t item, std::size_t errors, std::size_t warnings);
     // The item is finished: its line, and its details, become permanent.
     void        finish(std::size_t item, State state, const std::string& summary, const std::string& output = {}, double seconds = -1);
@@ -113,6 +117,21 @@ public:
     bool        shows(const std::string& item_name, const std::string& detail) const;
     std::string log_path_text() const;
 
+    // The calling thread works for `item` until destruction. Without live lines (`lines`,
+    // `quiet`), what it prints is held back with the item's finished line, and the finished
+    // lines come in the checklist's order: the output doesn't depend on which of the targets
+    // built at the same time finished first.
+    class ItemScope {
+    public:
+        explicit ItemScope(std::size_t item);
+        ~ItemScope();
+        ItemScope(const ItemScope&)            = delete;
+        ItemScope& operator=(const ItemScope&) = delete;
+
+    private:
+        std::optional<std::size_t> before_;
+    };
+
 private:
     struct Unit {
         std::string                           name;
@@ -121,6 +140,7 @@ private:
         double                                seconds = 0;
         bool                                  is_source = false;
         std::size_t                           lines = 0, bytes = 0;
+        std::size_t                           parts_done = 0, parts = 0;   // unit_progress
     };
     struct Item {
         std::string                           name, kind, waiting_text = "waiting", summary, output;
@@ -130,6 +150,8 @@ private:
         std::vector<Unit>                     units;
         std::size_t                           sources = 0;   // the first `sources` units are source files
         std::size_t                           errors = 0, warnings = 0;
+        bool                                  finished = false;
+        std::vector<std::pair<bool, std::string>> held;   // (to stderr, text) until the items before it are finished
     };
 
     void        redraw_locked();
@@ -140,6 +162,8 @@ private:
     void        write_out_locked(const std::string& text);
     void        erase_locked();
     void        emit_locked(const std::string& text, bool to_err, bool to_log = true);   // above the live area
+    // Prints the held text of the finished items at the front of the checklist (`all`: of every item).
+    void        release_locked(bool all);
     std::string item_line(const Item& it) const;
     std::string table(const Item& it, bool running_rows_only, bool marks) const;
     std::string render(const std::string& pattern, const std::map<std::string, std::string>& values, std::size_t star_width) const;
@@ -169,6 +193,7 @@ private:
     std::condition_variable                       wake_;
     std::thread                                   drawer_;
     std::chrono::steady_clock::time_point         began_;
+    std::size_t                                   released_ = 0;   // the items before it printed what they held
     std::unique_ptr<std::ostream>                 out_proxy_, err_proxy_;
     std::unique_ptr<std::streambuf>               out_buf_, err_buf_;
     std::ostream*                                 captured_out_ = nullptr;

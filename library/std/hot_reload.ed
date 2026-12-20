@@ -105,9 +105,9 @@ namespace std::hot_reload {
         std::str c = name;
         mut std::raw::array<u8, 256> buffer = default;
         mut i32 r = 0;
-        unsafe { r = statx(-100, c.as_ptr(), 0, 0x7ff, cast::reinterpret<std::raw_ptr<mut u8>>(mut &buffer)); }   // AT_FDCWD, STATX_BASIC_STATS
+        unsafe { r = statx(-100, c.as_ptr(), 0, 0x7ff, cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut buffer))); }   // AT_FDCWD, STATX_BASIC_STATS
         if (r != 0) { return file_stamp{}; }
-        std::raw_ptr<u8> b = unsafe { cast::reinterpret<std::raw_ptr<u8>>(&buffer) };
+        std::raw_ptr<u8> b = unsafe { cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(buffer)) };
         mut u32 nanos = 0;
         unsafe { nanos = cast<u32>(*b.offset(120)) | (cast<u32>(*b.offset(121)) << 8) | (cast<u32>(*b.offset(122)) << 16) | (cast<u32>(*b.offset(123)) << 24); }
         return file_stamp{
@@ -133,7 +133,7 @@ namespace std::hot_reload {
         }
         mut bool ok = input >= 0 && output >= 0;
         mut std::raw::array<u8, 16384> buffer = default;
-        std::raw_ptr<mut u8> at = unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(mut &buffer) };
+        std::raw_ptr<mut u8> at = unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut buffer)) };
         while (ok) {
             mut isize n = 0;
             unsafe { n = read(input, at, 16384); }
@@ -154,8 +154,8 @@ namespace std::hot_reload {
             }
         }
         unsafe {
-            if (input >= 0) { _ = close(input); }
-            if (output >= 0) { _ = close(output); }
+            if (input >= 0) { close(input); }
+            if (output >= 0) { close(output); }
         }
         return ok;
     }
@@ -167,7 +167,6 @@ namespace std::hot_reload {
     }
 
     private class watcher : unsafe std::sendable {
-    public:
         static watcher make(std::str path, std::raw_ptr<image_table> first) {
             mut watcher w = watcher{
                 .path = std::string::from(path),
@@ -195,7 +194,6 @@ namespace std::hot_reload {
             }
         }
 
-    private:
         std::string               path;     // the image's file
         std::string               copies;   // where the loaded copies go: `.edax/hot` next to it
         file_stamp                stamp = default;
@@ -238,11 +236,11 @@ namespace std::hot_reload {
                     gone.push(move file);
                 }
             }
-            unsafe { _ = closedir(d); }
+            unsafe { closedir(d); }
             for (std::string& file : gone) {
                 std::string c = c_text(file.as_str());
                 std::str cs = c;
-                unsafe { _ = unlink(cs.as_ptr()); }
+                unsafe { unlink(cs.as_ptr()); }
             }
         }
 
@@ -255,8 +253,8 @@ namespace std::hot_reload {
             std::str dir = dir_c;
             std::str edax = edax_c;
             unsafe {
-                _ = mkdir(edax.as_ptr(), 0x1ed);
-                _ = mkdir(dir.as_ptr(), 0x1ed);
+                mkdir(edax.as_ptr(), 0x1ed);
+                mkdir(dir.as_ptr(), 0x1ed);
             }
             mut std::string copy = std::string::from(this.copies.as_str());
             mut i32 pid = 0;
@@ -298,8 +296,8 @@ namespace std::hot_reload {
             if (this.written.length() > 4) {
                 std::string oldest = c_text(this.written[0].as_str());
                 std::str o = oldest;
-                unsafe { _ = unlink(o.as_ptr()); }
-                _ = this.written.remove(0);
+                unsafe { unlink(o.as_ptr()); }
+                this.written.remove(0);
             }
             u32 now = reloads.fetch_wrapping_add(1, std::memory_order::release) + 1;
             std::eprintln(f"hot reload: [{file_name_of(this.path.as_str())}] loaded, generation [{now}], [{replaced}] functions replaced");
@@ -347,7 +345,7 @@ namespace std::hot_reload {
                 while (i < (*table).type_count) {
                     std::raw_ptr<type_row> row = (*table).types.offset(cast::saturate<usize>(i));
                     std::string name = (from_c((*row).name));
-                    if (!this.types.contains(name)) { _ = this.types.insert(move name, (*row).hash); }
+                    if (!this.types.contains(name)) { this.types.insert(move name, (*row).hash); }
                     i += 1;
                 }
                 i = 0;
@@ -362,7 +360,7 @@ namespace std::hot_reload {
                     if (shared != 0) {
                         std::raw::atomic_store((*row).cell, shared, std::memory_order::release);
                     } else {
-                        _ = this.variables.insert(move name, owner{ .hash = (*row).hash, .storage = (*row).storage });
+                        this.variables.insert(move name, owner{ .hash = (*row).hash, .storage = (*row).storage });
                     }
                     i += 1;
                 }
@@ -386,7 +384,7 @@ namespace std::hot_reload {
                         }
                         if (forwarded) { replaced += 1; }
                     }
-                    _ = added.functions.insert(move name, cast::saturate<usize>(i));
+                    added.functions.insert(move name, cast::saturate<usize>(i));
                     i += 1;
                 }
             }
@@ -429,7 +427,7 @@ namespace std::hot_reload {
             again = again.arg(text);
             i += 1;
         }
-        _ = again.replace();
+        again.replace();
         std::eprintln("hot reload: restarting failed");
     }
 
@@ -454,11 +452,11 @@ namespace std::hot_reload {
             }
             // Dl_info: dli_fname, dli_fbase, dli_sname, dli_saddr
             mut std::raw::array<u64, 4> info = default;
-            if (dladdr(cast::reinterpret<std::raw_ptr<u8>>(table), cast::reinterpret<std::raw_ptr<mut u8>>(mut &info)) == 0) {
+            if (dladdr(cast::reinterpret<std::raw_ptr<u8>>(table), cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut info))) == 0) {
                 watching.store(false, std::memory_order::release);
                 return;
             }
-            std::raw_ptr<u8> file = std::raw::read(cast::reinterpret<std::raw_ptr<std::raw_ptr<u8>>>(&info));
+            std::raw_ptr<u8> file = std::raw::read(cast::reinterpret<std::raw_ptr<std::raw_ptr<u8>>>(std::raw::address_of(info)));
             path = (from_c(file));
         }
         mut watcher w = watcher::make(path.as_str(), table);

@@ -11,13 +11,11 @@ struct shape {
 
 template<shape S>
 class tool {
-public:
     static tool<S> make() { return tool<S>{}; }
     u32 major() { return S.version.major; }
     void needs_two() {
         compile_time check (S.version.at_least(std::version{ .major = 2 })) else f"needs 2.0, have {S.version.major}.{S.version.minor}";
     }
-private:
     u32 unused = 0;
 }
 

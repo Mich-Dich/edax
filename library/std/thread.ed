@@ -51,20 +51,20 @@ namespace std::thread {
             linux_policy::idle => 5,
         };
         if (policy != 0 || o.priority != 0) {
-            _ = pthread_attr_setinheritsched(attr, 1);   // PTHREAD_EXPLICIT_SCHED
-            _ = pthread_attr_setschedpolicy(attr, policy);
+            pthread_attr_setinheritsched(attr, 1);   // PTHREAD_EXPLICIT_SCHED
+            pthread_attr_setschedpolicy(attr, policy);
             i32 priority = o.priority;
-            _ = pthread_attr_setschedparam(attr, &priority);
+            pthread_attr_setschedparam(attr, std::raw::address_of(priority));
         }
         if (!o.cpus.is_empty()) {
             mut std::raw::array<u64, 16> set = default;   // a cpu_set_t: 1024 bits
-            std::raw_ptr<mut u64> words = cast::reinterpret<std::raw_ptr<mut u64>>(mut &set);
+            std::raw_ptr<mut u64> words = cast::reinterpret<std::raw_ptr<mut u64>>(std::raw::address_of(mut set));
             for (u32 cpu : o.cpus) {
                 run_time check (cpu < 1024) else f"CPU {cpu} is out of range: a thread's CPUs are numbered below 1024";
                 std::raw_ptr<mut u64> word = words.offset(cast<usize>(cpu / 64));
                 std::raw::write(word, std::raw::read(word) | (1u64 << cast<u64>(cpu % 64)));
             }
-            _ = pthread_attr_setaffinity_np(attr, 128, cast::reinterpret<std::raw_ptr<u8>>(&set));
+            pthread_attr_setaffinity_np(attr, 128, cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(set)));
         }
     }
 
@@ -96,12 +96,12 @@ namespace std::thread {
     private unsafe template<type F, type R>
     void thread_main(std::raw_ptr<u8> argument) {
         std::raw_ptr<mut thread_start<F, R>> start = cast::reinterpret<std::raw_ptr<mut thread_start<F, R>>>(argument);
-        std::raw_ptr<u8> name = cast::reinterpret<std::raw_ptr<u8>>(&(*start).name);
-        if (*name != 0) { _ = pthread_setname_np(pthread_self(), name); }
+        std::raw_ptr<u8> name = cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of((*start).name));
+        if (*name != 0) { pthread_setname_np(pthread_self(), name); }
         (*start).packet.result = std::some(call_body<F, R>(mut (*start).body));
-        std::raw::drop(mut &(*start).body);   // the lambda's captures are destroyed on this thread
-        if (std::raw::atomic_exchange(&(*start).packet.state, finished, std::memory_order::acquire_release) == detached) {
-            std::raw::drop(mut &(*start).packet);   // nobody will join: the thread cleans up itself
+        std::raw::drop(std::raw::address_of(mut (*start).body));   // the lambda's captures are destroyed on this thread
+        if (std::raw::atomic_exchange(std::raw::address_of((*start).packet.state), finished, std::memory_order::acquire_release) == detached) {
+            std::raw::drop(std::raw::address_of(mut (*start).packet));   // nobody will join: the thread cleans up itself
             std::raw::free(start);
         }
     }
@@ -109,8 +109,8 @@ namespace std::thread {
     // Waits for the thread and takes its result; frees the shared block.
     private unsafe template<type R>
     std::option<R> join_thread(u64 thread, std::raw_ptr<mut thread_packet<R>> packet) {
-        _ = pthread_join(thread, nullptr);
-        std::option<R> result = std::raw::read(mut &(*packet).result);
+        pthread_join(thread, nullptr);
+        std::option<R> result = std::raw::read(std::raw::address_of(mut (*packet).result));
         std::raw::free(packet);
         return result;
     }
@@ -133,7 +133,7 @@ namespace std::thread {
             std::raw_ptr<mut thread_start<F, R>> start = std::raw::allocate<thread_start<F, R>>(1);
             std::raw::write(start, thread_start<F, R>{ .packet = thread_packet<R>{}, .body = move f });
             packet = cast::reinterpret<std::raw_ptr<mut thread_packet<R>>>(start);
-            std::raw_ptr<mut u8> name_bytes = cast::reinterpret<std::raw_ptr<mut u8>>(mut &(*start).name);
+            std::raw_ptr<mut u8> name_bytes = cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut (*start).name));
             mut usize i = 0;
             while (i < 15 && i < settings.name.length()) {
                 std::raw::write(name_bytes.offset(i), *settings.name.as_ptr().offset(i));
@@ -144,15 +144,15 @@ namespace std::thread {
                 return argument;
             };
             mut std::raw::array<u64, 8> attributes = default;   // a pthread_attr_t (56 or 64 bytes)
-            std::raw_ptr<mut u8> attr = cast::reinterpret<std::raw_ptr<mut u8>>(mut &attributes);
-            _ = pthread_attr_init(attr);
-            if (settings.stack_size > 0) { _ = pthread_attr_setstacksize(attr, settings.stack_size); }
+            std::raw_ptr<mut u8> attr = cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut attributes));
+            pthread_attr_init(attr);
+            if (settings.stack_size > 0) { pthread_attr_setstacksize(attr, settings.stack_size); }
             match (settings.platform) {
                 platform_options::linux(o) => { apply_linux(attr, o); },
                 _ => { },
             }
-            i32 failed = pthread_create(mut &thread, attr, entry, cast::reinterpret<std::raw_ptr<u8>>(start));
-            _ = pthread_attr_destroy(attr);
+            i32 failed = pthread_create(std::raw::address_of(mut thread), attr, entry, cast::reinterpret<std::raw_ptr<u8>>(start));
+            pthread_attr_destroy(attr);
             run_time check (failed != 1) else "std::thread::spawn: the operating system refused the thread's scheduling options (real-time policies need privileges)";
             run_time check (failed != 22) else "std::thread::spawn: the operating system rejected the thread's options (a priority or CPU it doesn't have)";
             run_time check (failed == 0) else "std::thread::spawn: the operating system can't start another thread";
@@ -166,7 +166,6 @@ namespace std::thread {
 
     template<type R>
     class handle {
-    public:
         compile_time check (std::implements<R, std::sendable>())
             else f"the thread's result type {std::type_name<R>()} can't be moved back to the thread that joins it (it isn't std::sendable)";
 
@@ -180,8 +179,8 @@ namespace std::thread {
             std::raw_ptr<mut thread_packet<R>> shared = this.packet;
             this.packet = nullptr;
             unsafe {
-                _ = pthread_detach(this.thread);
-                if (std::raw::atomic_exchange(&(*shared).state, detached, std::memory_order::acquire_release) == finished) {
+                pthread_detach(this.thread);
+                if (std::raw::atomic_exchange(std::raw::address_of((*shared).state), detached, std::memory_order::acquire_release) == finished) {
                     std::raw::drop(shared);   // it already ended: its result is dropped here
                     std::raw::free(shared);
                 }
@@ -190,18 +189,16 @@ namespace std::thread {
 
         ~handle() {
             if (this.packet) {
-                unsafe { _ = join_thread(this.thread, this.packet); }
+                unsafe { join_thread(this.thread, this.packet); }
             }
         }
 
-    private:
         u64 thread = 0;
         std::raw_ptr<mut thread_packet<R>> packet = nullptr;
     }
 
     template<type R>
     view class scoped_handle {
-    public:
         compile_time check (std::implements<R, std::sendable>())
             else f"the thread's result type {std::type_name<R>()} can't be moved back to the thread that joins it (it isn't std::sendable)";
 
@@ -213,11 +210,10 @@ namespace std::thread {
 
         ~scoped_handle() {
             if (this.packet) {
-                unsafe { _ = join_thread(this.thread, this.packet); }
+                unsafe { join_thread(this.thread, this.packet); }
             }
         }
 
-    private:
         u64 thread = 0;
         std::raw_ptr<mut thread_packet<R>> packet = nullptr;
     }
@@ -237,7 +233,7 @@ namespace std::thread {
 
     void set_current_name(std::str name) {
         unsafe {
-            std::raw_ptr<mut u8> bytes = cast::reinterpret<std::raw_ptr<mut u8>>(mut &name_bytes);
+            std::raw_ptr<mut u8> bytes = cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut name_bytes));
             mut usize i = 0;
             while (i < 15 && i < name.length()) {
                 std::raw::write(bytes.offset(i), *name.as_ptr().offset(i));
@@ -245,15 +241,15 @@ namespace std::thread {
             }
             std::raw::write(bytes.offset(i), 0u8);
             name_length = cast::truncate<u8>(i);
-            _ = pthread_setname_np(pthread_self(), bytes);
+            pthread_setname_np(pthread_self(), bytes);
         }
     }
 
     std::string current_name() {
         unsafe {
-            std::raw_ptr<mut u8> bytes = cast::reinterpret<std::raw_ptr<mut u8>>(mut &name_bytes);
+            std::raw_ptr<mut u8> bytes = cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut name_bytes));
             if (name_length == 255) {
-                _ = pthread_getname_np(pthread_self(), bytes, 16);
+                pthread_getname_np(pthread_self(), bytes, 16);
                 mut usize n = 0;
                 while (n < 15 && *bytes.offset(n) != 0) {
                     n += 1;
@@ -272,11 +268,11 @@ namespace std::thread {
         u64 ns = d.as_nanoseconds();
         sleep_time wanted = sleep_time{ .seconds = cast::saturate<i64>(ns / 1000000000), .nanos = cast::saturate<i64>(ns % 1000000000) };
         mut sleep_time left = default;
-        unsafe { _ = nanosleep(&wanted, mut &left); }
+        unsafe { nanosleep(std::raw::address_of(wanted), std::raw::address_of(mut left)); }
     }
 
     void yield_now() {
-        unsafe { _ = sched_yield(); }
+        unsafe { sched_yield(); }
     }
 
     void spin_hint() {
@@ -298,7 +294,7 @@ namespace std::raw {
     }
 
     unsafe void stack_switch(mut std::raw::fiber_context& from, std::raw::fiber_context& to) {
-        unsafe { edax_stack_switch(mut &from, &to); }
+        unsafe { edax_stack_switch(std::raw::address_of(mut from), std::raw::address_of(to)); }
     }
 
     unsafe std::raw::fiber_context stack_start(std::raw_ptr<mut u8> top, std::fn_ptr<void(std::raw_ptr<mut u8>)> entry,
@@ -327,7 +323,6 @@ namespace std {
     private thread_local mut usize current_fiber = 0;
 
     class fiber_stack {
-    public:
         static fiber_stack make(usize size) {
             mut usize page = 4096;
             unsafe {
@@ -342,7 +337,7 @@ namespace std {
                 if (cast::reinterpret<usize>(base) == ~0usize || !base) {
                     std::panic(f"std::fiber_stack::make: no memory for a stack of {length} bytes");
                 }
-                _ = std::raw::mprotect(base, page, 0);   // the guard page: PROT_NONE
+                std::raw::mprotect(base, page, 0);   // the guard page: PROT_NONE
                 out.base = base;
             }
             out.length = length;
@@ -358,11 +353,10 @@ namespace std {
 
         ~fiber_stack() {
             if (this.base) {
-                unsafe { _ = std::raw::munmap(this.base, this.guard + this.length); }
+                unsafe { std::raw::munmap(this.base, this.guard + this.length); }
             }
         }
 
-    private:
         // The mapping: the guard page, then the stack.
         std::raw_ptr<mut u8> base = nullptr;
         usize length = 0;
@@ -390,7 +384,6 @@ namespace std {
     }
 
     class fiber {
-    public:
         static fiber make(std::function<void(), std::sendable> body) {
             return std::fiber::with_stack(move body, 65536);
         }
@@ -453,7 +446,6 @@ namespace std {
             }
         }
 
-    private:
         // On the heap, so the contexts stay put when the fiber moves.
         std::raw_ptr<mut fiber_state> state = nullptr;
     }

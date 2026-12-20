@@ -275,7 +275,6 @@ namespace std::ui {
     }
 
     class fonts {
-    public:
         static fonts make() {
             return fonts::from_faces(std::text::font::default_sans(), std::text::font::default_sans_semibold(), std::text::font::default_mono());
         }
@@ -391,7 +390,7 @@ namespace std::ui {
                 }
                 this.changes += 1;
             }
-            _ = this.glyphs.insert(key, g);
+            this.glyphs.insert(key, g);
             return g;
         }
 
@@ -414,7 +413,6 @@ namespace std::ui {
         std::darray<u8>& atlas_pixels() { return this.atlas_data; }
         u64 version() { return this.changes; }
 
-    private:
         std::text::font& font_of(font_face which) {
             if (which == font_face::semibold) {
                 return this.semibold_face;
@@ -480,7 +478,7 @@ namespace std::ui {
         }
 
         void pop_clip() mut {
-            _ = this.clip_stack.pop();
+            this.clip_stack.pop();
         }
 
         rect current_clip() {
@@ -1230,7 +1228,7 @@ namespace std::ui {
             f32 step = f.line_height(style);
             mut f32 y = at.y;
             for (text_line l : lines) {
-                _ = this.text(mut f, vec2{ .x = at.x, .y = y }, content.slice(l.start, l.end), style);
+                this.text(mut f, vec2{ .x = at.x, .y = y }, content.slice(l.start, l.end), style);
                 y += step;
             }
             return y - at.y;
@@ -1384,42 +1382,6 @@ namespace std::ui {
         add_indices(mut list, base);
     }
 
-    std::string upper(std::str text) {
-        std::str capitals = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-        mut std::string out = std::string::with_capacity(text.length());
-        mut usize i = 0;
-        while (i < text.length()) {
-            (_, usize n) = char_at(text, i);
-            u8 b = text.byte(i);
-            if (n == 1 && b >= 97 && b <= 122) {
-                usize k = cast<usize>(b - 97);
-                out.push_str(capitals.slice(k, k + 1));
-            } else {
-                out.push_str(text.slice(i, i + n));
-            }
-            i += n;
-        }
-        return out;
-    }
-
-    std::string lower(std::str text) {
-        std::str small = "abcdefghijklmnopqrstuvwxyz";
-        mut std::string out = std::string::with_capacity(text.length());
-        mut usize i = 0;
-        while (i < text.length()) {
-            (_, usize n) = char_at(text, i);
-            u8 b = text.byte(i);
-            if (n == 1 && b >= 65 && b <= 90) {
-                usize k = cast<usize>(b - 65);
-                out.push_str(small.slice(k, k + 1));
-            } else {
-                out.push_str(text.slice(i, i + n));
-            }
-            i += n;
-        }
-        return out;
-    }
-
     private void add_box(mut draw_list& list, rect r, color top, color bottom, f32 radius, f32 width, f32 blur) {
         if (r.width <= 0.0 || r.height <= 0.0) {
             return;
@@ -1442,7 +1404,6 @@ namespace std::ui {
     // ---- painters and skins -------------------------------------------------------------------------
 
     view class painter {
-    public:
         f32 text(vec2 at, std::str content, text_style style) mut {
             return this.list.text(mut this.faces, at, content, style);
         }
@@ -1450,7 +1411,7 @@ namespace std::ui {
         void centered_text(rect r, std::str content, text_style style) mut {
             vec2 extent = this.faces.measure(content, style);
             vec2 at = vec2{ .x = r.x + ((r.width - extent.x) * 0.5).round(), .y = r.y + ((r.height - extent.y) * 0.5).round() };
-            _ = this.list.text(mut this.faces, at, content, style);
+            this.list.text(mut this.faces, at, content, style);
         }
 
         vec2 measure(std::str content, text_style style) mut {
@@ -1465,7 +1426,6 @@ namespace std::ui {
     }
 
     class skin {
-    public:
         static skin standard() {
             return skin{
                 .button = [](mut painter& p, button_part& b) { paint::button(mut p, b); },
@@ -1711,7 +1671,7 @@ namespace std::ui {
             p.list.regular_polygon(center, arrow, 3, 90.0 + 90.0 * h.amount, colors.text_muted);
             text_style style = p.tokens.style(text_role::label, colors.text);
             f32 height = p.faces.line_height(style);
-            _ = p.text(vec2{ .x = h.bounds.x + 24.0, .y = h.bounds.y + ((h.bounds.height - height) * 0.5).round() }, h.label, style);
+            p.text(vec2{ .x = h.bounds.x + 24.0, .y = h.bounds.y + ((h.bounds.height - height) * 0.5).round() }, h.label, style);
         }
 
         void window(mut painter& p, window_part& w) {
@@ -1729,7 +1689,7 @@ namespace std::ui {
             p.list.stroke(w.bounds, colors.border, radius, 1.0);
             text_style style_of_title = p.tokens.style(text_role::title, colors.text);
             f32 height = p.faces.line_height(style_of_title);
-            _ = p.text(vec2{ .x = w.title_bar.x + style.padding, .y = w.title_bar.y + ((w.title_bar.height - height) * 0.5).round() }, w.title, style_of_title);
+            p.text(vec2{ .x = w.title_bar.x + style.padding, .y = w.title_bar.y + ((w.title_bar.height - height) * 0.5).round() }, w.title, style_of_title);
             color grip = colors.text_faint.with_alpha(0.35 + 0.65 * w.grip.hover);
             vec2 corner = vec2{ .x = w.bounds.right() - 4.0, .y = w.bounds.bottom() - 4.0 };
             for (u32 i : 1..4) {
@@ -1754,7 +1714,7 @@ namespace std::ui {
             p.list.regular_polygon(center, 4.0, 3, 90.0 + 90.0 * h.amount, colors.text_faint.mix(colors.text, h.state.hover));
             text_style style = p.tokens.style(text_role::body, colors.text);
             f32 height = p.faces.line_height(style);
-            _ = p.text(vec2{ .x = h.bounds.x + 20.0, .y = h.bounds.y + ((h.bounds.height - height) * 0.5).round() }, h.label, style);
+            p.text(vec2{ .x = h.bounds.x + 20.0, .y = h.bounds.y + ((h.bounds.height - height) * 0.5).round() }, h.label, style);
             if (h.state.focused) {
                 p.list.stroke(h.bounds.expanded(2.0), colors.focus, p.tokens.radius.small + 2.0, 2.0);
             }
@@ -1790,7 +1750,7 @@ namespace std::ui {
             }
             text_style style = p.tokens.style(text_role::body, if (i.selected) { colors.primary } else { colors.text });
             f32 height = p.faces.line_height(style);
-            _ = p.text(vec2{ .x = i.bounds.x + 10.0, .y = i.bounds.y + ((i.bounds.height - height) * 0.5).round() }, i.label, style);
+            p.text(vec2{ .x = i.bounds.x + 10.0, .y = i.bounds.y + ((i.bounds.height - height) * 0.5).round() }, i.label, style);
             if (i.selected) {
                 f32 size = 10.0;
                 p.list.tick(rect{ .x = i.bounds.right() - 10.0 - size, .y = i.bounds.y + (i.bounds.height - size) * 0.5, .width = size, .height = size }, 1.8, colors.primary);
@@ -1879,7 +1839,7 @@ namespace std::ui {
                 p.list.draw_icon(t.symbol, rect{ .x = x.round(), .y = (t.bounds.y + (t.bounds.height - icon_size) * 0.5).round(), .width = icon_size, .height = icon_size }, style.color);
                 x += icon_size + 6.0;
             }
-            _ = p.text(vec2{ .x = x.round(), .y = (t.bounds.y + (t.bounds.height - size.y) * 0.5).round() }, t.title, style);
+            p.text(vec2{ .x = x.round(), .y = (t.bounds.y + (t.bounds.height - size.y) * 0.5).round() }, t.title, style);
             if (t.closable) {
                 vec2 c = t.close.center();
                 if (t.close_hover > 0.0) {
@@ -2081,7 +2041,7 @@ namespace std::ui {
                 p.list.draw_icon(if (h.amount > 0.5) { icon::chevron_down } else { icon::chevron_right }, mark, ink);
                 text_style style = p.tokens.style(text_role::overline, ink);
                 f32 height = p.faces.line_height(style);
-                std::string caps = upper(h.label);
+                std::string caps = h.label.to_upper();
                 f32 used = p.text(vec2{ .x = mark.right() + 6.0, .y = h.bounds.y + ((h.bounds.height - height) * 0.5).round() }, caps.as_str(), style);
                 f32 line_x = mark.right() + 6.0 + used + 10.0;
                 if (line_x < h.bounds.right() - 4.0) {
@@ -2105,7 +2065,7 @@ namespace std::ui {
                 p.list.stroke(w.bounds, colors.border, radius, 1.0);
                 text_style title = p.tokens.style(text_role::label, colors.text);
                 f32 height = p.faces.line_height(title);
-                _ = p.text(vec2{ .x = w.title_bar.x + style.padding + 2.0, .y = w.title_bar.y + ((w.title_bar.height - height) * 0.5).round() }, w.title, title);
+                p.text(vec2{ .x = w.title_bar.x + style.padding + 2.0, .y = w.title_bar.y + ((w.title_bar.height - height) * 0.5).round() }, w.title, title);
                 color grip = colors.text_faint.with_alpha(0.3 + 0.7 * w.grip.hover);
                 vec2 corner_at = vec2{ .x = w.bounds.right() - 3.0, .y = w.bounds.bottom() - 3.0 };
                 for (u32 i : 1..3) {
@@ -2131,7 +2091,7 @@ namespace std::ui {
                 p.list.draw_icon(if (h.amount > 0.5) { icon::chevron_down } else { icon::chevron_right }, mark, colors.text_faint.mix(colors.text, h.state.hover));
                 text_style style = p.tokens.style(text_role::body, colors.text);
                 f32 height = p.faces.line_height(style);
-                _ = p.text(vec2{ .x = mark.right() + 5.0, .y = h.bounds.y + ((h.bounds.height - height) * 0.5).round() }, h.label, style);
+                p.text(vec2{ .x = mark.right() + 5.0, .y = h.bounds.y + ((h.bounds.height - height) * 0.5).round() }, h.label, style);
                 if (h.state.focused) {
                     p.list.stroke(h.bounds.expanded(1.0), colors.focus, p.tokens.radius.small + 1.0, 1.5);
                 }
@@ -2166,7 +2126,7 @@ namespace std::ui {
                 }
                 text_style style = p.tokens.style(text_role::body, colors.text);
                 f32 height = p.faces.line_height(style);
-                _ = p.text(vec2{ .x = i.bounds.x + 8.0, .y = i.bounds.y + ((i.bounds.height - height) * 0.5).round() }, i.label, style);
+                p.text(vec2{ .x = i.bounds.x + 8.0, .y = i.bounds.y + ((i.bounds.height - height) * 0.5).round() }, i.label, style);
                 if (i.selected) {
                     f32 size = 12.0;
                     p.list.draw_icon(icon::checkmark, rect{ .x = i.bounds.right() - 8.0 - size, .y = i.bounds.y + ((i.bounds.height - size) * 0.5).round(), .width = size, .height = size }, colors.primary);
@@ -2273,7 +2233,7 @@ namespace std::ui {
                     p.list.draw_icon(t.symbol, rect{ .x = x, .y = (t.bounds.y + (t.bounds.height - 14.0) * 0.5).round(), .width = 14.0, .height = 14.0 }, tint);
                     x += 20.0;
                 }
-                _ = p.text(vec2{ .x = x, .y = (t.bounds.y + (t.bounds.height - size.y) * 0.5).round() }, t.title, style);
+                p.text(vec2{ .x = x, .y = (t.bounds.y + (t.bounds.height - size.y) * 0.5).round() }, t.title, style);
                 if (t.closable) {
                     if (t.close_hover > 0.0) {
                         p.list.fill(t.close, colors.text.with_alpha(0.1 * t.close_hover), p.tokens.radius.small);
@@ -2566,7 +2526,7 @@ namespace std::ui {
         (usize from, usize to) = edit.selection();
         edit.undo_steps.push(text.clone());
         if (edit.undo_steps.length() > 100) {
-            _ = edit.undo_steps.remove(0);
+            edit.undo_steps.remove(0);
         }
         edit.redo_steps.clear();
         std::string next = spliced(text.as_str(), from, to, with);
@@ -2900,7 +2860,6 @@ namespace std::ui {
 
     template<type T>
     class form {
-    public:
         static form<T> annotated() {
             return form<T>{};
         }
@@ -3090,7 +3049,6 @@ namespace std::ui {
 
     template<type T>
     class undo_history {
-    public:
         static undo_history<T> make(usize limit) {
             return undo_history<T>{ .limit = limit.max(1) };
         }

@@ -2,7 +2,6 @@
 import std;
 struct point { u32 x = 0; }
 class numbers {
-public:
     u32 n = 0;
     std::option<u32> next() mut { return std::none; }
 }

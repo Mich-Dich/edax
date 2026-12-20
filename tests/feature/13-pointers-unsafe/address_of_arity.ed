@@ -1,0 +1,6 @@
+// feature 13: std::raw::address_of takes one place.
+import std;
+void addresses() {
+    u32 value = 5;
+    std::raw_ptr<u32> two = std::raw::address_of(value, value);   //~ error[E4030]: 'std::raw::address_of' takes one place
+}

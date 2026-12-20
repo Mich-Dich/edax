@@ -3,7 +3,6 @@ import std;
 
 namespace std::ui::display {
     class presenter {
-    public:
         static std::result<presenter, std::ui::display::error> make(mut std::windowing::gl_window& win) {
             mut std::windowing::opengl::frame frame = win.begin_frame();
             return match (std::ui::opengl::renderer<api>::make(frame)) {
@@ -30,7 +29,6 @@ namespace std::ui::display {
             return shot;
         }
 
-    private:
         std::ui::opengl::renderer<api>  lists;
 
         void paint(std::windowing::opengl::frame& frame, std::ui::draw_list& list, std::ui::fonts& fonts, std::ui::color background) mut {
@@ -46,7 +44,6 @@ namespace std::ui::display {
     }
 
     class screen {
-    public:
         static std::result<screen, std::ui::display::error> open(mut std::windowing::system& sys, std::ui::display::window_options options) {
             mut std::windowing::gl_window win = match (sys.create_gl_window(std::windowing::window::config{
                 .title = options.title,
@@ -76,7 +73,6 @@ namespace std::ui::display {
             return p.draw_and_capture(mut win, list, fonts, background);
         }
 
-    private:
         std::windowing::gl_window       win;
         presenter                         p;
     }

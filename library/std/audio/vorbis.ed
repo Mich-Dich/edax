@@ -22,7 +22,7 @@ namespace std::audio {
             usize first = this.at >> 3;
             if (first + 8 <= this.bytes.length()) {   // one load: 32 bits from any bit offset fit in 8 bytes
                 mut u64 word = 0;
-                unsafe { std::raw::copy(cast::reinterpret<std::raw_ptr<mut u8>>(mut &word), this.bytes.as_ptr().offset(first), 8); }
+                unsafe { std::raw::copy(cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut word)), this.bytes.as_ptr().offset(first), 8); }
                 u64 mask = (1u64 << cast<u64>(n & 63)) -% 1;
                 return cast::truncate<u32>((word >> cast<u64>(this.at & 7)) & mask);
             }
@@ -663,7 +663,6 @@ namespace std::audio {
     }
 
     class vorbis_stream {
-    public:
         static std::result<vorbis_stream, decode_error> open(std::darray<u8> file) {
             mut vorbis_stream s = vorbis_stream{
                 .file = move file,
@@ -810,7 +809,6 @@ namespace std::audio {
             return std::ok(point.end);
         }
 
-    private:
         std::darray<u8>                 file;
         u32                             serial;             // the logical stream read
         std::option<ogg_page>           page;               // the page packets come from
@@ -1007,7 +1005,7 @@ namespace std::audio {
                     m.mux.push(if (submaps > 1) { r.bits(4) } else { 0 });
                 }
                 for (u32 j : 0..submaps) {
-                    _ = r.bits(8);
+                    r.bits(8);
                     u32 floor = r.bits(8);
                     u32 residue = r.bits(8);
                     if (cast<usize>(floor) >= this.floors.length() || cast<usize>(residue) >= this.residues.length()) { return std::error(decode_error::damaged); }

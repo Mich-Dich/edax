@@ -12,18 +12,15 @@ interface lookup : assets {
 }
 
 class table : assets {
-public:
     u32 find(u32 id) override { return id * 2; }
 }
 
 class bad_table : assets {   //~ error[E4231]: 'bad_table' implements 'assets', which requires std::shareable, but 'bad_table' isn't
-public:
     std::raw_ptr<mut u32> cache = nullptr;
     u32 find(u32 id) override { return id; }
 }
 
 class bad_lookup : lookup {   //~ error[E4231]: 'bad_lookup' implements 'lookup', which requires std::shareable
-public:
     std::raw_ptr<mut u32> cache = nullptr;
     u32 find(u32 id) override { return id; }
     u32 count() override { return 0; }

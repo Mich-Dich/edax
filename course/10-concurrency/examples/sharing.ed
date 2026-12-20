@@ -7,11 +7,11 @@ i32 main() {
     {
         // [&hits] and [&log], not `mut &`: synchronized types change through immutable references.
         std::thread::scoped_handle<void> a = std::thread::spawn([&hits, &log]() {
-            for (u32 i : 0..100) { _ = hits.fetch_wrapping_add(1, std::memory_order::relaxed); }
+            for (u32 i : 0..100) { hits.fetch_wrapping_add(1, std::memory_order::relaxed); }
             log.lock()->push(1);                     // the guard unlocks at the end of the statement
         });
         std::thread::scoped_handle<void> b = std::thread::spawn([&hits, &log]() {
-            for (u32 i : 0..100) { _ = hits.fetch_wrapping_add(1, std::memory_order::relaxed); }
+            for (u32 i : 0..100) { hits.fetch_wrapping_add(1, std::memory_order::relaxed); }
             log.lock()->push(2);
         });
         a.join();

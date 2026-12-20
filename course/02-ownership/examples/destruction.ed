@@ -2,10 +2,8 @@
 import std;
 
 class noisy {
-public:
     static noisy make(std::str name) { return noisy{ .label = std::string::from(name) }; }
     ~noisy() { std::println(f"destroy {label}"); }
-private:
     std::string label;
 }
 

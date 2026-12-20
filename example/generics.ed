@@ -17,7 +17,6 @@ std::option<T> largest(std::darray<T>& items) {
 // A generic container: a stack that keeps at most `N` items (a value parameter).
 template<type T, usize N>
 class bounded_stack {
-public:
     usize length() { return this.items.length(); }
     usize capacity() { return N; }
 
@@ -42,7 +41,6 @@ public:
 
     compile_time check (N > 0) else "a bounded_stack needs room for at least one item";
 
-private:
     std::darray<T> items = default;
 }
 

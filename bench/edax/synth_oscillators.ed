@@ -11,9 +11,9 @@ i32 main() {
         mut std::audio::synth_voice note = std::audio::synth_voice::make(shapes[cast<usize>(n % 4)], hertz);
         note.length = 0.2;
         note.loudness = std::audio::envelope::make(0.005, 0.05, 0.6, 0.04);
-        _ = note.set(std::audio::control_index<std::audio::synth_voice>("detune"), 7.0, 0);
-        _ = note.set(std::audio::control_index<std::audio::synth_voice>("cutoff"), 3000.0, 0);
-        _ = note.set(std::audio::control_index<std::audio::synth_voice>("resonance"), 2.0, 0);
+        note.set(std::audio::control_index<std::audio::synth_voice>("detune"), 7.0, 0);
+        note.set(std::audio::control_index<std::audio::synth_voice>("cutoff"), 3000.0, 0);
+        note.set(std::audio::control_index<std::audio::synth_voice>("resonance"), 2.0, 0);
         std::audio::sound s = std::audio::render(move note, 48000, 0.25);
         frames += s.audio.frames();
         for (f32 x : s.audio.samples) { level += cast<f64>(x.abs()); }

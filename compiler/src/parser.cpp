@@ -317,6 +317,8 @@ private:
         return diags_.report(code, span, std::move(message), std::move(label));
     }
 
+    bool in_generate_ = false;   // inside an annotation's generate block, whose methods keep access sections
+
     [[noreturn]] void fail(DiagCode code, Span span, std::string message, std::string label = {},
                            std::vector<Note> notes = {}) {
         report(code, span, std::move(message), std::move(label)).notes = std::move(notes);
@@ -584,7 +586,15 @@ private:
             case TokenKind::kw_thread_local: m.is_thread_local = true; break;
             case TokenKind::kw_compile_time: m.is_compile_time = true; break;
             case TokenKind::kw_run_time: m.is_run_time = true; break;
-            case TokenKind::kw_unsafe: m.is_unsafe = true; break;
+            case TokenKind::kw_unsafe:
+                if (peek(1).kind == TokenKind::at) {   // `unsafe @std::never_zero` (spec 34): an unchecked promise
+                    advance();
+                    m.annotations.push_back(parse_annotation_use());
+                    m.annotations.back().is_unsafe = true;
+                    continue;
+                }
+                m.is_unsafe = true;
+                break;
             case TokenKind::identifier:   // `open` is a keyword only before `class` (spec 01, 07)
                 if (cur().text == "annotation" && peek(1).kind == TokenKind::l_paren && ctx == MemberContext::top_level) {
                     parse_annotation_targets(m);
@@ -722,6 +732,8 @@ private:
         if (!at(TokenKind::l_brace)) fail_unexpected("'{' to start the generate block");
         Span   open   = advance().span;
         Access access = Access::public_;
+        bool   saved_generate = std::exchange(in_generate_, true);   // its own sections: `private:` helpers
+        struct restore_generate { bool& flag; bool value; ~restore_generate() { flag = value; } } restore{in_generate_, saved_generate};
         while (!at(TokenKind::r_brace) && !at(TokenKind::eof)) {
             std::size_t before = pos_;
             try {
@@ -1138,6 +1150,15 @@ private:
             return parse_type_decl(m, DeclKind::struct_);
         }
         if (at(TokenKind::identifier) && cur().text == "implement" && peek(1).kind != TokenKind::l_paren) return parse_implement(m);
+        if (!m.is_compile_time && at(TokenKind::kw_type) && peek(1).kind == TokenKind::identifier && peek(2).kind == TokenKind::eq) {
+            // `type id = u32;` (spec 14): a type alias, the same as `compile_time type id = u32;`
+            if (m.is_static || m.is_singleton || m.is_thread_local || m.is_mut) {
+                report(DiagCode::E2001, cur().span, "a type alias has no storage: write 'type name = T;'", "remove the storage");
+            }
+            m.is_compile_time = true;
+            m.is_static = m.is_singleton = m.is_thread_local = m.is_mut = false;
+            return parse_function_or_variable(m, MemberContext::top_level, Access::none);
+        }
         switch (cur().kind) {
         case TokenKind::kw_import: return parse_import(m);
         case TokenKind::kw_struct: return parse_type_decl(m, DeclKind::struct_);
@@ -1322,6 +1343,21 @@ private:
                 .notes.push_back(Note{"a struct's private fields and methods go in its block in the .ed, without a section", std::nullopt});
         } else if (ctx == MemberContext::interface) {
             report(DiagCode::E2001, from(label), "interfaces have no access sections", "remove this");
+        } else if (ctx == MemberContext::class_ && !in_generate_) {
+            // A class follows the struct rule (spec 06): the members in its header are public, the
+            // ones only in its .ed are private. `protected:` starts a section of protected members,
+            // `public:` ends one.
+            if (k == TokenKind::kw_private) {
+                report(DiagCode::E2021, from(label), "a class has no 'private:' section", "remove this label")
+                    .notes.push_back(Note{"a class's private members are the ones only in its block in the .ed, as for a struct", std::nullopt});
+                return true;
+            }
+            if (k == TokenKind::kw_public && access != Access::protected_) {
+                report(DiagCode::E2021, from(label), "'public:' only ends a 'protected:' section: class members are public by default",
+                       "remove this label")
+                    .notes.push_back(Note{"the members in a class's header are public; the ones only in its .ed are private", std::nullopt});
+                return true;
+            }
         }
         access = k == TokenKind::kw_public ? Access::public_ : k == TokenKind::kw_protected ? Access::protected_ : Access::private_;
         return true;
@@ -2801,11 +2837,19 @@ private:
         case TokenKind::bang: op = UnaryOp::logical_not; break;
         case TokenKind::tilde: op = UnaryOp::bit_not; break;
         case TokenKind::star: op = UnaryOp::deref; break;
-        case TokenKind::amp: op = UnaryOp::address_of; break;
+        case TokenKind::amp:
+            report(DiagCode::E2041, cur().span, "'&' in an expression is not an address: '&' only spells reference types",
+                   "not an address-of operator")
+                .notes.push_back(Note{"a raw address is 'std::raw::address_of(x)'; a mutable one is 'std::raw::address_of(mut x)'", std::nullopt});
+            op = UnaryOp::address_of;
+            break;
         case TokenKind::kw_move: op = UnaryOp::move; break;
         case TokenKind::at: return parse_hinted_call();
         case TokenKind::kw_mut:
             if (peek(1).kind == TokenKind::amp) {
+                report(DiagCode::E2041, Span{id_, cur().span.begin, peek(1).span.end},
+                       "'mut &' in an expression is not an address: '&' only spells reference types", "not an address-of operator")
+                    .notes.push_back(Note{"a mutable raw address is 'std::raw::address_of(mut x)'", std::nullopt});
                 advance();
                 op = UnaryOp::address_of_mut;
             } else {

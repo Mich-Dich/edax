@@ -11,7 +11,6 @@ namespace std::filesystem {
     // A path in the file system, as text. Parts are separated by `/`. A path that starts with `/`
     // is an operating-system path, which no mount table sees.
     class path {
-    public:
         // A path with a copy of `text` (allocates).
         static path from(std::str text);
 
@@ -176,7 +175,6 @@ namespace std::filesystem {
     // directories on the way down (depth first) or of one level (breadth first).
     template<type P = path>
     class walker {
-    public:
         // The next entry, or `none` at the end.
         std::option<walk_entry<P>> next() mut;
 
@@ -241,7 +239,6 @@ namespace std::filesystem {
     // files under `root`; `native::os()` takes paths as they are (relative ones to the working
     // directory).
     class native : std::filesystem::source {
-    public:
         static native at(path root);
         static native os();
         std::result<std::unique_ptr<stream>, std::io_error> open(std::str at, open_mode mode) override;
@@ -258,7 +255,6 @@ namespace std::filesystem {
     // made with `share` use the same files, so a program can keep one to add files after mounting
     // the other.
     class memory : std::filesystem::source {
-    public:
         static memory make();
         // Adds or replaces the file `at` (its directories exist implicitly).
         void add(std::str at, std::span<u8> bytes);
@@ -280,7 +276,6 @@ namespace std::filesystem {
     // once; `map` hands out its files without copying, and reads are copies out of it. A lookup
     // is a binary search of the index by the path's hash.
     class archive : std::filesystem::source {
-    public:
         // Opens the archive at `p`, which must end up at a file on disk; `invalid_data` when it
         // isn't an archive.
         static std::result<archive, std::io_error> load(path& p, implicit compile_time std::call_site where);
@@ -306,8 +301,7 @@ namespace std::filesystem {
     // A mounted source. Destroying it (or `unmount`) takes the source out of its table; reads that
     // already started finish first.
     @std::must_use
-    class mounted : unsafe std::sendable {
-    public:
+    class mounted {
         // The prefix it is mounted at.
         std::str prefix();
         // Unmounts now.
@@ -317,7 +311,6 @@ namespace std::filesystem {
 
     // A file's bytes in memory, mapped or held by its source (`map`).
     class mapped : unsafe std::sendable, unsafe std::shareable {
-    public:
         std::span<u8> bytes();
         usize length();
     }
@@ -326,8 +319,7 @@ namespace std::filesystem {
     // removed, renamed), so a program can rebuild or reload when a source changes (dynamic
     // libraries, "Hot reload"). Changes come as paths of the table that watched. Linux: inotify.
     // Closing happens when it is destroyed.
-    class watcher : unsafe std::sendable {
-    public:
+    class watcher {
         // The files changed since the last call, each once, without waiting.
         std::darray<path> changes() mut;
 
@@ -504,7 +496,6 @@ namespace std::filesystem {
     // A file written in order (logs, recordings, telemetry) that moves on to a new file by size or
     // by day, all through the table its path resolves in. Missing directories are created.
     class rotating_file : std::writer {
-    public:
         static std::result<rotating_file, std::io_error> open(path p, rotating_options o,
                                                               implicit compile_time std::call_site where);
         // The path it writes to.

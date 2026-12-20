@@ -4,7 +4,6 @@ import std;
 // A fixed-capacity queue that overwrites its oldest element when full.
 template<type T, usize N>
 class ring {
-public:
     // Adds a value; when the ring is full the oldest one is dropped (and returned).
     std::option<T> push(T value) mut {
         compile_time check (N > 0) else "a ring needs room for at least one value";
@@ -28,7 +27,6 @@ public:
 
     usize length() { return count; }
 
-private:
     std::array<std::option<T>, N> slots = default;
     usize start = 0;
     usize count = 0;

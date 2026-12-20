@@ -25,8 +25,7 @@ namespace std::audio {
     }
 
     // A stream's counters, shared by the stream and its audio thread.
-    private class stream_shared : unsafe std::sendable, unsafe std::shareable {
-    public:
+    private class stream_shared {
         static stream_shared make() {
             return stream_shared{
                 .stop_asked = std::atomic<u32>::make(0),
@@ -89,13 +88,12 @@ namespace std::audio {
         }
 
         u64 frames() { return this.played.load(std::memory_order::acquire); }
-        void add_frames(u64 n) { _ = this.played.fetch_wrapping_add(n, std::memory_order::release); }
+        void add_frames(u64 n) { this.played.fetch_wrapping_add(n, std::memory_order::release); }
         u32 underruns() { return this.underrun_count.load(std::memory_order::acquire); }
-        void add_underrun() { _ = this.underrun_count.fetch_wrapping_add(1, std::memory_order::release); }
+        void add_underrun() { this.underrun_count.fetch_wrapping_add(1, std::memory_order::release); }
         bool realtime() { return this.scheduled.load(std::memory_order::acquire) != 0; }
         void set_realtime(bool on) { this.scheduled.store(if (on) { 1 } else { 0 }, std::memory_order::release); }
 
-    private:
         std::atomic<u32>    stop_asked;         // 1: the audio thread should end
         std::atomic<u32>    current;            // stream_state: 0 running, 1 stopped, 2 lost
         std::atomic<u64>    played;             // frames handed to the device
@@ -107,7 +105,7 @@ namespace std::audio {
     // Asks for SCHED_FIFO at `priority` for the calling thread; whether it was granted
     private bool make_realtime(i32 priority) {
         i32 p = priority.clamp(1, 99);
-        unsafe { return pthread_setschedparam(pthread_self(), sched_fifo, &p) == 0; }
+        unsafe { return pthread_setschedparam(pthread_self(), sched_fifo, std::raw::address_of(p)) == 0; }
     }
 
     // `options` checked: the values a device can be asked for
@@ -183,7 +181,7 @@ namespace std::audio {
 
     private std::result<opened_pcm, error> open_pcm_for(std::audio::alsa::functions& calls, std::str device, u32 rate, u32 channels, u32 latency, i32 direction) {
         mut std::raw_ptr<mut u8> handle = nullptr;
-        i32 opened = unsafe { calls.snd_pcm_open(mut &handle, device.as_ptr(), direction, 0) };
+        i32 opened = unsafe { calls.snd_pcm_open(std::raw::address_of(mut handle), device.as_ptr(), direction, 0) };
         if (opened < 0 || !handle) {
             if (opened == errno_busy) { return std::error(error::device_busy); }
             return std::error(error::no_device);
@@ -200,11 +198,11 @@ namespace std::audio {
             if (set == 0) {
                 mut u64 buffer_frames = 0;
                 mut u64 period_frames = 0;
-                unsafe { _ = calls.snd_pcm_get_params(handle, mut &buffer_frames, mut &period_frames); }
+                unsafe { calls.snd_pcm_get_params(handle, std::raw::address_of(mut buffer_frames), std::raw::address_of(mut period_frames)); }
                 return std::ok(opened_pcm{ .handle = handle, .device_format = candidate, .buffered = cast::truncate<u32>(buffer_frames) });
             }
         }
-        unsafe { _ = calls.snd_pcm_close(handle); }
+        unsafe { calls.snd_pcm_close(handle); }
         return std::error(error::format_unsupported);
     }
 
@@ -291,8 +289,8 @@ namespace std::audio {
             usize frame_bytes = cast<usize>(format.channels) * (if (device_format == sample_format::int16) { 2 } else { 4 });
             if (!write_block(calls, handle, bytes, block, frame_bytes, shared)) {
                 unsafe {
-                    _ = calls.snd_pcm_drop(handle);
-                    _ = calls.snd_pcm_close(handle);
+                    calls.snd_pcm_drop(handle);
+                    calls.snd_pcm_close(handle);
                 }
                 handle = nullptr;
                 (*shared).set_state(stream_state::lost);
@@ -303,8 +301,8 @@ namespace std::audio {
         }
         if (handle) {
             unsafe {
-                _ = calls.snd_pcm_drop(handle);
-                _ = calls.snd_pcm_close(handle);
+                calls.snd_pcm_drop(handle);
+                calls.snd_pcm_close(handle);
             }
         }
         (*shared).set_state(stream_state::stopped);
@@ -374,14 +372,14 @@ namespace std::audio {
                 std::raw_ptr<mut f32> out = *cast::reinterpret<std::raw_ptr<std::raw_ptr<mut f32>>>(d.offset(24));
                 std::raw_ptr<mut u32> chunk = *cast::reinterpret<std::raw_ptr<std::raw_ptr<mut u32>>>(d.offset(32));
                 if (!out || !chunk) {
-                    _ = calls.pw_stream_queue_buffer(this.pw_stream, b);
+                    calls.pw_stream_queue_buffer(this.pw_stream, b);
                     return;
                 }
                 if (!this.checked) {
                     this.checked = true;
                     mut i32 policy = 0;
                     mut std::array<i32, 4> param = default;
-                    if (pthread_getschedparam(pthread_self(), mut &policy, mut &param[0]) == 0) {
+                    if (pthread_getschedparam(pthread_self(), std::raw::address_of(mut policy), std::raw::address_of(mut param[0])) == 0) {
                         (*this.shared).set_realtime(policy == 1 || policy == 2);
                     }
                 }
@@ -398,7 +396,7 @@ namespace std::audio {
                 *chunk = 0;
                 *chunk.offset(1) = cast::truncate<u32>(count * 4);
                 *chunk.offset(2) = cast::truncate<u32>(stride);
-                _ = calls.pw_stream_queue_buffer(this.pw_stream, b);
+                calls.pw_stream_queue_buffer(this.pw_stream, b);
                 this.frame += cast<u64>(frames);
                 (*this.shared).add_frames(cast<u64>(frames));
             }
@@ -415,14 +413,14 @@ namespace std::audio {
                 std::raw_ptr<f32> data = *cast::reinterpret<std::raw_ptr<std::raw_ptr<f32>>>(d.offset(24));
                 std::raw_ptr<u32> chunk = *cast::reinterpret<std::raw_ptr<std::raw_ptr<u32>>>(d.offset(32));
                 if (!data || !chunk) {
-                    _ = calls.pw_stream_queue_buffer(this.pw_stream, b);
+                    calls.pw_stream_queue_buffer(this.pw_stream, b);
                     return;
                 }
                 if (!this.checked) {
                     this.checked = true;
                     mut i32 policy = 0;
                     mut std::array<i32, 4> param = default;
-                    if (pthread_getschedparam(pthread_self(), mut &policy, mut &param[0]) == 0) {
+                    if (pthread_getschedparam(pthread_self(), std::raw::address_of(mut policy), std::raw::address_of(mut param[0])) == 0) {
                         (*this.shared).set_realtime(policy == 1 || policy == 2);
                     }
                 }
@@ -435,7 +433,7 @@ namespace std::audio {
                 for (usize i : 0..count) { this.samples[i] = *data.offset(first + i); }
                 take_block_of(mut *this.fill, this.samples, count, block_info{ .frame = this.frame,
                     .frames = cast::truncate<u32>(frames), .rate = this.rate, .channels = this.channels }, this.ban_heap);
-                _ = calls.pw_stream_queue_buffer(this.pw_stream, b);
+                calls.pw_stream_queue_buffer(this.pw_stream, b);
                 this.frame += cast<u64>(frames);
                 (*this.shared).add_frames(cast<u64>(frames));
             }
@@ -519,7 +517,7 @@ namespace std::audio {
             u32 flags = std::audio::pipewire::flag_autoconnect | std::audio::pipewire::flag_map_buffers | std::audio::pipewire::flag_rt_process;
             u32 direction = if (capture) { std::audio::pipewire::direction_input } else { std::audio::pipewire::direction_output };
             mut error failed = error::platform_error;
-            if (calls.pw_stream_connect(s, direction, std::audio::pipewire::id_any, flags, &params[0], 1) < 0) {
+            if (calls.pw_stream_connect(s, direction, std::audio::pipewire::id_any, flags, std::raw::address_of(params[0]), 1) < 0) {
                 failed = error::no_device;
             } else if (calls.pw_thread_loop_start(loop) < 0) {
                 failed = error::thread_failed;
@@ -541,13 +539,13 @@ namespace std::audio {
         mut std::darray<f32> staging = default;
         staging.resize(pipewire_most_frames * cast<usize>(channels), 0.0);
         mut pipewire_output<F> out = pipewire_output<F>{
-            .lib = lib.clone(), .shared = shared.clone(), .fill = mut &fill, .samples = move staging,
+            .lib = lib.clone(), .shared = shared.clone(), .fill = std::raw::address_of(mut fill), .samples = move staging,
             .channels = channels, .rate = rate, .ban_heap = ban_heap };
         out.events.process = std::some(process);
         out.events.state_changed = std::some(pipewire_state<F>());
-        std::raw_ptr<mut pipewire_output<F>> raw = mut &out;
+        std::raw_ptr<mut pipewire_output<F>> raw = std::raw::address_of(mut out);
         std::audio::pipewire::functions& calls = (*lib).calls();
-        std::raw_ptr<u8> events = unsafe { cast::reinterpret<std::raw_ptr<u8>>(&out.events) };
+        std::raw_ptr<u8> events = unsafe { cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(out.events)) };
         std::raw_ptr<mut u8> data = unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(raw) };
         match (pipewire_connect(calls, name, props, events, data, rate, channels, capture)) {
             std::ok(handles) => {
@@ -629,7 +627,7 @@ namespace std::audio {
             std::raw_ptr<mut u8> core = if (context) { calls.pw_context_connect(context, nullptr, 0) } else { nullptr };
             if (core) {
                 mut pipewire_listing listing = pipewire_listing{ .main = main, .quit = calls.pw_main_loop_quit };
-                std::raw_ptr<mut u8> me = cast::reinterpret<std::raw_ptr<mut u8>>(mut &listing);
+                std::raw_ptr<mut u8> me = cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut listing));
                 std::audio::pipewire::registry_events registry_events = std::audio::pipewire::registry_events{
                     .global = std::some([](std::raw_ptr<mut u8> data, u32 id, u32 permissions, std::raw_ptr<u8> kind, u32 version, std::raw_ptr<u8> props) {
                         unsafe {
@@ -662,7 +660,7 @@ namespace std::audio {
                     .done = std::some([](std::raw_ptr<mut u8> data, u32 id, i32 seq) {
                         unsafe {
                             pipewire_listing& l = *cast::reinterpret<std::raw_ptr<pipewire_listing>>(data);
-                            _ = l.quit(l.main);
+                            l.quit(l.main);
                         }
                     }),
                 };
@@ -673,17 +671,17 @@ namespace std::audio {
                 std::raw_ptr<mut u8> registry = cast::reinterpret<std::fn_ptr<std::raw_ptr<mut u8>(std::raw_ptr<mut u8>, u32, usize)>>(get_registry)(core_data, 3, 0);
                 if (registry) {
                     (std::raw_ptr<u8> listen, std::raw_ptr<mut u8> registry_data) = std::audio::pipewire::method(registry, 8);
-                    _ = cast::reinterpret<std::fn_ptr<i32(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>, std::raw_ptr<u8>, std::raw_ptr<mut u8>)>>(listen)(
-                        registry_data, cast::reinterpret<std::raw_ptr<mut u8>>(mut &registry_hook), cast::reinterpret<std::raw_ptr<u8>>(&registry_events), me);
+                    cast::reinterpret<std::fn_ptr<i32(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>, std::raw_ptr<u8>, std::raw_ptr<mut u8>)>>(listen)(
+                        registry_data, cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut registry_hook)), cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(registry_events)), me);
                     (std::raw_ptr<u8> core_listen, std::raw_ptr<mut u8> core_data2) = std::audio::pipewire::method(core, 8);
-                    _ = cast::reinterpret<std::fn_ptr<i32(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>, std::raw_ptr<u8>, std::raw_ptr<mut u8>)>>(core_listen)(
-                        core_data2, cast::reinterpret<std::raw_ptr<mut u8>>(mut &core_hook), cast::reinterpret<std::raw_ptr<u8>>(&core_events), me);
+                    cast::reinterpret<std::fn_ptr<i32(std::raw_ptr<mut u8>, std::raw_ptr<mut u8>, std::raw_ptr<u8>, std::raw_ptr<mut u8>)>>(core_listen)(
+                        core_data2, cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut core_hook)), cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(core_events)), me);
                     (std::raw_ptr<u8> sync, std::raw_ptr<mut u8> core_data3) = std::audio::pipewire::method(core, 24);
-                    _ = cast::reinterpret<std::fn_ptr<i32(std::raw_ptr<mut u8>, u32, i32)>>(sync)(core_data3, 0, 0);
-                    _ = calls.pw_main_loop_run(main);
+                    cast::reinterpret<std::fn_ptr<i32(std::raw_ptr<mut u8>, u32, i32)>>(sync)(core_data3, 0, 0);
+                    calls.pw_main_loop_run(main);
                     calls.pw_proxy_destroy(registry);
                 }
-                _ = calls.pw_core_disconnect(core);
+                calls.pw_core_disconnect(core);
                 for (device_info& d : listing.found) {
                     found.push(device_info{ .id = d.id.clone(), .name = d.name.clone(), .output = d.output, .input = d.input });
                 }
@@ -694,7 +692,6 @@ namespace std::audio {
     }
 
     class stream {
-    public:
         stream_format format() { return this.playing; }
         stream_state state() { return (*this.shared).state(); }
         u64 frames_played() { return (*this.shared).frames(); }
@@ -713,7 +710,6 @@ namespace std::audio {
             this.stop();
         }
 
-    private:
         std::shared_ptr<stream_shared>              shared;
         std::option<std::thread::handle<void>>      worker;         // the audio thread (none once stopped)
         stream_format                               playing;
@@ -727,7 +723,6 @@ namespace std::audio {
 
     template<type F>
     class offline_stream {
-    public:
         stream_format format() { return this.playing; }
         u64 frames_played() { return this.rendered; }
 
@@ -752,7 +747,6 @@ namespace std::audio {
             return out;
         }
 
-    private:
         F               fill;
         stream_format   playing;
         u64             rendered = 0;
@@ -775,7 +769,6 @@ namespace std::audio {
     }
 
     class system {
-    public:
         static std::result<system, error> start() {
             match (std::env::variable("EDAX_AUDIO")) {
                 std::some(v) => {
@@ -870,7 +863,6 @@ namespace std::audio {
             }
         }
 
-    private:
         backend                                                     which;
         std::option<std::shared_ptr<std::audio::alsa::library>>     alsa_library;   // ALSA's functions (backend::alsa)
         std::option<std::shared_ptr<std::audio::pipewire::library>> pipewire_library; // PipeWire's (backend::pipewire)
@@ -881,7 +873,7 @@ namespace std::audio {
         std::audio::alsa::functions& calls = lib.calls();
         mut std::raw_ptr<mut std::raw_ptr<mut u8>> hints = nullptr;
         unsafe {
-            if (calls.snd_device_name_hint(-1, c"pcm", mut &hints) < 0 || !hints) { return; }
+            if (calls.snd_device_name_hint(-1, c"pcm", std::raw::address_of(mut hints)) < 0 || !hints) { return; }
             mut usize i = 0;
             while (*hints.offset(i)) {
                 std::raw_ptr<mut u8> hint = *hints.offset(i);
@@ -903,7 +895,7 @@ namespace std::audio {
                 }
                 i += 1;
             }
-            _ = calls.snd_device_name_free_hint(hints);
+            calls.snd_device_name_free_hint(hints);
         }
     }
 
@@ -1015,9 +1007,9 @@ namespace std::audio {
                 continue;
             }
             std::raw_ptr<mut u8> bytes = match (device_format) {
-                sample_format::float32 => unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(mut &samples[0]) },
-                sample_format::int16 => unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(mut &narrow[0]) },
-                sample_format::int32 => unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(mut &wide[0]) },
+                sample_format::float32 => unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut samples[0])) },
+                sample_format::int16 => unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut narrow[0])) },
+                sample_format::int32 => unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut wide[0])) },
             };
             usize frame_bytes = cast<usize>(format.channels) * (if (device_format == sample_format::int16) { 2 } else { 4 });
             mut u64 done = 0;
@@ -1037,8 +1029,8 @@ namespace std::audio {
             }
             if (failed) {
                 unsafe {
-                    _ = calls.snd_pcm_drop(handle);
-                    _ = calls.snd_pcm_close(handle);
+                    calls.snd_pcm_drop(handle);
+                    calls.snd_pcm_close(handle);
                 }
                 handle = nullptr;
                 (*shared).set_state(stream_state::lost);
@@ -1058,8 +1050,8 @@ namespace std::audio {
         }
         if (handle) {
             unsafe {
-                _ = calls.snd_pcm_drop(handle);
-                _ = calls.snd_pcm_close(handle);
+                calls.snd_pcm_drop(handle);
+                calls.snd_pcm_close(handle);
             }
         }
         (*shared).set_state(stream_state::stopped);
@@ -1177,7 +1169,6 @@ namespace std::audio {
 
     template<type T>
     class ring_writer {
-    public:
         std::result<void, T> push(T value) mut {
             unsafe {
                 std::raw_ptr<mut ring_state<T>> s = this.state;
@@ -1205,7 +1196,6 @@ namespace std::audio {
             unsafe { release_ring(this.state); }
         }
 
-    private:
         std::raw_ptr<mut ring_state<T>> state;
         // This end's own count of pushes, and the reader's position as last seen: the shared
         // positions are read only when the ring looks full, so the two threads don't pull one
@@ -1216,7 +1206,6 @@ namespace std::audio {
 
     template<type T>
     class ring_reader {
-    public:
         std::option<T> pop() mut {
             unsafe {
                 std::raw_ptr<mut ring_state<T>> s = this.state;
@@ -1244,7 +1233,6 @@ namespace std::audio {
             unsafe { release_ring(this.state); }
         }
 
-    private:
         std::raw_ptr<mut ring_state<T>> state;
         // This end's own count of pops, and the writer's position as last seen (see ring_writer).
         usize taken = 0;

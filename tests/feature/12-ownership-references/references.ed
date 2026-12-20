@@ -21,8 +21,6 @@ std::str from_value(std::str v, std::string s) {
 }
 
 class buffer {
-public:
     u8& at(usize i) { return this.data[i]; }
-private:
     std::darray<u8> data = default;
 }

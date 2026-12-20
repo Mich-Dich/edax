@@ -29,7 +29,7 @@ namespace std::log {
 - `off` as a level removes every call except `fatal`.
 - `std::log::write(lvl, message)` logs at a level given as a compile-time argument; the functions above call it.
 - `fatal` is for failures the program may still handle (reset a subsystem, retry, shut down cleanly); to end the program, call `std::panic` after it.
-- Recoverable errors are logged with `std::log::error(...)` and returned with `std::error(...)` (see [Error Handling](../../language/errors/error-handling.md)). Conditions are checked with `std::log::validate` and `std::log::assert` (below). A `run_time check` (see [Checks](../../language/errors/checks.md)) is the language's assert: it panics, and its panic is logged (see [Logging Output: Records, Patterns, Sinks, the Session](output.md)).
+- Recoverable errors are logged with `std::log::error(...)` and returned with `std::error(...)` (see [Error Handling](../../language/errors/error-handling.md)). Conditions are checked with `std::log::validate` and `std::log::ensure` (below). A `run_time check` (see [Checks](../../language/errors/checks.md)) is the language's assert: it panics, and its panic is logged (see [Logging Output: Records, Patterns, Sinks, the Session](output.md)).
 
 ### Compile-time levels: which calls exist
 Every call has a **compile-time level**, taken from the first of these that applies (the most specific wins):
@@ -91,18 +91,18 @@ namespace std::log {
 namespace std::log {
     @std::check_result bool validate(bool condition, std::format_args failure, implicit compile_time std::call_site where);
     @std::check_result bool validate(bool condition, std::format_args success, std::format_args failure, implicit compile_time std::call_site where);
-    @std::check_result bool assert(bool condition, std::format_args failure, implicit compile_time std::call_site where);
-    @std::check_result bool assert(bool condition, std::format_args success, std::format_args failure, implicit compile_time std::call_site where);
+    @std::check_result bool ensure(bool condition, std::format_args failure, implicit compile_time std::call_site where);
+    @std::check_result bool ensure(bool condition, std::format_args success, std::format_args failure, implicit compile_time std::call_site where);
 }
 ```
-| | `std::log::validate` | `std::log::assert` | `run_time check` (see [Checks](../../language/errors/checks.md)) |
+| | `std::log::validate` | `std::log::ensure` | `run_time check` (see [Checks](../../language/errors/checks.md)) |
 |---|---|---|---|
 | For | Conditions that may fail at run time: bad input, a missing file | Conditions that must hold: a broken invariant, a bug | Conditions whose failure leaves nothing safe to do |
 | On failure | Logs `failure` at `error` | Logs `failure` at `fatal`, written and flushed at once; stops in the debugger if one is attached (`SIGTRAP`) | Panics: the program ends |
 | Returns | `condition` | `condition` | — |
 | In release modes | Checked | Checked | As the mode says (see [Build Modes](../../build/build-modes.md)) |
 
-- The condition is evaluated in every build mode. The messages follow the log levels like any log call: `success` is a `trace` record, `failure` an `error` (validate) or `fatal` (assert) record, and holes of a message that isn't logged are never evaluated (see [Formatting and Printing](../text/formatting.md)).
+- The condition is evaluated in every build mode. The messages follow the log levels like any log call: `success` is a `trace` record, `failure` an `error` (validate) or `fatal` (ensure) record, and holes of a message that isn't logged are never evaluated (see [Formatting and Printing](../text/formatting.md)).
 - Both return the condition and are marked `@std::check_result`, so the caller handles the failure with **`else`** (see [Control Flow](../../language/basics/control-flow.md)):
   ```edax
   bool bind(texture& t) {
@@ -199,7 +199,7 @@ std::log::validate(texture.is_valid(), f"texture '{name}' is invalid") else {   
     return false;
 }
 
-std::log::assert(index < count, f"index {index} out of {count}") else {         // fatal record, debugger stops
+std::log::ensure(index < count, f"index {index} out of {count}") else {         // fatal record, debugger stops
     index = 0;
 }
 

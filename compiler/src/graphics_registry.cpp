@@ -641,7 +641,6 @@ GeneratedStdModule generate_opengl_module(std::string_view gl_xml) {
          "    // trusts every pointer and size, and need the context they were loaded for to be current.\n"
          "    template<std::graphics::api A>\n"
          "    class functions {\n"
-         "    public:\n"
          "        // Every command of A from `from`; error(name): the driver doesn't have `name`.\n"
          "        static std::result<functions<A>, std::string> load(std::graphics::function_source& from);\n\n";
     // The tables load() walks: the commands' names and, per command, its version masks.
@@ -663,7 +662,6 @@ GeneratedStdModule generate_opengl_module(std::string_view gl_xml) {
          "            else f\"std::graphics::opengl::functions: {std::graphics::name_text(A.name)} is not an OpenGL API (see std::graphics::vulkan)\";\n"
          "        compile_time check (!std::graphics::is_opengl(A.name) || known(A))\n"
          "            else f\"{std::graphics::name_text(A.name)} {A.version.major}.{A.version.minor}.{A.version.patch} doesn't exist; the versions are {versions(A.name)} (patch 0)\";\n"
-         "    public:\n"
          "        static std::result<functions<A>, std::string> load(std::graphics::function_source& from) {\n"
          "            mut functions<A> f = functions<A>{};\n"
          "            std::darray<std::str> names = command_names.split(' ');\n"
@@ -702,7 +700,7 @@ GeneratedStdModule generate_opengl_module(std::string_view gl_xml) {
         ++slot;
     }
     h << "    }\n}\n";
-    s << "    private:\n" << std::format("        std::array<std::raw_ptr<u8>, {}> p = default;\n", emitted.size()) << "    }\n}\n";
+    s << std::format("        std::array<std::raw_ptr<u8>, {}> p = default;\n", emitted.size()) << "    }\n}\n";
     out.header = h.str();
     out.source = s.str();
     return out;
@@ -1277,8 +1275,7 @@ private:
              "    // are `unsafe`: Vulkan trusts every handle, pointer and size it is given.\n"
              "    template<std::graphics::api A>\n"
              "    class functions {\n"
-             "    public:\n"
-             "        // vkGetInstanceProcAddr from `from` (std::windowing::vulkan::loader) and the global commands.\n"
+                 "        // vkGetInstanceProcAddr from `from` (std::windowing::vulkan::loader) and the global commands.\n"
              "        // error(name): the loader doesn't have `name`.\n"
              "        static std::result<functions<A>, std::string> load(std::graphics::function_source& from);\n"
              "        // The commands of `instance` (a VkInstance made with vkCreateInstance) and of its devices.\n"
@@ -1308,8 +1305,7 @@ private:
              "            else f\"std::graphics::vulkan::functions: {std::graphics::name_text(A.name)} is not Vulkan (see std::graphics::opengl)\";\n"
           << std::format("        compile_time check (A.name != std::graphics::api_name::vulkan || known(A))\n"
                          "            else f\"Vulkan {{A.version.major}}.{{A.version.minor}}.{{A.version.patch}} isn't in the registry, which goes up to {}\";\n",
-                         out.registry_version)
-          << "    public:\n";
+                         out.registry_version);
 
         std::ostringstream methods;
         auto since_of = [&](const std::string& name) {
@@ -1403,7 +1399,6 @@ private:
                  "        }}\n\n",
                  gipa, gdpa)
           << methods.str()
-          << "    private:\n"
           << std::format("        std::raw_ptr<u8> lookup(u64 instance, std::str name) {{\n"
                          "            std::string c_name = std::format(f\"{{name}}\\0\");\n"
                          "            unsafe {{ return cast::reinterpret<std::fn_ptr<std::raw_ptr<u8>(u64, std::raw_ptr<u8>)>>(this.p[{}])(instance, c_name.as_str().as_ptr()); }}\n"

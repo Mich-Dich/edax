@@ -28,7 +28,7 @@ namespace spike_test {
                 s.clicks += 100;
             }
         }
-        _ = w.field(mut s.audio, "volume");
+        w.field(mut s.audio, "volume");
     }
 
     void run(mut ui::context& ctx, mut state& s, ui::input in) {
@@ -100,8 +100,8 @@ void own_widgets_get_the_call_site_of_their_caller() {
         mut ui::frame f = ctx.begin_frame(spike_test::at(0.0, 0.0), ui::vec2{ .x = 800.0, .y = 600.0 });
         {
             mut ui::scope w = f.window("Own", ui::vec2{});
-            _ = w.toggle("same", mut a);
-            _ = w.toggle("same", mut b);
+            w.toggle("same", mut a);
+            w.toggle("same", mut b);
         }
         f.finish();
     }

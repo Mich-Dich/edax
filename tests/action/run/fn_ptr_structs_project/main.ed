@@ -1,0 +1,43 @@
+import std;
+import shapes_c;
+
+namespace app {
+
+    private i32 on_pair(std::raw_ptr<mut u8> context, shapes::pair p) { return p.a * 10 + p.b; }
+
+    private f64 on_point(std::raw_ptr<mut u8> context, shapes::point p) {
+        return cast<f64>(p.x + p.y + p.z) + cast<f64>(p.tag) * 100.0;
+    }
+
+    private i32 on_group(std::raw_ptr<mut u8> context, shapes::group g, std::raw_ptr<i32> extra, usize count) {
+        i32 second = unsafe { *extra.offset(1) };
+        return g.depth * 1000 + cast::truncate<i32>(g.error * 100.0) + cast::truncate<i32>(g.center[2] + g.radius) + second
+            + cast::truncate<i32>(count);
+    }
+
+    private shapes::group made_group(i32 seed) {
+        return shapes::group{ .depth = seed, .error = 0.5, .center = [0.0, 1.25, 0.0], .radius = 2.0 };
+    }
+
+    private shapes::point made_point(f32 x) { return shapes::point{ .x = x, .y = 0.5, .z = 0.25, .tag = 3 }; }
+
+    // An Edax fn_ptr kept and called in Edax: the same convention on both sides
+    private shapes::pair swapped(shapes::pair p) { return shapes::pair{ .a = p.b, .b = p.a }; }
+}
+
+i32 main() {
+    unsafe {
+        std::println(f"{shapes::call_pair(std::some(app::on_pair), nullptr)}");
+        std::println(f"{shapes::call_point(std::some(app::on_point), nullptr)}");
+        std::println(f"{shapes::call_group(std::some(app::on_group), nullptr)}");
+        std::println(f"{shapes::call_make_group(std::some(app::made_group))}");
+        std::println(f"{shapes::call_make_point(std::some(app::made_point))}");
+        std::fn_ptr<i32(std::raw_ptr<mut u8>, shapes::group, std::raw_ptr<i32>, usize)> from_c = shapes::c_group_cb().expect("a C function");
+        std::array<i32, 1> extra = [7];
+        std::println(f"{from_c(nullptr, app::made_group(2), extra.as_span().as_ptr(), 3)}");
+    }
+    std::fn_ptr<shapes::pair(shapes::pair)> swap = app::swapped;
+    shapes::pair p = swap(shapes::pair{ .a = 1, .b = 2 });
+    std::println(f"{p.a} {p.b}");
+    return 0;
+}

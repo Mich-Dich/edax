@@ -1,0 +1,12 @@
+exit: 0
+--- stdout
+2 words, a text longer than the inline bytes of a string; 0 in the table; first static
+main: 1 seen, every thread starts with this long text!, 4
+other: 1 seen, every thread starts with this long text!, 4
+drop a thread's noisy, longer than inline of other
+main again
+main: 1 seen, every thread starts with this long text!!, 5
+drop a thread's noisy, longer than inline of main of main
+drop second static
+drop first static
+--- stderr

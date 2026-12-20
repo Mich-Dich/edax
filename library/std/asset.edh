@@ -148,7 +148,6 @@ namespace std::asset {
 
     // What a handler or a factory writes: chunks by name, the asset's dependencies, its name.
     class writer {
-    public:
         static std::asset::writer make();
         // A writer whose report() calls go to `progress` (what an import job watches).
         static std::asset::writer reporting_to(std::shared_ptr<std::mutex<std::asset::import_progress>> progress);
@@ -174,7 +173,6 @@ namespace std::asset {
 
     // An asset file read back: its header and its chunks by name.
     class reader {
-    public:
         // The file `bytes`; not_an_asset, newer_version or corrupt when it can't be read.
         static std::result<std::asset::reader, std::asset::failure> parse(std::span<u8> bytes);
         // Only the header of `bytes` (the chunks aren't read).
@@ -206,7 +204,6 @@ namespace std::asset {
     // registry resolves it (`registry.resolve`, `load_context.resolve`).
     template<type T>
     class ref : std::archive::archivable {
-    public:
         // An unresolved reference to the asset `asset` (last seen at `path`).
         static std::asset::ref<T> to(std::uuid asset, std::str path);
 
@@ -229,7 +226,6 @@ namespace std::asset {
     // What a handler gets while it loads an asset: the file's header and the way to its
     // dependencies.
     class load_context {
-    public:
         std::asset::header& header();
         // The content-relative path being loaded.
         std::str path();
@@ -353,8 +349,7 @@ namespace std::asset {
     // A registered factory that another thread can use: the import dialog inspects sources and
     // imports through it on a worker thread. Calls wait while another thread uses the factory. Once
     // the factory's code is forgotten (registry::forget_code) the calls fail with no_factory.
-    class factory_ref : unsafe std::sendable, unsafe std::shareable {
-    public:
+    class factory_ref {
         std::result<std::darray<std::asset::source_fact>, std::asset::failure> inspect(std::filesystem::path& source,
                                                                                        std::str kind);
         std::result<void, std::asset::failure> import(std::filesystem::path& source, std::str kind,
@@ -366,8 +361,7 @@ namespace std::asset {
     // makes it (checks the kind, the factory and the target), run() reads the source and runs the
     // factory (any thread), registry::finish_import writes the file and loads it again (the
     // registry's thread). progress() can be watched from any thread meanwhile.
-    class import_job : unsafe std::sendable {
-    public:
+    class import_job {
         void run() mut;
         // Whether run() has finished (successfully or not).
         bool ran();
@@ -412,7 +406,6 @@ namespace std::asset {
     // The kinds, handlers and factories of a program, the catalog of its content (every asset file
     // under the root by id) and the loaded assets.
     class registry {
-    public:
         // A registry for the content under `root` (a directory; made when missing). The root is
         // scanned for asset files; a file with the id of another (a copy) gets an id of its own.
         // With `watch`, update() reloads files changed on disk.

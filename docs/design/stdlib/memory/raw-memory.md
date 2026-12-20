@@ -25,7 +25,7 @@ A memory order that is not a compile-time value makes the operation sequentially
 
 `std::raw::array<T, N>` is `N` values of `T` stored inline, the storage of `std::array` and
 `std::bitset` (`N` is a compile-time `usize`, e.g. `(N + 63) / 64`). It has no methods; the library
-reaches its elements through `cast::reinterpret<std::raw_ptr<T>>(&items)`.
+reaches its elements through `cast::reinterpret<std::raw_ptr<T>>(std::raw::address_of(items))`.
 
 `*p = v` assigns: it destroys the old value first, which is wrong for uninitialized memory, so
 containers use `write`.

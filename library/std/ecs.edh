@@ -161,7 +161,6 @@ namespace std::ecs {
     // later with `world.apply` in the order they were made. Entities it creates are usable in the
     // following commands before they exist.
     class commands {
-    public:
         static commands make();
         // A new entity, created when the commands are applied.
         std::ecs::entity create() mut;
@@ -197,7 +196,6 @@ namespace std::ecs {
 
     // Entities and their components, resources, events and systems.
     class world {
-    public:
         static world make();
 
         // ---- entities ----

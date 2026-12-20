@@ -1,0 +1,3 @@
+// RUN: edaxc run app --root=%S/fn_ptr_structs_project --out-dir=%t --progress=quiet --no-log-file --mode=release
+// std::fn_ptr passes structs by value as C does: C calls Edax functions through pointers that take
+// and return structs in registers and in memory, and Edax calls a C function through one.

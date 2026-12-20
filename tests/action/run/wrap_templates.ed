@@ -26,7 +26,6 @@ T twice(T x) {
 
 template<type T>
 class box {
-public:
     @traced
     void show() {
         std::println(f"box of {this.value}");

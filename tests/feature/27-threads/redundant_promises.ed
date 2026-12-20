@@ -1,0 +1,15 @@
+// feature 27: an 'unsafe' thread-safety promise the compiler can prove is reported.
+import std;
+
+class counter : unsafe std::sendable {   //~ warning[W4232]: 'counter' is std::sendable through its fields already
+    u64 count;
+}
+
+class handle_table : unsafe std::sendable, unsafe std::shareable {   // a raw pointer: the promise is needed
+    std::raw_ptr<mut u8> slots;
+}
+
+struct pair : unsafe std::shareable {   //~ warning[W4232]: 'pair' is std::shareable through its fields already
+    u32 a;
+    u32 b;
+}

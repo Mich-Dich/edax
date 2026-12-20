@@ -87,7 +87,6 @@ namespace std::trace {
     }
 
     class capture {
-    public:
         static capture make(capture_options options) {
             mut capture c = capture{ .options = options };
             c.prepare();
@@ -168,7 +167,7 @@ namespace std::trace {
                             if (d > s.longest) { s.longest = d; }
                         },
                         std::none => {
-                            _ = index.insert(z.site, out.length());
+                            index.insert(z.site, out.length());
                             out.push(zone_stats{ .site = z.site, .count = 1, .total = d, .own = z.own, .shortest = d, .longest = d });
                         },
                     }
@@ -248,7 +247,7 @@ namespace std::trace {
 
         void on_site(u64 key, std::str name, std::str function, std::str file, u32 line) mut override {
             if (this.site_of.contains(key)) { return; }
-            _ = this.site_of.insert(key, cast::truncate<u32>(this.site_list.length()));
+            this.site_of.insert(key, cast::truncate<u32>(this.site_list.length()));
             this.site_list.push(site_info{
                 .name = std::string::from(name), .function = std::string::from(function), .file = std::string::from(file),
                 .line = line, .hue = name_hue(name),
@@ -305,10 +304,9 @@ namespace std::trace {
         }
 
         void on_heap(u64 thread_id, u64 allocated_bytes, u64 freed_bytes, u64 allocations, u64 frees) mut override {
-            _ = this.heap_now.insert(thread_id, heap_totals{ .allocated = allocated_bytes, .freed = freed_bytes, .allocations = allocations, .frees = frees });
+            this.heap_now.insert(thread_id, heap_totals{ .allocated = allocated_bytes, .freed = freed_bytes, .allocations = allocations, .frees = frees });
         }
 
-    private:
         capture_options options = default;
         std::darray<lane> lanes_list = default;
         // The zones open on each lane, parallel to lanes_list.
@@ -366,7 +364,7 @@ namespace std::trace {
             this.lanes_list.push(lane{ .id = thread_id, .name = std::format(f"thread {thread_id}") });
             this.stacks.push(std::darray<open_zone>::with_capacity(16));
             this.waiting.push(std::darray<waiting_event>::with_capacity(256));
-            _ = this.cpu_lanes.insert(thread_id, at);
+            this.cpu_lanes.insert(thread_id, at);
             return at;
         }
 
@@ -380,7 +378,7 @@ namespace std::trace {
             this.lanes_list.push(lane{ .id = id, .name = if (queue == 0) { std::string::from("GPU") } else { std::format(f"GPU queue {queue}") }, .gpu = true });
             this.stacks.push(std::darray<open_zone>::with_capacity(16));
             this.waiting.push(std::darray<waiting_event>::with_capacity(256));
-            _ = this.gpu_lanes.insert(id, at);
+            this.gpu_lanes.insert(id, at);
             return at;
         }
 
@@ -427,7 +425,7 @@ namespace std::trace {
                 std::none => {
                     usize fresh = this.counter_list.length();
                     this.counter_list.push(counter_series{ .site = site_index_of, .low = value, .high = value });
-                    _ = this.counter_of.insert(site_index_of, fresh);
+                    this.counter_of.insert(site_index_of, fresh);
                     fresh
                 },
             };

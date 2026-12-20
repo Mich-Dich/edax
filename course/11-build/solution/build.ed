@@ -4,7 +4,6 @@ import std;
 namespace build {
     // Release without overflow checks: the program wraps instead of panicking.
     class fast : std::build::mode::release {
-    public:
         compile_time std::build::overflow overflow() override { return std::build::overflow::wrap; }
     }
 

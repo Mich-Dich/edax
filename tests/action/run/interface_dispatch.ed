@@ -4,11 +4,9 @@
 import std;
 interface named { std::string name(); }
 open class animal : named {
-public:
     std::string name() override { return std::string::from("animal"); }
 }
 class dog : animal {
-public:
     std::string name() override { return std::string::from("dog"); }
 }
 void show(named& n) { std::println(n.name()); }

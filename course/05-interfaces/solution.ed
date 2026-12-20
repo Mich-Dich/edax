@@ -10,7 +10,6 @@ interface entity {
 
 // A moving thing. `open`: it may be derived from. `speed` is dispatched through the vtable.
 open class actor : entity {
-public:
     std::string name;
     f32 x = 0.0;
     i32 health = 10;
@@ -23,13 +22,11 @@ public:
 }
 
 class player : actor {
-public:
     bool sprinting = false;
     f32 speed() override { return if (sprinting) { 6.0 } else { 3.0 }; }
 }
 
 class enemy : actor {
-public:
     f32 speed() override { return -1.0; }
     std::string describe() override { return std::format(f"enemy {this.actor::describe()}"); }
 }

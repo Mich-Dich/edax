@@ -9,5 +9,5 @@ void calls() {
         _ => 0,
     }
     u32 copy = mut counter;                  //~ error[E3031]
-    std::raw_ptr<mut u32> p = mut &counter;  // address-of-mut is fine
+    std::raw_ptr<mut u32> p = std::raw::address_of(mut counter);  // address-of-mut is fine
 }

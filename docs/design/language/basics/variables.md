@@ -65,8 +65,9 @@ std::file f = default;               // ERROR: std::file has no default
 | `private` + any of the above | Visible only in this module (see [Headers, Sources and Modules](../organization/modules.md)) |
 | `T x = v;` | **ERROR:** say `static` or `compile_time` |
 
-- Static initializers are evaluated at compile time, so there is no initialization-order problem at startup.
+- Static initializers are evaluated at compile time, so there is no initialization-order problem at startup. **The only run-time initialization before `main` is a `singleton`**, made in import order (see [Singletons](../memory/singletons.md)).
 - **`static` is visible to every thread**, so its type must be `std::shareable` (see [Threads](../../stdlib/concurrency/threads.md)). Shared mutable globals are `static` synchronized types (`std::atomic<T>`, `std::mutex<T>`), which change through immutable references.
+- **The one exception to "mutability is on the variable":** a view type's argument says whether it may change what it points to: `std::span<mut T>`, `std::raw_ptr<mut T>`. That `mut` is about the viewed memory, not the view; an immutable `std::span<mut f32>` can't be pointed elsewhere but can change its elements (see [Ownership, Copies, Moves and References](../memory/ownership-and-references.md)).
 - **`static mut` is always unsafe:** every read and write must be inside `unsafe { }`, whatever the type.
 - `private` and `static` are orthogonal: `private static u32 x = 0;` is module-local *and* has program lifetime.
 
@@ -81,4 +82,4 @@ static mut u32 raw_counter = 0;          // allowed, but every access needs unsa
 - **Mutability on the variable:** a field-level `mut` would need extra rules (can a `mut` method change a non-`mut` field? can you reassign the whole struct?). One rule covers every case: if the variable is `mut`, everything inside it can be changed.
 - **No shadowing:** in a language without a lifetime checker, two `x` in one function are a common source of misreading.
 - **`auto` only with a known type:** this follows directly from principle 1 and is the same rule that bans `auto x = bit(4)`.
-- **Compile-time static initializers:** C++'s "static initialization order fiasco" can't happen.
+- **Compile-time static initializers:** C++'s "static initialization order fiasco" can't happen. A `singleton` runs code before `main`, but its order is fixed by the imports (a module after the modules it imports), so a singleton can rely on the singletons of every module it imports.

@@ -8,7 +8,6 @@ struct score {
 
 // Named handlers for one kind of event, stored: so they are std::function.
 class event_bus {
-public:
     void on(std::str name, std::function<void(u32)> handler) mut {
         names.push(std::string::from(name));
         handlers.push(move handler);
@@ -21,7 +20,6 @@ public:
         }
     }
 
-private:
     std::darray<std::string>               names = default;
     std::darray<std::function<void(u32)>>  handlers = default;
 }

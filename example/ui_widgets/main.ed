@@ -52,7 +52,7 @@ implement showcase_widgets for im::scope {
             }
         }
         mut ui::painter p = this.painter();
-        _ = p.text(ui::vec2{ .x = r.x, .y = r.y + ((height - p.faces.line_height(style)) * 0.5).round() }, label, style);
+        p.text(ui::vec2{ .x = r.x, .y = r.y + ((height - p.faces.line_height(style)) * 0.5).round() }, label, style);
         for (u32 i : 0..5) {
             bool lit = i < stars;
             bool preview = i < hovered;
@@ -161,21 +161,21 @@ namespace showcase {
             w.muted(f"Every widget below is drawn by the skin's painters with the theme's tokens.");
             {
                 mut im::scope video = w.section("Video", true);
-                _ = video.boolean("Vertical sync", mut s.vsync);
-                _ = video.boolean("Soft shadows", mut s.shadows);
-                _ = video.slider("Speed", mut s.speed, 0.0, 10.0);
-                _ = video.slider("Lives", mut s.lives, 0, 9);
+                video.boolean("Vertical sync", mut s.vsync);
+                video.boolean("Soft shadows", mut s.shadows);
+                video.slider("Speed", mut s.speed, 0.0, 10.0);
+                video.slider("Lives", mut s.lives, 0, 9);
             }
             {
                 mut im::scope audio = w.section("Audio", true);
-                _ = audio.checkbox("Music", mut s.music);
-                _ = audio.slider("Volume", mut s.volume, 0.0, 1.0);
+                audio.checkbox("Music", mut s.music);
+                audio.slider("Volume", mut s.volume, 0.0, 1.0);
             }
             {
                 mut im::scope card = w.card();
                 card.text(f"Saved {s.saves} times");
                 card.progress(s.loading);
-                _ = card.rating("Fun", mut s.stars);
+                card.rating("Fun", mut s.stars);
             }
             w.separator();
             {
@@ -222,15 +222,15 @@ namespace showcase {
             }
             w.separator();
             w.heading("Selected");
-            _ = w.input_text("Name", mut s.name);
+            w.input_text("Name", mut s.name);
             w.tooltip("Click or Tab to type; Ctrl+Z undoes");
-            _ = w.number("Gravity", mut s.gravity, 0.0, 20.0);
+            w.number("Gravity", mut s.gravity, 0.0, 20.0);
             w.tooltip("Drag sideways, or click to type a value");
-            _ = w.drag("Spawn count", mut s.spawn, 0.25);
+            w.drag("Spawn count", mut s.spawn, 0.25);
             at.camera = w.allocate(ui::vec2{});
             std::array<std::str, 4> cameras = ["Orbit", "Follow", "First person", "Cinematic"];
-            _ = w.combo("Camera", mut s.camera, cameras.as_span());
-            _ = w.choice("Marker", mut s.marker);
+            w.combo("Camera", mut s.camera, cameras.as_span());
+            w.choice("Marker", mut s.marker);
             {
                 mut ui::theme compact = w.theme();
                 compact.density = 0.85;
@@ -238,8 +238,8 @@ namespace showcase {
                 mut im::scope small = w.styled(compact);
                 mut im::scope flags = small.card();
                 flags.muted(f"A styled scope: denser, bools as checkboxes");
-                _ = flags.boolean("Cast shadows", mut s.cast_shadows);
-                _ = flags.boolean("Static", mut s.static_mesh);
+                flags.boolean("Cast shadows", mut s.cast_shadows);
+                flags.boolean("Static", mut s.static_mesh);
             }
         }
         {
@@ -261,11 +261,11 @@ namespace showcase {
             std::array<std::str, 4> accents = ["Blue", "Violet", "Green", "Orange"];
             u32 accent = choices(mut w, accents.as_span(), style.accent);
             mut bool dark = style.dark;
-            _ = w.toggle("Dark", mut dark);
+            w.toggle("Dark", mut dark);
             w.separator();
             w.heading("Skin");
             mut bool own = style.own_painters;
-            _ = w.toggle("Own painters (blocky buttons, star knobs)", mut own);
+            w.toggle("Own painters (blocky buttons, star knobs)", mut own);
             if (corner != style.corners || knob != cast<u32>(cast<u8>(style.knob)) || boolean != cast<u32>(cast<u8>(style.boolean)) ||
                 mark != cast<u32>(cast<u8>(style.mark)) || accent != style.accent || dark != style.dark || own != style.own_painters) {
                 style.corners = corner;
@@ -402,7 +402,7 @@ std::exit_code main(std::span<std::str> args) {
                         std::image::rgba8 shot = renderer.read_pixels(frame);
                         std::darray<u8> png = std::image::encode_png(shot);
                         mut std::file out = std::file::create(path).expect("the screenshot file");
-                        _ = out.write(unsafe { std::raw::str_from(&png[0], png.length()) });
+                        _ = out.write(unsafe { std::raw::str_from(std::raw::address_of(png[0]), png.length()) });
                         std::println(f"{ctx.draw_data().vertices.length()} vertices, {ctx.draw_data().commands.length()} draw calls, duplicate ids {ctx.duplicate_ids()}");
                         finished = true;
                     }

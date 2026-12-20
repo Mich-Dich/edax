@@ -69,7 +69,6 @@ void entry(u32 x) {
 }
 
 open class device {
-public:
     virtual void reset(u32 level) {
         compile_time check (level < 4) else "level";            //~ error[E4211]: may only have run_time entry checks
         run_time check (level < 4) else "level";

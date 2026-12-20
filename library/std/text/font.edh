@@ -78,7 +78,6 @@ namespace std::text {
 
     // A TrueType font. Owns a copy of the file.
     class font {
-    public:
         // Reads a font file.
         static std::result<font, font_error> parse(std::span<u8> data);
 

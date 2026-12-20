@@ -7,8 +7,8 @@ void pointers(std::str message) {
     std::shared_ptr<config> s = std::shared_ptr<config>::make(load_config());
     std::shared_ptr<config> s2 = s.clone();
     mut u32 value = 5;
-    std::raw_ptr<mut u32> p = mut &value;
-    std::raw_ptr<u32> q = &value;
+    std::raw_ptr<mut u32> p = std::raw::address_of(mut value);
+    std::raw_ptr<u32> q = std::raw::address_of(value);
     std::raw_ptr<u32> none = nullptr;
     if (p) {
         unsafe {

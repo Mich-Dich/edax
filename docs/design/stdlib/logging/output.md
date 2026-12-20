@@ -178,7 +178,6 @@ progress.finish(f"imported {assets.length()} assets");     // the live line beco
 ```edax
 namespace std::log {
     class status {
-    public:
         void set(std::format_args line) mut;                     // the live lines from now on: one line
         void set_lines(std::span<std::string> lines) mut;        // several lines
         // Printed once above the live lines, and stays: an `info` record.
@@ -188,7 +187,6 @@ namespace std::log {
         ~status();                                               // removes the live lines
     }
     class session {
-    public:
         std::log::status status() mut;
     }
 }

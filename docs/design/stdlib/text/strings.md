@@ -45,7 +45,12 @@ std::static_str d = "config.toml";                 // OK: can be stored in a str
 | `to_upper()`, `to_lower()` | `std::string`: a copy with the ASCII letters changed; other characters stay as they are |
 | `chars()` | `std::darray<char>`: the characters (Unicode code points) of the UTF-8 text |
 | `slice(from, to)` | `std::str` of the bytes `from..to`; panics if out of range or not on a character boundary |
-| `trim()` | `std::str` without leading and trailing whitespace |
+| `trim()`, `trim_start()`, `trim_end()` | `std::str` without the whitespace at both ends, at the start, at the end |
+| `replace(from, to)` | `std::string`: a copy with every `from` written as `to`, searched left to right without overlaps (an empty `from` changes nothing) |
+| `replace_first(from, to)` | `std::string`: a copy with the first `from` written as `to` |
+| `count(s)` | `usize`: how many times `s` is in the text, without overlaps (0 for an empty `s`) |
+| `repeat(n)` | `std::string`: the text `n` times in a row |
+| `pad_left(width)`, `pad_right(width)` | `std::string`: spaces before (after) the text up to `width` characters (code points); longer text as it is |
 | `split(c)` | `std::darray<std::str>` of the parts between `c` (a view: it borrows the text) |
 | `parse<T>()` | `std::option<T>` for numbers and `bool` |
 | `as_ptr()` | `std::raw_ptr<u8>` to the first byte (for C, see [Raw Pointers and `unsafe`](../../language/memory/raw-pointers-and-unsafe.md)) |
@@ -60,6 +65,10 @@ std::static_str d = "config.toml";                 // OK: can be stored in a str
 | `push_str(s) mut`, `push(char) mut`, `clear() mut` | Changes the string |
 | `reserve(n) mut`, `capacity()` | Room for growth |
 | `clone()` | A copy (allocates) |
+
+| Free function | Result |
+|---|---|
+| `std::join(parts, separator)` | `std::string`: the parts (`std::span<std::string>` or `std::span<std::str>`) with `separator` between them; `""` for none |
 
 **Layout:** `std::string` is 24 bytes. Up to 23 bytes of text are stored inline (no heap); longer text is on the heap. Comparison uses `memcmp`.
 

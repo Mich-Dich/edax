@@ -19,7 +19,7 @@ namespace std::windowing::x11 {
 
     unsafe void close_library(library lib) {
         if (lib.handle) {
-            _ = dlclose(lib.handle);
+            dlclose(lib.handle);
         }
     }
 
@@ -27,7 +27,7 @@ namespace std::windowing::x11 {
         // C wants a NUL-terminated name: copied to the stack (symbol names are short).
         mut std::raw::array<u8, 128> buffer = default;
         run_time check (name.length() < 128) else f"std::windowing: symbol name too long: {name}";
-        std::raw_ptr<mut u8> bytes = cast::reinterpret<std::raw_ptr<mut u8>>(mut &buffer);
+        std::raw_ptr<mut u8> bytes = cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut buffer));
         std::raw::copy(bytes, name.as_ptr(), name.length());
         std::raw::write(bytes.offset(name.length()), 0u8);
         return dlsym(lib.handle, bytes);
@@ -57,11 +57,11 @@ namespace std::windowing::x11 {
     // ---- events ----------------------------------------------------------------------------------
 
     private std::raw_ptr<u8> event_bytes(x_event& e) {
-        return unsafe { cast::reinterpret<std::raw_ptr<u8>>(&e.words) };
+        return unsafe { cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(e.words)) };
     }
 
     private std::raw_ptr<mut u8> event_bytes_mut(mut x_event& e) {
-        return unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(mut &e.words) };
+        return unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut e.words)) };
     }
 
     i32 event_i32(x_event& e, usize offset) {

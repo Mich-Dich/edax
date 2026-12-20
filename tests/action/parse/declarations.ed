@@ -14,11 +14,9 @@ open view struct pair : printable {
 }
 
 class counter {
-public:
     static counter make(u32 start);
     void inc() mut;
     ~counter();
-private:
     u32 value = 0;
 }
 

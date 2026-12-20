@@ -16,7 +16,6 @@ namespace geo {
 
     // A closed polygon with a name. It owns its points; its fields are private (in geometry.ed).
     class polygon {
-    public:
         static polygon named(std::str name);
         void  add(vec2 p) mut;
         usize corners();

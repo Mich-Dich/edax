@@ -1,0 +1,13 @@
+// feature 11: '_ =' is for results that must be used; on any other call it is reported.
+import std;
+@std::must_use
+u32 checked() { return 1; }
+u32 plain() { return 2; }
+std::result<u32, u32> fallible() { return std::ok(3); }
+
+void calls() {
+    _ = checked();                 // must_use: the discard says it on purpose
+    _ = fallible();                // a std::result
+    _ = plain();                   //~ warning[W4151]: '_ =' discards a result nothing requires to be used
+    plain();
+}

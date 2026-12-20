@@ -14,7 +14,6 @@ Examples are in [`examples/`](examples); `python3 course/check.py 5 --examples` 
 
 ```edax
 open class animal {                               // others may derive from it
-public:
     std::string name;
 
     virtual std::static_str sound() abstract;     // a new virtual method without a body
@@ -22,12 +21,10 @@ public:
 }
 
 class dog : animal {                              // final: nothing derives from dog
-public:
     std::static_str sound() override { return "woof"; }
 }
 
 class puppy : animal {
-public:
     u32 age = 0;
     std::static_str sound() override { return "yip"; }
     std::string greet() override { return std::format(f"{this.animal::greet()} (age {age})"); }
@@ -160,7 +157,6 @@ The program doesn't build until the four types exist. Build often, one type at a
 
 ```edax
 open class actor : entity {
-public:
     std::string name;
     f32 x = 0.0;
     i32 health = 10;

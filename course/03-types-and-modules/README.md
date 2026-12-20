@@ -15,7 +15,8 @@ Examples are in [`examples/`](examples); `python3 course/check.py 3 --examples` 
 | | `struct` | `class` |
 |---|---|---|
 | Meant for | plain data: what the header shows is public | an object that guards its own state |
-| Access | no labels: the header's members are public, the ones only the `.ed` adds are private | `public:` / `protected:` / `private:` |
+| Access | no labels: the header's members are public, the ones only the `.ed` adds are private | the same rule, plus a `protected:` section for derived classes |
+| Inheritance | never: a struct can't be derived from | `open class` may be derived from (lesson 5) |
 | Inheritance | none (it may implement interfaces, lesson 5) | single inheritance, `virtual` (lesson 5) |
 | Destructor | none | `~name()` |
 | Copy type (lesson 2) | if all its fields are | if all its fields are **and** it has no destructor |
@@ -31,16 +32,17 @@ struct vec2 {
 }
 
 class counter {
-public:
     static counter named(std::str name) { return counter{ .label = std::string::from(name) }; }
     void hit() mut { hits += 1; }
     u32 count() { return hits; }
     ~counter() { std::println(f"{label} counted {hits}"); }
-private:
+
     std::string label;
     u32 hits = 0;
 }
 ```
+
+A class has no `public:` or `private:` labels. Like a struct, what the header shows is public and what only the `.ed` adds is private (section 2), so in a one-file program everything is visible. The one label a class may have is `protected:`, for members only derived classes may use; `public:` may follow it to end that section.
 
 No `;` after the closing `}` of a type: Edax has no `struct x { } instance;` form, so the `;` would only be something to forget.
 
@@ -116,7 +118,6 @@ namespace shop {
     }
 
     class stock {
-    public:
         static stock make();
         void add(std::str name, price p) mut;
         usize length();
@@ -137,13 +138,12 @@ namespace shop {
     }
 
     class stock {
-    public:
         static stock make() { return stock{}; }
         void add(std::str name, price p) mut { ... }
         usize length() { return names.length(); }
         price total() { ... }
         ~stock() { ... }
-    private:
+
         std::darray<std::string> names = default;
         std::darray<price>       prices = default;
     }
@@ -161,7 +161,7 @@ Read it piece by piece:
 |---|---|---|
 | a free function | its declaration, ending in `;` | its body, once |
 | a `struct` | its public fields (with defaults) and the method declarations | a `struct price { ... }` block with the method bodies, and any private fields and helper methods (no label) |
-| a `class` | the `public:` and `protected:` members and the destructor, as declarations | a `class stock { ... }` block: the bodies of those methods, then `private:` with the private fields and methods |
+| a `class` | the public members and the destructor, as declarations, and a `protected:` section if derived classes need one | a `class stock { ... }` block: the bodies of those methods, then the private fields and methods (no label) |
 | a helper nobody else may use | nothing | the item, marked `private` |
 
 So the `.ed`'s blocks reopen the types the header declared, and fill in what's missing. They don't repeat anything. These are the mistakes C++ habits lead to, and what the compiler says:
@@ -246,10 +246,8 @@ namespace geo {
     }
 
     class polygon {
-    public:
-        // bodies of named, add, corners, area, perimeter, name, ~polygon
-    private:
-        // the fields: a label and the points
+        // bodies of named, add, corners, area, perimeter, name, ~polygon,
+        // then the fields: a label and the points (no label: the header doesn't show them)
     }
 
     // a private helper, and the body of describe
@@ -297,7 +295,7 @@ Both walk every corner `i` together with the next one, and the next one after th
 
 ## Recap
 
-- `struct` is plain public data, `class` encapsulates. Both are built with `T{ .field = ... }`; classes offer named `static` factories instead of constructors.
+- `struct` is plain public data, `class` encapsulates. Both follow the same privacy rule; only a class can be derived from and have a `protected:` section. Both are built with `T{ .field = ... }`; classes offer named `static` factories instead of constructors.
 - Members are named bare, and no local or parameter can hide one.
 - The `.edh` declares, the `.ed` defines, nothing is written twice. Private fields and helpers live only in the `.ed`.
 - Modules give visibility, namespaces give names.

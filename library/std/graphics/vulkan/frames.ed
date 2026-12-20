@@ -11,20 +11,19 @@ namespace std::graphics::vulkan {
 
     template<std::graphics::api A>
     class frames {
-    public:
         static std::result<frames<A>, std::string> make(device<A>& gpu, u32 count) {
             mut frames<A> made = frames<A>{ .gpu = gpu.clone() };
             for (u32 i : 0..count.max(1)) {
                 mut frame_slot s = frame_slot{};
                 VkCommandPoolCreateInfo pool_info = VkCommandPoolCreateInfo{
                     .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT, .queueFamilyIndex = gpu.info().queue_family };
-                i32 r = unsafe { gpu.vk().vkCreateCommandPool(gpu.handle(), &pool_info, nullptr, mut &s.pool) };
+                i32 r = unsafe { gpu.vk().vkCreateCommandPool(gpu.handle(), std::raw::address_of(pool_info), nullptr, std::raw::address_of(mut s.pool)) };
                 if (r != VK_SUCCESS) {
                     return std::error(std::format(f"vkCreateCommandPool failed ({r})"));
                 }
                 VkCommandBufferAllocateInfo alloc = VkCommandBufferAllocateInfo{
                     .commandPool = s.pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1 };
-                unsafe { _ = gpu.vk().vkAllocateCommandBuffers(gpu.handle(), &alloc, mut &s.commands); }
+                unsafe { gpu.vk().vkAllocateCommandBuffers(gpu.handle(), std::raw::address_of(alloc), std::raw::address_of(mut s.commands)); }
                 made.slots.push(s);
             }
             return std::ok(move made);
@@ -34,13 +33,13 @@ namespace std::graphics::vulkan {
             u32 slot = cast::truncate<u32>(counter % cast<u64>(slots.length()));
             frame_slot s = slots[cast<usize>(slot)];
             if (s.value > 0) {
-                _ = gpu.wait(s.value, std::time::duration::seconds(60));
+                gpu.wait(s.value, std::time::duration::seconds(60));
             }
             gpu.collect();
             unsafe {
-                _ = gpu.vk().vkResetCommandPool(gpu.handle(), s.pool, 0);
+                gpu.vk().vkResetCommandPool(gpu.handle(), s.pool, 0);
                 VkCommandBufferBeginInfo begin_info = VkCommandBufferBeginInfo{ .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
-                _ = gpu.vk().vkBeginCommandBuffer(s.commands, &begin_info);
+                gpu.vk().vkBeginCommandBuffer(s.commands, std::raw::address_of(begin_info));
             }
             frame f = frame{ .commands = s.commands, .slot = slot, .number = counter };
             counter += 1;
@@ -66,7 +65,7 @@ namespace std::graphics::vulkan {
         void wait_all() {
             for (frame_slot s : slots) {
                 if (s.value > 0) {
-                    _ = gpu.wait(s.value, std::time::duration::seconds(60));
+                    gpu.wait(s.value, std::time::duration::seconds(60));
                 }
             }
         }
@@ -79,7 +78,6 @@ namespace std::graphics::vulkan {
             }
         }
 
-    private:
         device<A> gpu;
         std::darray<frame_slot> slots = default;
         u64 counter = 0;
@@ -87,7 +85,6 @@ namespace std::graphics::vulkan {
 
     template<std::graphics::api A>
     class swapchain {
-    public:
         static std::result<swapchain<A>, std::string> make(device<A>& gpu, swapchain_options options) {
             run_time check (gpu.surface() != 0) else "std::graphics::vulkan::swapchain: the device has no surface (make it with device<A>::make_for_window or make_for_surface)";
             return swapchain<A>::make_on(gpu, gpu.surface(), options);
@@ -116,12 +113,12 @@ namespace std::graphics::vulkan {
             mut frame f = inflight.begin();
             u64 acquire = acquire_semaphores[cast<usize>(f.slot)];
             mut u32 index = 0;
-            mut i32 r = unsafe { gpu.vk().vkAcquireNextImageKHR(gpu.handle(), vk_swapchain, 0xffffffffffffffff, acquire, 0, mut &index) };
+            mut i32 r = unsafe { gpu.vk().vkAcquireNextImageKHR(gpu.handle(), vk_swapchain, 0xffffffffffffffff, acquire, 0, std::raw::address_of(mut index)) };
             if (r == VK_ERROR_OUT_OF_DATE_KHR) {
                 if (rebuild(frame_width, frame_height).is_error()) {
                     return std::none;
                 }
-                r = unsafe { gpu.vk().vkAcquireNextImageKHR(gpu.handle(), vk_swapchain, 0xffffffffffffffff, acquire, 0, mut &index) };
+                r = unsafe { gpu.vk().vkAcquireNextImageKHR(gpu.handle(), vk_swapchain, 0xffffffffffffffff, acquire, 0, std::raw::address_of(mut index)) };
             }
             if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
                 // The begun command buffer is reset when its slot comes round again.
@@ -172,7 +169,6 @@ namespace std::graphics::vulkan {
             gpu.wait_idle();
         }
 
-    private:
         device<A> gpu;
         swapchain_options settings;
         frames<A> inflight;
@@ -192,7 +188,7 @@ namespace std::graphics::vulkan {
         std::result<u64, std::string> new_semaphore() {
             VkSemaphoreCreateInfo info_in = VkSemaphoreCreateInfo{};
             mut u64 made = 0;
-            i32 r = unsafe { gpu.vk().vkCreateSemaphore(gpu.handle(), &info_in, nullptr, mut &made) };
+            i32 r = unsafe { gpu.vk().vkCreateSemaphore(gpu.handle(), std::raw::address_of(info_in), nullptr, std::raw::address_of(mut made)) };
             if (r != VK_SUCCESS) {
                 return std::error(std::format(f"vkCreateSemaphore failed ({r})"));
             }
@@ -217,13 +213,13 @@ namespace std::graphics::vulkan {
             u64 physical = gpu.physical_device();
             u64 surface = surface_handle;
             mut VkSurfaceCapabilitiesKHR caps = default;
-            unsafe { _ = f.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical, surface, mut &caps); }
+            unsafe { f.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical, surface, std::raw::address_of(mut caps)); }
             mut u32 format_count = 0;
-            unsafe { _ = f.vkGetPhysicalDeviceSurfaceFormatsKHR(physical, surface, mut &format_count, nullptr); }
+            unsafe { f.vkGetPhysicalDeviceSurfaceFormatsKHR(physical, surface, std::raw::address_of(mut format_count), nullptr); }
             mut std::darray<VkSurfaceFormatKHR> formats = default;
             formats.resize(cast<usize>(format_count), VkSurfaceFormatKHR{});
             if (format_count > 0) {
-                unsafe { _ = f.vkGetPhysicalDeviceSurfaceFormatsKHR(physical, surface, mut &format_count, mut &formats[0]); }
+                unsafe { f.vkGetPhysicalDeviceSurfaceFormatsKHR(physical, surface, std::raw::address_of(mut format_count), std::raw::address_of(mut formats[0])); }
             }
             i32 wanted_format = if (settings.srgb) { VK_FORMAT_B8G8R8A8_SRGB } else { VK_FORMAT_B8G8R8A8_UNORM };
             mut VkSurfaceFormatKHR chosen = if (formats.is_empty()) { VkSurfaceFormatKHR{ .format = wanted_format } } else { formats[0] };
@@ -233,11 +229,11 @@ namespace std::graphics::vulkan {
                 }
             }
             mut u32 mode_count = 0;
-            unsafe { _ = f.vkGetPhysicalDeviceSurfacePresentModesKHR(physical, surface, mut &mode_count, nullptr); }
+            unsafe { f.vkGetPhysicalDeviceSurfacePresentModesKHR(physical, surface, std::raw::address_of(mut mode_count), nullptr); }
             mut std::darray<i32> modes = default;
             modes.resize(cast<usize>(mode_count), 0);
             if (mode_count > 0) {
-                unsafe { _ = f.vkGetPhysicalDeviceSurfacePresentModesKHR(physical, surface, mut &mode_count, mut &modes[0]); }
+                unsafe { f.vkGetPhysicalDeviceSurfacePresentModesKHR(physical, surface, std::raw::address_of(mut mode_count), std::raw::address_of(mut modes[0])); }
             }
             mut i32 mode = VK_PRESENT_MODE_FIFO_KHR;
             if (!settings.vsync) {
@@ -277,7 +273,7 @@ namespace std::graphics::vulkan {
                 .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE, .preTransform = caps.currentTransform,
                 .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, .presentMode = mode, .clipped = VK_TRUE, .oldSwapchain = old };
             mut u64 made = 0;
-            i32 r = unsafe { f.vkCreateSwapchainKHR(gpu.handle(), &info_in, nullptr, mut &made) };
+            i32 r = unsafe { f.vkCreateSwapchainKHR(gpu.handle(), std::raw::address_of(info_in), nullptr, std::raw::address_of(mut made)) };
             if (r != VK_SUCCESS) {
                 return std::error(std::format(f"vkCreateSwapchainKHR failed ({r})"));
             }
@@ -291,15 +287,15 @@ namespace std::graphics::vulkan {
             extent_height = h;
             stale = false;
             mut u32 image_total = 0;
-            unsafe { _ = f.vkGetSwapchainImagesKHR(gpu.handle(), made, mut &image_total, nullptr); }
+            unsafe { f.vkGetSwapchainImagesKHR(gpu.handle(), made, std::raw::address_of(mut image_total), nullptr); }
             images.resize(cast<usize>(image_total), 0);
-            unsafe { _ = f.vkGetSwapchainImagesKHR(gpu.handle(), made, mut &image_total, mut &images[0]); }
+            unsafe { f.vkGetSwapchainImagesKHR(gpu.handle(), made, std::raw::address_of(mut image_total), std::raw::address_of(mut images[0])); }
             for (u64 img : images) {
                 VkImageViewCreateInfo view_info = VkImageViewCreateInfo{
                     .image = img, .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = chosen.format,
                     .subresourceRange = VkImageSubresourceRange{ .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .levelCount = 1, .layerCount = 1 } };
                 mut u64 v = 0;
-                unsafe { _ = f.vkCreateImageView(gpu.handle(), &view_info, nullptr, mut &v); }
+                unsafe { f.vkCreateImageView(gpu.handle(), std::raw::address_of(view_info), nullptr, std::raw::address_of(mut v)); }
                 views.push(v);
                 present_semaphores.push(new_semaphore()?);
             }

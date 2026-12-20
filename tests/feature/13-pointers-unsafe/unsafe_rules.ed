@@ -11,8 +11,8 @@ struct node { u32 value = 0; }
 
 void pointers(std::raw_ptr<u8> text, std::raw_ptr<node> n) {
     mut u32 value = 5;
-    std::raw_ptr<mut u32> p = mut &value;
-    std::raw_ptr<u32> q = &value;
+    std::raw_ptr<mut u32> p = std::raw::address_of(mut value);
+    std::raw_ptr<u32> q = std::raw::address_of(value);
     std::raw_ptr<u32> none = nullptr;
     bool same = p == nullptr;
     *p = 6;                                  //~ error[E4100]: dereferencing a raw pointer

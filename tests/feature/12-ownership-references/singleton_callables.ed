@@ -17,7 +17,6 @@ void tick() { assets.hits += 1; }
 std::function<void()> make_handler() { return []() { add_id(); }; }
 
 class bus {
-public:
     std::darray<std::function<void()>> handlers = default;
     void on(std::function<void()> f) mut { handlers.push(move f); }
     void fire() {
@@ -31,7 +30,7 @@ void stored_functions() {
     b.on([]() { add_id(); });          // kept, not run: fine while 'view' borrows assets.ids
     b.on(make_handler());
     b.fire();                          //~ error[E5022]: 'fire' changes 'assets.ids', which 'view' borrows
-    _ = view.length();
+    view.length();
 }
 
 void function_pointers() {
@@ -45,12 +44,12 @@ void lambdas_in_locals() {
     auto later = []() { add_id(); };
     std::span<u32> view = assets.ids.as_span();
     later();                           //~ error[E5022]: 'later' changes 'assets.ids', which 'view' borrows
-    _ = view.length();
+    view.length();
 }
 
 void kept_systems() {
     mut std::ecs::world w = std::ecs::world::make();
-    _ = w.spawn(position{ .x = 1.0 });
+    w.spawn(position{ .x = 1.0 });
     mut u32& held = assets.hits;
     w.add_system("update", "move", [](mut position& p) { p.x += 1.0; tick(); });   // kept: runs in `run`
     held += 1;
@@ -62,7 +61,6 @@ void kept_systems() {
 // Calling a callable value may run any lambda made into that type anywhere in the program, so
 // another type (here another signature) keeps two sets of callbacks apart.
 class tick_bus {
-public:
     std::darray<std::function<void(u32)>> handlers = default;
     void on(std::function<void(u32)> f) mut { handlers.push(move f); }
     void fire(u32 n) {
@@ -75,7 +73,7 @@ void fine() {
     b.on([](u32 n) { tick(); });
     std::span<u32> view = assets.ids.as_span();
     b.fire(1);                         // only assets.hits is changed
-    _ = view.length();
+    view.length();
 }
 
 i32 main() { return 0; }

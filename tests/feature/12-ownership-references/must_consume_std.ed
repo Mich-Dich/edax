@@ -4,7 +4,6 @@ import std;
 
 @std::must_consume
 class gpu_buffer {
-public:
     u32 id = 0;
     void destroy() move { }
 }

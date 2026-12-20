@@ -356,6 +356,7 @@ struct AnnotationUse {
     ExprPtr   value;                    // `A{ ... }` (without braces: `A{}`, every field takes its default)
     SymbolRef symbol       = nullptr;   // the annotation struct (name resolution)
     SymbolRef value_symbol = nullptr;   // a compile_time constant holding the value (name resolution)
+    bool      is_unsafe    = false;     // `unsafe @std::never_zero`: a promise the compiler can't check
 };
 
 enum class CaptureKind { copy, move, ref, mut_ref, init };

@@ -27,6 +27,6 @@ u32 main() {
     for (u32 i : 0..4) {
         ready(i) else { continue; }
     }
-    _ = step(3);
+    step(3);
     return 0;
 }

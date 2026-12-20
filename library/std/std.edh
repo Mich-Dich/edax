@@ -157,7 +157,6 @@ namespace std {
     // One block of memory handed out front to back, freed all at once when the arena is
     // destroyed or `reset()`.
     class arena : unsafe std::sendable {
-    public:
         // An arena of `size` bytes (one heap block).
         static arena make(usize size);
 
@@ -192,7 +191,6 @@ namespace std {
     // block is the next one handed out, so memory stays in the cache; blocks come from chunks
     // of the global heap, which the pool keeps until it is destroyed.
     class pool : unsafe std::sendable {
-    public:
         // A pool of blocks of `block_size` bytes aligned to `alignment` (a power of two).
         static pool make(usize block_size, usize alignment);
 
@@ -243,7 +241,6 @@ namespace std {
     //
     //     { std::no_allocations ban = std::no_allocations::begin(); fill(samples, info); }
     class no_allocations {
-    public:
         static no_allocations begin();
 
         ~no_allocations();
@@ -265,7 +262,6 @@ namespace std {
     template<type T, type A = std::global_allocator>
     class darray : unsafe std::sendable(std::implements<T, std::sendable>() && std::implements<A, std::sendable>()),
                    unsafe std::shareable(std::implements<T, std::shareable>()) {
-    public:
         // An empty darray with room for `n` elements (one allocation, none for `n == 0`).
         static darray<T, A> with_capacity(usize n);
 
@@ -370,6 +366,18 @@ namespace std {
         // Whether some element `== value`.
         bool contains(T& value);
 
+        // The search conditions of std::span: position, last_position, any, all and count_matches.
+        template<type F>
+        std::option<usize> position(F matches);
+        template<type F>
+        std::option<usize> last_position(F matches);
+        template<type F>
+        bool any(F matches);
+        template<type F>
+        bool all(F matches);
+        template<type F>
+        usize count_matches(F matches);
+
         T& operator[](usize i);
         mut T& operator[](usize i) mut;
 
@@ -402,7 +410,6 @@ namespace std {
     // The elements of a darray moved out one at a time (`darray::drain`).
     template<type T, type A = std::global_allocator>
     class darray_drain : unsafe std::sendable(std::implements<T, std::sendable>() && std::implements<A, std::sendable>()) {
-    public:
         // The next element, or `none` after the last.
         std::option<T> next() mut;
 
@@ -413,7 +420,6 @@ namespace std {
     template<type T>
     view class span : unsafe std::sendable(std::implements<T, std::shareable>()),
                       unsafe std::shareable(std::implements<T, std::shareable>()) {
-    public:
         // A view of `count` elements at `data`; the caller vouches that they live long enough.
         static unsafe span<T> from_raw(std::raw_ptr<T> data, usize count);
 
@@ -437,6 +443,20 @@ namespace std {
 
         // Consecutive, non-overlapping parts of `n` elements (the last may be shorter): a stream.
         span_chunks<T> chunks(usize n);
+        // Search conditions: `matches(element)` says whether an element is the one looked for.
+        // The index of the first (or last) element that matches; none when no element does.
+        template<type F>
+        std::option<usize> position(F matches);
+        template<type F>
+        std::option<usize> last_position(F matches);
+        // Whether some element matches, whether every element does (true when empty), how many do
+        // (`count_matches`).
+        template<type F>
+        bool any(F matches);
+        template<type F>
+        bool all(F matches);
+        template<type F>
+        usize count_matches(F matches);
     }
 
     // `std::span<mut T>` (spec 20, 27): a view of elements that may be changed, even through an
@@ -445,7 +465,6 @@ namespace std {
     template<type T>
     view class span_mut : unsafe std::sendable(std::implements<T, std::sendable>()),
                           unsafe std::shareable(std::implements<T, std::shareable>()) {
-    public:
         // A view of `count` elements at `data`; the caller vouches that nothing else uses them.
         static unsafe span_mut<T> from_raw(std::raw_ptr<mut T> data, usize count);
 
@@ -491,13 +510,23 @@ namespace std {
 
         // Consecutive, non-overlapping parts of `n` elements (consumes the span): a stream.
         span_mut_chunks<T> chunks(usize n) move;
+        // The search conditions of std::span: position, last_position, any, all and count_matches.
+        template<type F>
+        std::option<usize> position(F matches);
+        template<type F>
+        std::option<usize> last_position(F matches);
+        template<type F>
+        bool any(F matches);
+        template<type F>
+        bool all(F matches);
+        template<type F>
+        usize count_matches(F matches);
     }
 
     // The parts of a `std::span<T>`, `n` elements each (spec 20).
     template<type T>
     view class span_chunks : unsafe std::sendable(std::implements<T, std::shareable>()),
                              unsafe std::shareable(std::implements<T, std::shareable>()) {
-    public:
         std::option<span<T>> next() mut;
     }
 
@@ -505,8 +534,49 @@ namespace std {
     template<type T>
     view class span_mut_chunks : unsafe std::sendable(std::implements<T, std::sendable>()),
                                  unsafe std::shareable(std::implements<T, std::shareable>()) {
-    public:
         std::option<span_mut<T>> next() mut;
+    }
+
+    // A reference to a value of any type (spec 20): its address and the id of its type,
+    // `std::meta::type_id<T>()`. A table keyed by type stores functions that take one, and each gets
+    // its value back with `get<T>()`, which checks the id; neither side needs `unsafe`. It borrows
+    // the value like a `T&`.
+    view class any_ref {
+        // A reference to `value`.
+        template<type T>
+        static any_ref of(T& value);
+
+        // The value, when it is a `T`; none when it is of another type.
+        template<type T>
+        std::option<T&> get();
+
+        // Whether the value is a `T`.
+        template<type T>
+        bool is();
+
+        // The id of the value's type: `std::meta::type_id<T>()` of the `T` it was made from.
+        u64 type_id();
+    }
+
+    // A mutable reference to a value of any type (spec 20), the `mut T&` beside `std::any_ref`.
+    view class any_mut {
+        // A mutable reference to `value`.
+        template<type T>
+        static any_mut of(mut T& value);
+
+        // The value, when it is a `T`; none when it is of another type.
+        template<type T>
+        std::option<mut T&> get();
+
+        // Whether the value is a `T`.
+        template<type T>
+        bool is();
+
+        // The id of the value's type: `std::meta::type_id<T>()` of the `T` it was made from.
+        u64 type_id();
+
+        // An immutable reference to the same value.
+        any_ref as_ref();
     }
 
     // Text in UTF-8 (spec 19). It converts to a `std::str` implicitly; a string literal converts to it
@@ -514,8 +584,7 @@ namespace std {
     //
     // 24 bytes. Up to 23 bytes of text are stored inside the string itself (no allocation); longer
     // text is on the heap.
-    class string : unsafe std::sendable, unsafe std::shareable {
-    public:
+    class string {
         // A new string with a copy of `text` (allocates).
         static string from(std::str text);
 
@@ -563,7 +632,6 @@ namespace std {
     template<type A = std::global_allocator>
     class string_with : unsafe std::sendable(std::implements<A, std::sendable>()),
                         unsafe std::shareable(std::implements<A, std::shareable>()) {
-    public:
         // An empty string that allocates from `alloc`.
         static string_with<A> with_allocator(A alloc);
 
@@ -622,7 +690,6 @@ namespace std {
     // The program's standard output or standard error as a writer (`std::stdout()`,
     // `std::stderr()`). Writes keep their order with `std::println`'s.
     class output : std::writer {
-    public:
         std::result<usize, io_error> write(std::str text) mut override;
         std::result<void, io_error> flush() mut override;
         // Whether it goes to a terminal (escape codes and redrawn lines make sense there).
@@ -635,7 +702,6 @@ namespace std {
     // An open file, read and written through the source its path resolves to (std::filesystem).
     // It is closed when it is destroyed.
     class file : unsafe std::sendable, unsafe std::shareable, std::writer {
-    public:
         // Opens an existing file for reading, through the calling file's table (filesystem.md).
         @std::diagnostic_frame{ .hide = true }
         static std::result<file, io_error> open(std::filesystem::path& path, implicit compile_time std::call_site where);
@@ -691,7 +757,6 @@ namespace std {
     // The lines of a `std::file`: a stream for `for (std::str line : f.lines())`. Each line is a
     // view that is valid until the next one is read.
     view class file_lines : unsafe std::sendable, unsafe std::shareable {
-    public:
         std::option<std::str> next() mut;
 
         ~file_lines();
@@ -741,7 +806,6 @@ namespace std {
     // call of an exported function (the library's globals are initialized then). Destroying it
     // unloads the library.
     class plugin_library : unsafe std::sendable {
-    public:
         // Opens the plugin at `path`, resolved through the calling file's mount table
         // (std::filesystem); it must end up at a file on disk. Needs a target with dynamic libraries.
         static std::result<plugin_library, plugin_error> open(std::filesystem::path& path, implicit compile_time std::call_site where);
@@ -778,7 +842,6 @@ namespace std {
     // plugin's entry class was checked to be shareable when the plugin was built.
     template<type I>
     class plugin : unsafe std::sendable, unsafe std::shareable(std::implements<I, std::shareable>()) {
-    public:
         // Opens the plugin at `path` (std::plugin_library::open) and makes its object (create).
         static std::result<plugin<I>, plugin_error> load(std::filesystem::path& path, implicit compile_time std::call_site where);
 
@@ -825,7 +888,6 @@ namespace std {
     // name as `std::c_library::function<R(A...)>`: views of the library, called in `unsafe`.
     // Destroying it unloads the library.
     class c_library : unsafe std::sendable {
-    public:
         // Loads a library by file name (the operating system's search rules) or path. Needs a
         // target with dynamic libraries.
         static std::result<c_library, c_library_error> load(std::str name);
@@ -851,7 +913,6 @@ namespace std {
     template<type T, type A = std::global_allocator>
     class unique_ptr : unsafe std::sendable(std::implements<T, std::sendable>() && std::implements<A, std::sendable>()),
                        unsafe std::shareable(std::implements<T, std::shareable>()) {
-    public:
         // Moves `value` to the heap (allocates).
         static unique_ptr<T, A> make(T value);
 
@@ -870,7 +931,6 @@ namespace std {
     // one container, and a generator can hold one made by a call of itself.
     template<type T>
     class boxed_generator : std::sequence<T> {
-    public:
         // Moves `source` (a generator's value, or any sequence of T) to the heap.
         template<type G>
         static boxed_generator<T> make(G source);
@@ -883,7 +943,6 @@ namespace std {
     // function that awaits a call of itself.
     template<type T>
     class boxed_awaitable : std::awaitable<T> {
-    public:
         // Moves `source` (a resumable function's value, or any awaitable of T) to the heap.
         template<type R>
         static boxed_awaitable<T> make(R source);
@@ -903,7 +962,6 @@ namespace std {
     template<type T>
     class shared_ptr : unsafe std::sendable(std::implements<T, std::sendable>() && std::implements<T, std::shareable>()),
                        unsafe std::shareable(std::implements<T, std::sendable>() && std::implements<T, std::shareable>()) {
-    public:
         // Moves `value` to the heap (allocates).
         static shared_ptr<T> make(T value);
 
@@ -925,7 +983,6 @@ namespace std {
     template<type T>
     class weak_ptr : unsafe std::sendable(std::implements<T, std::sendable>() && std::implements<T, std::shareable>()),
                        unsafe std::shareable(std::implements<T, std::sendable>() && std::implements<T, std::shareable>()) {
-    public:
         // An owner of the value, or `none` once its last owner is gone.
         std::option<shared_ptr<T>> lock();
 
@@ -1003,7 +1060,6 @@ namespace std {
     template<type K, type V, type A = std::global_allocator>
     class hash_map : unsafe std::sendable(std::implements<K, std::sendable>() && std::implements<V, std::sendable>() && std::implements<A, std::sendable>()),
                      unsafe std::shareable(std::implements<K, std::shareable>() && std::implements<V, std::shareable>()) {
-    public:
         // An empty map with room for `n` entries before it rehashes.
         static hash_map<K, V, A> with_capacity(usize n);
 
@@ -1056,7 +1112,6 @@ namespace std {
     template<type K, type V>
     view class hash_map_entries : unsafe std::sendable(std::implements<K, std::shareable>() && std::implements<V, std::shareable>()),
                                   unsafe std::shareable(std::implements<K, std::shareable>() && std::implements<V, std::shareable>()) {
-    public:
         std::option<map_entry<K, V>> next() mut;
     }
 
@@ -1070,7 +1125,6 @@ namespace std {
     class tree_map : unsafe std::sendable(std::implements<K, std::sendable>() && std::implements<V, std::sendable>() &&
                                           std::implements<A, std::sendable>()),
                      unsafe std::shareable(std::implements<K, std::shareable>() && std::implements<V, std::shareable>()) {
-    public:
         // An empty map whose nodes come from `alloc`.
         static tree_map<K, V, A> with_allocator(A alloc);
 
@@ -1106,7 +1160,6 @@ namespace std {
     template<type K, type V>
     view class tree_map_entries : unsafe std::sendable(std::implements<K, std::shareable>() && std::implements<V, std::shareable>()),
                                   unsafe std::shareable(std::implements<K, std::shareable>() && std::implements<V, std::shareable>()) {
-    public:
         std::option<map_entry<K, V>> next() mut;
 
         // Starts the walk at a tree's root node (what `entries()` calls; the node type is private).
@@ -1162,13 +1215,18 @@ namespace std {
     // Where a type's `format` method writes its text. Alignment and width are applied around
     // everything it writes, so most types ignore the spec.
     view class formatter {
-    public:
         // Appends `text`.
         void write(std::str text) mut;
 
         // The hole's spec.
         std::format_spec spec();
     }
+
+    // --- text ------------------------------------------------------------------------------------
+
+    // The parts one after the other with `separator` between them ("" for no parts).
+    std::string join(std::span<std::string> parts, std::str separator);
+    std::string join(std::span<std::str> parts, std::str separator);
 
     // --- call sites and implicit parameters (spec 31) ---------------------------------------------
 
@@ -1226,7 +1284,6 @@ namespace std {
     @std::interior_mutable
     template<type T>
     class atomic : unsafe std::sendable, unsafe std::shareable {
-    public:
         // An atomic holding `value` (`default` holds zero).
         static atomic<T> make(T value);
 
@@ -1286,7 +1343,6 @@ namespace std {
     template<type T>
     class mutex : unsafe std::sendable(std::implements<T, std::sendable>()),
                   unsafe std::shareable(std::implements<T, std::sendable>()) {
-    public:
         // A mutex holding `value`, unlocked.
         static mutex<T> make(T value);
 
@@ -1306,7 +1362,6 @@ namespace std {
     template<type T>
     view class mutex_guard : unsafe std::sendable(std::implements<T, std::sendable>()),
                              unsafe std::shareable(std::implements<T, std::shareable>()) {
-    public:
         T& operator*();
         mut T& operator*() mut;
 
@@ -1324,7 +1379,6 @@ namespace std {
     template<type T>
     class rw_mutex : unsafe std::sendable(std::implements<T, std::sendable>()),
                      unsafe std::shareable(std::implements<T, std::sendable>() && std::implements<T, std::shareable>()) {
-    public:
         // A rw_mutex holding `value`, unlocked.
         static rw_mutex<T> make(T value);
 
@@ -1346,7 +1400,6 @@ namespace std {
     template<type T>
     view class read_guard : unsafe std::sendable(std::implements<T, std::shareable>()),
                             unsafe std::shareable(std::implements<T, std::shareable>()) {
-    public:
         T& operator*();
 
         // Unlocks now instead of at the end of the scope.
@@ -1359,7 +1412,6 @@ namespace std {
     template<type T>
     view class write_guard : unsafe std::sendable(std::implements<T, std::sendable>()),
                              unsafe std::shareable(std::implements<T, std::shareable>()) {
-    public:
         T& operator*();
         mut T& operator*() mut;
 
@@ -1371,8 +1423,7 @@ namespace std {
 
     // Waits until the data behind a mutex reaches a state (spec 27).
     @std::interior_mutable
-    class condition : unsafe std::sendable, unsafe std::shareable {
-    public:
+    class condition {
         // Unlocks `guard` and sleeps until notified and `ready(*guard)` holds; returns with the
         // guard locked. Spurious wake-ups and missed notifications can't make it return early.
         template<type T, type F>
@@ -1411,7 +1462,6 @@ namespace std {
     template<type T>
     class channel : unsafe std::sendable(std::implements<T, std::sendable>()),
                     unsafe std::shareable(std::implements<T, std::sendable>()) {
-    public:
         // A channel with room for `capacity` values, allocated once. `send` waits while it is full.
         static channel<T> bounded(usize capacity);
 
@@ -1435,7 +1485,6 @@ namespace std {
     template<type T>
     class channel_sender : unsafe std::sendable(std::implements<T, std::sendable>()),
                            unsafe std::shareable(std::implements<T, std::sendable>()) {
-    public:
         // Queues `value`, waiting for room on a full bounded channel. `error(value)` when the
         // channel is closed: the value comes back.
         std::result<void, T> send(T value);
@@ -1458,7 +1507,6 @@ namespace std {
     template<type T>
     class channel_receiver : unsafe std::sendable(std::implements<T, std::sendable>()),
                              unsafe std::shareable(std::implements<T, std::sendable>()) {
-    public:
         // The next value, waiting while the channel is empty; `none` once it is closed and empty.
         std::option<T> receive();
 
@@ -1490,7 +1538,6 @@ namespace std {
     // thread that waits for a task runs other tasks meanwhile. Destroying the pool runs every task
     // already submitted, then joins the workers.
     class thread_pool : unsafe std::sendable, unsafe std::shareable {
-    public:
         // How to make a `std::thread_pool`.
         view struct options {
             // The number of worker threads (required).
@@ -1506,7 +1553,6 @@ namespace std {
         // A task on a pool whose lambda owns its captures: can be stored, returned and detached.
         template<type R>
         class task : unsafe std::sendable, unsafe std::shareable {
-        public:
             // Waits for the task (running other tasks of the pool meanwhile) and returns its result.
             R join() move;
 
@@ -1519,7 +1565,6 @@ namespace std {
         // A task on a pool whose lambda borrows: a view; it is joined at the latest when destroyed.
         template<type R>
         view class scoped_task : unsafe std::sendable, unsafe std::shareable {
-        public:
             // Waits for the task (running other tasks of the pool meanwhile) and returns its result.
             R join() move;
 
@@ -1569,7 +1614,6 @@ namespace std {
     template<type T>
     class versioned : unsafe std::sendable(std::implements<T, std::sendable>() && std::implements<T, std::shareable>()),
                       unsafe std::shareable(std::implements<T, std::sendable>() && std::implements<T, std::shareable>()) {
-    public:
         // `value` as the first version.
         static versioned<T> make(T value);
 
@@ -1603,7 +1647,6 @@ namespace std {
     template<type T>
     class handle_pool : unsafe std::sendable(std::implements<T, std::sendable>()),
                         unsafe std::shareable(std::implements<T, std::shareable>()) {
-    public:
         static handle_pool<T> make();
 
         handle<T> insert(T value) mut;
@@ -1627,7 +1670,6 @@ namespace std {
     template<type T>
     class deque : unsafe std::sendable(std::implements<T, std::sendable>()),
                   unsafe std::shareable(std::implements<T, std::shareable>()) {
-    public:
         // An empty queue with room for `n` values before it grows.
         static deque<T> with_capacity(usize n);
 
@@ -1660,7 +1702,6 @@ namespace std {
     // whose `<` compares the other way.
     template<type T>
     class priority_queue {
-    public:
         // An empty queue with room for `n` values before it grows.
         static priority_queue<T> with_capacity(usize n);
 
@@ -1684,7 +1725,6 @@ namespace std {
     // completes, memory other threads may read until they passed a point.
     template<type T>
     class retire_queue {
-    public:
         static retire_queue<T> make();
 
         // Keeps `value` until `release` is called with a number of at least `after`.
@@ -1855,7 +1895,6 @@ namespace std {
     // `make` checks the value; `of` gives `none` for 0.
     template<type T>
     class nonzero {
-    public:
         static nonzero<T> make(T value);
         static std::option<nonzero<T>> of(T value);
         T get();

@@ -4,7 +4,6 @@ import std;
 
 // An event bus keeps callbacks: `std::function` owns its lambda (and the lambda's captures).
 class event_bus {
-public:
     void subscribe(std::string topic, std::function<void(u32)> handler) mut {
         this.topics.push(move topic);
         this.handlers.push(move handler);
@@ -16,7 +15,6 @@ public:
         }
     }
 
-private:
     std::darray<std::string> topics = default;
     std::darray<std::function<void(u32)>> handlers = default;
 }

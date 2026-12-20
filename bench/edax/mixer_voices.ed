@@ -17,7 +17,7 @@ i32 main() {
     for (u32 t : 1..5) { sounds.push(tone(110.0 * cast::round<f32>(t))); }
     for (u32 v : 0..64) {
         f32 k = cast::round<f32>(v);
-        _ = m.play(sounds[cast<usize>(v % 4)], std::audio::voice_options{ .volume = 0.02 + (k % 7.0) * 0.002,
+        m.play(sounds[cast<usize>(v % 4)], std::audio::voice_options{ .volume = 0.02 + (k % 7.0) * 0.002,
             .pan = (k % 9.0) / 4.0 - 1.0, .pitch = 0.5 + (k % 11.0) * 0.1, .loop = true });
     }
     mut f64 level = 0.0;

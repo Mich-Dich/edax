@@ -306,7 +306,6 @@ namespace std::graphics::graph {
 
     template<type F>
     class frame_graph {
-    public:
         static frame_graph<F> make() {
             return frame_graph<F>{};
         }
@@ -513,7 +512,6 @@ namespace std::graphics::graph {
             return move out;
         }
 
-    private:
         std::darray<texture_entry> textures = default;
         std::darray<buffer_entry> buffers = default;
         std::darray<pass_entry<F>> passes = default;
@@ -1068,7 +1066,6 @@ namespace std::graphics::graph {
 
     template<type F>
     view class pass_builder {
-    public:
         void use_texture(texture_range r, access_kind how) mut {
             mut pass_entry<F>& p = owner.passes[index];
             p.uses.push(use_record{
@@ -1127,7 +1124,6 @@ namespace std::graphics::graph {
             owner.passes[index].function = std::some(move function);
         }
 
-    private:
         mut frame_graph<F>& owner;
         usize index;
     }

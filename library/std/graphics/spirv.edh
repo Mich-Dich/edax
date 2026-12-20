@@ -132,8 +132,7 @@ namespace std::graphics::spirv {
     // SPIR-V the program has at run time, with its reflection, and the checks of `check_*` as
     // results: a shader compiled while the game runs, or loaded from a pack, can be checked against
     // the program's structs before a pipeline is made from it.
-    class module : unsafe std::sendable, unsafe std::shareable {
-    public:
+    class module {
         // A copy of `code`; an error when it isn't SPIR-V.
         static std::result<module, std::string> read(std::span<u8> code);
         // Takes `code`.

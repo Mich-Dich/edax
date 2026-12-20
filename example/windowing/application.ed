@@ -71,11 +71,11 @@ namespace demo {
     private u32 upload_texture(gl::functions<opengl>& f, wnd::image& img) {
         mut u32 id = 0;
         unsafe {
-            f.glGenTextures(1, mut &id);
+            f.glGenTextures(1, std::raw::address_of(mut id));
             f.glBindTexture(gl::GL_TEXTURE_2D, id);
             f.glTexParameteri(gl::GL_TEXTURE_2D, gl::GL_TEXTURE_MIN_FILTER, cast::truncate<i32>(gl::GL_NEAREST));
             f.glTexImage2D(gl::GL_TEXTURE_2D, 0, gl::GL_RGBA8, cast::saturate<i32>(img.width), cast::saturate<i32>(img.height), 0,
-                           gl::GL_RGBA, gl::GL_UNSIGNED_BYTE, cast::reinterpret<std::raw_ptr<u8>>(&img.pixels[0]));
+                           gl::GL_RGBA, gl::GL_UNSIGNED_BYTE, cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(img.pixels[0])));
             f.glFinish();                    // finished before another context of the group uses it
         }
         return id;
@@ -124,7 +124,6 @@ namespace demo {
     // An OpenGL 2.1 compatibility window in a share group of its own, with its own functions:
     // a different API version is a different functions<A>.
     private class sandbox_window {
-    public:
         // Handles the window's events; false once it should close.
         bool update(mut std::darray<wnd::event>& events) mut {
             this.win.drain_events(mut events);
@@ -150,13 +149,11 @@ namespace demo {
 
     // A VkInstance, destroyed with this object.
     private class vulkan_instance {
-    public:
         u64 handle() { return this.raw; }
         vk::functions<vulkan>& functions() { return this.f; }
         ~vulkan_instance() {
             unsafe { this.f.vkDestroyInstance(this.raw, nullptr); }
         }
-    private:
         u64                   raw;
         vk::functions<vulkan> f;
     }
@@ -178,7 +175,6 @@ namespace demo {
     // it the surface), then the instance, then the loader: the order Vulkan needs, with no
     // destructor code.
     private class vulkan_view {
-    public:
         static std::result<vulkan_view, std::string> open(mut wnd::system& sys) {
             wnd::vulkan::loader loader = sys.vulkan().map_error([](wnd::error e) { return std::format(f"no Vulkan loader: {e}"); })?;
             mut vk::functions<vulkan> f = vk::functions<vulkan>::load(loader)?;
@@ -196,11 +192,11 @@ namespace demo {
                     .apiVersion       = vk::make_version(vulkan.version),
                 };
                 vk::VkInstanceCreateInfo info = vk::VkInstanceCreateInfo{
-                    .pApplicationInfo        = &application_info,
+                    .pApplicationInfo        = std::raw::address_of(application_info),
                     .enabledExtensionCount   = 2,
-                    .ppEnabledExtensionNames = cast::reinterpret<std::raw_ptr<std::raw_ptr<u8>>>(&extensions),
+                    .ppEnabledExtensionNames = cast::reinterpret<std::raw_ptr<std::raw_ptr<u8>>>(std::raw::address_of(extensions)),
                 };
-                i32 created = f.vkCreateInstance(&info, nullptr, mut &handle);
+                i32 created = f.vkCreateInstance(std::raw::address_of(info), nullptr, std::raw::address_of(mut handle));
                 if (created != vk::VK_SUCCESS) {
                     return std::error(std::format(f"vkCreateInstance failed: {created}"));
                 }
@@ -214,13 +210,13 @@ namespace demo {
                 _ = win.create_surface(handle).map_error([](i32 r) { return std::format(f"vkCreateXlibSurfaceKHR failed: {r}"); })?;
                 vk::functions<vulkan>& v = instance.functions();
                 mut u32 count = 0;
-                _ = v.vkEnumeratePhysicalDevices(handle, mut &count, nullptr);
+                v.vkEnumeratePhysicalDevices(handle, std::raw::address_of(mut count), nullptr);
                 mut std::raw::array<u64, 8> devices = default;
                 if (count > 8) {
                     count = 8;
                 }
-                _ = v.vkEnumeratePhysicalDevices(handle, mut &count, cast::reinterpret<std::raw_ptr<mut u64>>(mut &devices));
-                std::raw_ptr<u64> list = cast::reinterpret<std::raw_ptr<u64>>(&devices);
+                v.vkEnumeratePhysicalDevices(handle, std::raw::address_of(mut count), cast::reinterpret<std::raw_ptr<mut u64>>(std::raw::address_of(mut devices)));
+                std::raw_ptr<u64> list = cast::reinterpret<std::raw_ptr<u64>>(std::raw::address_of(devices));
                 for (usize i : 0..cast<usize>(count)) {
                     u64 candidate = *list.offset(i);
                     if (win.presentation_support(handle, candidate, 0)) {
@@ -230,7 +226,7 @@ namespace demo {
                 }
                 if (device != 0) {
                     mut vk::VkPhysicalDeviceProperties properties = default;
-                    v.vkGetPhysicalDeviceProperties(device, mut &properties);
+                    v.vkGetPhysicalDeviceProperties(device, std::raw::address_of(mut properties));
                     std::log::info(f"Vulkan: a {device_type_text(properties.deviceType)} with Vulkan {vk::version_of(properties.apiVersion)} presents to the window");
                 }
             }
@@ -254,12 +250,11 @@ namespace demo {
             return !this.win.should_close();
         }
 
-    private:
         // The surface's size (it follows the window) in the title.
         void show_extent() mut {
             mut vk::VkSurfaceCapabilitiesKHR capabilities = default;
             unsafe {
-                _ = this.instance.functions().vkGetPhysicalDeviceSurfaceCapabilitiesKHR(this.device, this.win.surface(), mut &capabilities);
+                this.instance.functions().vkGetPhysicalDeviceSurfaceCapabilitiesKHR(this.device, this.win.surface(), std::raw::address_of(mut capabilities));
             }
             vk::VkExtent2D size = capabilities.currentExtent;
             this.win.set_title(std::format(f"{vulkan} - surface {size.width}x{size.height}").as_str());
@@ -274,7 +269,6 @@ namespace demo {
     // ---- the application ----------------------------------------------------------------------------------
 
     class application {
-    public:
         static std::result<application, std::string> make() {
             mut wnd::system sys = wnd::system::start().map_error([](wnd::error e) { return std::format(f"no window system: {e}"); })?;
             std::log::info(f"window system: {sys.platform()}");
@@ -333,7 +327,6 @@ namespace demo {
             std::log::info("main window closed");
         }
 
-    private:
         // The main window's events through the key bindings, then the box.
         void handle_main_window() mut {
             mut std::darray<wnd::event> queue = std::take(mut this.events);
@@ -388,11 +381,11 @@ namespace demo {
                     w.muted(f"{opengl}, share group {this.group.id()}");
                     {
                         mut im::scope box = w.section("Box", true);
-                        _ = box.number("x", mut this.box_x, 0.0, max_x.max(0.0));
-                        _ = box.number("y", mut this.box_y, 0.0, max_y.max(0.0));
-                        _ = box.slider("size", mut this.box_size, 16.0, 400.0);
+                        box.number("x", mut this.box_x, 0.0, max_x.max(0.0));
+                        box.number("y", mut this.box_y, 0.0, max_y.max(0.0));
+                        box.slider("size", mut this.box_size, 16.0, 400.0);
                         box.tooltip("The wheel resizes it too");
-                        _ = box.toggle("Paused", mut this.paused);
+                        box.toggle("Paused", mut this.paused);
                     }
                     {
                         mut im::scope windows = w.section("Windows", true);
@@ -411,7 +404,7 @@ namespace demo {
                         }
                         buttons.tooltip("Ctrl+K");
                     }
-                    _ = w.toggle("Light overlay", mut light);
+                    w.toggle("Light overlay", mut light);
                 }
                 f.finish();
             }

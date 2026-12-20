@@ -30,6 +30,6 @@ i32 main() {
     }
     i32 x = 3;
     i32 y = 5;
-    std::println(f"{edax_is_even(4)} {edax_is_even(7)} {edax_compare(&x, &y)}");
+    std::println(f"{edax_is_even(4)} {edax_is_even(7)} {edax_compare(std::raw::address_of(x), std::raw::address_of(y))}");
     return 0;
 }

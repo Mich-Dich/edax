@@ -4,7 +4,7 @@ What isn't decided yet. Every other topic is described in the pages.
 
 ## Build output ([Build output and diagnostics](build/build-output.md))
 1. **Waiting rows in the live area.** When a target's table doesn't fit on the screen, only its running rows are shown. Alternative: a window of rows around the running ones, so the table visibly fills up.
-2. **Order of finished tables.** A table is printed when its target finishes, so with targets built in parallel the scrollback is in finishing order. Alternative: print them in `build.ed`'s order at the end.
+2. **Order of finished tables.** Without live lines (`lines`, `quiet`) the finished targets come in the checklist's order. On a terminal a table is printed when its target finishes, so the scrollback is in finishing order. Alternative: hold them back there too.
 3. **The timings file:** the last build's unit times only, or a history for better weights and an `{eta}` placeholder?
 4. **Patterns as `std::log::pattern`** (checked when `build.ed` is compiled, with colors) instead of plain strings; a user's own defaults in `~/.config/edax/output.ed`.
 5. **Finer units for Edax targets:** the files are done together after `check`; checking module by module would let each source row finish on its own.

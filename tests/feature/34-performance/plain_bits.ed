@@ -1,0 +1,16 @@
+// feature 34: std::is_plain_bits<T>() and the structural interface std::plain_bits, bit_cast's rule.
+import std;
+struct rgba { u8 r; u8 g; u8 b; u8 a; }
+struct padded { u8 a; u32 b; }
+template<type T : std::plain_bits>
+usize bytes_of(T value) { return std::size_of<T>(); }
+compile_time check (std::is_plain_bits<rgba>()) else "rgba";
+compile_time check (std::is_plain_bits<std::raw::array<f32, 4>>()) else "an array of numbers";
+compile_time check (!std::is_plain_bits<padded>()) else "padded";
+compile_time check (!std::is_plain_bits<bool>()) else "bool";
+compile_time check (!std::is_plain_bits<std::raw_ptr<u8>>()) else "a pointer";
+compile_time check (std::implements<f32, std::plain_bits>()) else "f32";
+void main() {
+    usize four = bytes_of(rgba{ .r = 1, .g = 2, .b = 3, .a = 4 });
+    usize n = bytes_of(padded{ .a = 1, .b = 2 });   //~ error[E4161]: 'padded' is not plain bits
+}

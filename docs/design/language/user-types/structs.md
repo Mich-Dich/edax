@@ -72,7 +72,7 @@ struct counter {
 A struct has C's layout: fields in declaration order, each aligned for its type. `@std::layout` raises the alignment, packs the struct or makes implicit padding an error; `std::padding<N>` writes padding out (see [Memory Layout](layout.md)).
 
 ## Rationale
-- **What makes a struct plain:** no inheritance and no destructor. Methods don't change that, so they have no restrictions.
+- **What makes a struct plain:** no inheritance and no destructor. Methods don't change that, so they have no restrictions. A class follows the same privacy rule; it differs only by a destructor, inheritance and a `protected:` section (see [Classes](classes.md)).
 - **Private members in the `.ed`, as for classes:** a header shows only what a user may touch, for every type. Hidden state doesn't make a type own a resource; a destructor does, and that still needs a `class`.
 - **Designated-only construction:** `employee{"Ann", 30, 1.0}` breaks silently when fields are reordered. Names are explicit and survive reordering.
 - **No destructor on structs:** a type that runs code on destruction owns a resource, and that is the job of a `class`.

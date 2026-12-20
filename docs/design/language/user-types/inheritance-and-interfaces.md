@@ -62,14 +62,12 @@ Implementing an interface does **not** change the object's layout. The dispatch 
 ## Example
 ```edax
 open class shape {
-public:
     std::string name;
     virtual f64 area() abstract;
     virtual std::string describe();          // has an implementation in .ed
 }
 
 class circle : shape {
-public:
     f64 radius = 0.0;
     f64 area() override;
     std::string describe() override;         // may call this.shape::describe()

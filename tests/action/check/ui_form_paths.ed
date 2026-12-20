@@ -14,7 +14,7 @@ void show(mut im::scope& w, mut player& p) {
     ui::form<player> b = ui::form<player>::annotated().range("name", 0.0, 1.0);
     ui::form<player> c = ui::form<player>::annotated().rule("level", ui::rules::min_length(3));
     ui::form<player> d = ui::form<player>::annotated().hide("level.value");
-    _ = w.field(mut p, "nmae");
+    w.field(mut p, "nmae");
 }
 
 void main() {}

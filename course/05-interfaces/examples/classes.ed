@@ -2,7 +2,6 @@
 import std;
 
 open class animal {                               // `open`: other classes may derive from it
-public:
     std::string name;
 
     virtual std::static_str sound() abstract;     // pure virtual: no body
@@ -10,12 +9,10 @@ public:
 }
 
 class dog : animal {                              // final: nothing derives from dog
-public:
     std::static_str sound() override { return "woof"; }
 }
 
 class puppy : animal {
-public:
     u32 age = 0;
     std::static_str sound() override { return "yip"; }
     std::string greet() override {

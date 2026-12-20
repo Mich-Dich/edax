@@ -114,7 +114,7 @@ namespace ui {
                 u8 byte = unsafe { std::raw::read(s.as_ptr().offset(i)) };
                 if (byte > 32 && byte < 127) {
                     rect r = rect{ .x = x, .y = at.y, .w = glyph_width, .h = glyph_height };
-                    _ = quad(mut this, r, cell_uv(cast<u32>(byte) - 32), cell, c);
+                    quad(mut this, r, cell_uv(cast<u32>(byte) - 32), cell, c);
                 }
                 x += glyph_width;
             }
@@ -138,7 +138,6 @@ namespace ui {
     // ---- context ---------------------------------------------------------------------------------------
 
     class context {
-    public:
         static context make() {
             return context{};
         }
@@ -237,7 +236,6 @@ namespace ui {
     // ---- frame ---------------------------------------------------------------------------------------
 
     view class frame {
-    public:
         scope window(std::str title, vec2 start, implicit compile_time std::call_site where) mut {
             u64 id = make_id(0, where, title);
             touch(mut this.ctx, id);
@@ -265,7 +263,7 @@ namespace ui {
             rect moved_bar = rect{ .x = at.x, .y = at.y, .w = window_width, .h = row_height };
 
             usize background_quad = this.ctx.list.fill(moved_bar, background());   // resized when the scope ends
-            _ = this.ctx.list.fill(moved_bar, title_color());
+            this.ctx.list.fill(moved_bar, title_color());
             this.ctx.list.text(vec2{ .x = at.x + padding, .y = at.y + 3.0 }, title, text_color());
 
             f32 top = at.y + row_height + padding;
@@ -280,7 +278,6 @@ namespace ui {
     // ---- scope -------------------------------------------------------------------------------------------
 
     view class scope {
-    public:
         bool open() {
             return this.visible;
         }
@@ -305,7 +302,7 @@ namespace ui {
             color c = if (this.ctx.active == wid && this.ctx.in.mouse_down) { accent() }
                       else if (this.ctx.hot == wid) { hover_color() }
                       else { title_color() };
-            _ = this.ctx.list.fill(r, c);
+            this.ctx.list.fill(r, c);
             this.ctx.list.text(vec2{ .x = r.x + padding, .y = r.y + 3.0 }, label, text_color());
             return clicked;
         }
@@ -322,9 +319,9 @@ namespace ui {
                 value = !value;
             }
             rect box = rect{ .x = r.x + 4.0, .y = r.y + 4.0, .w = row_height - 8.0, .h = row_height - 8.0 };
-            _ = this.ctx.list.fill(box, if (this.ctx.hot == wid) { hover_color() } else { frame_color() });
+            this.ctx.list.fill(box, if (this.ctx.hot == wid) { hover_color() } else { frame_color() });
             if (value) {
-                _ = this.ctx.list.fill(rect{ .x = box.x + 3.0, .y = box.y + 3.0, .w = box.w - 6.0, .h = box.h - 6.0 }, accent());
+                this.ctx.list.fill(rect{ .x = box.x + 3.0, .y = box.y + 3.0, .w = box.w - 6.0, .h = box.h - 6.0 }, accent());
             }
             this.ctx.list.text(vec2{ .x = r.x + row_height + padding, .y = r.y + 3.0 }, label, text_color());
             return clicked;
@@ -360,7 +357,7 @@ namespace ui {
             }
             bool is_open = this.ctx.state_of(wid).open;
             if (this.ctx.hot == wid) {
-                _ = this.ctx.list.fill(r, hover_color());
+                this.ctx.list.fill(r, hover_color());
             }
             this.ctx.list.text(vec2{ .x = r.x + 2.0, .y = r.y + 3.0 }, if (is_open) { "v" } else { ">" }, muted());
             this.ctx.list.text(vec2{ .x = r.x + 2.0 + 2.0 * glyph_width, .y = r.y + 3.0 }, label, text_color());
@@ -467,7 +464,7 @@ namespace ui {
         f32 label_width = 110.0;
         rect row = ctx.place(ctx.top().width, row_height);
         rect track = rect{ .x = row.x + label_width, .y = row.y, .w = row.w - label_width, .h = row.h };
-        _ = interact(mut ctx, id, track);
+        interact(mut ctx, id, track);
         mut bool changed = false;
         if (ctx.active == id && ctx.in.mouse_down && max > min) {
             f32 part = (ctx.in.cursor.x - track.x) / track.w;
@@ -479,8 +476,8 @@ namespace ui {
             }
         }
         f64 fraction = if (max > min) { (value - min) / (max - min) } else { 0.0 };
-        _ = ctx.list.fill(track, if (ctx.hot == id || ctx.active == id) { hover_color() } else { frame_color() });
-        _ = ctx.list.fill(rect{ .x = track.x, .y = track.y, .w = track.w * cast::round<f32>(fraction), .h = track.h },
+        ctx.list.fill(track, if (ctx.hot == id || ctx.active == id) { hover_color() } else { frame_color() });
+        ctx.list.fill(rect{ .x = track.x, .y = track.y, .w = track.w * cast::round<f32>(fraction), .h = track.h },
                           if (ctx.active == id) { accent_hover() } else { accent() });
         ctx.list.text(vec2{ .x = row.x, .y = row.y + 3.0 }, label, muted());
         ctx.list.text(vec2{ .x = track.x + 6.0, .y = track.y + 3.0 }, shown, text_color());
@@ -514,9 +511,9 @@ namespace ui {
                 value = !value;
             }
             rect box = rect{ .x = row.x + 4.0, .y = row.y + 4.0, .w = row_height - 8.0, .h = row_height - 8.0 };
-            _ = s.ctx.list.fill(box, frame_color());
+            s.ctx.list.fill(box, frame_color());
             if (value) {
-                _ = s.ctx.list.fill(rect{ .x = box.x + 3.0, .y = box.y + 3.0, .w = box.w - 6.0, .h = box.h - 6.0 }, accent());
+                s.ctx.list.fill(rect{ .x = box.x + 3.0, .y = box.y + 3.0, .w = box.w - 6.0, .h = box.h - 6.0 }, accent());
             }
             s.ctx.list.text(vec2{ .x = row.x + row_height + padding, .y = row.y + 3.0 }, label, text_color());
             return clicked;

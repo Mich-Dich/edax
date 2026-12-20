@@ -220,7 +220,7 @@ std::exit_code main(std::span<std::str> args) {
     mut std::log::session session = std::log::start(std::log::options{});
     (std::unique_ptr<dbg::log_sink> sink, dbg::log_feed log_feed) = dbg::log_sink::create(2000);
     mut dbg::log_feed feed = log_feed.clone();
-    _ = session.add(move sink, std::log::sink_options{ .pattern = std::log::pattern::from("{time}.{millis} {level:<5} {message}") });
+    session.add(move sink, std::log::sink_options{ .pattern = std::log::pattern::from("{time}.{millis} {level:<5} {message}") });
     std::log::info(f"ui_plots started");
     mut demo::state s = demo::make();
     mut im::context ctx = im::context::create(ui::theme::dark());
@@ -278,7 +278,7 @@ std::exit_code main(std::span<std::str> args) {
                         std::image::rgba8 shot = renderer.read_pixels(frame);
                         std::darray<u8> png = std::image::encode_png(shot);
                         mut std::file out = std::file::create(path).expect("the screenshot file");
-                        _ = out.write(unsafe { std::raw::str_from(&png[0], png.length()) });
+                        _ = out.write(unsafe { std::raw::str_from(std::raw::address_of(png[0]), png.length()) });
                         std::println(f"{ctx.draw_data().vertices.length()} vertices, {ctx.draw_data().commands.length()} draw calls, duplicate ids {ctx.duplicate_ids()}");
                         finished = true;
                     }

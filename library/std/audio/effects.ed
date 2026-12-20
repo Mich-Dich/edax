@@ -262,7 +262,6 @@ namespace std::audio {
     // ---- gain, panner ----------------------------------------------------------------------------
 
     class gain {
-    public:
         static gain make(f32 decibels) { return gain{ .decibels = parameter::of(decibels) }; }
 
         void prepare(u32 rate, u32 channels, u32 frames) mut override {}
@@ -286,7 +285,6 @@ namespace std::audio {
     }
 
     class panner {
-    public:
         static panner make(f32 pan, f32 width) { return panner{ .pan = parameter::of(pan), .width = parameter::of(width) }; }
 
         void prepare(u32 rate, u32 channels, u32 frames) mut override {}
@@ -317,7 +315,6 @@ namespace std::audio {
     // ---- biquad, three_band ----------------------------------------------------------------------
 
     class biquad {
-    public:
         static biquad make(filter_shape shape, f32 frequency, f32 q, f32 decibels) {
             return biquad{ .shape = shape, .frequency = parameter::of(frequency), .q = parameter::of(q),
                 .decibels = parameter::of(decibels), .sample_rate = 48000, .state = default, .now = default };
@@ -364,14 +361,12 @@ namespace std::audio {
 
         bool set(usize index, f32 value, u32 frames) mut override { return set_control(mut this, index, value, frames); }
 
-    private:
         u32                 sample_rate;
         std::darray<f64>    state;          // z1, z2 per channel
         coefficients        now;
     }
 
     class three_band {
-    public:
         static three_band make(f32 low, f32 mid, f32 high) {
             return three_band{ .low = parameter::of(low), .mid = parameter::of(mid), .high = parameter::of(high),
                 .low_crossover = parameter::of(300.0), .high_crossover = parameter::of(3000.0),
@@ -472,7 +467,6 @@ namespace std::audio {
 
         bool set(usize index, f32 value, u32 frames) mut override { return set_control(mut this, index, value, frames); }
 
-    private:
         u32                         sample_rate;
         std::darray<f64>            state;      // 9 sections' z1, z2 per channel
         std::array<coefficients, 5> filters;    // low pass and high pass at the low crossover, all pass, low pass and high pass at the high one
@@ -502,7 +496,6 @@ namespace std::audio {
     }
 
     class delay {
-    public:
         static delay make(f32 time, f32 feedback, f32 mix) {
             return delay{ .longest = time.max(2.0), .time = parameter::of(time), .feedback = parameter::of(feedback),
                 .mix = parameter::of(mix), .damping = parameter::of(8000.0), .sample_rate = 48000, .line = default,
@@ -578,7 +571,6 @@ namespace std::audio {
 
         bool set(usize index, f32 value, u32 frames) mut override { return set_control(mut this, index, value, frames); }
 
-    private:
         u32                 sample_rate;
         std::darray<f32>    line;           // interleaved frames, a ring
         usize               line_frames;
@@ -587,7 +579,6 @@ namespace std::audio {
     }
 
     class chorus {
-    public:
         static chorus make(f32 speed, f32 depth, f32 mix) {
             return chorus{ .speed = parameter::of(speed), .depth = parameter::of(depth), .center = parameter::of(12.0),
                 .feedback = parameter::of(0.0), .mix = parameter::of(mix), .sample_rate = 48000, .line = default,
@@ -661,7 +652,6 @@ namespace std::audio {
 
         bool set(usize index, f32 value, u32 frames) mut override { return set_control(mut this, index, value, frames); }
 
-    private:
         u32                 sample_rate;
         std::darray<f32>    line;
         usize               line_frames;
@@ -679,7 +669,6 @@ namespace std::audio {
     private compile_time std::array<f32, 8> tap_gains = [0.84, 0.72, 0.63, 0.55, 0.47, 0.41, 0.35, 0.3];
 
     class reverb {
-    public:
         static reverb make(f32 decay, f32 mix) {
             return reverb{
                 .size = parameter::of(1.0), .pre_delay = parameter::of(0.01),
@@ -879,7 +868,6 @@ namespace std::audio {
 
         bool set(usize index, f32 value, u32 frames) mut override { return set_control(mut this, index, value, frames); }
 
-    private:
         u32                     sample_rate;
         std::darray<f32>        lines;          // 8 lines side by side: frame f of line i at f * 8 + i
         usize                   line_frames;
@@ -914,7 +902,6 @@ namespace std::audio {
     // ---- compressor, limiter ---------------------------------------------------------------------
 
     class compressor {
-    public:
         static compressor make(f32 threshold, f32 ratio) {
             return compressor{ .threshold = parameter::of(threshold), .ratio = parameter::of(ratio),
                 .attack = parameter::of(0.005), .release = parameter::of(0.15), .knee = parameter::of(6.0),
@@ -984,7 +971,6 @@ namespace std::audio {
 
         bool set(usize index, f32 value, u32 frames) mut override { return set_control(mut this, index, value, frames); }
 
-    private:
         u32 sample_rate;
         f32 reduction;          // dB, 0 or less
         f32 up;                 // the attack's and the release's coefficients per sample
@@ -1003,7 +989,6 @@ namespace std::audio {
     }
 
     class limiter {
-    public:
         static limiter make(f32 ceiling) {
             return limiter{ .ceiling = parameter::of(ceiling), .release = parameter::of(0.1), .sample_rate = 48000,
                 .ahead = 1, .delayed = default, .needed = default, .held = default, .at = 0, .sum = 0.0, .letting_go = 1.0, .least = 1.0 };
@@ -1088,7 +1073,6 @@ namespace std::audio {
 
         bool set(usize index, f32 value, u32 frames) mut override { return set_control(mut this, index, value, frames); }
 
-    private:
         u32                 sample_rate;
         usize               ahead;          // the window, in frames
         std::darray<f32>    delayed;        // the window's frames, a ring
@@ -1103,7 +1087,6 @@ namespace std::audio {
     // ---- distortion ------------------------------------------------------------------------------
 
     class distortion {
-    public:
         static distortion make(distortion_shape shape, f32 drive) {
             return distortion{ .shape = shape, .drive = parameter::of(drive), .tone = parameter::of(8000.0),
                 .output = parameter::of(-6.0), .mix = parameter::of(1.0), .sample_rate = 48000, .low = default };
@@ -1154,7 +1137,6 @@ namespace std::audio {
 
         bool set(usize index, f32 value, u32 frames) mut override { return set_control(mut this, index, value, frames); }
 
-    private:
         u32                 sample_rate;
         std::darray<f32>    low;            // the tone filter's state per channel
     }
@@ -1367,7 +1349,6 @@ namespace std::audio {
 
     // The job as the worker thread holds it (the effect frees it after the worker ended)
     private class tail_link : unsafe std::sendable {
-    public:
         std::raw_ptr<mut tail_job> job;
     }
 
@@ -1412,7 +1393,6 @@ namespace std::audio {
     }
 
     class convolution {
-    public:
         static convolution make(sound& response) {
             return convolution{ .mix = parameter::of(1.0), .decibels = parameter::of(0.0), .source = response.audio.clone(),
                 .response_length = 0, .early = default, .tail = tail_link{ .job = nullptr }, .tail_thread = std::none, .late_in = default,
@@ -1504,7 +1484,6 @@ namespace std::audio {
 
         ~convolution() { this.end_tail(); }
 
-    private:
         buffer              source;         // the response as given
         usize               response_length;
         partitioned         early;

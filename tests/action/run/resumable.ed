@@ -59,7 +59,6 @@ resumable<std::string> chime(std::string name, u32 rounds) {
 }
 
 class clock {
-public:
     u32 base = 0;
 
     resumable<u32> wait(u32 n) {
@@ -110,9 +109,9 @@ std::exit_code main() {
     {
         // destroyed while it waits: what it holds is dropped
         mut auto b = chime(std::string::from("never"), 5);
-        _ = b.poll(mut w);
-        _ = b.poll(mut w);
-        _ = b.poll(mut w);
+        b.poll(mut w);
+        b.poll(mut w);
+        b.poll(mut w);
     }
     {
         // destroyed before it started

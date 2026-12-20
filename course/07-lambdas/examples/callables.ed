@@ -4,12 +4,10 @@ import std;
 void shout(u32 v) { std::println(f"plain {v}"); }
 
 class bus {
-public:
     void on(std::function<void(u32)> handler) mut { handlers.push(move handler); }
     void emit(u32 v) {
         for (usize i : 0..handlers.length()) { handlers[i](v); }    // called like a function
     }
-private:
     std::darray<std::function<void(u32)>> handlers = default;
 }
 

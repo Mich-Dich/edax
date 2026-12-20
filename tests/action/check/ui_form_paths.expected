@@ -46,10 +46,10 @@ error[E4210]: 'player' has no field 'level.value'
      = note: inside the library, in 'hide'
 
 error[E4210]: 'player' has no field 'nmae'; did you mean 'name'?
-    --> tests/action/check/ui_form_paths.ed:17:9
+    --> tests/action/check/ui_form_paths.ed:17:5
      |
-  17 |     _ = w.field(mut p, "nmae");
-     |         ^^^^^^^^^^^^^^^^^^^^^^ check failed
+  17 |     w.field(mut p, "nmae");
+     |     ^^^^^^^^^^^^^^^^^^^^^^ check failed
     ::: <std>/ui.ed:<n>
      |
  <n> |                 std::compile_error(f"'{std::type_name<T>()}' has no field '{path}'; did you mean '{near}'?");

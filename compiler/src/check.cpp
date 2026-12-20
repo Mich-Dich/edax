@@ -433,6 +433,11 @@ public:
                 error(DiagCode::E4210, nz->span, std::format("@std::never_zero is for integer and pointer fields, not {}", quoted(ft)),
                       "not an integer or pointer");
             }
+            if (!nz->is_unsafe) {
+                note(error(DiagCode::E4234, nz->span, "@std::never_zero is a promise the compiler doesn't check: write 'unsafe @std::never_zero'",
+                           "needs 'unsafe'"),
+                     "a 0 stored there reads as the empty alternative of an option; code that can't keep the promise uses std::nonzero<T>");
+            }
         }
         const AnnotationUse* u = sema::find_annotation(t->decl->annotations, "std::layout");
         if (!u) return;
@@ -758,6 +763,36 @@ public:
                 }
             }
             if (levels.empty()) continue;
+            {   // the dispatcher is compiled for the build's level and passes the arguments on: a vector wider than 16
+                // bytes would arrive in other registers than a copy for a higher level reads them from
+                bool wide = false;
+                std::function<bool(const Type*)> has_wide = [&](const Type* t) -> bool {
+                    t = types::strip_ref(t);
+                    if (!t) return false;
+                    if (t->is(Kind::vector)) return t->bits * (t->inner ? t->inner->bits : 0) > 128;
+                    if (t->is(Kind::array)) return has_wide(t->inner);
+                    if (t->is(Kind::tuple)) {
+                        for (const Type* e : t->args) {
+                            if (has_wide(e)) return true;
+                        }
+                    }
+                    return false;
+                };
+                for (const Param& p : fd.params) {
+                    if (p.type && !types::strip_ref(tc_.lower(*p.type))->is_unknown() && tc_.lower(*p.type)->kind != Kind::reference &&
+                        has_wide(tc_.lower(*p.type))) {
+                        error(DiagCode::E4210, p.span, "a @std::simd::multiversion function can't take a vector wider than 16 bytes by value",
+                              "pass a span or a reference");
+                        wide = true;
+                    }
+                }
+                if (fd.result && has_wide(tc_.lower(*fd.result))) {
+                    error(DiagCode::E4210, fd.result->span, "a @std::simd::multiversion function can't return a vector wider than 16 bytes",
+                          "write it to a span");
+                    wide = true;
+                }
+                if (wide) continue;
+            }
             levels.push_back("");   // the build's own level, for CPUs below every listed one
             for (const std::string& level : levels) {
                 Symbol* copy = make_version(f, fd, level);
@@ -1147,8 +1182,18 @@ public:
         std::string owner = s->parent ? types::to_string(tc_.user(s->parent)) + "::" : "";
         Diagnostic& d = error(DiagCode::E4214, at, std::format("'{}{}' does not compile for this instance", owner, s->name),
                               "used here");
+        // each error of the instance and its own notes (an inner E4214 brings the cause it carries), once each
+        auto add = [&d](const Note& n) {
+            for (const Note& had : d.notes) {
+                if (had.message == n.message && had.span.has_value() == n.span.has_value()
+                    && (!had.span || (had.span->file == n.span->file && had.span->begin == n.span->begin))) return;
+            }
+            d.notes.push_back(n);
+        };
         for (const Diagnostic& e : found) {
-            if (e.severity == Severity::error) d.notes.push_back(Note{e.message, e.span});
+            if (e.severity != Severity::error) continue;
+            add(Note{e.message, e.span});
+            for (const Note& n : e.notes) add(n);
         }
     }
 
@@ -2241,6 +2286,7 @@ private:
             Symbol* t = symbol_for(d);
             check_promises(d.as<TypeDecl>(), d.kind);
             if (t && t->decl == &d) check_interface_thread_requirements(t);
+            if (t && t->decl == &d) check_redundant_promises(t);
             bool annotation = t && t->decl && t->decl->kind == DeclKind::struct_ &&
                               t->decl->as<TypeDecl>().is_annotation;   // its checks run per use (spec 29)
             if (annotation && t->decl == &d) {   // fields hold compile-time values (spec 29, rule 1)
@@ -2912,8 +2958,19 @@ private:
         }
         case StmtKind::destructure: check_destructure(s.as<DestructureStmt>()); return;
         case StmtKind::discard: {
-            Expr& v = *s.as<DiscardStmt>().value;
-            if (infer(v)->is(Kind::pending)) no_context(v, "here ('_ =' needs a value whose type is known)");
+            Expr&       v = *s.as<DiscardStmt>().value;
+            const Type* t = infer(v);
+            if (t->is(Kind::pending)) {
+                no_context(v, "here ('_ =' needs a value whose type is known)");
+                return;
+            }
+            // A redundant discard: the call's result may be ignored, so `_ =` says nothing (spec 11).
+            if (v.kind == ExprKind::call && !fn_.generic && !t->is_unknown() && !t->is(Kind::void_) && !t->is(Kind::never) &&
+                !result_must_be_used(v.as<CallExpr>(), t) && !sema::must_consume_type(tc_, types::strip_ref(t))) {
+                note(error(DiagCode::W4151, s.span, "'_ =' discards a result nothing requires to be used", "redundant discard"),
+                     "write the call as a statement; '_ =' is for a std::result, a '@std::must_use' or '@std::check_result' result, "
+                     "or a value that must be consumed");
+            }
             return;
         }
         case StmtKind::expression: {
@@ -2947,6 +3004,18 @@ private:
             return;
         }
         }
+    }
+
+    // Whether ignoring the result of call `c` (of type `t`) is an error: a std::result, or a
+    // '@std::must_use' / '@std::check_result' function or result type.
+    bool result_must_be_used(const CallExpr& c, const Type* t) {
+        if (is_std_instance(t, "result") || (t->is(Kind::external) && t->external_base() == "std::result")) return true;
+        const Symbol*                     f    = called_symbol(c);
+        const std::vector<AnnotationUse>* on_f = annotations_of(f && f->template_of && f->template_of->kind == f->kind ? f->template_of : f);
+        const Type*                       rt   = types::strip_ref(t);
+        const std::vector<AnnotationUse>* on_t = rt->is(Kind::user) ? annotations_of(rt->symbol) : nullptr;
+        if (on_f && (sema::find_annotation(*on_f, "std::must_use") || sema::find_annotation(*on_f, "std::check_result"))) return true;
+        return on_t && sema::find_annotation(*on_t, "std::must_use");
     }
 
     void check_assign(AssignStmt& a) {
@@ -6843,6 +6912,14 @@ private:
             if (!is_flt) error(DiagCode::E4013, c.span, std::format("'{}' is for float vectors", name), "integers");
             return set(c, t);
         }
+        if ((name == "sin" || name == "cos" || name == "tan" || name == "exp" || name == "exp2" || name == "log" || name == "log2") && args.empty()) {
+            if (!is_flt) error(DiagCode::E4013, c.span, std::format("'{}' is for float vectors", name), "integers");
+            return set(c, t);
+        }
+        if (name == "pow" && same(1)) {
+            if (!is_flt) error(DiagCode::E4013, c.span, "'pow' is for float vectors", "integers");
+            return set(c, t);
+        }
         if ((name == "reduce_add" || name == "reduce_mul" || name == "reduce_min" || name == "reduce_max") && args.empty()) return set(c, lane);
         if ((name == "reduce_and" || name == "reduce_or" || name == "reduce_xor") && args.empty()) {
             if (!is_int) error(DiagCode::E4013, c.span, std::format("'{}' is for integer vectors", name), "floats");
@@ -7515,6 +7592,33 @@ private:
         for (const Symbol* b : t->bases) visit(b, 0);
     }
 
+    // An unconditional `unsafe std::sendable` / `unsafe std::shareable` on a type whose fields (and
+    // base class) already make it so: the promise hides nothing, and would hide a later field that
+    // isn't (spec 27).
+    void check_redundant_promises(const Symbol* t) {
+        if (!t || !t->decl || (t->decl->is_template && !t->template_of) || t->template_of) return;
+        if (t->kind != SymbolKind::struct_ && t->kind != SymbolKind::class_) return;
+        for (const ThreadPromise& p : t->decl->as<TypeDecl>().promises) {
+            if (p.condition || !p.value || !*p.value) continue;
+            bool derived = true;
+            for (const Symbol* f : t->member_order) {
+                if (f->kind != SymbolKind::field || f->is_static || !f->decl) continue;
+                if (!thread_safe(lower_owned(f, *f->decl->as<VariableDecl>().type), p.shareable)) {
+                    derived = false;
+                    break;
+                }
+            }
+            if (derived) {
+                if (const Symbol* b = t->base_class()) derived = thread_safe(tc_.user(b), p.shareable);
+            }
+            if (!derived) continue;
+            const char* name = p.shareable ? "std::shareable" : "std::sendable";
+            note(error(DiagCode::W4232, p.span, std::format("'{}' is {} through its fields already: the 'unsafe' promise isn't needed", t->name, name),
+                       "the compiler can prove this"),
+                 std::format("remove 'unsafe {}'; the compiler derives it, and reports a field added later that isn't", name));
+        }
+    }
+
     void check_promises(TypeDecl& d, DeclKind kind) {
         for (ThreadPromise& p : d.promises) {
             std::string name = ast::to_string(p.path);
@@ -7727,6 +7831,15 @@ private:
         if (c->is(Kind::external) && (c->name == "std::sendable" || c->name == "std::shareable")) {
             if (t->is_unknown()) return true;
             return thread_safe(t, c->name == "std::shareable", &why);
+        }
+        if (c->is(Kind::external) && c->name == "std::plain_bits") {   // derived like std::sendable (spec 34)
+            t = types::strip_ref(t);
+            if (t->is_unknown() || t->is(Kind::type_param)) return true;
+            if (std::string w = not_plain_bits(t); !w.empty()) {
+                why = std::format("{} is not plain bits: {}", quoted(t), w);
+                return false;
+            }
+            return true;
         }
         t = types::strip_ref(t);
         if (t->is_unknown() || c->is_unknown()) return true;
@@ -8926,9 +9039,8 @@ public:
             std::vector<DeclPtr> made;
             for (const Symbol* f : source->symbol->member_order) {
                 if (f->kind != SymbolKind::field || f->is_static || !f->decl) continue;
-                // Only what the type shows: a class's fields before any label are private.
-                bool shown = source->symbol->kind == SymbolKind::class_ ? f->decl->access == Access::public_
-                                                                        : f->decl->access != Access::private_ && f->decl->access != Access::protected_;
+                // Only what the type shows: the public fields, for a struct and a class alike (spec 26).
+                bool shown = f->access == Access::public_;
                 if (!shown) continue;
                 const Type* ft = program_.types->lower(*f->decl->as<VariableDecl>().type, sema::substitution_of(f));
                 for (std::size_t k = 0; k < g.fields.size(); ++k) {
@@ -9102,6 +9214,11 @@ private:
     static void merge_source_block(Decl& header, Decl* source) {
         if (!source || (header.kind != DeclKind::class_ && header.kind != DeclKind::struct_) || source->kind != header.kind) return;
         auto& into = header.as<TypeDecl>().members;
+        if (header.kind == DeclKind::class_) {   // the header's members are public, the source's own private (spec 06)
+            for (DeclPtr& d : into) {
+                if (d->access == Access::none) d->access = Access::public_;
+            }
+        }
         auto  sig  = [](const FunctionDecl& f) {
             std::string s = f.name + "(";
             for (const Param& p : f.params) s += ast::to_string(*p.type) + ",";
@@ -9120,6 +9237,7 @@ private:
                     continue;
                 }
             }
+            if (header.kind == DeclKind::class_ && mem->access != Access::protected_) mem->access = Access::private_;
             into.push_back(std::move(mem));
         }
     }

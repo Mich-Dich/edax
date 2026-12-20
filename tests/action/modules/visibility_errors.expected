@@ -17,15 +17,15 @@ error[E3035]: missing field 'code' in 'lib::locked{...}'
   = note: private fields cannot be set outside their module; give them a default or provide a static factory method
 
 error[E3024]: 'lib::account::secret' is private to module 'lib'
-  --> tests/feature/09-modules/visibility_project/main.ed:9:27
-   |
- 9 |     u32 s = lib::account::secret();                  //~ error[E3024]: private to module 'lib'
-   |                           ^^^^^^ not visible here
-  ::: tests/feature/09-modules/visibility_project/lib.ed:10:20
-   |
-10 |         static u32 secret() { return 42; }
-   |                    ------
-   = note: declared here
+ --> tests/feature/09-modules/visibility_project/main.ed:9:27
+  |
+9 |     u32 s = lib::account::secret();                  //~ error[E3024]: private to module 'lib'
+  |                           ^^^^^^ not visible here
+ ::: tests/feature/09-modules/visibility_project/lib.ed:9:20
+  |
+9 |         static u32 secret() { return 42; }
+  |                    ------
+  = note: declared here
 
 error[E3024]: 'lib::account::fee' is protected
   --> tests/feature/09-modules/visibility_project/main.ed:10:27
@@ -33,9 +33,9 @@ error[E3024]: 'lib::account::fee' is protected
 10 |     u32 f = lib::account::fee();                     //~ error[E3024]
    |                           ^^^ not visible here
    = note: protected members are visible to derived classes only
-  ::: tests/feature/09-modules/visibility_project/lib.edh:9:20
+  ::: tests/feature/09-modules/visibility_project/lib.edh:8:20
    |
- 9 |         static u32 fee();
+ 8 |         static u32 fee();
    |                    ---
    = note: declared here
 

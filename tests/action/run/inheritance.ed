@@ -5,7 +5,6 @@
 import std;
 
 open class shape {
-public:
     std::string name = "";
     virtual f64 area() abstract;
     virtual std::string describe() {
@@ -15,7 +14,6 @@ public:
 }
 
 class circle : shape {
-public:
     f64 radius = 0.0;
     f64 area() override { return 3.0 * this.radius * this.radius; }
     std::string describe() override {
@@ -26,7 +24,6 @@ public:
 }
 
 class square : shape {
-public:
     f64 side = 0.0;
     f64 area() override { return this.side * this.side; }
 }

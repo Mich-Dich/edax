@@ -34,7 +34,6 @@ namespace std::graphics::vulkan {
 
     template<std::graphics::api A>
     class bindless : unsafe std::sendable {
-    public:
         // Needs descriptor indexing (gpu.info().descriptor_indexing).
         static std::result<bindless<A>, std::string> make(device<A>& gpu, bindless_options options);
 
@@ -72,7 +71,6 @@ namespace std::graphics::vulkan {
 
     template<std::graphics::api A>
     class set_layout : unsafe std::sendable, unsafe std::shareable {
-    public:
         static std::result<set_layout<A>, std::string> make(device<A>& gpu, std::span<set_binding> bindings);
         u64 handle();
         ~set_layout();
@@ -82,7 +80,6 @@ namespace std::graphics::vulkan {
     // GPU has finished it. Keep one arena per frame in flight. Grows by adding pools.
     template<std::graphics::api A>
     class descriptor_arena : unsafe std::sendable {
-    public:
         static std::result<descriptor_arena<A>, std::string> make(device<A>& gpu);
         // A set of `layout`.
         u64 allocate(u64 layout_handle) mut;

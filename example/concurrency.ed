@@ -44,7 +44,7 @@ u64 pipeline() {
             workers.push(std::thread::spawn([move input, move output, &shared]() {
                 for (u64 n : input) {                      // until `jobs` is closed and empty
                     _ = output.send(n * n);
-                    _ = items_seen.fetch_wrapping_add(1, std::memory_order::relaxed);
+                    items_seen.fetch_wrapping_add(1, std::memory_order::relaxed);
                     mut std::mutex_guard<stats> s = shared.lock();
                     s->batches += 1;
                     if (n > s->largest) {

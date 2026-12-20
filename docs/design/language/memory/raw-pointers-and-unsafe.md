@@ -11,11 +11,11 @@
 
 - **`nullptr` exists only for `std::raw_ptr`.** Every other "maybe absent" value is a `std::option`.
 - **Creating, copying and comparing raw pointers is safe.** **Dereferencing them and doing pointer arithmetic is not.**
-- `&x` gives `std::raw_ptr<T>`. `mut &x` gives `std::raw_ptr<mut T>` and requires `x` to be `mut`.
+- `std::raw::address_of(x)` gives `std::raw_ptr<T>`. `std::raw::address_of(mut x)` gives `std::raw_ptr<mut T>` and requires `x` to be `mut`. There is no `&x` operator (E2041): taking an address is rare, and a named function is easy to find.
 - In a condition context a raw pointer converts to `bool` (see [Built-in Types and Conversions](../basics/types.md)):
 ```edax
 mut u32 value = 5;
-std::raw_ptr<mut u32> p = mut &value;
+std::raw_ptr<mut u32> p = std::raw::address_of(mut value);
 
 if (p) {                         // OK: contextual bool
     unsafe {
@@ -32,7 +32,7 @@ if (p) {                         // OK: contextual bool
 2. `cast::reinterpret<T>(x)` (see [Casts](../basics/casts.md))
 3. Calling an `unsafe` function, including all `extern` functions
 4. Accessing a `static mut` (see [Variables](../basics/variables.md))
-5. Promising thread safety the compiler can't check: `class x : unsafe std::sendable` (see [Threads](../../stdlib/concurrency/threads.md))
+5. Promising what the compiler can't check: thread safety (`class x : unsafe std::sendable`, see [Threads](../../stdlib/concurrency/threads.md)) and a field that is never 0 (`unsafe @std::never_zero`, see [Memory Layout](../user-types/layout.md))
 6. Calling the memory intrinsics of `std::raw` (see [Raw Memory: `std::raw`](../../stdlib/memory/raw-memory.md))
 
 Functions whose callers must follow a contract are declared `unsafe`:
@@ -42,4 +42,4 @@ unsafe u32 read_register(usize address) { ... }
 
 ## Rationale
 - **`nullptr` only for raw pointers:** C APIs need a null pointer; everything else uses `std::option`, which forces the absent case to be handled.
-- **`mut &x`:** this is the same marker as call-site `mut` (see [Functions](../functions/functions.md)). Producing a mutable pointer looks like producing a mutable reference.
+- **`std::raw::address_of(mut x)`, not `&x`:** `&` already means "reference" in types and `&&` means "and"; a third meaning for an operation that is rare outside C interop isn't worth it. The `mut` is the same marker as call-site `mut` (see [Functions](../functions/functions.md)): producing a mutable pointer looks like producing a mutable reference.

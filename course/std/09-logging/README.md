@@ -84,7 +84,7 @@ Then, at run time, each sink's minimum filters what exists; the lowest of them i
 
 ## 5. `validate` and `assert`
 
-| | `std::log::validate` | `std::log::assert` | `run_time check` |
+| | `std::log::validate` | `std::log::ensure` | `run_time check` |
 |---|---|---|---|
 | For | conditions that may fail: bad input, a missing file | conditions that must hold: a bug | failures that leave nothing safe to do |
 | On failure | logs at `error` | logs at `fatal` (flushed at once), stops in the debugger if attached | panics |
@@ -130,7 +130,7 @@ On a terminal, the line at the bottom is redrawn in place (rate-limited, never f
 | `spdlog::set_pattern("%l %v")` | `std::log::pattern::from("{level} {message}")`, checked at compile time |
 | async logger + thread pool | the session's log thread |
 | `spdlog::shutdown()` | the session's destructor |
-| `assert` | `run_time check` (ends) or `std::log::assert` (logs, returns `false`) |
+| `assert` | `run_time check` (ends) or `std::log::ensure` (logs, returns `false`) |
 | a progress bar library | `std::log::status` |
 
 ---

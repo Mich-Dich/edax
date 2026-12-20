@@ -1,7 +1,6 @@
 // feature 06: in a method a bare member name is the member (`value` is `this.value`); 'this.'
 // still works. Only non-static methods have an object, and no local may take a member's name.
 class counter {
-public:
     u32 get() {
         return value;                  // the field, as 'this.value'
     }
@@ -30,7 +29,6 @@ public:
     u32 read() {
         return next();                 //~ error[E3026]: 'next' is both a member of 'counter' and 'next'
     }
-private:
     u32 value = 0;
     void helper() { }
     u32 next() { return value + 1; }

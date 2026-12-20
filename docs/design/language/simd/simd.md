@@ -1,5 +1,7 @@
 # SIMD
 
+> **Experimental:** the SIMD types are implemented but still change; code that uses them may need updates.
+
 SIMD (single instruction, multiple data) runs one operation on several values at once. In Edax it is part of the language: **vector types** that behave like numbers, **masks** for per-lane conditions, and **blocks** that walk an array in vector-sized steps, including the leftover elements at the end. Nothing is hidden: the type says how many lanes of which number, the operators say what is computed, and `edaxc simd-report` says which instructions it became.
 
 ```edax
@@ -61,6 +63,7 @@ A list literal must have exactly `N` elements.
 | `v.min(w)`, `v.max(w)`, `v.clamp(lo, hi)`, `v.abs()` | |
 | `v.mul_add(b, c)` | `v * b + c` with one rounding (fused multiply-add) |
 | `v.sqrt()`, `v.floor()`, `v.ceil()`, `v.round()`, `v.trunc()` | Floats only |
+| `v.sin()`, `v.cos()`, `v.tan()`, `v.exp()`, `v.exp2()`, `v.log()`, `v.log2()`, `v.pow(w)` | Floats only. Computed in the vector registers (no call per lane): about 1 ulp for `f32` and 1–2 ulp for `f64`, `pow` within a few ulp. The angle reduction keeps that accuracy up to about \|x\| = 10⁴ for `f32` and 10⁹ for `f64`. Edge cases as the scalar functions: `log(0)` is −∞, `log` of a negative is NaN, `exp` saturates to ∞ and 0, `pow(x, 0)` is 1, a negative `x` in `pow` gives NaN |
 | `v.saturating_add(w)`, `v.saturating_sub(w)` | Integers only; clamp instead of overflowing |
 | `v.reduce_add()`, `v.reduce_mul()`, `v.reduce_min()`, `v.reduce_max()` | One scalar from all lanes. Floats are added as a fixed pairwise tree, so the result is the same on every target for the same `N` |
 | `v.reduce_and()`, `v.reduce_or()`, `v.reduce_xor()` | Integers only |
@@ -122,7 +125,8 @@ for (std::simd::block<8> at : std::simd::blocks<8>(n)) { ... }
       for (std::simd::block<w> at : std::simd::blocks<w>(output.length())) { ... }
   }
   ```
-  The choice is made once per process (one indirect call per call afterwards). Functions it calls are compiled for the same level.
+  The choice is made once per process (one indirect call per call afterwards). Functions it calls are compiled for the same level: each copy calls its own copies of them, and so on down, so their vectors also use the wider registers.
+- The dispatcher passes the arguments on as the build's level passes them, so a multiversion function can't take or return a vector wider than 16 bytes by value (E4210): pass a span or a reference, as `blur_row` does.
 - **Requiring vectorized code:** `@std::simd::must_vectorize` on a function makes every plain `for` loop in it a compile error unless the compiler turns it into vector code, with the compiler's reason (a dependency between iterations, a call it can't inline, ...). Scalar loops can be kept scalar-looking and still be guaranteed fast.
 
 ### 7. Conversions

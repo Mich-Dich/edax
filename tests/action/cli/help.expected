@@ -57,7 +57,9 @@ options:
   --details=sources,units,commands,packages,package_warnings,toolchain,timings|all|none
                                     what the console shows under the targets (build.log has it all)
   --no-log-file                     don't write build/<mode>/.edax/logs/build.log
-  --stop-on-error                   don't start other targets after one fails
+  --stop-on-error                   build one target at a time, and none after one fails
+  -j N, --jobs=N                    build/run/test: at most N things at once (targets' front ends, LLVM
+                                    units, C/C++ files); default: the hardware threads
   --root=DIR                        project root for imports and build.ed (default: the file's
                                     directory; for build.ed the current directory)
   --modules=DIR                     a file on its own: where its module names start (relative to

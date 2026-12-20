@@ -1,0 +1,26 @@
+// RUN: edaxc run %s
+// The heap honours alignments past 16 bytes: a darray of a struct holding an f32x8 (and of f32x8 itself) gets
+// blocks on the type's alignment, also when it grows.
+import std;
+
+struct holder {
+    f32x8 v = default;
+    f32 s = 1.0;
+}
+
+std::exit_code main() {
+    mut std::darray<holder> list = default;
+    mut bool aligned = true;
+    for (u32 i : 0..1000) {
+        list.push(holder{ .v = f32x8::splat(cast::round<f32>(i)), .s = 2.0 });
+        usize at = unsafe { cast::reinterpret<usize>(std::raw::address_of(list[0])) };
+        if (at % std::align_of<holder>() != 0) { aligned = false; }
+    }
+    mut f32x8 sum = default;
+    for (holder& h : list) { sum = sum + h.v * f32x8::splat(h.s); }
+    mut std::darray<f32x8> plain = default;
+    for (u32 i : 0..100) { plain.push(f32x8::splat(1.0)); }
+    usize first = unsafe { cast::reinterpret<usize>(std::raw::address_of(plain[0])) };
+    std::println(f"sum {sum.reduce_add()}, holder alignment {std::align_of<holder>()}, aligned {aligned && first % std::align_of<f32x8>() == 0}");
+    return std::exit_code::success;
+}

@@ -141,7 +141,6 @@ namespace std::ui::immediate {
     // Everything that lives longer than a frame: per-id state, windows, animations, the theme, the
     // skin, the fonts and the finished frame's draw list.
     class context {
-    public:
         static context create(std::ui::theme start);
 
         // Starts a frame of `size` pixels with this frame's input. The frame borrows the context:
@@ -340,7 +339,6 @@ namespace std::ui::immediate {
 
     // A frame being built. Borrows the context; finish() ends it.
     view class frame {
-    public:
         // A window that can be dragged by its title bar, resized by its bottom-right corner and
         // brought to the front by a click; `start` places it the first time. A height of 0: as high
         // as its content; otherwise (and after a resize) the content scrolls.
@@ -371,7 +369,6 @@ namespace std::ui::immediate {
     // A place widgets go: a window, a section, a card, a row. Borrows its parent mutably until it
     // ends at its `}`, so widgets only go into the innermost open scope.
     view class scope {
-    public:
         // False when the scope is collapsed: its widgets then do nothing.
         bool open();
         // The tokens in use.
@@ -541,6 +538,12 @@ namespace std::ui::immediate {
         // One of `items`, chosen from a list that opens below the field; up and down change it
         // while focused. True in the frame `selected` changed.
         bool combo(std::str label, mut usize& selected, std::span<std::str> items, implicit compile_time std::call_site where) mut;
+        // A combo whose list opens with a search field on top (`hint` its placeholder, `search` what is typed, kept by
+        // the caller): the list shows the items holding the typed text (any case), Enter takes the first of them. For
+        // long lists (assets, names). True in the frame `selected` changed. `empty` is shown while `items` is empty or
+        // `selected` is past its end
+        bool search_combo(std::str label, mut usize& selected, std::span<std::str> items, mut std::string& search, std::str hint,
+                          std::str empty, implicit compile_time std::call_site where) mut;
         // An enum's alternatives (without payloads) in a combo, by name.
         template<type E>
         bool choice(std::str label, mut E& value, implicit compile_time std::call_site where) mut;

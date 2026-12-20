@@ -185,7 +185,7 @@ namespace std::math {
         compile_time run_time vec2<U> to() { return vec2<U>{ .x = scalar_cast<U, T>(this.x), .y = scalar_cast<U, T>(this.y) }; }
 
         std::span<T> as_span() {
-            unsafe { return std::span<T>::from_raw(&this.x, 2); }
+            unsafe { return std::span<T>::from_raw(std::raw::address_of(this.x), 2); }
         }
 
         compile_time run_time vec2<T> operator+(vec2<T> other) { return vec2<T>{ .x = this.x + other.x, .y = this.y + other.y }; }
@@ -198,12 +198,12 @@ namespace std::math {
 
         T& operator[](usize i) {
             run_time check (i < 2) else "a vec2 has the components 0 to 1";
-            unsafe { return *(&this.x).offset(i); }
+            unsafe { return *(std::raw::address_of(this.x)).offset(i); }
         }
 
         mut T& operator[](usize i) mut {
             run_time check (i < 2) else "a vec2 has the components 0 to 1";
-            unsafe { return *(mut &this.x).offset(i); }
+            unsafe { return *(std::raw::address_of(mut this.x)).offset(i); }
         }
 
         void format(mut std::formatter& out) { out.write(std::format(f"({this.x}, {this.y})")); }
@@ -237,7 +237,7 @@ namespace std::math {
         compile_time run_time vec3<U> to() { return vec3<U>{ .x = scalar_cast<U, T>(this.x), .y = scalar_cast<U, T>(this.y), .z = scalar_cast<U, T>(this.z) }; }
 
         std::span<T> as_span() {
-            unsafe { return std::span<T>::from_raw(&this.x, 3); }
+            unsafe { return std::span<T>::from_raw(std::raw::address_of(this.x), 3); }
         }
 
         compile_time run_time vec3<T> operator+(vec3<T> other) { return vec3<T>{ .x = this.x + other.x, .y = this.y + other.y, .z = this.z + other.z }; }
@@ -250,12 +250,12 @@ namespace std::math {
 
         T& operator[](usize i) {
             run_time check (i < 3) else "a vec3 has the components 0 to 2";
-            unsafe { return *(&this.x).offset(i); }
+            unsafe { return *(std::raw::address_of(this.x)).offset(i); }
         }
 
         mut T& operator[](usize i) mut {
             run_time check (i < 3) else "a vec3 has the components 0 to 2";
-            unsafe { return *(mut &this.x).offset(i); }
+            unsafe { return *(std::raw::address_of(mut this.x)).offset(i); }
         }
 
         void format(mut std::formatter& out) { out.write(std::format(f"({this.x}, {this.y}, {this.z})")); }
@@ -338,7 +338,7 @@ namespace std::math {
         compile_time run_time vec4<U> to() { return vec4<U>{ .x = scalar_cast<U, T>(this.x), .y = scalar_cast<U, T>(this.y), .z = scalar_cast<U, T>(this.z), .w = scalar_cast<U, T>(this.w) }; }
 
         std::span<T> as_span() {
-            unsafe { return std::span<T>::from_raw(&this.x, 4); }
+            unsafe { return std::span<T>::from_raw(std::raw::address_of(this.x), 4); }
         }
 
         compile_time run_time vec4<T> operator+(vec4<T> other) { return vec4<T>{ .x = this.x + other.x, .y = this.y + other.y, .z = this.z + other.z, .w = this.w + other.w }; }
@@ -351,12 +351,12 @@ namespace std::math {
 
         T& operator[](usize i) {
             run_time check (i < 4) else "a vec4 has the components 0 to 3";
-            unsafe { return *(&this.x).offset(i); }
+            unsafe { return *(std::raw::address_of(this.x)).offset(i); }
         }
 
         mut T& operator[](usize i) mut {
             run_time check (i < 4) else "a vec4 has the components 0 to 3";
-            unsafe { return *(mut &this.x).offset(i); }
+            unsafe { return *(std::raw::address_of(mut this.x)).offset(i); }
         }
 
         void format(mut std::formatter& out) { out.write(std::format(f"({this.x}, {this.y}, {this.z}, {this.w})")); }
@@ -843,7 +843,7 @@ namespace std::math {
         compile_time run_time mat2<U> to() { return mat2<U>{ .c0 = this.c0.to<U>(), .c1 = this.c1.to<U>() }; }
 
         std::span<T> as_span() {
-            unsafe { return std::span<T>::from_raw(&this.c0.x, 4); }
+            unsafe { return std::span<T>::from_raw(std::raw::address_of(this.c0.x), 4); }
         }
 
         compile_time run_time mat2<T> operator*(mat2<T> other) { return mat2<T>{ .c0 = this * other.c0, .c1 = this * other.c1 }; }
@@ -860,12 +860,12 @@ namespace std::math {
 
         vec2<T>& operator[](usize i) {
             run_time check (i < 2) else "a mat2 has the columns 0 to 1";
-            unsafe { return *(&this.c0).offset(i); }
+            unsafe { return *(std::raw::address_of(this.c0)).offset(i); }
         }
 
         mut vec2<T>& operator[](usize i) mut {
             run_time check (i < 2) else "a mat2 has the columns 0 to 1";
-            unsafe { return *(mut &this.c0).offset(i); }
+            unsafe { return *(std::raw::address_of(mut this.c0)).offset(i); }
         }
 
         void format(mut std::formatter& out) { out.write(std::format(f"[{this.row(0)}, {this.row(1)}]")); }
@@ -973,7 +973,7 @@ namespace std::math {
         compile_time run_time mat3<U> to() { return mat3<U>{ .c0 = this.c0.to<U>(), .c1 = this.c1.to<U>(), .c2 = this.c2.to<U>() }; }
 
         std::span<T> as_span() {
-            unsafe { return std::span<T>::from_raw(&this.c0.x, 9); }
+            unsafe { return std::span<T>::from_raw(std::raw::address_of(this.c0.x), 9); }
         }
 
         compile_time run_time mat3<T> operator*(mat3<T> other) { return mat3<T>{ .c0 = this * other.c0, .c1 = this * other.c1, .c2 = this * other.c2 }; }
@@ -990,12 +990,12 @@ namespace std::math {
 
         vec3<T>& operator[](usize i) {
             run_time check (i < 3) else "a mat3 has the columns 0 to 2";
-            unsafe { return *(&this.c0).offset(i); }
+            unsafe { return *(std::raw::address_of(this.c0)).offset(i); }
         }
 
         mut vec3<T>& operator[](usize i) mut {
             run_time check (i < 3) else "a mat3 has the columns 0 to 2";
-            unsafe { return *(mut &this.c0).offset(i); }
+            unsafe { return *(std::raw::address_of(mut this.c0)).offset(i); }
         }
 
         void format(mut std::formatter& out) { out.write(std::format(f"[{this.row(0)}, {this.row(1)}, {this.row(2)}]")); }
@@ -1060,7 +1060,7 @@ namespace std::math {
         compile_time run_time mat4<U> to() { return mat4<U>{ .c0 = this.c0.to<U>(), .c1 = this.c1.to<U>(), .c2 = this.c2.to<U>(), .c3 = this.c3.to<U>() }; }
 
         std::span<T> as_span() {
-            unsafe { return std::span<T>::from_raw(&this.c0.x, 16); }
+            unsafe { return std::span<T>::from_raw(std::raw::address_of(this.c0.x), 16); }
         }
 
         compile_time run_time mat4<T> operator*(mat4<T> other) { return mat4<T>{ .c0 = this * other.c0, .c1 = this * other.c1, .c2 = this * other.c2, .c3 = this * other.c3 }; }
@@ -1093,12 +1093,12 @@ namespace std::math {
 
         vec4<T>& operator[](usize i) {
             run_time check (i < 4) else "a mat4 has the columns 0 to 3";
-            unsafe { return *(&this.c0).offset(i); }
+            unsafe { return *(std::raw::address_of(this.c0)).offset(i); }
         }
 
         mut vec4<T>& operator[](usize i) mut {
             run_time check (i < 4) else "a mat4 has the columns 0 to 3";
-            unsafe { return *(mut &this.c0).offset(i); }
+            unsafe { return *(std::raw::address_of(mut this.c0)).offset(i); }
         }
 
         void format(mut std::formatter& out) { out.write(std::format(f"[{this.row(0)}, {this.row(1)}, {this.row(2)}, {this.row(3)}]")); }
@@ -1604,7 +1604,7 @@ namespace std::math {
         compile_time run_time mat4x3<U> to() { return mat4x3<U>{ .c0 = this.c0.to<U>(), .c1 = this.c1.to<U>(), .c2 = this.c2.to<U>(), .c3 = this.c3.to<U>() }; }
 
         std::span<T> as_span() {
-            unsafe { return std::span<T>::from_raw(&this.c0.x, 12); }
+            unsafe { return std::span<T>::from_raw(std::raw::address_of(this.c0.x), 12); }
         }
 
         compile_time run_time mat4x3<T> operator*(mat4x3<T> other) {
@@ -2291,9 +2291,9 @@ namespace std::math {
 
         static random make(u64 seed, u64 stream) {
             mut random r = random{ .state = 0, .increment = (stream << 1) | 1 };
-            _ = r.next_u32();
+            r.next_u32();
             r.state = r.state +% seed;
-            _ = r.next_u32();
+            r.next_u32();
             return r;
         }
 

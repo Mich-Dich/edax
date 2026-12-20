@@ -1,0 +1,3 @@
+// RUN: edaxc fix --shorten-names %S/fix_project/main.ed --dry-run
+// `edaxc fix --shorten-names`: a namespace written out in full three times or more gets a
+// file-local alias after the imports (here printed, not written: --dry-run).

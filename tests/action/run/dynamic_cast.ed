@@ -3,21 +3,17 @@
 // the middle of it.
 import std;
 open class animal {
-public:
     u32 legs = 0;
     virtual std::str sound() { return "..."; }
 }
 open class dog : animal {
-public:
     std::str sound() override { return "woof"; }
     virtual u32 tricks() { return 3; }
 }
 class puppy : dog {
-public:
     u32 tricks() override { return 1; }
 }
 class cat : animal {
-public:
     std::str sound() override { return "meow"; }
 }
 

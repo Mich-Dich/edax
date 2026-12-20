@@ -4,7 +4,6 @@
 import std;
 
 class noisy {
-public:
     static noisy named(u32 id) {
         std::println(f"make {id}");
         return noisy{ .id = id };
@@ -15,7 +14,6 @@ public:
     ~noisy() {
         std::println(f"drop {this.id}");
     }
-private:
     u32 id = 0;
 }
 
@@ -83,7 +81,7 @@ void nested() {
 }
 
 void discarded() {
-    _ = noisy::named(30);
+    noisy::named(30);
     std::println("after discard");
 }
 

@@ -11,9 +11,9 @@ drop circle
 drop shape c1
 --- stderr
 warning[W4002]: implicit allocation of a std::string from a string literal
- --> tests/action/run/inheritance.ed:9:24
+ --> tests/action/run/inheritance.ed:8:24
   |
-9 |     std::string name = "";
+8 |     std::string name = "";
   |                        ^^ allocates
   = note: write 'std::string::from("...")' to make the allocation visible
 

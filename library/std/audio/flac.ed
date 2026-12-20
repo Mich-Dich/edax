@@ -198,7 +198,7 @@ namespace std::audio {
     @std::inline_always
     private unsafe u64 load_be64(std::raw_ptr<u8> p) {
         mut u64 v = 0;
-        std::raw::copy(cast::reinterpret<std::raw_ptr<mut u8>>(mut &v), p, 8);
+        std::raw::copy(cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut v)), p, 8);
         return ((v & 0xff) << 56) | ((v & 0xff00) << 40) | ((v & 0xff0000) << 24) | ((v & 0xff000000) << 8)
              | ((v >> 8) & 0xff000000) | ((v >> 24) & 0xff0000) | ((v >> 40) & 0xff00) | (v >> 56);
     }
@@ -210,7 +210,6 @@ namespace std::audio {
     }
 
     class flac_stream {
-    public:
         static std::result<flac_stream, decode_error> open(std::darray<u8> file) {
             usize tag = id3_size(file.as_span());
             if (file.length() < tag + 8 || file[tag] != 102 || file[tag + 1] != 76 || file[tag + 2] != 97 || file[tag + 3] != 67) {
@@ -305,12 +304,12 @@ namespace std::audio {
             u32 rate_code = cast::truncate<u32>(r.bits(4));
             u32 assignment = cast::truncate<u32>(r.bits(4));
             u32 bits_code = cast::truncate<u32>(r.bits(3));
-            _ = r.bits(1);
+            r.bits(1);
             // the frame or sample number, UTF-8 style: its length from the first byte's leading ones
             u64 first = r.bits(8);
             mut u32 extra = 0;
             while (extra < 7 && ((first << extra) & 0x80) != 0) { extra += 1; }
-            if (extra > 1) { _ = r.bits((extra - 1) * 8); }
+            if (extra > 1) { r.bits((extra - 1) * 8); }
             mut usize block = match (size_code) {
                 0 => 0,
                 1 => 192,
@@ -322,9 +321,9 @@ namespace std::audio {
                 7 => cast::truncate<usize>(r.bits(16)) + 1,
                 _ => cast<usize>(256) << cast<usize>(size_code - 8),
             };
-            if (rate_code == 12) { _ = r.bits(8); } else if (rate_code == 13 || rate_code == 14) { _ = r.bits(16); }
+            if (rate_code == 12) { r.bits(8); } else if (rate_code == 13 || rate_code == 14) { r.bits(16); }
             if (rate_code == 15) { return std::error(decode_error::damaged); }
-            _ = r.bits(8);      // CRC-8
+            r.bits(8);      // CRC-8
             if (block == 0 || r.is_short()) { return std::error(decode_error::damaged); }
             mut u32 bits = match (bits_code) {
                 0 => this.stream_bits,
@@ -349,7 +348,7 @@ namespace std::audio {
                 this.subframe(mut r, ch * block, block, channel_bits)?;
             }
             r.align();
-            _ = r.bits(16);     // CRC-16
+            r.bits(16);     // CRC-16
             if (r.is_short()) { return std::error(decode_error::damaged); }
             this.at = r.position() / 8;
             // undoing the stereo decorrelation, then interleaved as f32
@@ -411,7 +410,6 @@ namespace std::audio {
             return best.frame;
         }
 
-    private:
         std::darray<u8>                 file;
         usize                           first_frame;    // the byte where the first frame starts
         usize                           at;             // the byte where the next frame starts

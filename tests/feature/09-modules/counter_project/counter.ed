@@ -3,7 +3,6 @@ import std;
 
 namespace counter {
     class counter {
-    public:
         u32 get() {
             return this.value;
         }
@@ -16,7 +15,6 @@ namespace counter {
         ~counter() {
             std::println(f"counter dropped at {this.value}");
         }
-    private:
         u32 value = 0;
         u32 history = 0;
     }

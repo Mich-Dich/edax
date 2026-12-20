@@ -7,7 +7,7 @@ i32 main() {
     mut std::darray<std::handle<u64>> hs = default;
     for (u64 i : 0..1000000) { hs.push(pool.insert(i)); }
     for (usize i : 0..1000000) {
-        if (i % 2 == 1) { _ = pool.remove(hs[i]); }
+        if (i % 2 == 1) { pool.remove(hs[i]); }
     }
     for (u64 i : 0..500000) { hs.push(pool.insert(i * 3)); }
     mut u32 x = 2463534242;

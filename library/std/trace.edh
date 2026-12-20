@@ -79,7 +79,6 @@ namespace std::trace {
 
     // A zone: from `begin` to the end of the variable's scope, on this thread. Zones nest.
     class zone {
-    public:
         ~zone();
     }
 

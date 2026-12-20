@@ -9,7 +9,7 @@ i32 main() {
     {
         mut std::log::session log = std::log::start(std::log::options{});
         std::file out = std::file::create(std::filesystem::path::from("/dev/null")).expect("open /dev/null");
-        _ = log.add(std::log::writer_sink::make(move out, std::log::writer_options{ .banners = false }),
+        log.add(std::log::writer_sink::make(move out, std::log::writer_options{ .banners = false }),
                     std::log::sink_options{ .min_level = std::log::level::info, .pattern = std::log::pattern{ .text = "{level} {message}" } });
         for (u32 i : 0..1000000) {
             std::log::info(f"loaded {i} meshes in {i % 97} ms");

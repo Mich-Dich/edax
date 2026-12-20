@@ -24,7 +24,7 @@ struct level {
 
 i32 main() {
     std::thread::set_current_name("main");
-    _ = std::set_panic_hook([](std::panic_info& info) { report(info); });
+    std::set_panic_hook([](std::panic_info& info) { report(info); });
 
     level l = level{};
     std::println(f"tile (2, 1) is {l.tile(2, 1)}");

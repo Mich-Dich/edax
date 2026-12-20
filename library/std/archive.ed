@@ -11,7 +11,6 @@ namespace std::archive {
     }
 
     class writer {
-    public:
         static std::archive::writer make() { return std::archive::writer{}; }
 
         template<type T>
@@ -21,11 +20,11 @@ namespace std::archive {
 
         // Numbers go out little-endian, the byte order of every target: one copy each.
         void write_u32(u32 value) mut {
-            unsafe { this.data.append(std::span<u8>::from_raw(cast::reinterpret<std::raw_ptr<u8>>(&value), 4)); }
+            unsafe { this.data.append(std::span<u8>::from_raw(cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(value)), 4)); }
         }
 
         void write_u64(u64 value) mut {
-            unsafe { this.data.append(std::span<u8>::from_raw(cast::reinterpret<std::raw_ptr<u8>>(&value), 8)); }
+            unsafe { this.data.append(std::span<u8>::from_raw(cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(value)), 8)); }
         }
 
         void write_bytes(std::span<u8> raw) mut {
@@ -46,12 +45,12 @@ namespace std::archive {
         void end_section(usize at) mut {
             u64 size = cast<u64>(this.data.length() - at - 8);
             if (at + 8 > this.data.length()) { std::panic("std::archive::writer::end_section: no section starts there"); }
-            unsafe { std::raw::copy(mut &this.data[at], cast::reinterpret<std::raw_ptr<u8>>(&size), 8); }
+            unsafe { std::raw::copy(std::raw::address_of(mut this.data[at]), cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(size)), 8); }
         }
 
         void patch_u32(usize at, u32 value) mut {
             if (at + 4 > this.data.length()) { std::panic("std::archive::writer::patch_u32: past the end"); }
-            unsafe { std::raw::copy(mut &this.data[at], cast::reinterpret<std::raw_ptr<u8>>(&value), 4); }
+            unsafe { std::raw::copy(std::raw::address_of(mut this.data[at]), cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(value)), 4); }
         }
 
         usize length() { return this.data.length(); }
@@ -60,12 +59,10 @@ namespace std::archive {
 
         std::darray<u8> finish() move { return std::take(mut this.data); }
 
-    private:
         std::darray<u8> data = default;
     }
 
     view class reader {
-    public:
         static std::archive::reader of(std::span<u8> bytes) { return std::archive::reader{ .data = bytes }; }
 
         template<type T>
@@ -81,7 +78,7 @@ namespace std::archive {
         std::result<u32, std::archive::error> read_u32() mut {
             if (this.remaining() < 4) { return std::error(std::archive::error::truncated); }
             mut u32 value = 0;
-            unsafe { std::raw::copy(cast::reinterpret<std::raw_ptr<mut u8>>(mut &value), this.data.as_ptr().offset(this.at), 4); }
+            unsafe { std::raw::copy(cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut value)), this.data.as_ptr().offset(this.at), 4); }
             this.at += 4;
             return std::ok(value);
         }
@@ -89,7 +86,7 @@ namespace std::archive {
         std::result<u64, std::archive::error> read_u64() mut {
             if (this.remaining() < 8) { return std::error(std::archive::error::truncated); }
             mut u64 value = 0;
-            unsafe { std::raw::copy(cast::reinterpret<std::raw_ptr<mut u8>>(mut &value), this.data.as_ptr().offset(this.at), 8); }
+            unsafe { std::raw::copy(cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut value)), this.data.as_ptr().offset(this.at), 8); }
             this.at += 8;
             return std::ok(value);
         }
@@ -124,7 +121,6 @@ namespace std::archive {
 
         bool at_end() { return this.at >= this.data.length(); }
 
-    private:
         std::span<u8> data;
         usize at = 0;
     }
@@ -239,7 +235,7 @@ namespace std::archive {
         } else if compile_time (std::is_same<T, bool>()) {
             out.write_u8(if (value) { 1 } else { 0 });
         } else if compile_time (std::is_integer<T>() || std::is_float<T>() || std::is_same<T, char>()) {
-            unsafe { out.write_bytes(std::span<u8>::from_raw(cast::reinterpret<std::raw_ptr<u8>>(&value), std::size_of<T>())); }
+            unsafe { out.write_bytes(std::span<u8>::from_raw(cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(value)), std::size_of<T>())); }
         } else if compile_time (std::is_same<T, std::string>()) {
             out.write_text(value.as_str());
         } else if compile_time (std::is_same<T, std::str>() || std::is_same<T, std::static_str>()) {
@@ -315,7 +311,7 @@ namespace std::archive {
             return std::ok();
         } else if compile_time (std::is_integer<T>() || std::is_float<T>() || std::is_same<T, char>()) {
             std::span<u8> bytes = in.read_bytes(std::size_of<T>())?;
-            unsafe { std::raw::copy(cast::reinterpret<std::raw_ptr<mut u8>>(mut &into), bytes.as_ptr(), std::size_of<T>()); }
+            unsafe { std::raw::copy(cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut into)), bytes.as_ptr(), std::size_of<T>()); }
             return std::ok();
         } else if compile_time (std::is_same<T, std::string>()) {
             std::str text = in.read_text()?;

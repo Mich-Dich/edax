@@ -13,7 +13,7 @@ Together they cover generic printing, comparison, hashing, serialization and enu
 ### Types as values
 `type` is a built-in type whose values are types. It exists only at compile time.
 ```edax
-compile_time type id = u32;
+type id = u32;                                  // at file scope: the short form of compile_time type
 
 compile_time type counter_type(usize max) {
     return if (max <= 255) { u8 } else { u32 };
@@ -25,7 +25,7 @@ std::darray<small> history = default;   // a type value works wherever a type is
 ```
 - A type is written in an expression the same way as in a declaration: `u32`, `point`, `T`, `std::option<u32>`. Reference types (`T&`) cannot be written as values.
 - A type value is used **as a type through a name**: a `compile_time` constant, a template parameter, or a parameter of a `compile_time` function. To use a type stored somewhere else (like `f.type` below), give it a name first: `compile_time type ft = f.type;`.
-- **An alias names the type it was given** (`compile_time type vec2i32 = vec2<i32>;`). It builds values and reaches static members like the type itself: `vec2i32{ .x = 1, .y = 2 }`, `vec2i32::zero()`, `number::max` for `compile_time type number = u16;`. Aliases of aliases and aliases in namespaces (`geo::vec2u8{ ... }`) work the same way. The alias is looked up in the namespace it was declared in.
+- **An alias names the type it was given** (`type vec2i32 = vec2<i32>;`). It builds values and reaches static members like the type itself: `vec2i32{ .x = 1, .y = 2 }`, `vec2i32::zero()`, `number::max` for `compile_time type number = u16;`. Aliases of aliases and aliases in namespaces (`geo::vec2u8{ ... }`) work the same way. The alias is looked up in the namespace it was declared in.
 - Type values support `==` and `!=`. `std::type_name<T>()` gives the spelling (see [Checks](../errors/checks.md)).
 - A template parameter `T` is a type value, so `T` can be passed to a `compile_time` function that takes a `type`.
 
@@ -53,14 +53,14 @@ All functions are `compile_time` and take the type as a template argument, like 
 | `std::meta::from_name<E>(text)` | `std::option<E>`: the payload-free alternative of `E` called `text`. Works at run time too |
 | `std::meta::functions_with<A>()` | `std::span<std::meta::function>`: every free function carrying annotation `A` (below) |
 | `std::meta::types_with<A>()` | `std::span<type>`: every type carrying annotation `A` (below) |
-| `std::is_integer<T>()`, `std::is_float<T>()`, `std::is_same<A, B>()`, `std::size_of<T>()`, `std::align_of<T>()`, `std::type_name<T>()` | As in 15 and 23 |
+| `std::is_integer<T>()`, `std::is_float<T>()`, `std::is_same<A, B>()`, `std::size_of<T>()`, `std::align_of<T>()`, `std::type_name<T>()` | As in [Compile-time evaluation](compile-time.md) and [Checks](../errors/checks.md) |
 
 ```edax
 struct field {                 // std::meta::field
     std::static_str name;
     type            type;      // the field's declared type
     usize           index;     // position in declaration order
-    usize           offset;    // byte offset in the object (the layout of 13)
+    usize           offset;    // byte offset in the object (see [Memory Layout](../user-types/layout.md))
 }
 
 struct alternative {           // std::meta::alternative
@@ -103,7 +103,7 @@ mut u32& b = f.get(mut person);
 **Using a method.** `m.call(value, args...)` calls the method `m` on `value`. It is checked and compiled like the call `value.name(args...)`, so the arguments follow the method's parameters. For a `mut` method, write `m.call(mut value, ...)`; for a `static` one, `m.call(args...)`.
 
 - `f`, `a` and `m` must be **compile-time values** (a `for compile_time` loop variable, a `compile_time` constant). The type of `f.get(value)` depends on which field `f` is, so the compiler must know it.
-- **Privacy is respected.** `std::meta::fields<T>()` lists the fields that are visible where the call is written (see [Classes](../user-types/classes.md), [Headers, Sources and Modules](../organization/modules.md)). A generic function in another module sees the public fields of a class, and every field of a struct. There is no reflective way around `private`.
+- **Privacy is respected.** `std::meta::fields<T>()` lists the fields that are visible where the call is written (see [Classes](../user-types/classes.md), [Headers, Sources and Modules](../organization/modules.md)). A generic function in another module sees the public fields (the ones the header declares), of a struct and of a class alike. There is no reflective way around `private`.
 - **Finding annotated declarations:** `functions_with<A>()` and `types_with<A>()` search the modules of the current build target and the modules it imports, nothing else. The result is sorted by namespace path, then name, so it doesn't depend on file or import order. A free function from the list is called with `f.call(args...)`. This builds registries (commands, plugins, components) without listing their entries by hand:
   ```edax
   for compile_time (std::meta::function f : std::meta::functions_with<command>()) {
@@ -290,7 +290,6 @@ counter_type(max_players) other = 0;   // ERROR: a type value is used as a type 
 annotation(std::meta::target::function) struct command { std::static_str word; }
 
 class shell {
-public:
     @command{ .word = "status" } void show_status();
     @command{ .word = "reset" }  void reset() mut;
 }
@@ -316,8 +315,8 @@ The command table is built from the methods themselves: adding a command is addi
 - **`f.get(value)` instead of a splice operator:** no new symbol. It reads as what it does, and `mut` marks a mutable access the same way as everywhere else.
 - **`for compile_time` mirrors `if compile_time`:** the same word says "decided by the compiler", and both type-check each copy or branch on its own.
 - **Argument generators mirror field generators:** a list a library only knows through reflection becomes fields, or arguments, with the same `for compile_time` and the same rule that every copy is checked on its own. `p.pass(x)` keeps the call-site `mut` (it is decided by the parameter's own declaration) instead of dropping it or making a generic call spell out every combination.
-- **Template-argument form for `std::meta`:** consistent with the traits of 15 (`std::is_integer<T>()`).
-- **Privacy:** reflection that could read private fields would make `private` advisory. Listing only visible fields keeps 06 and 09 true.
+- **Template-argument form for `std::meta`:** consistent with the traits of [Compile-time evaluation](compile-time.md) (`std::is_integer<T>()`).
+- **Privacy:** reflection that could read private fields would make `private` advisory. Listing only visible fields keeps [Classes](../user-types/classes.md) and [Headers, Sources and Modules](../organization/modules.md) true.
 - **Only methods are generated, and only through annotations:** most real uses (printing, comparing, hashing, serializing, enum names) only need to *read* types, plus derive-style methods on a type its author marked (see [Annotations](annotations.md)). Not generating whole types or free functions means every name has a declaration a reader can find. Code generation beyond that is a build step (see [Edax as a Build System](../../build/build-system.md)).
 - **Registries from the import graph only:** `functions_with` sees exactly what the target compiles, so its result is deterministic and changes only when the code does.
 - **Methods as handles with `m.call(...)`:** the reflected call is checked like a written one, so reflection never bypasses types, `mut` or privacy.

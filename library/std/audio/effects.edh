@@ -92,7 +92,6 @@ namespace std::audio {
 
     // A volume.
     class gain : effect {
-    public:
         @std::audio::control{ .min = -60.0, .max = 24.0, .unit = "dB" }
         parameter decibels = parameter::of(0.0);
 
@@ -107,7 +106,6 @@ namespace std::audio {
     // Where a stereo sound sits (a balance) and how wide it is (0: mono, 1: as it is, 2: wider).
     // Other channel counts pass unchanged.
     class panner : effect {
-    public:
         @std::audio::control{ .min = -1.0, .max = 1.0 }
         parameter pan = parameter::of(0.0);
         @std::audio::control{ .min = 0.0, .max = 2.0 }
@@ -135,7 +133,6 @@ namespace std::audio {
 
     // A second-order filter: the underwater muffle (low pass), a radio (band pass), an equalizer band.
     class biquad : effect {
-    public:
         filter_shape shape = filter_shape::low_pass;
         @std::audio::control{ .min = 10.0, .max = 22000.0, .unit = "Hz", .logarithmic = true }
         parameter frequency = parameter::of(1000.0);
@@ -159,7 +156,6 @@ namespace std::audio {
     // Three bands with their own gains, split by Linkwitz-Riley crossovers (flat when the gains
     // are equal): what a wall or a door does to a sound (the highs lose most), or a simple EQ.
     class three_band : effect {
-    public:
         @std::audio::control{ .min = -60.0, .max = 12.0, .unit = "dB" }
         parameter low = parameter::of(0.0);
         @std::audio::control{ .min = -60.0, .max = 12.0, .unit = "dB" }
@@ -181,7 +177,6 @@ namespace std::audio {
 
     // An echo: the sound again after `time`, `feedback` of it again and again, its highs damped.
     class delay : effect {
-    public:
         f32 longest = 2.0;          // seconds the line holds (the largest `time`)
         @std::audio::control{ .min = 0.001, .max = 10.0, .unit = "s", .logarithmic = true }
         parameter time = parameter::of(0.25);
@@ -203,7 +198,6 @@ namespace std::audio {
     // Copies of the sound under a slowly moving delay: thicker, wider (each channel's movement is
     // a quarter turn after the previous one's).
     class chorus : effect {
-    public:
         @std::audio::control{ .min = 0.01, .max = 10.0, .unit = "Hz", .logarithmic = true }
         parameter speed = parameter::of(0.8);
         @std::audio::control{ .min = 0.0, .max = 10.0, .unit = "ms" }
@@ -227,7 +221,6 @@ namespace std::audio {
     // (8 lines) whose decay time (to -60 dB) is set per band, so a measured or computed room can
     // drive it. Mono or stereo in, the same channels out (more channels: the first two).
     class reverb : effect {
-    public:
         @std::audio::control{ .min = 0.25, .max = 2.0, .logarithmic = true }
         parameter size = parameter::of(1.0);
         @std::audio::control{ .min = 0.0, .max = 0.25, .unit = "s" }
@@ -260,7 +253,6 @@ namespace std::audio {
     // Turns loud parts down: above `threshold` the level rises only 1/`ratio` as fast, with a soft
     // knee; `attack` and `release` set how fast it reacts. The channels are turned down together.
     class compressor : effect {
-    public:
         @std::audio::control{ .min = -60.0, .max = 0.0, .unit = "dB" }
         parameter threshold = parameter::of(-18.0);
         @std::audio::control{ .min = 1.0, .max = 30.0, .logarithmic = true }
@@ -289,7 +281,6 @@ namespace std::audio {
     // it turns down before a peak instead of clipping it; it lets go over `release`. On the master
     // bus, the mix never clips.
     class limiter : effect {
-    public:
         @std::audio::control{ .min = -24.0, .max = 0.0, .unit = "dB" }
         parameter ceiling = parameter::of(-0.3);
         @std::audio::control{ .min = 0.01, .max = 2.0, .unit = "s", .logarithmic = true }
@@ -313,7 +304,6 @@ namespace std::audio {
 
     // Overdriven sound: `drive` up, bent, `tone` (a low pass) and back down to `output`.
     class distortion : effect {
-    public:
         distortion_shape shape = distortion_shape::soft;
         @std::audio::control{ .min = 0.0, .max = 48.0, .unit = "dB" }
         parameter drive = parameter::of(12.0);
@@ -342,7 +332,6 @@ namespace std::audio {
     // the stream's rate in `prepare`. To swap it while playing, replace the effect in a mixer
     // (`mixer::replace_effect`, crossfaded).
     class convolution : effect {
-    public:
         @std::audio::control{ .min = 0.0, .max = 1.0 }
         parameter mix = parameter::of(1.0);
         @std::audio::control{ .min = -48.0, .max = 24.0, .unit = "dB" }

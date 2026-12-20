@@ -17,6 +17,7 @@ Annotations are ordinary structs, declared with `annotation`. An annotation can 
 | **Check** the declaration it's written on | `@range` rejects a non-integer field | 4 |
 | **Generate members** for the type it's written on | `@std::derive::formattable` adds a `format` method | 5 |
 | **Wrap the body** of the function it's written on | `@timed` measures every call | 8 |
+| **Tell the compiler a fact** it uses for checks, layout or code generation (standard-library annotations only) | `@std::check_result`, `@std::must_consume`, `@std::kept`, `@std::runs_kept`, `@std::interior_mutable`, `unsafe @std::never_zero`, `@std::may_switch_fiber`, `@std::plugin_export`, `@std::layout`, `@std::float_mode`, `@std::optimize`, `@std::dispatch_hint` | 6 |
 
 An annotation can never change code it isn't written on. Every effect starts at a visible `@` on the affected declaration.
 
@@ -98,7 +99,7 @@ annotation(std::meta::target::field) struct range {
     }
 }
 ```
-A failed check is reported **at the annotation**, in the user's code, with a note pointing to the check (the location rule of 23).
+A failed check is reported **at the annotation**, in the user's code, with a note pointing to the check (the location rule of [Checks](../errors/checks.md)).
 
 ### 5. Generating members
 An annotation with target `type` may contain one **`generate` block**. Its contents are added to every type the annotation is written on, **as if the type's author had written them in the type**:
@@ -117,7 +118,7 @@ annotation(std::meta::target::type) struct hashable {
 ```
 - **`generate : interfaces { members }`.** The optional interface list is added to the type's base list, and the members (methods, `static` methods, operators) are added to the type. Only methods: a `generate` block can't add fields.
 - **Inside the block** `this` is the annotated object, exactly as in a hand-written method. `annotated` is the annotated type and `annotation` the annotation's values.
-- **Generated members are members.** They follow every rule of 05/06: they're public in a struct, and in a class they go into the section they're written under (`public:` by default). They see the type's private fields, because the type's author opted in by writing the annotation.
+- **Generated members are members.** They follow every rule of [Structs](../user-types/structs.md) and [Classes](../user-types/classes.md): they're public, or protected when written under `protected:` in the block. They see the type's private fields, because the type's author opted in by writing the annotation.
 - **Conflicts are errors:** a generated member with the same signature as a written one, or as one from another annotation, is an error that names both.
 - **Generic types:** on a template type, the block is generated per instance, and `annotated` is the instance.
 - **Errors in generated code** are reported at the `@` that caused it, with a note into the `generate` block.
@@ -129,7 +130,7 @@ annotation(std::meta::target::type) struct hashable {
 |---|---|---|
 | `@std::derive::formattable` | type | Implements `std::formattable`: `point { x: 1.0, y: 2.5 }` for structs, the alternative's name (and payload) for enums |
 | `@std::derive::hashable` | type | Implements `std::hashable` (`u64 hash()`) from all fields, for `std::hash_map` keys |
-| `@std::derive::ordered` | type | Generates `operator<=>` comparing fields in declaration order (like `operator== = default` in 16, for `<=>`) |
+| `@std::derive::ordered` | type | Generates `operator<=>` comparing fields in declaration order (like `operator== = default`, see [Operators](../basics/operators.md), for `<=>`) |
 | `@std::deprecated{ .message = "..." }` | type, function, field, alternative | A warning at every use, at the use, with the message. Id `std::deprecated` (see [Checks](../errors/checks.md)) |
 | `@std::allow{ .id = gfx::deprecated }` | function, statement | Silences one warning id inside that function, or in that one statement |
 | `@std::plugin_entry` | class | The class a Edax plugin provides (see [Dynamic Libraries and Plugins](../../stdlib/system/dynamic-libraries.md)) |
@@ -278,9 +279,9 @@ void parses_negative_numbers() {
 
 ## Rationale
 - **Annotations are structs:** no new kind of thing to learn. They're declared, namespaced and documented like any type, and their values are written with the `T{...}` syntax everyone already knows.
-- **Three capabilities, all visible:** data, checks and generated members. All of them start at an `@` on the declaration they affect, so reading a declaration tells you everything that applies to it. There is no global registration, no hidden pre-processing step, and an annotation can't reach code it isn't written on.
+- **Five capabilities, all visible:** data, checks, generated members, wrapped bodies and compiler facts. All of them start at an `@` on the declaration they affect, so reading a declaration tells you everything that applies to it. There is no global registration, no hidden pre-processing step, and an annotation can't reach code it isn't written on.
 - **`generate` writes members, not text:** the block is real Edax code, type-checked once in the annotation and again per use, with normal error messages. It extends a type its author chose to extend, and can't create new names elsewhere: Edax doesn't generate whole types or free functions, so every name has a written declaration.
-- **No fields from `generate`:** generated fields would change layouts based on code far away and break the merge rules of 09. Methods are enough for derive-style uses.
+- **No fields from `generate`:** generated fields would change layouts based on code far away and break the merge rules of [Headers, Sources and Modules](../organization/modules.md). Methods are enough for derive-style uses.
 - **`edaxc expand`:** generated code you can't see is generated code you can't trust or debug.
 - **`wrap` sees the body, not the arguments:** tracing, timing and profiling need code before and after a call; they never need to change what the function computes. Hiding the parameters keeps a wrapped function's behaviour readable from its own body.
 - **Only `@std::allow` on statements:** silencing one warning on one line is useful; arbitrary statement annotations would invite code generation inside function bodies.

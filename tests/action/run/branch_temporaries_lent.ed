@@ -1,0 +1,28 @@
+// RUN: edaxc run %s
+// A value an `if` or `match` makes in a branch, lent by reference (as `self`, or to a `&` parameter),
+// lives until the end of the statement, as any other temporary does. A branch naming a variable
+// lends the variable itself.
+import std;
+
+class res {
+    u32 id = 0;
+    u32 seen() { std::println(f"use {this.id}"); return this.id; }
+    ~res() { std::println(f"drop {this.id}"); }
+}
+
+res make(u32 i) { return res{ .id = i }; }
+
+u32 look(res& r) { std::println(f"look {r.id}"); return r.id; }
+
+void main() {
+    for (u32 i : 0..2) {
+        u32 a = (if (i == 0) { make(10) } else { make(20) }).seen();
+        std::println(f"after {a}");
+        u32 b = look(match (i) { 0 => make(30), _ => make(40), });
+        std::println(f"after {b}");
+    }
+    res kept = make(50);
+    res other = make(60);
+    u32 c = (if (true) { kept } else { other }).seen();
+    std::println(f"after {c}");
+}

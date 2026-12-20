@@ -109,8 +109,7 @@ namespace std::audio::pipewire {
     std::darray<u32> float_format(u32 rate, u32 channels);
 
     // libpipewire and its functions, shared by a system and the streams it opened.
-    class library : unsafe std::sendable, unsafe std::shareable {
-    public:
+    class library : unsafe std::shareable {
         // libpipewire-0.3.so.0, initialized, when it is there and a PipeWire server answers;
         // otherwise none.
         static std::option<library> open();

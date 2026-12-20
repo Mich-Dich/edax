@@ -61,4 +61,12 @@ namespace std::math::noise {
     template<type T = f32> compile_time run_time T fbm(std::math::vec2<T> p, u32 octaves, T lacunarity, T gain, u32 seed);
     template<type T = f32> compile_time run_time T fbm(std::math::vec3<T> p, u32 octaves);
     template<type T = f32> compile_time run_time T fbm(std::math::vec3<T> p, u32 octaves, T lacunarity, T gain, u32 seed);
+
+    // Eight points at once, lane k being the point (x[k], y[k]) or (x[k], y[k], z[k]): the same
+    // values as the f32 functions above for each lane, bit for bit, in about the time of one or two.
+    // For filling grids: a row of a height map, a block of a distance field.
+    f32x8 perlin(f32x8 x, f32x8 y, u32 seed);
+    f32x8 perlin(f32x8 x, f32x8 y, f32x8 z, u32 seed);
+    f32x8 fbm(f32x8 x, f32x8 y, u32 octaves, f32 lacunarity, f32 gain, u32 seed);
+    f32x8 fbm(f32x8 x, f32x8 y, f32x8 z, u32 octaves, f32 lacunarity, f32 gain, u32 seed);
 }

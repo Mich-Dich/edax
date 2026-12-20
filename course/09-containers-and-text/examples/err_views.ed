@@ -6,7 +6,6 @@ view struct field {
 }
 
 class registry {
-public:
     std::darray<field> fields = default;     //~ error[E5011]
 }
 

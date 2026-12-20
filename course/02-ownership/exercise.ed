@@ -11,7 +11,6 @@ struct item {
 }
 
 class bag {
-public:
     static bag make(std::str owner) {
         return bag{ .who = std::string::from(owner), .items = default };
     }
@@ -41,7 +40,6 @@ public:
 
     ~bag() { std::println(f"bag of {who} destroyed with {items.length()} items"); }
 
-private:
     std::string       who;
     std::darray<item> items;
 }

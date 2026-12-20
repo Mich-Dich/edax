@@ -35,11 +35,11 @@ i32 main() {
     mut u32 imported = 0;
     {
         mut std::log::session logs = std::log::start(std::log::options{});
-        _ = logs.add(std::log::console::make_with(std::log::colors::off), std::log::sink_options{
+        logs.add(std::log::console::make_with(std::log::colors::off), std::log::sink_options{
             .min_level = std::log::level::info,
             .pattern = console_pattern,
         });
-        _ = logs.add(std::log::memory::make(problems), std::log::sink_options{
+        logs.add(std::log::memory::make(problems), std::log::sink_options{
             .min_level = std::log::level::warn,
             .pattern = panel_pattern,
         });

@@ -1,0 +1,11 @@
+exit: 0
+--- stdout
+34
+707.0
+5059
+7.75
+5.75
+212
+2 1
+--- stderr
+built 2 targets in <t> (0 up to date): 0 errors, 0 warnings   details: (no build.log)

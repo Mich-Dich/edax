@@ -22,7 +22,7 @@ import geometry;            // ./geometry.edh
 |---|---|---|
 | Function | Declaration `T f(...);` | Definition with body |
 | Struct | Public fields + method declarations | `struct` block: method bodies + private fields and methods (no section) |
-| Class | `public:` / `protected:` members, destructor declaration | `class` block: method bodies + `private:` members |
+| Class | Public members, a `protected:` section if any, destructor declaration | `class` block: method bodies + private fields and methods (no section, as for a struct) |
 | Enum | Complete | - |
 | Interface | Complete, with method declarations | `interface` block with the bodies of default methods only |
 | Template | Declaration | Body (see [Templates](../compile-time/templates.md)) |
@@ -37,9 +37,9 @@ import geometry;            // ./geometry.edh
 |---|---|
 | Header declares `void f();`, source defines it in the class block | ✓ Merged |
 | Header declares `void f();`, source never defines it | Error (at compile time of the source) |
-| Source defines a `public`/`protected` member the header doesn't declare | Error |
-| Source adds `private:` methods or fields (a struct: any field or method the header doesn't declare, private without a section) | ✓ Allowed |
-| Header contains `private:` | Error |
+| Source defines a `protected:` member the header doesn't declare | Error |
+| Source adds fields or methods the header doesn't declare (struct or class: they are private, without a section) | ✓ Allowed |
+| `private:` anywhere in a class | Error: private members are the ones the header leaves out |
 | Source signature differs from header (including `mut`) | Error |
 
 **Layout:** header data members in header order, then private fields in source order.

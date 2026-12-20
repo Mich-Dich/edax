@@ -38,7 +38,6 @@ namespace demo {
     }
 
     class application {
-    public:
         // Connects to the window system, makes the OpenGL share group and the main window.
         static std::result<application, std::string> make();
 

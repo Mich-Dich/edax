@@ -203,7 +203,7 @@ void joints() {
     // a box hanging from the world on a rope of 2 m swings below its anchor
     jolt::body_id weight = w.add(jolt::body_desc{ .shape = cube, .position = jolt::rvec3::make(2.0, 10.0, 0.0),
         .layer = moving_layer }).expect("weight");
-    _ = w.add_joint(jolt::distance_joint{ .a = weight, .point_a = jolt::rvec3::make(2.0, 10.0, 0.0),
+    w.add_joint(jolt::distance_joint{ .a = weight, .point_a = jolt::rvec3::make(2.0, 10.0, 0.0),
         .point_b = jolt::rvec3::make(0.0, 10.0, 0.0), .min = 0.0, .max = 2.0 }).expect("rope");
     steps(mut w, 120);
     jolt::real reach = std::math::length(w.position(weight) - jolt::rvec3::make(0.0, 10.0, 0.0));
@@ -222,7 +222,7 @@ void joints() {
     // a door on a hinge turns only within its limits
     jolt::body_id door = w.add(jolt::body_desc{ .shape = cube, .position = jolt::rvec3::make(10.0, 5.0, 0.0),
         .gravity_factor = 0.0, .layer = moving_layer }).expect("door");
-    _ = w.add_joint(jolt::hinge_joint{ .a = door, .point = jolt::rvec3::make(10.0, 5.0, 0.0),
+    w.add_joint(jolt::hinge_joint{ .a = door, .point = jolt::rvec3::make(10.0, 5.0, 0.0),
         .limits = std::some((std::math::deg(-10.0), std::math::deg(10.0))) }).expect("hinge");
     w.add_angular_impulse(door, std::math::vec3::make(0.0, 50.0, 0.0));
     steps(mut w, 60);
@@ -240,11 +240,11 @@ void character() {
 
     jolt::layers l = test_layers();
     mut jolt::world w = test_world(l);
-    _ = add_floor(mut w);
+    add_floor(mut w);
     // a stair of 0.3 m from x = 3 on
     jolt::shape stair = jolt::shape::make(jolt::box{ .half_extent = std::math::vec3::make(1.0, 0.15, 5.0) })
         .expect("stair");
-    _ = w.add(jolt::body_desc{ .shape = stair, .position = jolt::rvec3::make(4.0, 0.15, 0.0),
+    w.add(jolt::body_desc{ .shape = stair, .position = jolt::rvec3::make(4.0, 0.15, 0.0),
         .motion = jolt::motion::still, .layer = still_layer }).expect("stair");
     w.optimize();
     jolt::shape capsule = jolt::shape::make(jolt::capsule{ .half_height = 0.6, .radius = 0.3 }).expect("capsule");
@@ -284,7 +284,7 @@ void groups_and_materials() {
     jolt::layers l = test_layers();
     mut jolt::world w = jolt::world::make(jolt::world_settings{ .layers = l, .threads = std::some(2u32),
         .restitution_combine = jolt::combine::min }).expect("world");
-    _ = add_floor(mut w);
+    add_floor(mut w);
 
     // two boxes of one group whose sub groups don't collide fall into each other; a third of another group lands on
     // the second
@@ -322,7 +322,7 @@ void state() {
 
     jolt::layers l = test_layers();
     mut jolt::world w = test_world(l);
-    _ = add_floor(mut w);
+    add_floor(mut w);
     jolt::shape cube = jolt::shape::make(jolt::box{}).expect("box");
     jolt::body_id box = w.add(jolt::body_desc{ .shape = cube, .position = jolt::rvec3::make(0.0, 8.0, 0.0),
         .layer = moving_layer }).expect("box");
@@ -344,7 +344,7 @@ void debug_drawing() {
 
     jolt::layers l = test_layers();
     mut jolt::world w = test_world(l);
-    _ = add_floor(mut w);
+    add_floor(mut w);
     mut std::darray<jolt::debug_line> lines = default;
     mut std::darray<jolt::debug_triangle> triangles = default;
     w.debug_draw(jolt::debug_draw_settings{}, mut lines, mut triangles);
@@ -364,7 +364,7 @@ void soft_body() {
 
     jolt::layers l = test_layers();
     mut jolt::world w = test_world(l);
-    _ = add_floor(mut w);
+    add_floor(mut w);
     // a 5 x 5 cloth, pinned at two corners, 2 m up
     mut std::darray<std::math::vec3> vertices = default;
     mut std::darray<u32> triangles = default;
@@ -404,7 +404,7 @@ void vehicle() {
 
     jolt::layers l = test_layers();
     mut jolt::world w = test_world(l);
-    _ = add_floor(mut w);
+    add_floor(mut w);
     jolt::shape chassis_shape = jolt::shape::make(jolt::box{ .half_extent = std::math::vec3::make(0.9, 0.2, 2.0) })
         .expect("chassis");
     jolt::body_id chassis = w.add(jolt::body_desc{ .shape = chassis_shape,
@@ -440,7 +440,7 @@ void ragdoll() {
 
     jolt::layers l = test_layers();
     mut jolt::world w = test_world(l);
-    _ = add_floor(mut w);
+    add_floor(mut w);
     // a chain of three capsules standing up: it falls over and lies on the floor
     jolt::shape segment = jolt::shape::make(jolt::capsule{ .half_height = 0.2, .radius = 0.1 }).expect("segment");
     std::array<jolt::ragdoll_part, 3> parts = [
@@ -471,7 +471,7 @@ void on_a_pool() {
     jolt::layers l = test_layers();
     mut jolt::world w = jolt::world::make(jolt::world_settings{ .layers = l, .pool = std::some(pool.clone()) })
         .expect("world");
-    _ = add_floor(mut w);
+    add_floor(mut w);
     jolt::shape cube = jolt::shape::make(jolt::box{ .half_extent = std::math::vec3::splat(0.25) }).expect("box");
     mut std::darray<jolt::body_id> boxes = default;
     for (u32 i : 0..50) {
@@ -495,7 +495,7 @@ void far_away() {
     jolt::real far = 1000000.0;
     jolt::shape floor = jolt::shape::make(jolt::box{ .half_extent = std::math::vec3::make(5.0, 0.5, 5.0) })
         .expect("floor");
-    _ = w.add(jolt::body_desc{ .shape = floor, .position = jolt::rvec3::make(far, -0.5, far),
+    w.add(jolt::body_desc{ .shape = floor, .position = jolt::rvec3::make(far, -0.5, far),
         .motion = jolt::motion::still, .layer = still_layer }).expect("floor");
     jolt::shape cube = jolt::shape::make(jolt::box{}).expect("box");
     jolt::body_id box = w.add(jolt::body_desc{ .shape = cube, .position = jolt::rvec3::make(far + 0.3, 3.0, far),
@@ -545,7 +545,7 @@ void mass_and_springs() {
     jolt::shape cube = jolt::shape::make(jolt::box{ .half_extent = std::math::vec3::splat(0.25) }).expect("box");
     jolt::body_id soft = w.add(jolt::body_desc{ .shape = cube, .position = jolt::rvec3::make(-10.0, 10.0, 0.0),
         .layer = moving_layer }).expect("soft");
-    _ = w.add_joint(jolt::distance_joint{ .a = soft, .point_a = jolt::rvec3::make(-10.0, 10.0, 0.0),
+    w.add_joint(jolt::distance_joint{ .a = soft, .point_a = jolt::rvec3::make(-10.0, 10.0, 0.0),
         .point_b = jolt::rvec3::make(-10.0, 10.0, 0.0), .min = 0.0, .max = 1.0, .spring_frequency = 2.0,
         .spring_damping = 0.1 }).expect("soft rope");
     mut jolt::real lowest = 10.0;

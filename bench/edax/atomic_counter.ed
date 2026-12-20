@@ -8,7 +8,7 @@ i32 main() {
     for (u32 t : 0..4) {
         std::shared_ptr<std::atomic<u64>> c = shared.clone();
         ts.push(std::thread::spawn([move c]() {
-            for (u32 i : 0..5000000) { _ = c->fetch_wrapping_add(1, std::memory_order::relaxed); }
+            for (u32 i : 0..5000000) { c->fetch_wrapping_add(1, std::memory_order::relaxed); }
         }));
     }
     for (std::thread::handle<void> t : move ts) { t.join(); }
@@ -19,7 +19,7 @@ i32 main() {
     for (usize t : 0..4) {
         std::shared_ptr<std::darray<std::cache_aligned<std::atomic<u64>>>> c = counters.clone();
         us.push(std::thread::spawn([move c, t]() {
-            for (u32 i : 0..5000000) { _ = (*c)[t]->fetch_wrapping_add(1, std::memory_order::relaxed); }
+            for (u32 i : 0..5000000) { (*c)[t]->fetch_wrapping_add(1, std::memory_order::relaxed); }
         }));
     }
     for (std::thread::handle<void> t : move us) { t.join(); }

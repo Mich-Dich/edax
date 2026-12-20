@@ -126,7 +126,6 @@ namespace ui {
     // Everything that lives longer than a frame: widget states, input, the draw list.
     // A wnd::input_layer: wnd::route(events, ctx, input) gives the UI the events first.
     class context : wnd::input_layer {
-    public:
         static context make();
 
         // Starts a frame of `size` (framebuffer pixels) with this frame's input. The frame borrows
@@ -168,7 +167,6 @@ namespace ui {
 
     // A frame being built. Borrows the context; finish() ends it.
     view class frame {
-    public:
         // A movable window, placed at `start` the first time.
         scope window(std::str title, vec2 start, implicit compile_time std::call_site where) mut;
 
@@ -181,7 +179,6 @@ namespace ui {
     // A place widgets go: a window, a tree node, an id scope. Borrows its parent mutably until it
     // ends at its `}`, so widgets can only go into the innermost open scope.
     view class scope {
-    public:
         // False when the scope is collapsed: widgets then do nothing.
         bool open();
 

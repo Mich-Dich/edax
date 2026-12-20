@@ -73,7 +73,6 @@ namespace std::graphics::vulkan {
     }
 
     class tlsf {
-    public:
         static tlsf make(u64 capacity) {
             mut tlsf t = tlsf{ .total = capacity };
             t.heads.resize(cast<usize>(fl_count * sl_count), no_node);
@@ -238,7 +237,6 @@ namespace std::graphics::vulkan {
             return std::ok();
         }
 
-    private:
         u64 total = 0;
         u64 in_use = 0;
         usize count = 0;
@@ -365,7 +363,7 @@ namespace std::graphics::vulkan {
 
     struct allocation {
         bool is_valid() { return memory != 0; }
-        bool is_dedicated() { return memory != 0 && pool == no_pool; }
+        bool is_dedicated() { return memory != 0 && this.pool == no_pool; }
     }
 
     // A VkDeviceMemory split into pieces.
@@ -393,11 +391,11 @@ namespace std::graphics::vulkan {
     }
 
     private VkMemoryType type_at(VkPhysicalDeviceMemoryProperties& p, u32 index) {
-        return unsafe { *cast::reinterpret<std::raw_ptr<VkMemoryType>>(&p.memoryTypes).offset(cast<usize>(index)) };
+        return unsafe { *cast::reinterpret<std::raw_ptr<VkMemoryType>>(std::raw::address_of(p.memoryTypes)).offset(cast<usize>(index)) };
     }
 
     private VkMemoryHeap heap_at(VkPhysicalDeviceMemoryProperties& p, u32 index) {
-        return unsafe { *cast::reinterpret<std::raw_ptr<VkMemoryHeap>>(&p.memoryHeaps).offset(cast<usize>(index)) };
+        return unsafe { *cast::reinterpret<std::raw_ptr<VkMemoryHeap>>(std::raw::address_of(p.memoryHeaps)).offset(cast<usize>(index)) };
     }
 
     private u64 raw_u64_at(std::raw_ptr<std::raw::array<u64, 16>> values, u32 index) {
@@ -436,13 +434,12 @@ namespace std::graphics::vulkan {
 
     template<std::graphics::api A>
     class memory_allocator {
-    public:
         static memory_allocator<A> make(std::shared_ptr<functions<A>> f, u64 physical_device, u64 device, allocator_options settings_in) {
             mut VkPhysicalDeviceProperties properties = default;
             mut VkPhysicalDeviceMemoryProperties memory = default;
             unsafe {
-                (*f).vkGetPhysicalDeviceProperties(physical_device, mut &properties);
-                (*f).vkGetPhysicalDeviceMemoryProperties(physical_device, mut &memory);
+                (*f).vkGetPhysicalDeviceProperties(physical_device, std::raw::address_of(mut properties));
+                (*f).vkGetPhysicalDeviceMemoryProperties(physical_device, std::raw::address_of(mut memory));
             }
             mut allocator_state state = allocator_state{};
             for (u32 t : 0..memory.memoryTypeCount) {
@@ -491,8 +488,8 @@ namespace std::graphics::vulkan {
             mut VkMemoryRequirements2 requirements = VkMemoryRequirements2{};
             VkBufferMemoryRequirementsInfo2 info = VkBufferMemoryRequirementsInfo2{ .buffer = buffer_handle };
             unsafe {
-                requirements.pNext = cast::reinterpret<std::raw_ptr<mut u8>>(mut &dedicated);
-                (*f).vkGetBufferMemoryRequirements2(vk_device, &info, mut &requirements);
+                requirements.pNext = cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut dedicated));
+                (*f).vkGetBufferMemoryRequirements2(vk_device, std::raw::address_of(info), std::raw::address_of(mut requirements));
             }
             VkMemoryRequirements r = requirements.memoryRequirements;
             allocation a = allocate(memory_request{
@@ -513,8 +510,8 @@ namespace std::graphics::vulkan {
             mut VkMemoryRequirements2 requirements = VkMemoryRequirements2{};
             VkImageMemoryRequirementsInfo2 info = VkImageMemoryRequirementsInfo2{ .image = image_handle };
             unsafe {
-                requirements.pNext = cast::reinterpret<std::raw_ptr<mut u8>>(mut &dedicated);
-                (*f).vkGetImageMemoryRequirements2(vk_device, &info, mut &requirements);
+                requirements.pNext = cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut dedicated));
+                (*f).vkGetImageMemoryRequirements2(vk_device, std::raw::address_of(info), std::raw::address_of(mut requirements));
             }
             VkMemoryRequirements r = requirements.memoryRequirements;
             allocation a = allocate(memory_request{
@@ -580,7 +577,7 @@ namespace std::graphics::vulkan {
                 return;
             }
             VkMappedMemoryRange range = mapped_range(a, offset, size);
-            unsafe { _ = (*f).vkFlushMappedMemoryRanges(vk_device, 1, &range); }
+            unsafe { (*f).vkFlushMappedMemoryRanges(vk_device, 1, std::raw::address_of(range)); }
         }
 
         void invalidate(allocation a, u64 offset, u64 size) {
@@ -588,7 +585,7 @@ namespace std::graphics::vulkan {
                 return;
             }
             VkMappedMemoryRange range = mapped_range(a, offset, size);
-            unsafe { _ = (*f).vkInvalidateMappedMemoryRanges(vk_device, 1, &range); }
+            unsafe { (*f).vkInvalidateMappedMemoryRanges(vk_device, 1, std::raw::address_of(range)); }
         }
 
         std::option<u32> memory_type_for(u32 type_bits, memory_usage usage) {
@@ -636,8 +633,8 @@ namespace std::graphics::vulkan {
             if (settings.memory_budget) {
                 mut VkPhysicalDeviceMemoryProperties2 props = VkPhysicalDeviceMemoryProperties2{};
                 unsafe {
-                    props.pNext = cast::reinterpret<std::raw_ptr<mut u8>>(mut &budget);
-                    (*f).vkGetPhysicalDeviceMemoryProperties2(physical, mut &props);
+                    props.pNext = cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut budget));
+                    (*f).vkGetPhysicalDeviceMemoryProperties2(physical, std::raw::address_of(mut props));
                 }
             }
             std::mutex_guard<allocator_state> s = state.lock();
@@ -649,9 +646,9 @@ namespace std::graphics::vulkan {
                     .budget = heap.size / 10 * 8,
                     .device_local = (heap.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0,
                 };
-                if (settings.memory_budget && raw_u64_at(&budget.heapBudget, h) > 0) {
-                    b.usage = raw_u64_at(&budget.heapUsage, h);
-                    b.budget = raw_u64_at(&budget.heapBudget, h);
+                if (settings.memory_budget && raw_u64_at(std::raw::address_of(budget.heapBudget), h) > 0) {
+                    b.usage = raw_u64_at(std::raw::address_of(budget.heapUsage), h);
+                    b.budget = raw_u64_at(std::raw::address_of(budget.heapBudget), h);
                 }
                 out.push(b);
             }
@@ -670,7 +667,6 @@ namespace std::graphics::vulkan {
             }
         }
 
-    private:
         std::shared_ptr<functions<A>> f;
         u64 physical;
         u64 vk_device;
@@ -718,15 +714,15 @@ namespace std::graphics::vulkan {
             unsafe {
                 if (settings.device_address && request.dedicated_image == 0) {
                     flags.pNext = info.pNext;
-                    info.pNext = cast::reinterpret<std::raw_ptr<u8>>(&flags);
+                    info.pNext = cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(flags));
                 }
                 if (request.dedicated_buffer != 0 || request.dedicated_image != 0) {
                     dedicated.pNext = info.pNext;
-                    info.pNext = cast::reinterpret<std::raw_ptr<u8>>(&dedicated);
+                    info.pNext = cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(dedicated));
                 }
             }
             mut u64 memory = 0;
-            i32 made = unsafe { (*f).vkAllocateMemory(vk_device, &info, nullptr, mut &memory) };
+            i32 made = unsafe { (*f).vkAllocateMemory(vk_device, std::raw::address_of(info), nullptr, std::raw::address_of(mut memory)) };
             if (made != VK_SUCCESS) {
                 return std::error(made);
             }
@@ -782,15 +778,15 @@ namespace std::graphics::vulkan {
             mut VkMemoryAllocateFlagsInfo flags = VkMemoryAllocateFlagsInfo{ .flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT };
             mut VkMemoryAllocateInfo info = VkMemoryAllocateInfo{ .allocationSize = size, .memoryTypeIndex = mem_type };
             if (settings.device_address && request.kind == resource_kind::linear) {
-                unsafe { info.pNext = cast::reinterpret<std::raw_ptr<u8>>(&flags); }
+                unsafe { info.pNext = cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(flags)); }
             }
             mut u64 memory = 0;
-            mut i32 made = unsafe { (*f).vkAllocateMemory(vk_device, &info, nullptr, mut &memory) };
+            mut i32 made = unsafe { (*f).vkAllocateMemory(vk_device, std::raw::address_of(info), nullptr, std::raw::address_of(mut memory)) };
             // The driver may refuse a big block when a smaller one would do.
             while (made != VK_SUCCESS && size / 2 >= request.size + alignment) {
                 size /= 2;
                 info.allocationSize = size;
-                made = unsafe { (*f).vkAllocateMemory(vk_device, &info, nullptr, mut &memory) };
+                made = unsafe { (*f).vkAllocateMemory(vk_device, std::raw::address_of(info), nullptr, std::raw::address_of(mut memory)) };
             }
             if (made != VK_SUCCESS) {
                 return std::error(made);
@@ -832,7 +828,7 @@ namespace std::graphics::vulkan {
                 return nullptr;
             }
             mut std::raw_ptr<mut u8> mapped = nullptr;
-            i32 r = unsafe { (*f).vkMapMemory(vk_device, memory, 0, VK_WHOLE_SIZE, 0, mut &mapped) };
+            i32 r = unsafe { (*f).vkMapMemory(vk_device, memory, 0, VK_WHOLE_SIZE, 0, std::raw::address_of(mut mapped)) };
             if (r != VK_SUCCESS) {
                 return nullptr;
             }

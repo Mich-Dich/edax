@@ -11,11 +11,12 @@ struct data {
 }
 
 class box {
-    u32 no_section;                    //~ error[E3012]: private in a header
-public:
+    u32 no_section;                    // public: a class's header is public, like a struct's
     u32 get();
     void set(u32 v) mut;
     u32 undefined_method();            //~ error[E3013]: 'box::undefined_method'
+protected:
+    u32 shielded();
 }
 
 enum color : u8 { red, green }

@@ -25,24 +25,23 @@ i32 main() {
     });
     unsafe {
         std::println(f"{sh::shapes_count()} shapes, scale {sh::shapes_scale()}");
-        std::println(f"areas {sh::shape_area(&square)} {sh::shape_area(&circle)}");
-        std::println(f"squares: {sh::shapes_visit(cast::reinterpret<std::raw_ptr<sh::shape>>(&list), 2, visit, nullptr)}");
+        std::println(f"areas {sh::shape_area(std::raw::address_of(square))} {sh::shape_area(std::raw::address_of(circle))}");
+        std::println(f"squares: {sh::shapes_visit(cast::reinterpret<std::raw_ptr<sh::shape>>(std::raw::address_of(list)), 2, visit, nullptr)}");
         sh::shape_hooks unset = sh::shape_hooks{ .calls = 3 };     // on_shape defaults to std::none: NULL in C
         sh::shape_hooks set = sh::shape_hooks{ .on_shape = visit, .calls = 3 };
-        std::raw_ptr<sh::shape> first = cast::reinterpret<std::raw_ptr<sh::shape>>(&list);
+        std::raw_ptr<sh::shape> first = cast::reinterpret<std::raw_ptr<sh::shape>>(std::raw::address_of(list));
         std::println(f"hooks: {sh::shapes_run_hooks(first, 2, unset)} {sh::shapes_run_hooks(first, 2, set)}");
-        std::println(f"hook back: {sh::shapes_hook_of(&unset).is_none()} {sh::shapes_hook_of(&set).is_some()}");
+        std::println(f"hook back: {sh::shapes_hook_of(std::raw::address_of(unset)).is_none()} {sh::shapes_hook_of(std::raw::address_of(set)).is_some()}");
         std::raw_ptr<mut sh::registry> r = sh::registry_make();
         sh::registry_add(r, square);
         sh::registry_add(r, circle);
         std::println(f"registry {sh::registry_size(r)}");
         sh::registry_free(r);
-        mut sh::number n = sh::number{};
-        n.set_real(1.25);
+        mut sh::number n = sh::number{ .real = 1.25 };
         sh::number twice = sh::number_twice(n, 1);
-        std::println(f"union {twice.real()}");
-        n.set_integer(21);
-        std::println(f"union {sh::number_twice(n, 0).integer()}");
+        std::println(f"union {twice.real}");
+        n.integer = 21;
+        std::println(f"union {sh::number_twice(n, 0).integer}");
     }
     unsafe {
         sh::pair_i32 p = sh::abi_pair_swap(sh::pair_i32{ .a = 1, .b = 2 });

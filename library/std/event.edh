@@ -33,8 +33,7 @@ namespace std::event {
 
     // A handler on a bus. Destroying it unsubscribes; `keep()` gives that up, so the handler stays
     // as long as the bus. Either side may be destroyed first.
-    class subscription : unsafe std::sendable, unsafe std::shareable {
-    public:
+    class subscription {
         bool is_active();
 
         // Unsubscribes now.
@@ -50,7 +49,6 @@ namespace std::event {
     // passed, and the bus's follow-ups.
     template<type C>
     view class dispatch {
-    public:
         // The state the handlers of this bus change (`bus.send(mut context, e)`).
         mut C& context() mut;
 
@@ -68,7 +66,6 @@ namespace std::event {
     // stays on the thread that made it; other threads and plugins use a router.
     template<type C>
     class bus {
-    public:
         static std::event::bus<C> make(std::event::bus_options options);
 
         // `handler(mut event, mut dispatch)` for every `E` sent from now on. `handler` is any callable
@@ -124,7 +121,6 @@ namespace std::event {
     // own value (a field of its state); destroying it unsubscribes and drops what it still holds.
     template<type E>
     class inbox : unsafe std::sendable(std::implements<E, std::sendable>()) {
-    public:
         // The next event, or `none` when there is none right now.
         std::option<E> next() mut;
 
@@ -138,8 +134,7 @@ namespace std::event {
     }
 
     // An end to post into a router from any thread: a value that can be stored, cloned and moved.
-    class poster : unsafe std::sendable, unsafe std::shareable {
-    public:
+    class poster {
         // Queues `event` for the router's next `deliver`. Never waits; `error(event)` when the router
         // is gone. Every inbox of `E` gets it, so `E` is a copy type or cloneable, and sendable.
         template<type E>
@@ -154,7 +149,6 @@ namespace std::event {
     // subscriber in a plugin can be unloaded without the router noticing. An event type is known by
     // its name and layout: a part built against another layout is refused, never misread.
     class router {
-    public:
         static std::event::router make();
 
         // An inbox for every `E` delivered from now on.

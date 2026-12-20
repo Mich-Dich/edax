@@ -1,0 +1,39 @@
+// RUN: edaxc run %s
+// Globals that own something (spec 27): a static is made before main and destroyed after it, the last declared first;
+// a thread_local starts as its compile-time value on every thread, gets its own copy when its thread first uses it
+// and is destroyed when that thread ends. Constants keep their texts in read-only memory: each gets its own copy.
+import std;
+
+class noisy {
+    std::string name = default;
+    ~noisy() { std::println(f"drop {name.as_str()}"); }
+}
+
+static noisy first = noisy{ .name = std::string::from("first static") };
+static noisy second = noisy{ .name = std::string::from("second static") };
+static mut std::darray<std::string> words = std::darray<std::string>::from([std::string::from("a text longer than the inline bytes of a string")]);
+static std::hash_map<std::string, u32> table = default;
+thread_local mut std::hash_map<std::string, u32> seen = default;
+thread_local mut noisy mine = noisy{ .name = std::string::from("a thread's noisy, longer than inline") };
+thread_local mut std::string note = std::string::from("every thread starts with this long text");
+thread_local mut u32 plain = 3;
+
+void visit(std::str who) {
+    seen.insert(std::string::from(who), 1);
+    mine.name.push_str(" of ");
+    mine.name.push_str(who);
+    note.push_str("!");
+    plain += 1;
+    std::println(f"{who}: {seen.length()} seen, {note.as_str()}, {plain}");
+}
+
+i32 main() {
+    unsafe { words.push(std::string::from("more")); }
+    unsafe { std::println(f"{words.length()} words, {words[0].as_str()}; {table.length()} in the table; {first.name.as_str()}"); }
+    visit("main");
+    std::thread::handle<void> other = std::thread::spawn(std::thread::options{ .name = "other" }, []() { visit("other"); });
+    (move other).join();
+    std::println("main again");
+    visit("main");
+    return 0;
+}

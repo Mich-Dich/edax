@@ -54,7 +54,6 @@ namespace std::ui::vulkan {
 
     template<std::graphics::api A>
     class renderer {
-    public:
         static std::result<renderer<A>, std::string> make(std::graphics::vulkan::device<A>& gpu, u32 frames_in_flight) {
             vk::shader<A> vertex = vk::shader<A>::make(gpu, std::embed("shader.vk.vert.spv"))?;
             vk::shader<A> fragment = vk::shader<A>::make(gpu, std::embed("shader.vk.frag.spv"))?;
@@ -117,12 +116,12 @@ namespace std::ui::vulkan {
             mut u64 bound_set = 0;
             unsafe {
                 vk::VkViewport viewport = vk::VkViewport{ .width = pixels_w, .height = pixels_h, .maxDepth = 1.0 };
-                fns.vkCmdSetViewport(commands, 0, 1, &viewport);
+                fns.vkCmdSetViewport(commands, 0, 1, std::raw::address_of(viewport));
                 match (vertex_buffers[slot]) {
                     std::some(vb) => {
                         u64 handle = vb.handle();
                         u64 offset = 0;
-                        fns.vkCmdBindVertexBuffers(commands, 0, 1, &handle, &offset);
+                        fns.vkCmdBindVertexBuffers(commands, 0, 1, std::raw::address_of(handle), std::raw::address_of(offset));
                     },
                     std::none => { },
                 }
@@ -148,9 +147,9 @@ namespace std::ui::vulkan {
                     vk::VkRect2D scissor = vk::VkRect2D{
                         .offset = vk::VkOffset2D{ .x = x0, .y = y0 },
                         .extent = vk::VkExtent2D{ .width = cast::truncate<u32>(x1 - x0), .height = cast::truncate<u32>(y1 - y0) } };
-                    fns.vkCmdSetScissor(commands, 0, 1, &scissor);
+                    fns.vkCmdSetScissor(commands, 0, 1, std::raw::address_of(scissor));
                     if (set != bound_set) {
-                        fns.vkCmdBindDescriptorSets(commands, vk::VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout.handle(), 0, 1, &set, 0, nullptr);
+                        fns.vkCmdBindDescriptorSets(commands, vk::VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout.handle(), 0, 1, std::raw::address_of(set), 0, nullptr);
                         bound_set = set;
                     }
                     fns.vkCmdDrawIndexed(commands, cmd.index_count, 1, cmd.first_index, 0, 0);
@@ -183,7 +182,6 @@ namespace std::ui::vulkan {
             free_entry(t.id);
         }
 
-    private:
         vk::device<A>                                   gpu;
         vk::shader<A>                                   vertex_shader;
         vk::shader<A>                                   fragment_shader;
@@ -226,7 +224,7 @@ namespace std::ui::vulkan {
             match (reuse) {
                 std::some(i) => {
                     index = released[i].index;
-                    _ = released.remove(i);
+                    released.remove(i);
                 },
                 std::none => {
                     index = cast::truncate<u32>(entries.length());
@@ -355,7 +353,7 @@ namespace std::ui::vulkan {
     private vk::VkClearValue clear_color(std::ui::color c) {
         std::array<u32, 4> words = [float_bits(c.r), float_bits(c.g), float_bits(c.b), float_bits(1.0)];
         mut vk::VkClearValue v = default;
-        unsafe { std::raw::copy(cast::reinterpret<std::raw_ptr<mut u32>>(mut &v.data), &words[0], 4); }
+        unsafe { std::raw::copy(cast::reinterpret<std::raw_ptr<mut u32>>(std::raw::address_of(mut v.data)), std::raw::address_of(words[0]), 4); }
         return v;
     }
 
@@ -365,7 +363,6 @@ namespace std::ui::vulkan {
 
     template<std::graphics::api A>
     class presenter {
-    public:
         static unsafe std::result<presenter<A>, std::string> make_for_surface(std::ui::vulkan::presenter_options options, std::windowing::native_handle window) {
             vk::device<A> made = unsafe {
                 vk::device<A>::make_for_surface(vk::device_options{ .application = options.application, .validation = options.validation }, window)
@@ -433,7 +430,6 @@ namespace std::ui::vulkan {
             gpu.wait_idle();
         }
 
-    private:
         // Field order: the renderer and the swapchain go before the device handle (they keep handles of their own).
         vk::device<A>                                   gpu;
         std::ui::vulkan::presenter_options              settings;
@@ -470,8 +466,8 @@ namespace std::ui::vulkan {
                 .renderArea = vk::VkRect2D{ .extent = vk::VkExtent2D{ .width = f.width, .height = f.height } },
                 .layerCount = 1, .colorAttachmentCount = 1 };
             unsafe {
-                rendering.pColorAttachments = &color;
-                fns.vkCmdBeginRendering(f.commands, &rendering);
+                rendering.pColorAttachments = std::raw::address_of(color);
+                fns.vkCmdBeginRendering(f.commands, std::raw::address_of(rendering));
             }
             std::result<void, std::string> drawn = lists.draw(f.commands, std::ui::vulkan::target{
                 .format = f.format, .width = f.width, .height = f.height, .window = window, .slot = f.slot }, list, fonts);
@@ -492,7 +488,7 @@ namespace std::ui::vulkan {
                     .imageExtent = vk::VkExtent3D{ .width = f.width, .height = f.height, .depth = 1 } };
                 match (readback) {
                     std::some(b) => {
-                        unsafe { fns.vkCmdCopyImageToBuffer(f.commands, f.image, vk::VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, b.handle(), 1, &region); }
+                        unsafe { fns.vkCmdCopyImageToBuffer(f.commands, f.image, vk::VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, b.handle(), 1, std::raw::address_of(region)); }
                     },
                     std::none => { },
                 }

@@ -30,13 +30,11 @@ struct rect : shape {
 }
 
 open class animal {
-public:
     virtual std::str sound() { return "..."; }
     virtual std::str kind() { return "animal"; }
 }
 
 class dog : animal {
-public:
     std::str sound() override { return "woof"; }
 }
 

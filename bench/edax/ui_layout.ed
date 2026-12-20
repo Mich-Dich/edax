@@ -32,8 +32,8 @@ i32 main() {
                         mut im::scope line = item.row();
                         line.text(f"item {at}");
                         if (line.button("Go")) { pressed += 1; }
-                        _ = line.checkbox("on", mut flags[at + 2]);
-                        _ = line.slider("v", mut values[at + 3], 0.0f32, 100.0f32);
+                        line.checkbox("on", mut flags[at + 2]);
+                        line.slider("v", mut values[at + 3], 0.0f32, 100.0f32);
                     }
                 }
             }

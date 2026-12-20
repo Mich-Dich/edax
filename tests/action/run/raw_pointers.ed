@@ -9,8 +9,8 @@ void bump(std::raw_ptr<mut i32> p) {
 
 i32 main() {
     mut u32 value = 5;
-    std::raw_ptr<mut u32> p = mut &value;
-    std::raw_ptr<u32> r = &value;
+    std::raw_ptr<mut u32> p = std::raw::address_of(mut value);
+    std::raw_ptr<u32> r = std::raw::address_of(value);
     std::raw_ptr<u32> none = nullptr;
     if (p) {
         unsafe { *p = 6; }
@@ -18,15 +18,15 @@ i32 main() {
     if (!none) { std::println("null"); }
     std::println(f"{value} {p == r} {none == nullptr} {r != nullptr}");
     mut pair pr = pair{ .a = 1, .b = 2 };
-    std::raw_ptr<mut pair> pp = mut &pr;
+    std::raw_ptr<mut pair> pp = std::raw::address_of(mut pr);
     unsafe {
         pp->b = 40;
         std::println(f"{pp->a} {(*pp).b}");
-        std::raw_ptr<mut i32> first = mut &pr.a;
+        std::raw_ptr<mut i32> first = std::raw::address_of(mut pr.a);
         std::raw_ptr<mut i32> second = first.offset(1);
         *second += 2;
     }
-    bump(mut &pr.a);
+    bump(std::raw::address_of(mut pr.a));
     std::println(f"{pr.a} {pr.b}");
     return 0;
 }

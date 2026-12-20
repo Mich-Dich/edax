@@ -1,0 +1,40 @@
+// RUN: edaxc run %s
+// SIMD math: sin, cos, tan, exp, exp2, log, log2 and pow lane by lane, against the scalar functions, and their edge cases.
+import std;
+
+f64 relative(f64 got, f64 want) { return (got - want).abs() / want.abs().max(1.0); }
+
+std::exit_code main() {
+    mut f64 worst32 = 0.0;
+    mut f64 worst64 = 0.0;
+    for (i32 i : -2000..2000) {
+        f32 x = cast::round<f32>(i) * 0.0125;
+        f32x8 v = f32x8::splat(x);
+        f64 xd = cast<f64>(x);
+        worst32 = worst32.max(relative(cast<f64>(v.sin().reduce_max()), xd.sin()));
+        worst32 = worst32.max(relative(cast<f64>(v.cos().reduce_max()), xd.cos()));
+        worst32 = worst32.max(relative(cast<f64>((v * f32x8::splat(0.5)).exp().reduce_max()), (xd * 0.5).exp()) / (xd * 0.5).exp().max(1.0));
+        f32 l = x.abs() + 0.01;
+        worst32 = worst32.max(relative(cast<f64>(f32x8::splat(l).log().reduce_max()), cast<f64>(l).log()));
+        f64 big = cast::round<f64>(i) * 31.7;
+        f64x4 d = f64x4::splat(big);
+        worst64 = worst64.max(relative(d.sin().reduce_max(), big.sin()));
+        worst64 = worst64.max(relative(d.cos().reduce_max(), big.cos()));
+        f64 lp = big.abs() + 0.5;
+        worst64 = worst64.max(relative(f64x4::splat(lp).log().reduce_max(), lp.log()));
+        worst64 = worst64.max(relative(f64x4::splat(lp).pow(f64x4::splat(0.75)).reduce_max(), lp.pow(0.75)));
+    }
+    std::println(f"f32 within 2e-7: {worst32 < 2.0e-7}");
+    std::println(f"f64 within 1e-14: {worst64 < 1.0e-14}");
+    f32x4 x = [0.0, 0.0, 4.0, -1.0];
+    f32x4 y = [2.0, -1.0, 0.5, 0.5];
+    f32x4 p = x.pow(y);
+    std::println(f"pow: {p[0]} {p[1]} {p[2]} {p[3].is_nan()}");
+    f32x4 e = [100.0, -100.0, 0.0, 1.0];
+    f32x4 ex = e.exp();
+    std::println(f"exp: {ex[0]} {ex[1]} {ex[2]}");
+    f32x4 g = [0.0, -1.0, 1.0, 8.0];
+    f32x4 lg = g.log2();
+    std::println(f"log2: {lg[0]} {lg[1].is_nan()} {lg[2]} {lg[3]}");
+    return std::exit_code::success;
+}

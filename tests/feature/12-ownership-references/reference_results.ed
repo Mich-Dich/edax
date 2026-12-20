@@ -1,0 +1,16 @@
+// feature 12: a call that gives a reference names an object somewhere else; binding its value to an owning variable
+// would copy it, so a type that isn't a copy type needs '.clone()' (or the reference kept as one)
+import std;
+
+std::string& first(std::darray<std::string>& xs) { return xs[0]; }
+
+void calls() {
+    mut std::hash_map<u64, std::string> names = default;
+    mut std::darray<std::string> xs = default;
+    std::string a = names.get(1).value_or(std::string::from("none"));   //~ error[E5001]: this value has type 'std::string', which is not a copy type
+    std::string b = names.get(1).expect("there");                       //~ error[E5001]
+    std::string c = first(xs);                                          //~ error[E5001]
+    std::string d = first(xs).clone();
+    std::string& e = first(xs);
+    std::string f = names.get(1).value_or(std::string::from("none")).clone();
+}

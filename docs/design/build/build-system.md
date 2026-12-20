@@ -276,7 +276,6 @@ import std::build;
 
 namespace build {
     open class profile : std::build::mode::release_with_debug_info {
-    public:
         compile_time bool link_time_optimization() override { return true; }
     }
 

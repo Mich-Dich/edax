@@ -19,7 +19,7 @@ namespace std::parallel {
 
     private template<type T>
     shared_elements<T> elements_of(std::span<mut T>& items) {
-        return shared_elements<T>{ .data = mut &items[0] };
+        return shared_elements<T>{ .data = std::raw::address_of(mut items[0]) };
     }
 
     // The chunks are sorted in parallel, then the whole span once more: that last pass meets

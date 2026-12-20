@@ -142,11 +142,11 @@ template<type T, usize N>
 class ring_buffer {
     compile_time check (N > 0) else f"ring_buffer<{std::type_name<T>()}, 0>: capacity must be at least 1";
     compile_time check ((N & (N - 1)) == 0) else f"ring_buffer capacity must be a power of two, got {N}";
-public:
+
     void push(T value) mut { ... }
     std::option<T> pop() mut { ... }
-private:
-    std::array<T, N> items = default;
+
+    std::array<T, N> items = default;   // private: net.edh doesn't declare it
 }
 ```
 ```edax
@@ -240,11 +240,10 @@ compile_time check (std::align_of<packet_header>() == 8) else "packet_header mus
 ```
 
 ### 7. The relative-path warning, as library code
-The warning from 19 is an entry check in the standard library's source:
+The relative-path warning of [Files and environment](../../stdlib/io/io.md) is an entry check in the standard library's source:
 ```edax
 // library/std/std.ed
 class file {
-public:
     static std::result<std::file, std::io_error> open(std::str path) {
         compile_time check {
             if (std::is_compile_time(path)) {

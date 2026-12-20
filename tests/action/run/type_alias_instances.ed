@@ -4,10 +4,8 @@ import std;
 
 template<type T, usize N>
 class box {
-public:
     void put(T v) mut { count += 1; }
     usize length() { return count; }
-private:
     usize count = 0;
 }
 

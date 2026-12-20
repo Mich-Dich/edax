@@ -236,8 +236,7 @@ namespace std::audio {
     }
 
     // What the mixer, the worker and the audio thread know of a stream
-    private class stream_control : unsafe std::sendable, unsafe std::shareable {
-    public:
+    private class stream_control {
         static stream_control make() {
             return stream_control{
                 .stop = std::atomic<u32>::make(0),
@@ -371,8 +370,7 @@ namespace std::audio {
     }
 
     // What both sides read: the time and the counts of the last block
-    private class mixer_shared : unsafe std::sendable, unsafe std::shareable {
-    public:
+    private class mixer_shared {
         static mixer_shared make() {
             return mixer_shared{
                 .mixed_frames = std::atomic<u64>::make(0),
@@ -836,7 +834,7 @@ namespace std::audio {
                         }
                         match (feeds[k].job.control) {
                             std::some(c) => {
-                                _ = (*c).pushed.fetch_wrapping_add(1, std::memory_order::release);
+                                (*c).pushed.fetch_wrapping_add(1, std::memory_order::release);
                                 if (last) { (*c).finished.store(1, std::memory_order::release); }
                             },
                             std::none => {},
@@ -874,7 +872,6 @@ namespace std::audio {
     }
 
     class mixer_renderer {
-    public:
         void render(std::span<mut f32> samples, block_info b) mut {
             run_time check (b.rate == this.config.rate && b.channels == this.config.channels)
                 else "std::audio::mixer_renderer::render: the block's rate or channels aren't the mixer's";
@@ -896,7 +893,6 @@ namespace std::audio {
             (*this.shared).mixed_frames.store(this.now, std::memory_order::release);
         }
 
-    private:
         mixer_options                       config;
         ring_reader<mix_command>            commands;
         ring_writer<ended_voice>            ended;
@@ -1027,7 +1023,7 @@ namespace std::audio {
                 voice_change_kind::generator_control => {
                     u32 frames = cast::truncate<u32>((c.seconds.max(shortest_change) * cast::round<f32>(rate)).round());
                     match (mut v.made) {
-                        std::some(g) => { _ = g->set(cast<usize>(c.control), c.value, frames); },
+                        std::some(g) => { g->set(cast<usize>(c.control), c.value, frames); },
                         std::none => {},
                     }
                 },
@@ -1132,14 +1128,14 @@ namespace std::audio {
                             this.streams[k].used = 0;
                             this.streams[k].holding = true;
                             match (this.streams[k].control) {
-                                std::some(c) => { _ = (*c).taken.fetch_wrapping_add(1, std::memory_order::release); },
+                                std::some(c) => { (*c).taken.fetch_wrapping_add(1, std::memory_order::release); },
                                 std::none => {},
                             }
                         },
                         std::none => {
                             for (usize j : got * sc..frames * sc) { this.streamed[j] = 0.0; }
                             match (this.streams[k].control) {
-                                std::some(c) => { _ = (*c).starved.fetch_wrapping_add(cast<u64>(frames - got), std::memory_order::relaxed); },
+                                std::some(c) => { (*c).starved.fetch_wrapping_add(cast<u64>(frames - got), std::memory_order::relaxed); },
                                 std::none => {},
                             }
                             return (frames, false);
@@ -1550,7 +1546,7 @@ namespace std::audio {
 
         void set_now(usize i, u32 control, f32 value, u32 frames) mut {
             match (mut this.chains[i].current) {
-                std::some(e) => { _ = e->set(cast<usize>(control), value, frames); },
+                std::some(e) => { e->set(cast<usize>(control), value, frames); },
                 std::none => {},
             }
         }
@@ -1563,7 +1559,7 @@ namespace std::audio {
                     return;
                 }
             }
-            _ = (*this.shared).lost_events.fetch_wrapping_add(1, std::memory_order::relaxed);
+            (*this.shared).lost_events.fetch_wrapping_add(1, std::memory_order::relaxed);
         }
 
         // Hands an effect back to the mixer; keeps it when the ring is full
@@ -2029,7 +2025,6 @@ namespace std::audio {
     }
 
     class mixer {
-    public:
         static (mixer, mixer_renderer) make(mixer_options config) {
             run_time check (sensible_mixer(config))
                 else "std::audio::mixer::make: rate, channels, voices, buses or block out of range";
@@ -2171,7 +2166,7 @@ namespace std::audio {
         voice play(std::shared_ptr<sound>& what, voice_options how) mut {
             this.update();
             if (how.bus.index >= this.bus_count || (*what).audio.frames() == 0) { return voice::null(); }
-            std::raw_ptr<sound> key = &*what;
+            std::raw_ptr<sound> key = std::raw::address_of(*what);
             if (this.config.per_sound > 0) {
                 mut u32 count = 0;
                 for (game_voice& g : this.slots) {
@@ -2257,7 +2252,7 @@ namespace std::audio {
         void set_generator(voice v, usize index, f32 value, f32 seconds) mut {
             this.update();
             if (!this.playing(v)) { return; }
-            _ = this.send(mix_command::voice(voice_change{ .index = v.index, .generation = v.generation, .kind = voice_change_kind::generator_control,
+            this.send(mix_command::voice(voice_change{ .index = v.index, .generation = v.generation, .kind = voice_change_kind::generator_control,
                 .control = cast::truncate<u32>(index), .value = value, .seconds = seconds }));
         }
 
@@ -2392,7 +2387,7 @@ namespace std::audio {
             mut game_bus& g = this.bus_state[cast<usize>(b.index)];
             g.volume = volume.max(0.0);
             if (!g.muted) {
-                _ = this.send(mix_command::bus(bus_change{ .index = b.index, .kind = bus_change_kind::volume, .value = volume.max(0.0), .seconds = fade }));
+                this.send(mix_command::bus(bus_change{ .index = b.index, .kind = bus_change_kind::volume, .value = volume.max(0.0), .seconds = fade }));
             }
         }
 
@@ -2442,7 +2437,7 @@ namespace std::audio {
         void set_emitter(voice v, emitter e) mut {
             this.update();
             if (!this.playing(v)) { return; }
-            _ = this.send(mix_command::place(place_change{ .index = v.index, .generation = v.generation, .where = std::some(e) }));
+            this.send(mix_command::place(place_change{ .index = v.index, .generation = v.generation, .where = std::some(e) }));
         }
 
         void set_acoustics(voice v, acoustics a) mut {
@@ -2454,7 +2449,7 @@ namespace std::audio {
         void set_ducking(bus target, ducking d) mut {
             this.update();
             if (target.index >= this.bus_count || d.key.index >= this.bus_count) { return; }
-            _ = this.send(mix_command::duck(duck_change{ .target = target.index, .key = d.key.index, .how = d }));
+            this.send(mix_command::duck(duck_change{ .target = target.index, .key = d.key.index, .how = d }));
         }
 
         void clear_ducking(bus target) mut {
@@ -2500,7 +2495,7 @@ namespace std::audio {
         }
 
         void set_control(effect_id id, usize index, f32 value, f32 seconds, std::option<u64> at) mut {
-            _ = this.send_effect(id, effect_change{ .kind = effect_change_kind::control, .control = cast::truncate<u32>(index),
+            this.send_effect(id, effect_change{ .kind = effect_change_kind::control, .control = cast::truncate<u32>(index),
                 .value = value, .seconds = seconds, .at = at });
         }
 
@@ -2562,7 +2557,6 @@ namespace std::audio {
             }
         }
 
-    private:
         mixer_options                       config;
         ring_writer<mix_command>            commands;
         ring_reader<ended_voice>            ended;

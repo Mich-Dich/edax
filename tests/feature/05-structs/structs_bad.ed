@@ -1,6 +1,5 @@
 // feature 05: what a struct may not contain.
 struct with_sections {
-public:                              //~ error[E2021]: structs have no access sections
     u32 x = 0;
     mut u32 y = 0;                   //~ error[E2001]: fields have no 'mut' marker
     virtual void f();                //~ error[E2021]: virtual

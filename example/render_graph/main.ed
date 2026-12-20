@@ -35,7 +35,6 @@ struct blit_constants {
 
 // What the passes use: the program's state, given to the graph's execute().
 class renderer {
-public:
     vk::bindless<vk_13> table;
     vk::pipeline_layout<vk_13> layout;
     vk::pipeline<vk_13> fill;

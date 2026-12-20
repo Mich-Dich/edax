@@ -3,7 +3,6 @@ import std;
 
 // A loaded texture. Expensive: shared between users, freed when the last user is gone.
 class texture {
-public:
     std::string name;
     u32 size = 0;
     ~texture() { std::println(f"freed {name}"); }
@@ -11,7 +10,6 @@ public:
 
 // Remembers loaded textures without keeping them alive.
 class cache {
-public:
     // The texture called `name`: the cached one while someone still uses it, else a newly loaded one.
     std::shared_ptr<texture> get(std::str name) mut {
         for (usize i : 0..names.length()) {
@@ -34,7 +32,6 @@ public:
     u32 hit_count() { return hits; }
     u32 load_count() { return loads; }
 
-private:
     std::shared_ptr<texture> load(std::str name) mut {
         loads += 1;
         return std::shared_ptr<texture>::make(texture{ .name = std::string::from(name), .size = cast::truncate<u32>(name.length()) * 1024 });
@@ -78,7 +75,7 @@ i32 main() {
         std::println(f"frame 1: {unique_bytes(sprites.as_span(), mut frame)} bytes");
         frame.reset();
         sprites.push(sprite{ .image = textures.get("hero"), .x = 5.0 });
-        _ = sprites.remove(1);                                  // the rock's only user is gone
+        sprites.remove(1);                                  // the rock's only user is gone
         std::println(f"frame 2: {unique_bytes(sprites.as_span(), mut frame)} bytes");
         frame.reset();
     }

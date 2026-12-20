@@ -1,0 +1,19 @@
+exit: 1
+--- stdout
+--- stderr
+error[E4214]: 'shelf::front<u32>::show' does not compile for this instance
+  --> tests/action/cli/template_error_cause.ed:25:24
+   |
+25 |     return cast<i32>(f.show(300));
+   |                        ^^^^ used here
+   |
+18 |             return s.first_byte(value);
+   |                      ----------
+   = note: 'shelf::store<u32>::first_byte' does not compile for this instance
+   |
+10 |         u8 first_byte(T value) { return cast<u8>(value); }
+   |                                         ---------------
+   = note: cast<u8> from 'u32' may lose data
+   = note: say how: 'cast::truncate<u8>', 'cast::saturate<u8>', 'cast::round<u8>' or 'cast::checked<u8>'
+
+1 error, 0 warnings

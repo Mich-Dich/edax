@@ -29,7 +29,6 @@ namespace std::graphics::vulkan {
     // A VkBuffer and its memory.
     template<std::graphics::api A>
     class buffer : unsafe std::sendable, unsafe std::shareable {
-    public:
         // Error: what failed, with the VkResult.
         static std::result<buffer<A>, std::string> make(device<A>& gpu, buffer_desc desc);
 
@@ -84,7 +83,6 @@ namespace std::graphics::vulkan {
     // Starts in VK_IMAGE_LAYOUT_UNDEFINED; the program (or the render graph) tracks its layout.
     template<std::graphics::api A>
     class gpu_image : unsafe std::sendable, unsafe std::shareable {
-    public:
         static std::result<gpu_image<A>, std::string> make(device<A>& gpu, image_desc desc);
 
         u64 handle();
@@ -110,7 +108,6 @@ namespace std::graphics::vulkan {
 
     template<std::graphics::api A>
     class sampler : unsafe std::sendable, unsafe std::shareable {
-    public:
         static std::result<sampler<A>, std::string> make(device<A>& gpu, sampler_desc desc);
         u64 handle();
         ~sampler();
@@ -120,7 +117,6 @@ namespace std::graphics::vulkan {
     // buffer per batch. The staging memory is freed when the batch has finished.
     template<std::graphics::api A>
     class uploader : unsafe std::sendable {
-    public:
         static std::result<uploader<A>, std::string> make(device<A>& gpu);
 
         // Copies `bytes` to byte `offset` of `target`. The GPU sees it after submit().

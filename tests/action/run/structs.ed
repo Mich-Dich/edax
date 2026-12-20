@@ -27,10 +27,8 @@ struct particle {
 }
 
 class counter {
-public:
     u32 get() { return this.value; }
     void bump(u32 by) mut { this.value += by; }
-private:
     u32 value = 0;
 }
 

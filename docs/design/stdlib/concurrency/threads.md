@@ -33,7 +33,7 @@ How they are derived:
 
   class device_handle : unsafe std::sendable { ... }      // unconditional promise
   ```
-  `unsafe` marks a promise the compiler can't check, as everywhere else (see [Raw Pointers and `unsafe`](../../language/memory/raw-pointers-and-unsafe.md)). The standard library's containers, strings and pointers make this promise; user code needs it only for its own `std::raw_ptr` wrappers.
+  `unsafe` marks a promise the compiler can't check, as everywhere else (see [Raw Pointers and `unsafe`](../../language/memory/raw-pointers-and-unsafe.md)). The standard library's containers, strings and pointers make this promise; user code needs it only for its own `std::raw_ptr` wrappers. A promise the compiler can prove from the fields anyway is warning W4232: an `unsafe` that isn't needed hides the ones that are.
 - **Opting out** uses composition: a field of type `std::thread_bound` (a zero-size struct that is neither sendable nor shareable) keeps a type on its thread even without raw pointers. Example: a wrapper around an OpenGL texture id, which is only an integer.
 - Use them as constraints like any interface: `template<type T : std::sendable>`.
 - **Interfaces:** the compiler can't see the fields behind an interface, so an interface is sendable or shareable only when it says so: `interface asset_source : std::shareable { ... }`. Every type implementing it must then be shareable (checked where the type is declared). `std::unique_ptr<I>` and `std::plugin<I>` follow `I`.
@@ -101,14 +101,14 @@ std::thread::scoped_handle<f64> half = std::thread::spawn([left]() { return sum(
 ### Globals and thread-local storage
 | Declaration | Rule |
 |---|---|
-| `static T x = v;` | Visible to every thread, so `T` must be `std::shareable`. Shared mutable globals are `static` synchronized types: `static std::atomic<u64> count = default;` |
+| `static T x = v;` | Visible to every thread, so `T` must be `std::shareable`. Shared mutable globals are `static` synchronized types: `static std::atomic<u64> count = default;`. A static that owns something (a `std::hash_map`, a `std::string`) is made before `main` (each one used or not) and destroyed after it, the last declared first; its texts and elements are its own copy, not the read-only data of the compile-time value |
 | `static mut T x = v;` | Every read and write needs `unsafe`, for every type (see [Variables](../../language/basics/variables.md), [Raw Pointers and `unsafe`](../../language/memory/raw-pointers-and-unsafe.md)) |
 | `singleton T x = v;` | One object, made before `main`. Code running on another thread may read a field only if it is `std::shareable` and write it only if it is `std::sendable`; the thread holds those fields until it is joined (see [Singletons](../../language/memory/singletons.md)) |
-| `thread_local T x = v;` / `thread_local mut T x = v;` | One copy per thread. The initializer is compile-time evaluable (like `static`); `mut` needs no `unsafe` because no other thread can see it. Values are destroyed when their thread ends, in reverse declaration order |
+| `thread_local T x = v;` / `thread_local mut T x = v;` | One copy per thread. The initializer is compile-time evaluable (like `static`; `nullptr` is the one pointer that exists at compile time, so an empty `std::hash_map`, `std::darray` or `std::string` is a constant); `mut` needs no `unsafe` because no other thread can see it. A value that needs a destructor is destroyed when its thread ends (the main thread's after `main`, before the statics), the last first used first |
 
 - `thread_local` is a new keyword, a storage modifier like `static`.
 - A reference to a `thread_local` can't be captured by `std::thread::spawn` (it would reach another thread's copy).
-- **Cost:** because the initializer is evaluated at compile time, accessing a `thread_local` is a load at a fixed offset from the thread pointer. C++ needs a hidden "already initialized?" check for some thread-locals; Edax never does.
+- **Cost:** because the initializer is evaluated at compile time, accessing a `thread_local` is a load at a fixed offset from the thread pointer. A `thread_local` that needs a destructor is the one exception: every use first checks a flag of the thread's copy ("seen yet?"); the first use on a thread gives it its own copy of the constant (texts and elements out of the read-only data) and has the destructor run when the thread ends (`__cxa_thread_atexit_impl` on Linux; Windows will follow, every other target reports it as not supported). Plain data never has the check.
 
 ### Fibers: `std::fiber`
 A fiber is a function running on a stack of its own (`std::fiber_stack`: whole pages with a guard page below them). `resume` runs it until it calls `std::fiber::suspend` or its body returns; the next `resume`, on any thread, continues it where it stopped, however deeply nested the call that suspended is. A job system keeps the fibers of waiting jobs and resumes them on its workers.
@@ -186,11 +186,8 @@ void scale_all(mut std::darray<f32>& samples, f32 factor) {
 ### A type that must stay on its thread
 ```edax
 class window {                       // wraps a GLFW window: must stay on the main thread
-public:
     void draw() mut;
-private:
-    std::raw_ptr<mut glfw_window> handle;
-}
+}                                    // the .ed adds the private field std::raw_ptr<mut glfw_window> handle
 ```
 ```edax
 std::thread::handle<void> t = std::thread::spawn([move win]() { win.draw(); });

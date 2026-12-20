@@ -37,7 +37,7 @@ Often a field and a method with the same name (`owner` and `owner()`): they shar
 Either a header declaration has no body in the `.ed`, or the `.ed` **repeats** the declaration (`usize length();`) instead of giving it a body. The `.edh` declares, the `.ed` defines. [Lesson 3](03-types-and-modules/README.md#2-modules-edh-and-ed)
 
 ## E3015 not declared in the header
-A public method or field that only the `.ed` has. Declare it in the `.edh`, or move it under `private:`. [Lesson 3](03-types-and-modules/README.md#2-modules-edh-and-ed)
+A public method or field that only the `.ed` has. Declare it in the `.edh`, or leave it out of the header to keep it private. (A `protected:` member must be in the header.) [Lesson 3](03-types-and-modules/README.md#2-modules-edh-and-ed)
 
 ## E3016 an interface or implementation block cannot add fields
 An interface has no fields, and an `implement ... for` block adds methods only. (A struct's `.ed` block may add private fields.) [Lesson 3](03-types-and-modules/README.md#2-modules-edh-and-ed)

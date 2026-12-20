@@ -17,5 +17,7 @@ void use(f32x8 v, f32x4 w, i32x8 n) {
     i32x8 k = n.saturating_add(n);
     f32x8 bad = v.saturating_add(v);            //~ error[E4013]: saturating arithmetic is for integer vectors
     f32 total = v.reduce_add();
+    f32x8 waves = v.sin() + v.cos() * v.tan() + v.exp().log() + v.exp2().log2() + v.pow(a);
+    i32x8 no_sine = n.sin();                    //~ error[E4013]: 'sin' is for float vectors
     f32x8 r = v.shuffle([0, 1, 2, 3, 4, 5, 6, 9]);   //~ error[E4200]: a lane index from 0 to 7
 }

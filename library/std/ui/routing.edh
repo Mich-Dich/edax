@@ -15,7 +15,6 @@ namespace std::ui::immediate {
     // keyboard moves its focus), and mouse button and wheel events while it wants the mouse. The
     // keys and text it takes are kept for the context's next frame.
     view class router : std::windowing::input_layer {
-    public:
         std::windowing::routing on_event(std::windowing::event e, std::windowing::input_state& input) mut override;
 
         mut context& ctx;

@@ -65,11 +65,11 @@ namespace std::ui::dock {
     }
 
     dock::layout split_x(f32 ratio, dock::layout first, dock::layout second) {
-        return join(part::split_x, ratio, move first, move second);
+        return std::ui::dock::join(part::split_x, ratio, move first, move second);
     }
 
     dock::layout split_y(f32 ratio, dock::layout first, dock::layout second) {
-        return join(part::split_y, ratio, move first, move second);
+        return std::ui::dock::join(part::split_y, ratio, move first, move second);
     }
 
     private bool is_split(part k) {
@@ -352,16 +352,16 @@ namespace std::ui::dock {
                 std::some(p) => {
                     if (p.floating) {
                         mut floating_stack& f = this.floating[p.node];
-                        _ = f.windows.remove(p.index);
+                        f.windows.remove(p.index);
                         fix_active(mut f.active, p.index, f.windows.length());
                         if (f.windows.is_empty()) {
-                            _ = this.floating.remove(p.node);
+                            this.floating.remove(p.node);
                         }
                         return;
                     }
                     {
                         mut node& n = this.nodes[p.node];
-                        _ = n.windows.remove(p.index);
+                        n.windows.remove(p.index);
                         fix_active(mut n.active, p.index, n.windows.length());
                     }
                     if (this.nodes[p.node].windows.is_empty() && this.nodes[p.node].kind == part::tabs && p.node != this.root) {
@@ -520,7 +520,7 @@ namespace std::ui::dock {
         }
         mut std::option<usize> best = std::none;
         usize top_node = l.root;
-        _ = anchors_under(l, top_node, present, present.length(), mut best);
+        anchors_under(l, top_node, present, present.length(), mut best);
         match (best) {
             std::some(at) => {
                 if (record.towards == side::center && !is_split(l.nodes[at].kind)) {
@@ -542,7 +542,7 @@ namespace std::ui::dock {
     private void forget_closed(mut dock::layout& l, std::str name) {
         for (usize i : 0..l.closed.length()) {
             if (l.closed[i].name.as_str() == name) {
-                _ = l.closed.remove(i);
+                l.closed.remove(i);
                 return;
             }
         }
@@ -735,7 +735,7 @@ namespace std::ui::dock {
         if (next_word(mut r) != "edax-dock") {
             return std::none;
         }
-        _ = next_word(mut r);
+        next_word(mut r);
         mut dock::layout l = default;
         match (read_node(mut r, mut l, 0)) {
             std::some(root) => { l.root = root; },
@@ -781,7 +781,6 @@ namespace std::ui::dock {
     // ---- the workspace ------------------------------------------------------------------------------
 
     class workspace {
-    public:
         static workspace make(dock::layout start) {
             return workspace{ .now = move start, .active = std::string::from("Default") };
         }
@@ -791,7 +790,7 @@ namespace std::ui::dock {
             if (next_word(mut r) != "edax-workspace") {
                 return std::none;
             }
-            _ = next_word(mut r);
+            next_word(mut r);
             mut workspace ws = default;
             while (!r.failed && r.at < r.tokens.length()) {
                 std::string word = std::string::from(next_word(mut r));
@@ -996,7 +995,7 @@ namespace std::ui::dock {
             // the main layout back in `now`: the nested ones are all in `nested` then
             switch_space(mut this, 0);
             usize gone = at + 1;
-            _ = this.nested.remove(at);
+            this.nested.remove(at);
             this.areas.retain([gone](stack_area& a) { return a.space != gone; });
             for (mut stack_area& a : this.areas.as_mut_span()) { if (a.space > gone) { a.space -= 1; } }
             this.spaces.retain([gone](space_area& a) { return a.space != gone; });
@@ -1039,7 +1038,7 @@ namespace std::ui::dock {
             for (usize i : 0..this.rules.length()) {
                 if (this.rules[i].window.as_str() == window) {
                     if (space.is_empty()) {
-                        _ = this.rules.remove(i);
+                        this.rules.remove(i);
                     } else {
                         this.rules[i].space = std::string::from(space);
                     }
@@ -1098,7 +1097,7 @@ namespace std::ui::dock {
                     usize shown = this.now.floating[at.index].active;
                     f32 w = this.now.floating[at.index].bounds.width;
                     f32 h = this.now.floating[at.index].bounds.height;
-                    _ = this.now.floating.remove(at.index);
+                    this.now.floating.remove(at.index);
                     for (usize i : 0..held.length()) {
                         if (this.open_floating) {
                             this.now.float_window(held[i].as_str(), std::ui::rect{ .x = (middle.x + middle.width * 0.5 - w * 0.5).round(),
@@ -1187,14 +1186,14 @@ namespace std::ui::dock {
         }
 
         void set_icon(std::str name, std::ui::icon symbol) mut {
-            _ = this.icons.insert(std::hash(name), symbol);
+            this.icons.insert(std::hash(name), symbol);
         }
 
         void set_title(std::str name, std::str title) mut {
             if (title.is_empty()) {
-                _ = this.titles.remove(std::hash(name));
+                this.titles.remove(std::hash(name));
             } else {
-                _ = this.titles.insert(std::hash(name), std::string::from(title));
+                this.titles.insert(std::hash(name), std::string::from(title));
             }
         }
 
@@ -2456,7 +2455,6 @@ namespace std::ui::dock {
     }
 
     view class space {
-    public:
         std::ui::immediate::scope window(std::str name) mut {
             if (space_index(this.ws, name).is_none()) {
                 // Seen for the first time: into its rule's dockspace, docked or floating.
@@ -2493,7 +2491,6 @@ namespace std::ui::dock {
         ~space() {
         }
 
-    private:
         // The window's panel when its tab is the one shown in a stack laid out this frame.
         std::ui::immediate::scope content_of(std::str name) mut {
             usize k = match (space_index(this.ws, name)) {
@@ -2605,7 +2602,6 @@ namespace std::ui::dock {
     }
 
     view class split {
-    public:
         std::ui::immediate::scope first() mut {
             return this.parent.region(std::hash_combine(this.id, 1), this.one, 6.0);
         }

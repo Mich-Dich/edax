@@ -5,7 +5,6 @@ import std;
 static mut u64 dropped = 0;
 
 class item {
-public:
     u64 id = 0;
     u64 weight = 0;
     ~item() {

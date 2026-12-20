@@ -45,7 +45,6 @@ struct adder : evaluator {
 }
 
 open class shape {
-public:
     std::string name;
     virtual f64 area() abstract;
     virtual u32 corners() {
@@ -54,7 +53,6 @@ public:
 }
 
 class square : shape {
-public:
     f64 side = 1.0;
     f64 area() override {
         return this.side * this.side;
@@ -136,7 +134,7 @@ u32 sum_to(u32 n) {
 
 void pointers() {
     mut u32 value = 5;
-    std::raw_ptr<mut u32> p = mut &value;
+    std::raw_ptr<mut u32> p = std::raw::address_of(mut value);
     if (p) {
         unsafe {
             *p = 6;

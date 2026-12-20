@@ -16,7 +16,7 @@ key make_key(u32 i) {
 
 i32 main() {
     mut std::hash_map<key, u64> m = default;
-    for (u32 i : 0..500000) { _ = m.insert(make_key(i * 3), cast<u64>(i)); }
+    for (u32 i : 0..500000) { m.insert(make_key(i * 3), cast<u64>(i)); }
     mut u64 found = 0;
     for (u32 i : 0..2000000) {
         match (m.get(make_key(i % 1000000 * 3 + (i & 1)))) {

@@ -8,7 +8,7 @@ void f() {
     _ = x << 2 + 1;
     _ = a < b && c >= d || !e;
     _ = -a * ~b;
-    _ = *p + &q;
+    _ = *p + std::raw::address_of(q);
     _ = 0..n + 1;
     _ = a +% b *% c -% d;
     _ = f(x)?.g[i].h;

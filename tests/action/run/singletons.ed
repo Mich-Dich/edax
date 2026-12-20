@@ -5,7 +5,6 @@
 import std;
 
 class noisy {
-public:
     std::string name = default;
     ~noisy() { std::println(f"destroyed {name.as_str()}"); }
 }

@@ -309,7 +309,6 @@ namespace std::graphics::graph {
 
     template<type F>
     class frame_graph {
-    public:
         static frame_graph<F> make();
 
         // Starts a frame: the passes, transient resources and imports of the last frame are
@@ -384,7 +383,6 @@ namespace std::graphics::graph {
     @std::must_use
     template<type F>
     view class pass_builder {
-    public:
         // Uses of a texture range or a buffer.
         void use_texture(texture_range r, access_kind how) mut;
         void use_buffer(buffer b, access_kind how) mut;

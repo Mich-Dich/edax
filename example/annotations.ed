@@ -68,7 +68,6 @@ namespace shop {
     }
 
     class register_shell {
-    public:
         u32 sales = 0;
         @command{ .word = "sell" }   void sell() mut { this.sales += 1; }
         @command{ .word = "report" } void report() { std::println(f"{this.sales} sales"); }

@@ -11,7 +11,6 @@
 namespace std::audio {
     // An Ogg Vorbis stream being read packet by packet from its bytes.
     class vorbis_stream {
-    public:
         // The three headers read, positioned at the first audio packet.
         static std::result<vorbis_stream, decode_error> open(std::darray<u8> file);
 

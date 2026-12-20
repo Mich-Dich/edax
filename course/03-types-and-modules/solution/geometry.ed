@@ -10,7 +10,6 @@ namespace geo {
     }
 
     class polygon {
-    public:
         static polygon named(std::str name) {
             return polygon{ .label = std::string::from(name) };   // points: its default (empty)
         }
@@ -39,7 +38,6 @@ namespace geo {
 
         ~polygon() { std::println(f"{label} is gone"); }
 
-    private:
         std::string       label;
         std::darray<vec2> points = default;
     }

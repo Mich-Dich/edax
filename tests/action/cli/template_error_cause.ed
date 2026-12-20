@@ -1,0 +1,26 @@
+// RUN: edaxc check %s --color=never
+// An error inside a template instance is reported where the instance is used (E4214), with the
+// inner error and its own notes: here the inner E4214 of `store` and the cast's alternatives.
+import std;
+
+namespace shelf {
+    template<type T>
+    class store {
+    public:
+        u8 first_byte(T value) { return cast<u8>(value); }
+    }
+
+    template<type T>
+    class front {
+    public:
+        u8 show(T value) {
+            store<T> s = store<T>{};
+            return s.first_byte(value);
+        }
+    }
+}
+
+i32 main() {
+    shelf::front<u32> f = shelf::front<u32>{};
+    return cast<i32>(f.show(300));
+}

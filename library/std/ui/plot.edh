@@ -153,7 +153,6 @@ namespace std::ui::plot {
 
     // A plot being built: its series are drawn at its `}`. Borrows the scope it is in.
     view class scope {
-    public:
         // The axes' labels, scales and fixed ranges.
         void axis_x(axis a) mut;
         void axis_y(axis a) mut;

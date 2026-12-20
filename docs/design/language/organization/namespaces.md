@@ -79,13 +79,13 @@ vk::device d = vk::open_device(0);
 ```
 - An alias is visible only in the file that declares it, and is never exported, not even from a header.
 - An alias may not have the same name as anything already visible (no shadowing).
-- Type aliases already exist: `compile_time type id = u32;` (see [Metaprogramming](../compile-time/metaprogramming.md)).
+- Type aliases are `type id = u32;` at file or namespace scope, the short form of `compile_time type id = u32;` (see [Metaprogramming](../compile-time/metaprogramming.md)).
 
 ### 5. Behaviour belongs to the type
 Customization in C++ is done with free functions found by ADL, specializations and operators added from anywhere. In Edax, **only the type's own declaration can define how the type behaves**:
 
 - **Methods** are declared in the type (see [Structs](../user-types/structs.md), [Classes](../user-types/classes.md)).
-- **Interfaces** are implemented in the type's base list (see [Inheritance and Interfaces](../user-types/inheritance-and-interfaces.md)), or by an annotation written on the type (see [Annotations](../compile-time/annotations.md)). No other module can make an existing type implement an interface.
+- **Interfaces** are implemented in the type's base list (see [Inheritance and Interfaces](../user-types/inheritance-and-interfaces.md)), or by an annotation written on the type (see [Annotations](../compile-time/annotations.md)), or by an `implement I for T { ... }` block (see [Templates](../compile-time/templates.md)). **Orphan rule:** that block is written in the module that declares `I` or the one that declares `T`, never in a third module, so two libraries can't give competing implementations.
 - **Operators** are either methods of the type, or free `operator` functions declared **in the same namespace and the same module** as one of their operand types (see [Operators](../basics/operators.md)). A different module can't add an operator for a type it didn't declare.
 - **Templates** call behaviour through their constraints (`T : std::hashable` → `value.hash()`, see [Templates](../compile-time/templates.md)) and through names visible where the template is written. Which overload a template body calls never depends on where it's instantiated.
 

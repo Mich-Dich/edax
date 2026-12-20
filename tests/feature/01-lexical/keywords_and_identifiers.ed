@@ -5,7 +5,6 @@ import std;
 compile_time usize buffer_size = 4096;
 
 open class shape {
-public:
     virtual f64 area() abstract;
 }
 

@@ -6,7 +6,7 @@ private compile_time std::log::pattern short_pattern = std::log::pattern::from("
 i32 main() {
     std::log::info("before the session: kept, and written once a sink exists");
     mut std::log::session logs = std::log::start(std::log::options{});
-    _ = logs.add(std::log::console::make(), std::log::sink_options{ .min_level = std::log::level::debug, .pattern = short_pattern });
+    logs.add(std::log::console::make(), std::log::sink_options{ .min_level = std::log::level::debug, .pattern = short_pattern });
     u32 meshes = 12;
     std::log::trace(f"below the sink's minimum: not written");
     std::log::debug(f"loading {meshes} meshes");

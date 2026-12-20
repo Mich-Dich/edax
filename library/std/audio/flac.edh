@@ -19,7 +19,6 @@ namespace std::audio {
 
     // A FLAC stream being read block by block from its bytes (after an ID3v2 tag, if any).
     class flac_stream {
-    public:
         // The stream info and comments read, positioned at the first frame.
         static std::result<flac_stream, decode_error> open(std::darray<u8> file);
 

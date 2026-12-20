@@ -9,7 +9,6 @@ namespace std::build {
     }
 
     class graph {
-    public:
         template<type T>
         compile_time T option(std::build::setting<T> s, T fallback, std::static_str help) mut { return fallback; }
         template<type T>

@@ -40,7 +40,6 @@ namespace std::graphics::vulkan {
 
     template<std::graphics::api A>
     class frames : unsafe std::sendable {
-    public:
         // `count` frames in flight (2 is usual, 3 for more CPU/GPU overlap).
         static std::result<frames<A>, std::string> make(device<A>& gpu, u32 count);
 
@@ -73,7 +72,6 @@ namespace std::graphics::vulkan {
 
     template<std::graphics::api A>
     class swapchain : unsafe std::sendable {
-    public:
         // A swapchain for the surface of `gpu` (a device made with make_for_window or make_for_surface).
         static std::result<swapchain<A>, std::string> make(device<A>& gpu, swapchain_options options);
         // A swapchain for another window's surface (window_surface<A>::make, its handle) on `gpu`. The

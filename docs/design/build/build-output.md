@@ -24,13 +24,28 @@ edaxc build: debug, 4 targets
   | Edax program, test or plugin | Each of its source files (done once checked), and the phases `read`, `check`, `code`, `link` |
   | C/C++ library | Each source file (compiled in parallel), then `archive` (or `link` for a shared library) |
 
-- **A running line** shows a bar, `done/total`, the time so far, and the units running now by name, slowest first (`link 6.1 s`): the progress doesn't sit on `44/45` without saying why.
+- **A running line** shows a bar, `done/total`, the time so far, and the units running now by name, slowest first (`link 6.1 s`): the progress doesn't sit on `44/45` without saying why. A link that compiles the program's units in parts says how far it got (`link 37/99 4.8 s`), and the bar counts those parts.
 - **The bar is weighted** by the last build's unit times (`build/<mode>/.edax/timings`), so a link that takes half the time counts for half the bar. Without a previous build every unit weighs the same.
 - **A finished line** says what was made: `45 units, 556.67 KiB` (the units and the size of the sources), the warnings and errors, the time, and the file built.
 
+### Targets build at the same time
+```
+edaxc build: debug, 19 targets
+ ✓ build.ed                                69 targets, 16 dependencies            1.1 s
+ ▸ assimp:assimp                           ━━━━━━━━━━━━━━━━╺━━━━━━━━━━━━  92/208   9.4 s  ProcessHelper.cpp 1.2 s, ...
+ ▸ ../plugin/audio:audio                   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━  104/105   3.1 s  link 41/62 0.9 s
+ ▸ ../plugin/editor:editor                 ━━━━━━━━━━━╺━━━━━━━━━━━━━━━━━  70/178   2.0 s  check 0.8 s
+ · ../plugin/assimp_factory:assimp_factory waits for assimp:assimp
+```
+- A target starts as soon as what it needs is built: the C/C++ libraries it links, the shared libraries it links and its `g.depends_on` targets. A C/C++ library is a target of its own and starts at once.
+- **Job slots** share the cores: a target's front end (reading, checking, code generation), each LLVM unit of a link, each C/C++ file and each ThinLTO unit takes one while it runs. `-j N` / `--jobs=N` sets how many (default: the hardware threads), so targets built at the same time never start more work than there are cores.
+- **Front ends** (reading, checking, code generation) run at the same time too, at most half as many as there are slots: each holds its whole program in memory until its LLVM IR is made. A unit of the standard library that two targets need is compiled once: the second waits for the first (without holding a slot).
+- When the targets don't fit on the screen, the waiting ones give way to the running ones (`· 7 more waiting`).
+- With `lines` and `quiet` (not a terminal) each finished target's line, and what was printed while it was built, comes **in the checklist's order**, whichever target finished first: the output of a build doesn't change from one run to the next.
+
 ### Failures don't stop the build
 - A target that fails is `✗` with its error count; the targets that don't need it are still built (like `make -k`). A target that links a failed one is `- not built: needs broken`.
-- `--stop-on-error` starts no target after the first failure (`not built: the build stopped at the first error`).
+- `--stop-on-error` builds one target at a time, in the checklist's order, and starts none after the first failure (`not built: the build stopped at the first error`), so the first error is the same in every run.
 - The last line becomes `build failed: 1 error, 0 warnings   details: build/debug/.edax/logs/build.log`, and edaxc exits with status 1.
 
 ### The last line
@@ -49,7 +64,7 @@ Warnings and errors are printed in full as they happen, but a terminal keeps onl
 
 - Under a running target, the `sources` detail (below) shows its table with marks; when the table doesn't fit on the screen, only the running rows are shown. When the target finishes, its whole table is printed once.
 - **`edaxc run`** writes the build output to **stderr**, so the program's stdout is its own.
-- `edaxc test` prints `PASS`/`FAIL` per test as the tests run, then the last line, then `N of M tests passed`.
+- `edaxc test` builds every test first, then runs them in the checklist's order and prints `PASS`/`FAIL` per test, then the last line, then `N of M tests passed`.
 - A single file (`edaxc build hello.ed`, no `build.ed`) prints only its `built '...'` line.
 
 ### Details
@@ -102,7 +117,6 @@ namespace std::build {
     }
 
     class graph {
-    public:
         compile_time void output(std::build::output o) mut;
         compile_time void details(std::build::target t, std::span<std::build::detail> d) mut;
     }
@@ -113,7 +127,7 @@ g.output(std::build::output{ .details = [std::build::detail::sources] });
 g.details(app, [std::build::detail::sources, std::build::detail::units]);   // one target differs
 ```
 - `g.output` sets the project's defaults, `g.details(target, ...)` one target's details.
-- **The command line overrides both:** `--progress=...`, `--details=sources,units,...|all|none` (`none`: no details, whatever `build.ed` says), `--no-log-file`, `--stop-on-error`.
+- **The command line overrides both:** `--progress=...`, `--details=sources,units,...|all|none` (`none`: no details, whatever `build.ed` says), `--no-log-file`, `--stop-on-error`, `-j N`.
 
 ### The lines are patterns
 Each line is a pattern with `{name}` placeholders; `{name:<12}` pads to 12 columns on the left, `{name:>8}` on the right, `{name:<*}` to the widest value of the table, `{bar:38}` draws a 38-column bar; `{{` is a `{`.

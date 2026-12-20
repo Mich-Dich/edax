@@ -28,8 +28,7 @@
 namespace std::graphics::vulkan {
     // libvulkan, opened with dlopen: where the instance's commands come from without a window
     // system (tools, tests, compute), and the source device<A>::make uses.
-    class vulkan_library : std::graphics::function_source, unsafe std::sendable, unsafe std::shareable {
-    public:
+    class vulkan_library : std::graphics::function_source, unsafe std::shareable {
         // Opens libvulkan.so.1; the error says why it can't.
         static std::result<vulkan_library, std::string> open();
         std::option<std::raw_ptr<u8>> proc_address(std::str name) override;
@@ -170,7 +169,6 @@ namespace std::graphics::vulkan {
 
     template<std::graphics::api A>
     class device : unsafe std::sendable, unsafe std::shareable {
-    public:
         // A device without a window (no surface, no swapchain extension).
         static std::result<device<A>, std::string> make(device_options options);
         // A device that presents to `window`: makes the window's surface and takes a GPU whose
@@ -236,7 +234,6 @@ namespace std::graphics::vulkan {
     // swapchains made on it must go first.
     template<std::graphics::api A>
     class window_surface : unsafe std::sendable {
-    public:
         // Makes the surface of the window `window` names; an error when the device's queue can't
         // present to it (another GPU's screen) or the device has no surfaces.
         static unsafe std::result<window_surface<A>, std::string> make(device<A>& gpu, std::windowing::native_handle window);

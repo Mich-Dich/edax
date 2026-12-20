@@ -3,7 +3,6 @@
 import std;
 
 class holder {
-public:
     static holder make() { return holder{ .text = std::none }; }
 
     std::option<mut std::string&> text_mut() mut {
@@ -28,6 +27,5 @@ public:
         }
     }
 
-private:
     std::option<std::string> text;
 }

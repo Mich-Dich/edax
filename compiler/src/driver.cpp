@@ -14,6 +14,7 @@
 #include "edax/complete.hpp"
 #include "edax/check.hpp"
 #include "edax/compile_time.hpp"
+#include "edax/jobs.hpp"
 #include "edax/llvm_backend.hpp"
 #include "edax/diagnostics.hpp"
 #include "edax/lexer.hpp"
@@ -30,6 +31,9 @@
 #include <sstream>
 #include <thread>
 #include <atomic>
+#include <condition_variable>
+#include <mutex>
+#include <semaphore>
 #include <deque>
 #include <algorithm>
 #include <filesystem>
@@ -100,6 +104,10 @@ constexpr std::string_view usage_text =
     "  complete <file> <line>:<column> [--stdin] [--root=DIR]\n"
     "                        the names that fit at that place, one per line: name, kind, declaration,\n"
     "                        doc, separated by tabs (editors' suggestions; --stdin: the file's text)\n"
+    "  fix --shorten-names <file> [--min-uses=N] [--dry-run]\n"
+    "                        give each namespace the file writes out in full at least N times (3) a\n"
+    "                        file-local alias after the imports and use it: GLT::render::transform\n"
+    "                        becomes render::transform with 'namespace render = GLT::render;'\n"
     "  pack <folder> <archive> [--exclude=GLOB]...\n"
     "                        pack the files of a folder into one archive that std::filesystem::archive\n"
     "                        reads (build.ed: g.add_archive)\n"
@@ -121,7 +129,9 @@ constexpr std::string_view usage_text =
     "  --details=sources,units,commands,packages,package_warnings,toolchain,timings|all|none\n"
     "                                    what the console shows under the targets (build.log has it all)\n"
     "  --no-log-file                     don't write build/<mode>/.edax/logs/build.log\n"
-    "  --stop-on-error                   don't start other targets after one fails\n"
+    "  --stop-on-error                   build one target at a time, and none after one fails\n"
+    "  -j N, --jobs=N                    build/run/test: at most N things at once (targets' front ends, LLVM\n"
+    "                                    units, C/C++ files); default: the hardware threads\n"
     "  --root=DIR                        project root for imports and build.ed (default: the file's\n"
     "                                    directory; for build.ed the current directory)\n"
     "  --modules=DIR                     a file on its own: where its module names start (relative to\n"
@@ -189,6 +199,7 @@ struct Options {
     bool             details_given = false;
     bool             no_log_file = false;      // --no-log-file
     bool             stop_on_error = false;    // --stop-on-error
+    unsigned         jobs = 0;                 // -j N, --jobs=N: job slots (0: the hardware threads)
     bool             from_stdin = false;       // definition --stdin: the file's text (an unsaved buffer) on standard input
     // A file outside a build: where its module names start, and named module roots
     // (--modules=src, --mount=engine=../core/src; build-system.md, "Module roots").
@@ -403,6 +414,20 @@ std::optional<ExitCode> parse_options(std::span<const std::string_view> args, Op
         }
         if (builds && arg == "--stop-on-error") {
             opts.stop_on_error = true;
+            continue;
+        }
+        if (builds && (arg == "-j" || arg.starts_with("-j") || arg.starts_with("--jobs="))) {
+            std::string_view n = arg.starts_with("--jobs=") ? arg.substr(7) : arg.substr(2);
+            if (arg == "-j") {
+                if (i + 1 >= args.size()) return usage_error(s, "'-j' needs a number, e.g. -j 8");
+                n = args[++i];
+            }
+            unsigned value = 0;
+            auto [end, e] = std::from_chars(n.data(), n.data() + n.size(), value);
+            if (e != std::errc() || end != n.data() + n.size() || value == 0) {
+                return usage_error(s, std::format("'{}': the jobs are a number of at least 1, e.g. -j 8", arg));
+            }
+            opts.jobs = value;
             continue;
         }
         if (builds && arg == "--all-functions") {
@@ -1060,6 +1085,182 @@ ExitCode run_definition(const Options& opts, DriverStreams& s) {
     return ExitCode::compile_error;
 }
 
+// `edaxc fix --shorten-names <file> [--min-uses=N] [--dry-run] [--root=DIR]`: a namespace of the
+// program written out in full at least N times (default 3) in the file gets a file-local alias
+// named after its last part, `namespace render = GLT::render;` after the imports, and its uses
+// become `render::transform`. Only namespaces of two or more parts outside `std`; an alias whose
+// name the file already uses for something else is skipped. The file is checked again afterwards
+// and left as it was if it no longer resolves.
+ExitCode run_fix(std::span<const std::string_view> args, DriverStreams& s) {
+    namespace fs = std::filesystem;
+    bool        shorten = false, dry_run = false;
+    std::size_t min_uses = 3;
+    std::string input, root;
+    for (std::string_view a : args) {
+        if (a == "--shorten-names") shorten = true;
+        else if (a == "--dry-run") dry_run = true;
+        else if (a.starts_with("--min-uses=")) min_uses = std::max<std::size_t>(1, std::strtoul(std::string(a.substr(11)).c_str(), nullptr, 10));
+        else if (a.starts_with("--root=")) root = std::string(a.substr(7));
+        else if (a.starts_with("-")) return usage_error(s, std::format("unknown option '{}'", a));
+        else if (input.empty()) input = std::string(a);
+        else return usage_error(s, std::format("unexpected extra argument '{}'", a));
+    }
+    if (!shorten || input.empty()) return usage_error(s, "usage: edaxc fix --shorten-names <file> [--min-uses=N] [--dry-run]");
+    std::error_code ec;
+    fs::path        wanted = fs::weakly_canonical(input, ec);
+    Options         root_options;
+    root_options.root = root;
+    std::shared_ptr<const ModuleContext> file_roots = file_module_roots(root_options, input);
+    auto resolves = [&](const std::string& text, std::set<std::string>* namespaces, std::set<std::string>* taken,
+                        std::vector<Token>* tokens, std::string* original, DiagnosticEngine& diags, SourceManager& sources) {
+        if (!text.empty()) sources.set_text(input, text);
+        LoadOptions o;
+        o.root    = root;
+        o.modules = file_roots;
+        sema::Program p = load_program(input, o, sources, diags);
+        if (!diags.has_errors()) resolve_program(p, diags);
+        if (diags.has_errors()) return false;
+        for (auto& [name, m] : p.modules) {
+            if (namespaces) namespaces->insert(m->namespaces.begin(), m->namespaces.end());
+            if (taken) {
+                for (const std::string& ns : m->namespaces) taken->insert(ns.substr(0, ns.find("::")));
+                for (const auto& [key, items] : m->items) taken->insert(key.substr(0, key.find("::")));
+            }
+        }
+        for (FileId i = 0; tokens && i < sources.count(); ++i) {
+            if (sources.file(i).path().starts_with("<") || fs::weakly_canonical(sources.file(i).path(), ec) != wanted) continue;
+            *original = std::string(sources.file(i).text());
+            DiagnosticEngine lexed;
+            *tokens = tokenize(sources.file(i), i, lexed);
+        }
+        return true;
+    };
+    std::set<std::string> namespaces, taken;
+    std::vector<Token>    tokens;
+    std::string           text;
+    {
+        SourceManager    sources;
+        DiagnosticEngine diags;
+        if (!resolves("", &namespaces, &taken, &tokens, &text, diags, sources) || tokens.empty()) {
+            diags.sort_by_location();
+            render_all(s.err, diags, sources, RenderOptions{});
+            s.err << std::format("edaxc fix: '{}' must check before its names are shortened\n", input);
+            return ExitCode::compile_error;
+        }
+    }
+    // Paths written in full: `a::b::c...`, not after `::`, `.` or `->`, not in imports or namespace lines.
+    struct Use {
+        std::size_t first, last;   // the tokens of the namespace part, `a` .. `b`
+        std::string ns;
+    };
+    std::vector<Use>                   uses;
+    std::map<std::string, std::size_t> count;
+    std::set<std::string>              plain_names;   // identifiers the file uses on their own
+    std::size_t                        after_imports = 0;   // where the aliases go
+    bool                               in_directive  = false;
+    for (std::size_t i = 0; i < tokens.size(); ++i) {
+        const Token& t = tokens[i];
+        if (t.kind == TokenKind::kw_import || t.kind == TokenKind::kw_namespace) in_directive = true;
+        if (in_directive && (t.kind == TokenKind::semicolon || t.kind == TokenKind::l_brace)) {
+            if (t.kind == TokenKind::semicolon && i + 1 < tokens.size() && tokens[i + 1].kind != TokenKind::eof) {
+                bool import_line = false;
+                for (std::size_t k = i; k-- > 0 && tokens[k].kind != TokenKind::semicolon && tokens[k].kind != TokenKind::l_brace;) {
+                    if (tokens[k].kind == TokenKind::kw_import) import_line = true;
+                }
+                if (import_line) after_imports = t.span.end;
+            }
+            in_directive = false;
+            continue;
+        }
+        if (t.kind != TokenKind::identifier || in_directive) continue;
+        TokenKind before = i > 0 ? tokens[i - 1].kind : TokenKind::eof;
+        if (before == TokenKind::colon_colon || before == TokenKind::dot || before == TokenKind::arrow) continue;
+        std::vector<std::size_t> parts{i};
+        while (parts.back() + 2 < tokens.size() && tokens[parts.back() + 1].kind == TokenKind::colon_colon &&
+               tokens[parts.back() + 2].kind == TokenKind::identifier) {
+            parts.push_back(parts.back() + 2);
+        }
+        if (parts.size() == 1) {
+            plain_names.insert(std::string(t.text));
+            continue;
+        }
+        std::string prefix(tokens[parts[0]].text), best;
+        std::size_t best_k = 0;
+        for (std::size_t k = 1; k + 1 < parts.size(); ++k) {   // a namespace, then at least one more part
+            prefix += "::" + std::string(tokens[parts[k]].text);
+            if (namespaces.contains(prefix)) {
+                best   = prefix;
+                best_k = k;
+            }
+        }
+        if (best_k > 0 && !best.starts_with("std::") && best != "std") {
+            uses.push_back(Use{parts[0], parts[best_k], best});
+            ++count[best];
+        }
+        i = parts.back();
+    }
+    // One alias per namespace used often enough, named after its last part, never a name the file
+    // or the program already has.
+    std::map<std::string, std::string> alias_of;   // namespace -> alias
+    std::map<std::string, std::string> owner;      // alias -> namespace
+    std::vector<std::pair<std::size_t, std::string>> by_count;
+    for (const auto& [ns, n] : count) {
+        if (n >= min_uses) by_count.emplace_back(n, ns);
+    }
+    std::sort(by_count.begin(), by_count.end(), [](const auto& a, const auto& b) { return a.first > b.first || (a.first == b.first && a.second < b.second); });
+    for (const auto& [n, ns] : by_count) {
+        std::string alias = ns.substr(ns.rfind("::") + 2);
+        if (owner.contains(alias) || taken.contains(alias) || plain_names.contains(alias)) continue;
+        owner[alias]  = ns;
+        alias_of[ns] = alias;
+    }
+    if (alias_of.empty()) {
+        s.out << std::format("{}: nothing to shorten\n", input);
+        return ExitCode::success;
+    }
+    std::string out = text;
+    std::vector<std::pair<std::size_t, std::size_t>> cut;
+    for (auto it = uses.rbegin(); it != uses.rend(); ++it) {
+        auto a = alias_of.find(it->ns);
+        if (a == alias_of.end()) continue;
+        std::size_t from = tokens[it->first].span.begin, to = tokens[it->last].span.end;
+        out.replace(from, to - from, a->second);
+    }
+    std::string block;
+    for (const auto& [ns, alias] : alias_of) block += std::format("namespace {} = {};\n", alias, ns);
+    if (after_imports > 0) {   // after the line of the last import
+        std::size_t at = text.find('\n', after_imports);
+        at             = at == std::string::npos ? text.size() : at + 1;
+        std::size_t shift = 0;   // the edits before `at` changed its offset
+        for (const Use& u : uses) {
+            if (alias_of.contains(u.ns) && tokens[u.last].span.end <= at) {
+                shift += (tokens[u.last].span.end - tokens[u.first].span.begin) - alias_of[u.ns].size();
+            }
+        }
+        out.insert(at - shift, "\n" + block);   // a blank line, then the aliases
+    } else {
+        out.insert(0, block + "\n");
+    }
+    {
+        SourceManager    sources;
+        DiagnosticEngine diags;
+        if (!resolves(out, nullptr, nullptr, nullptr, nullptr, diags, sources)) {
+            diags.sort_by_location();
+            render_all(s.err, diags, sources, RenderOptions{});
+            s.err << std::format("edaxc fix: the shortened '{}' doesn't resolve; the file is unchanged\n", input);
+            return ExitCode::compile_error;
+        }
+    }
+    if (dry_run) {
+        s.out << out;
+        return ExitCode::success;
+    }
+    std::ofstream file(input, std::ios::binary | std::ios::trunc);
+    file << out;
+    for (const auto& [ns, alias] : alias_of) s.out << std::format("{}: {} -> {} ({} uses)\n", input, ns, alias, count[ns]);
+    return file ? ExitCode::success : ExitCode::compile_error;
+}
+
 // `edaxc complete <file> <line>:<column> [--stdin] [--root=DIR]` (editors' suggestions): one line
 // per name that fits at the place, `name<TAB>kind<TAB>declaration<TAB>doc` (`\n` and `\\`
 // escaped). With --stdin the file's text is read from standard input (an unsaved buffer).
@@ -1395,12 +1596,13 @@ std::string target_kind_text(ct::BuildTarget::Kind k) {
     return "";
 }
 
-// The checklist line of a target (added when it wasn't: a library built on the way), started.
-std::optional<std::size_t> report_start(const ct::BuildTarget& t) {
+// The checklist line of a target (added when it wasn't: a library built on the way), started
+// unless `start` is false.
+std::optional<std::size_t> report_start(const ct::BuildTarget& t, bool start = true) {
     if (!g_report) return std::nullopt;
     std::optional<std::size_t> item = g_report->find(t.name);
     if (!item) item = g_report->add_item(t.name, target_kind_text(t.kind));
-    if (!g_report->started(*item)) g_report->start(*item);
+    if (start && !g_report->started(*item)) g_report->start(*item);
     return item;
 }
 
@@ -1418,15 +1620,65 @@ std::string command_text(const std::vector<std::string>& cmd) {
     return text;
 }
 
+// What a target built beside others writes: its text goes on to `to` a line at a time, under
+// `lock`, so the lines of targets built at the same time don't mix. The rest of a line that
+// has no end yet goes on at destruction.
+class LineForward : public std::streambuf {
+public:
+    LineForward(std::ostream& to, std::mutex& lock) : to_(to), lock_(lock) {}
+    ~LineForward() override { send(true); }
+    LineForward(const LineForward&)            = delete;
+    LineForward& operator=(const LineForward&) = delete;
+
+protected:
+    int_type overflow(int_type c) override {
+        if (traits_type::eq_int_type(c, traits_type::eof())) return traits_type::not_eof(c);
+        pending_ += traits_type::to_char_type(c);
+        if (pending_.back() == '\n') send(false);
+        return c;
+    }
+    std::streamsize xsputn(const char* text, std::streamsize n) override {
+        pending_.append(text, static_cast<std::size_t>(n));
+        if (pending_.find('\n') != std::string::npos) send(false);
+        return n;
+    }
+    int sync() override {
+        send(false);
+        return 0;
+    }
+
+private:
+    void send(bool all) {
+        std::size_t end = all ? pending_.size() : pending_.rfind('\n');
+        if (end == std::string::npos || end == 0) return;
+        if (!all) ++end;
+        std::lock_guard<std::mutex> guard(lock_);
+        to_ << pending_.substr(0, end);
+        to_.flush();
+        pending_.erase(0, end);
+    }
+
+    std::ostream& to_;
+    std::mutex&   lock_;
+    std::string   pending_;
+};
+
+// How many targets are read, checked and turned into LLVM IR at once: each holds its whole
+// program in memory until then.
+using FrontEnds = std::counting_semaphore<4096>;
+
 // Compiles and links one Edax target of build.ed. Returns the executable's path, or empty.
+// With `front_ends`, the reading, checking and code generation hold one of them; the link
+// doesn't.
 std::string build_edax_target(const Options& opts, const std::filesystem::path& root, const std::filesystem::path& out,
                               const ct::BuildTarget& t, const std::string& mode, const std::vector<std::string>& libraries,
-                              const std::vector<std::string>& extra_roots, DriverStreams& s, bool& failed) {
+                              const std::vector<std::string>& extra_roots, DriverStreams& s, bool& failed,
+                              FrontEnds* front_ends = nullptr) {
     namespace fs = std::filesystem;
     fs::path base  = t.base.empty() ? root : fs::path(t.base);
     fs::path entry = (base / t.root).lexically_normal();
     std::error_code ec;
-    std::optional<std::size_t> item = report_start(t);
+    std::optional<std::size_t> item = report_start(t, false);   // started once it has a front end and a slot
     auto fail = [&](std::size_t errors) {
         failed = true;
         if (item) {
@@ -1499,6 +1751,19 @@ std::string build_edax_target(const Options& opts, const std::filesystem::path& 
         }
     }
     fs::remove(stamp, ec);
+    struct FrontEnd {
+        FrontEnds* gate;
+        explicit FrontEnd(FrontEnds* g) : gate(g) {
+            if (gate) gate->acquire();
+        }
+        ~FrontEnd() { done(); }
+        void done() {
+            if (gate) gate->release();
+            gate = nullptr;
+        }
+    } front(front_ends);
+    jobs::Slot slot;
+    if (item && !g_report->started(*item)) g_report->start(*item);
     // g.target_cpu(t, level) (spec 34): the whole target is checked and compiled for the level.
     struct CpuScope {
         std::string before = build_cpu();
@@ -1642,6 +1907,26 @@ std::string build_edax_target(const Options& opts, const std::filesystem::path& 
     codegen.shared       = plugin || shared_library;
     if (hot) codegen.hot_image = image_path.string();
     set_profile_options(codegen, opts, exe, setting("profile_guided"), base);
+    if (item) {
+        codegen.progress = [&](std::size_t done, std::size_t total) { g_report->unit_progress(*item, unit_link, done, total); };
+    }
+    // What the stamp lists, taken while the front end is still this target's.
+    std::vector<std::string> inputs;
+    for (std::size_t id = 0; id < sources.count(); ++id) {
+        const std::string& path = sources.file(static_cast<FileId>(id)).path();
+        std::error_code    e2;
+        if (!path.starts_with("<") && fs::exists(path, e2)) inputs.push_back(fs::absolute(path, e2).lexically_normal().string());
+    }
+    for (const std::string& f : program.embedded_files) inputs.push_back(f);   // std::embed (spec 34)
+    if (auto it = program.mode_settings.find("profile_guided"); it != program.mode_settings.end() && !it->second.empty() && !opts.profile_generate) {
+        fs::path p(it->second);
+        inputs.push_back(fs::absolute(p.is_absolute() ? p : base / p, ec).lexically_normal().string());   // the profile: an input
+    }
+    inputs.push_back(fs::absolute(load.build_script, ec).lexically_normal().string());
+    {   // the checked program is gone before another target's front end starts
+        sema::Program gone = std::move(program);
+    }
+    front.done();
     std::string error;
     if (!build_executable(generated, exe.string(), linker, error, codegen, libraries)) {
         s.err << std::format("edaxc: error: target '{}': {}\n", t.name, error);
@@ -1660,17 +1945,7 @@ std::string build_edax_target(const Options& opts, const std::filesystem::path& 
     ec.clear();
     if (std::ofstream st(stamp); st) {   // what the next build compares with
         st << signature << "\n";
-        for (std::size_t id = 0; id < sources.count(); ++id) {
-            const std::string& path = sources.file(static_cast<FileId>(id)).path();
-            std::error_code    e2;
-            if (!path.starts_with("<") && fs::exists(path, e2)) st << fs::absolute(path, e2).lexically_normal().string() << "\n";
-        }
-        for (const std::string& f : program.embedded_files) st << f << "\n";   // std::embed (spec 34)
-        if (auto it = program.mode_settings.find("profile_guided"); it != program.mode_settings.end() && !it->second.empty() && !opts.profile_generate) {
-            fs::path p(it->second);
-            st << fs::absolute(p.is_absolute() ? p : base / p, ec).lexically_normal().string() << "\n";   // the profile: an input
-        }
-        st << fs::absolute(load.build_script, ec).lexically_normal().string() << "\n";
+        for (const std::string& input : inputs) st << input << "\n";
     }
     return exe.string();
 }
@@ -1832,21 +2107,11 @@ std::string build_c_target(const Options& opts, const std::filesystem::path& roo
         jobs.push_back(Job{with_deps, t.sources[i], {}, 0, i, obj.string(), in_package(src)});
     }
     for (const Job& j : jobs) show_command(j.cmd);
-    {
-        std::atomic<std::size_t> next{0};
-        unsigned                 workers = std::max(1u, std::min<unsigned>(std::thread::hardware_concurrency(), static_cast<unsigned>(jobs.size())));
-        std::vector<std::thread> pool;
-        for (unsigned w = 0; w < workers && !jobs.empty(); ++w) {
-            pool.emplace_back([&] {
-                for (std::size_t j; (j = next.fetch_add(1)) < jobs.size();) {
-                    if (item) g_report->unit_start(*item, jobs[j].unit);
-                    jobs[j].status = run_process(jobs[j].cmd, &jobs[j].output);
-                    if (item) g_report->unit_done(*item, jobs[j].unit, jobs[j].status == 0);
-                }
-            });
-        }
-        for (std::thread& th : pool) th.join();
-    }
+    jobs::parallel_for(jobs.size(), [&](std::size_t j) {
+        if (item) g_report->unit_start(*item, jobs[j].unit);
+        jobs[j].status = run_process(jobs[j].cmd, &jobs[j].output);
+        if (item) g_report->unit_done(*item, jobs[j].unit, jobs[j].status == 0);
+    });
     std::size_t hidden = 0;   // warnings of package sources, in build.log only
     for (const Job& j : jobs) {   // the compilers' warnings are shown, and counted
         if (j.status != 0 || j.output.empty()) continue;
@@ -3515,15 +3780,22 @@ ExitCode run_project(const Options& opts, DriverStreams& s) {
         ro.last_line   = wanted.last_line;
         ro.failed_line = wanted.failed_line;
         ro.color       = opts.render.color && s.out_is_terminal;
-        // The checklist: each selected target after the C/C++ libraries it links.
-        std::vector<std::size_t>                  order;
-        std::function<void(std::size_t, bool)>    add = [&](std::size_t i, bool selected_target) {
-            if (std::find(order.begin(), order.end(), i) != order.end()) return;
-            for (std::size_t l : graph.targets[i].links) add(l, false);
-            ct::BuildTarget::Kind k = graph.targets[i].kind;
-            if (selected_target || k == ct::BuildTarget::Kind::c_library) order.push_back(i);
+        // The checklist: each selected target after the C/C++ libraries it links, each of those
+        // before the ones it links itself.
+        std::vector<std::size_t>            order;
+        std::set<std::size_t>               walked;
+        std::function<void(std::size_t)>    add_linked = [&](std::size_t l) {
+            if (!walked.insert(l).second) return;
+            if (graph.targets[l].kind == ct::BuildTarget::Kind::c_library && std::find(order.begin(), order.end(), l) == order.end()) {
+                order.push_back(l);
+            }
+            for (std::size_t k : graph.targets[l].links) add_linked(k);
         };
-        for (std::size_t i : selected) add(i, true);
+        for (std::size_t i : selected) {
+            if (std::find(order.begin(), order.end(), i) != order.end()) continue;
+            for (std::size_t l : graph.targets[i].links) add_linked(l);
+            order.push_back(i);
+        }
         std::string title = std::format("edaxc {}: {}, {} target{}", opts.command, opts.mode, order.size(), order.size() == 1 ? "" : "s");
         // `run`: the program's output is stdout, so the build's goes to stderr (as cargo's does).
         bool to_err = opts.command == "run";
@@ -3590,63 +3862,85 @@ ExitCode run_project(const Options& opts, DriverStreams& s) {
     std::map<std::size_t, std::string> wraps;     // g.wrap_cpp: the module root
     std::set<std::size_t> steps_done;
     std::map<std::size_t, std::string> shared_built;   // shared Edax libraries: their lib<name>.so
+    std::set<std::size_t> c_failed;                    // C/C++ libraries whose headers, C++ classes or archive failed
+    std::mutex built_lock;                             // the maps above, while targets are built at the same time
     bool failed = false;
     // Shared libraries are found by a path relative to the file that links them ($ORIGIN), so the
     // build folder can be moved as a whole. `linking_from` is that file's folder.
-    fs::path linking_from;
-    auto rpath = [&](const fs::path& lib_dir) {
+    auto rpath = [&](const fs::path& lib_dir, const fs::path& linking_from) {
         fs::path rel = lib_dir.lexically_normal().lexically_relative(linking_from);
         if (linking_from.empty() || rel.empty()) return "-Wl,-rpath," + lib_dir.string();
         return rel == "." ? std::string("-Wl,-rpath,$ORIGIN") : "-Wl,-rpath,$ORIGIN/" + rel.generic_string();
     };
+    auto made = [](const std::map<std::size_t, std::string>& of, std::size_t l) {
+        auto it = of.find(l);
+        return it == of.end() ? std::string() : it->second;
+    };
     // What a target links, directly or through other targets: archives, -l flags, and the
-    // roots of dependencies whose Edax modules it imports.
-    std::function<void(std::size_t, std::vector<std::string>&, std::vector<std::string>&, std::set<std::size_t>&)> collect =
-        [&](std::size_t i, std::vector<std::string>& libs, std::vector<std::string>& roots, std::set<std::size_t>& seen) {
+    // roots of dependencies whose Edax modules it imports. Its C/C++ libraries are built by then
+    // (the caller holds built_lock).
+    std::function<void(std::size_t, const fs::path&, std::vector<std::string>&, std::vector<std::string>&, std::set<std::size_t>&)> collect =
+        [&](std::size_t i, const fs::path& linking_from, std::vector<std::string>& libs, std::vector<std::string>& roots, std::set<std::size_t>& seen) {
+            auto add_root = [&](const std::string& r) {
+                if (!r.empty() && std::find(roots.begin(), roots.end(), r) == roots.end()) roots.push_back(r);
+            };
             for (std::size_t l : graph.targets[i].links) {
                 if (!seen.insert(l).second) continue;
                 const ct::BuildTarget& used = graph.targets[l];
                 if (used.kind == ct::BuildTarget::Kind::c_library) {
-                    if (!used.c_imports.empty()) {   // its headers as a Edax module
-                        if (!imports.count(l)) imports[l] = import_c_target(opts, root, out, graph, used, s, failed);
-                        if (!imports[l].empty() && std::find(roots.begin(), roots.end(), imports[l]) == roots.end()) roots.push_back(imports[l]);
-                    }
-                    if (!used.cpp_wraps.empty() && !wraps.count(l)) {   // its C++ classes as a Edax module
-                        std::vector<std::string> extra;
-                        wraps[l] = wrap_cpp_target(opts, root, out, graph, used, s, failed, extra);
-                        if (!failed && !archives.count(l)) {
-                            ct::BuildTarget with_wrappers = used;
-                            with_wrappers.sources.insert(with_wrappers.sources.end(), extra.begin(), extra.end());
-                            archives[l] = build_c_target(opts, root, out, graph, with_wrappers, own_optimization(with_wrappers), lto, s, failed, &commands);
-                        }
-                    }
-                    if (wraps.count(l) && !wraps[l].empty() && std::find(roots.begin(), roots.end(), wraps[l]) == roots.end()) roots.push_back(wraps[l]);
-                    if (!archives.count(l)) archives[l] = build_c_target(opts, root, out, graph, used, own_optimization(used), lto, s, failed, &commands);
-                    if (!archives[l].empty()) {
+                    if (!used.c_imports.empty()) add_root(made(imports, l));   // its headers as a Edax module
+                    if (!used.cpp_wraps.empty()) add_root(made(wraps, l));     // its C++ classes as a Edax module
+                    std::string archive = made(archives, l);
+                    if (!archive.empty()) {
                         // c_target.whole: objects nothing refers to (self-registering code) are linked too
                         if (used.whole && !used.shared) libs.push_back("-Wl,--whole-archive");
-                        libs.push_back(archives[l]);
+                        libs.push_back(archive);
                         if (used.whole && !used.shared) libs.push_back("-Wl,--no-whole-archive");
                     }
                     libs.insert(libs.end(), used.prebuilt.begin(), used.prebuilt.end());   // cmake_external's outputs
                     // C++ code needs its runtime: the program is linked by the C compiler driver.
-                    if (used.language == "cpp" && !archives[l].empty()) libs.push_back("-lstdc++");
-                    if (used.shared && !archives[l].empty()) libs.push_back(rpath(fs::path(archives[l]).parent_path()));
+                    if (used.language == "cpp" && !archive.empty()) libs.push_back("-lstdc++");
+                    if (used.shared && !archive.empty()) libs.push_back(rpath(fs::path(archive).parent_path(), linking_from));
                 } else if (used.kind == ct::BuildTarget::Kind::library && used.shared) {   // a shared Edax library
-                    if (auto it = shared_built.find(l); it != shared_built.end() && !it->second.empty()) {
-                        libs.push_back(it->second);
-                        libs.push_back(rpath(fs::path(it->second).parent_path()));
+                    if (std::string library = made(shared_built, l); !library.empty()) {
+                        libs.push_back(library);
+                        libs.push_back(rpath(fs::path(library).parent_path(), linking_from));
                     }
-                    if (!used.base.empty() && std::find(roots.begin(), roots.end(), used.base) == roots.end()) roots.push_back(used.base);
+                    add_root(used.base);
                 } else if (used.kind == ct::BuildTarget::Kind::system_library) {
                     if (!used.library_root.empty()) libs.push_back("-L" + (fs::path(used.library_root) / "lib").string());
                     libs.push_back("-l" + used.name);
-                } else if (!used.base.empty()) {
-                    if (std::find(roots.begin(), roots.end(), used.base) == roots.end()) roots.push_back(used.base);
+                } else {
+                    add_root(used.base);
                 }
-                collect(l, libs, roots, seen);
+                collect(l, linking_from, libs, roots, seen);
             }
         };
+    // A C/C++ library: its headers and C++ classes as Edax modules when an Edax target links it
+    // (`for_edax`), and its archive or shared library.
+    auto build_c_library = [&](std::size_t l, bool for_edax, DriverStreams& ts, std::vector<CompileCommand>* cmds) {
+        const ct::BuildTarget& used = graph.targets[l];
+        bool        broken = false;
+        std::string imported, wrapped, archive;
+        bool        archived = false;
+        if (for_edax && !used.c_imports.empty()) imported = import_c_target(opts, root, out, graph, used, ts, broken);
+        if (for_edax && !used.cpp_wraps.empty()) {
+            std::vector<std::string> extra;
+            wrapped = wrap_cpp_target(opts, root, out, graph, used, ts, broken, extra);
+            if (!broken) {
+                ct::BuildTarget with_wrappers = used;
+                with_wrappers.sources.insert(with_wrappers.sources.end(), extra.begin(), extra.end());
+                archive  = build_c_target(opts, root, out, graph, with_wrappers, own_optimization(with_wrappers), lto, ts, broken, cmds);
+                archived = true;
+            }
+        }
+        if (!archived) archive = build_c_target(opts, root, out, graph, used, own_optimization(used), lto, ts, broken, cmds);
+        std::lock_guard<std::mutex> guard(built_lock);
+        if (for_edax && !used.c_imports.empty()) imports[l] = imported;
+        if (for_edax && !used.cpp_wraps.empty()) wraps[l] = wrapped;
+        archives[l] = archive;
+        if (broken) c_failed.insert(l);
+    };
     auto run_steps = [&](std::size_t i) {
         for (std::size_t st : graph.targets[i].steps) {
             if (!steps_done.insert(st).second) continue;
@@ -3751,7 +4045,7 @@ ExitCode run_project(const Options& opts, DriverStreams& s) {
         [&](std::size_t i, std::set<std::size_t>& seen) -> std::optional<std::string> {
         for (std::size_t l : graph.targets[i].links) {
             if (!seen.insert(l).second) continue;
-            if (archives.count(l) && archives[l].empty()) return graph.targets[l].name;
+            if ((archives.count(l) && archives[l].empty()) || c_failed.count(l)) return graph.targets[l].name;
             if (auto deeper = failed_dependency(l, seen)) return deeper;
         }
         return std::nullopt;
@@ -3764,54 +4058,124 @@ ExitCode run_project(const Options& opts, DriverStreams& s) {
         std::optional<std::size_t> item = report->find(t.name);
         if (item) report->finish(*item, BuildReport::State::skipped, why);
     };
+    // What can't be built is said before anything is.
     for (std::size_t i : selected) {
         const ct::BuildTarget& t = graph.targets[i];
-        if (any_failed && opts.stop_on_error) {
-            not_built(t, "not built: the build stopped at the first error");
-            continue;
-        }
-        {
-            std::optional<std::string> needs;
-            for (std::size_t a : t.after) {
-                if (failed_targets.count(real(a))) needs = graph.targets[real(a)].name;
-            }
-            if (needs) {
-                not_built(t, "not built: needs " + *needs);
-                continue;
-            }
-        }
         run_steps(i);
         if (failed) return ExitCode::compile_error;
-        if (t.kind == ct::BuildTarget::Kind::c_library) {
-            if (!archives.count(i)) archives[i] = build_c_target(opts, root, out, graph, t, own_optimization(t), lto, s, failed, &commands);
-            if (archives[i].empty()) failed_targets.insert(i);
-            if (failed) any_failed = true, failed = false;
-            continue;
-        }
+        if (t.kind == ct::BuildTarget::Kind::c_library) continue;
         bool plugin = t.kind == ct::BuildTarget::Kind::plugin || (t.kind == ct::BuildTarget::Kind::library && t.shared);
         if (plugin && opts.command == "run" && opts.targets.size() == 1 && opts.targets[0] == t.name) {
             return usage_error(s, std::format("'{}' is a {}, not a program", t.name, t.shared ? "shared library" : "plugin"));
         }
-        if (!plugin && t.kind != ct::BuildTarget::Kind::executable && t.kind != ct::BuildTarget::Kind::test) {
-            if (opts.command == "run") return usage_error(s, std::format("'{}' is a {}, not a program", t.name, kind_name(t.kind)));
-            continue;   // a Edax library is compiled into the programs that import it
+        if (!plugin && t.kind != ct::BuildTarget::Kind::executable && t.kind != ct::BuildTarget::Kind::test && opts.command == "run") {
+            return usage_error(s, std::format("'{}' is a {}, not a program", t.name, kind_name(t.kind)));
         }
-        std::vector<std::string> libs, roots;
-        std::set<std::size_t>    seen;
-        linking_from = fs::path(t.output_path).lexically_normal();
-        collect(i, libs, roots, seen);
-        if (opts.compile_commands) {
-            if (failed) any_failed = true, failed = false;
+    }
+
+    // The targets are built at the same time, each once what it needs is built: a C/C++ library
+    // is a task of its own, an Edax target waits for the C/C++ libraries it links, the shared
+    // libraries it links and its g.depends_on targets. Up to half of the job slots' worth of
+    // targets are in their front ends at once; everything shares the job slots (--jobs).
+    struct Task {
+        std::size_t              target;
+        bool                     c        = false;   // a C/C++ library, else an Edax target
+        bool                     for_edax = false;   // C: an Edax target links it (its headers, its C++ classes)
+        std::vector<std::size_t> after;              // the tasks finished first
+        int                      state = 0;          // 0 waiting, 1 running, 2 finished
+    };
+    std::vector<Task>                  tasks;
+    std::map<std::size_t, std::size_t> task_of;   // target -> its task
+    auto is_product = [&](const ct::BuildTarget& t) {
+        return t.kind == ct::BuildTarget::Kind::plugin || t.kind == ct::BuildTarget::Kind::executable || t.kind == ct::BuildTarget::Kind::test ||
+               (t.kind == ct::BuildTarget::Kind::library && t.shared);
+    };
+    auto add_task = [&](std::size_t i, bool c) {
+        if (auto it = task_of.find(i); it != task_of.end()) return it->second;
+        tasks.push_back(Task{i, c, false, {}, 0});
+        task_of[i] = tasks.size() - 1;
+        return tasks.size() - 1;
+    };
+    for (std::size_t i : selected) {
+        const ct::BuildTarget& t = graph.targets[i];
+        if (t.kind == ct::BuildTarget::Kind::c_library) {
+            add_task(i, true);
             continue;
         }
-        {
-            std::set<std::size_t> visited;
-            std::optional<std::string> needs = failed_dependency(i, visited);
-            if (needs || failed) {
-                failed = false;
-                not_built(t, needs ? "not built: needs " + *needs : std::string("not built"));
-                continue;
+        if (!is_product(t)) continue;   // a Edax library is compiled into the programs that import it
+        // What it links, directly or through other targets.
+        std::vector<std::size_t> linked;
+        std::set<std::size_t>    seen;
+        std::function<void(std::size_t)> walk = [&](std::size_t k) {
+            for (std::size_t l : graph.targets[k].links) {
+                if (!seen.insert(l).second) continue;
+                linked.push_back(l);
+                walk(l);
             }
+        };
+        walk(i);
+        std::vector<std::size_t> needs;
+        for (std::size_t l : linked) {
+            if (graph.targets[l].kind != ct::BuildTarget::Kind::c_library) continue;
+            std::size_t c = add_task(l, true);
+            tasks[c].for_edax = true;
+            needs.push_back(c);
+        }
+        if (opts.compile_commands) continue;   // only the C/C++ libraries are built
+        std::size_t task = add_task(i, false);
+        for (std::size_t l : linked) {
+            const ct::BuildTarget& lib = graph.targets[l];
+            if (lib.kind == ct::BuildTarget::Kind::library && lib.shared && task_of.count(l) && task_of[l] != task) needs.push_back(task_of[l]);
+        }
+        for (std::size_t a : t.after) {
+            if (task_of.count(real(a)) && task_of[real(a)] != task) needs.push_back(task_of[real(a)]);
+        }
+        tasks[task].after = std::move(needs);
+    }
+
+    std::mutex                           output_lock;   // the tasks' lines, one at a time
+    FrontEnds                            front_ends(std::max<std::ptrdiff_t>(1, jobs::limit() / 2));
+    std::map<std::size_t, std::string>   programs;      // Edax targets: what was built
+    std::vector<std::vector<CompileCommand>> task_commands(tasks.size());
+    auto run_task = [&](std::size_t k) {
+        const Task&            task = tasks[k];
+        std::size_t            i    = task.target;
+        const ct::BuildTarget& t    = graph.targets[i];
+        std::optional<BuildReport::ItemScope> scope;
+        if (report) {
+            if (std::optional<std::size_t> item = report->find(t.name)) scope.emplace(*item);
+        }
+        LineForward  out_lines(s.out, output_lock), err_lines(s.err, output_lock);
+        std::ostream task_out(&out_lines), task_err(&err_lines);
+        DriverStreams ts{task_out, task_err, s.err_is_terminal, s.out_is_terminal};
+        std::vector<std::string> libs, roots;
+        {   // what it needs failed, or another target did with --stop-on-error
+            std::lock_guard<std::mutex> guard(built_lock);
+            std::optional<std::string> needs;
+            for (std::size_t a : t.after) {
+                if (failed_targets.count(real(a))) needs = graph.targets[real(a)].name;
+            }
+            if (!needs && !task.c) {
+                std::set<std::size_t> seen, visited;
+                collect(i, fs::path(t.output_path).lexically_normal(), libs, roots, seen);
+                needs = failed_dependency(i, visited);
+            }
+            if (needs) {
+                not_built(t, "not built: needs " + *needs);
+                return;
+            }
+            if (any_failed && opts.stop_on_error) {
+                not_built(t, "not built: the build stopped at the first error");
+                return;
+            }
+        }
+        if (task.c) {
+            jobs::Slot slot;
+            build_c_library(i, task.for_edax, ts, opts.compile_commands ? &task_commands[k] : nullptr);
+            std::lock_guard<std::mutex> guard(built_lock);
+            if (archives[i].empty()) failed_targets.insert(i);
+            if (c_failed.count(i) || archives[i].empty()) any_failed = true;
+            return;
         }
         std::string mode          = t.mode ? t.mode->name : opts.mode;
         bool        target_failed = false;
@@ -3829,7 +4193,8 @@ ExitCode run_project(const Options& opts, DriverStreams& s) {
                 todo.insert(todo.end(), lib.links.begin(), lib.links.end());
                 if (lib.kind != ct::BuildTarget::Kind::library || !lib.shared) continue;
                 fs::path dir = ((lib.base.empty() ? root : fs::path(lib.base)) / lib.root).parent_path();
-                with_modes.shared_library_dirs.push_back(fs::weakly_canonical(dir, ec).generic_string());
+                std::error_code dir_ec;
+                with_modes.shared_library_dirs.push_back(fs::weakly_canonical(dir, dir_ec).generic_string());
             }
         }
         {
@@ -3856,17 +4221,82 @@ ExitCode run_project(const Options& opts, DriverStreams& s) {
                 with_modes.file_settings.push_back(std::move(fsetting));
             }
         }
-        std::string exe           = build_edax_target(opts, root, out, with_modes, mode, libs, roots, s, target_failed);
+        std::string exe = build_edax_target(opts, root, out, with_modes, mode, libs, roots, ts, target_failed, &front_ends);
+        std::lock_guard<std::mutex> guard(built_lock);
         if (target_failed) {
             any_failed = true;
             failed_targets.insert(i);
-            continue;
+            return;
         }
-        if (t.kind == ct::BuildTarget::Kind::library && t.shared) {
-            shared_built[i] = exe;
-            continue;
+        programs[i] = exe;
+        if (t.kind == ct::BuildTarget::Kind::library && t.shared) shared_built[i] = exe;
+    };
+    {
+        std::mutex                  schedule;
+        std::condition_variable     finished;
+        std::vector<std::thread>    threads;
+        std::size_t                 running = 0, done = 0;
+        // Targets running at once: each holds its program in memory until it is linked.
+        // --stop-on-error builds them one after another, so that what follows the first error
+        // doesn't depend on which target was faster.
+        std::size_t most = opts.compile_commands || opts.stop_on_error ? 1 : std::max<std::size_t>(4, jobs::limit());
+        std::unique_lock<std::mutex> guard(schedule);
+        while (done < tasks.size()) {
+            for (std::size_t k = 0; k < tasks.size() && running < most; ++k) {
+                if (tasks[k].state != 0) continue;
+                bool ready = true;
+                for (std::size_t a : tasks[k].after) ready = ready && tasks[a].state == 2;
+                if (!ready) continue;
+                tasks[k].state = 1;
+                ++running;
+                threads.emplace_back([&, k] {
+                    run_task(k);
+                    {
+                        std::lock_guard<std::mutex> g(schedule);
+                        tasks[k].state = 2;
+                        --running;
+                        ++done;
+                    }
+                    finished.notify_all();
+                });
+            }
+            if (report) {   // what each waiting target waits for
+                for (const Task& task : tasks) {
+                    if (task.state != 0) continue;
+                    std::optional<std::size_t> item = report->find(graph.targets[task.target].name);
+                    if (!item) continue;
+                    std::string text = "waiting";
+                    for (std::size_t a : task.after) {
+                        if (tasks[a].state != 2) {
+                            text = "waits for " + graph.targets[tasks[a].target].name;
+                            break;
+                        }
+                    }
+                    report->set_waiting_text(*item, text);
+                }
+            }
+            if (done == tasks.size()) break;
+            if (running == 0) {   // nothing can start: a cycle (build.ed's checks rule it out)
+                s.err << "edaxc: error: the targets wait for each other\n";
+                any_failed = true;
+                break;
+            }
+            finished.wait(guard);
         }
-        if (plugin || opts.command == "build") continue;
+        guard.unlock();
+        for (std::thread& th : threads) th.join();
+    }
+    for (std::vector<CompileCommand>& c : task_commands) commands.insert(commands.end(), c.begin(), c.end());
+
+    // `run` and `test`: the programs, in the order of the targets.
+    for (std::size_t i : selected) {
+        const ct::BuildTarget& t = graph.targets[i];
+        bool plugin = t.kind == ct::BuildTarget::Kind::plugin || (t.kind == ct::BuildTarget::Kind::library && t.shared);
+        if (plugin || opts.command == "build" || opts.compile_commands) continue;
+        if (t.kind != ct::BuildTarget::Kind::executable && t.kind != ct::BuildTarget::Kind::test) continue;
+        auto it = programs.find(i);
+        if (it == programs.end()) continue;
+        const std::string& exe = it->second;
         if (opts.command == "run") {
             // Programs built first (g.depends_on) aren't the one to run.
             if (any_failed || (opts.targets.size() == 1 && t.name != opts.targets[0])) continue;
@@ -4629,6 +5059,9 @@ ExitCode run_driver(std::span<const std::string_view> args, DriverStreams stream
     if (command == "complete") {
         return run_complete(args.subspan(1), streams);
     }
+    if (command == "fix") {
+        return run_fix(args.subspan(1), streams);
+    }
     if (command == "registry") {
         if (args.size() < 2 || (args[1] != "opengl" && args[1] != "vulkan") || (args.size() > 2 && args[2] != "--source")) {
             return usage_error(streams, "usage: edaxc registry opengl|vulkan [--source]");
@@ -4653,6 +5086,7 @@ ExitCode run_driver(std::span<const std::string_view> args, DriverStreams stream
         if (std::optional<ExitCode> failed = parse_options(args.subspan(1), opts, streams)) {
             return *failed;
         }
+        if (opts.jobs > 0) jobs::set_limit(opts.jobs);
         if (opts.target.ends_with(".ed")) {
             if (std::optional<ExitCode> failed = load_target_description(opts, streams)) return *failed;
         } else if (std::string error; !set_build_target(opts.target, error)) {

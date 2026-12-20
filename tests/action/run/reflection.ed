@@ -12,7 +12,6 @@ interface named {
 
 @component{ .kind = "terminal" }
 class shell : named {
-public:
     u32 resets = 0;
     @command{ .word = "status" } void show_status() { std::println(f"status: {this.resets} resets"); }
     @command{ .word = "reset" }  void reset() mut { this.resets += 1; }
@@ -41,9 +40,9 @@ enum color : u8 { red, green, blue }
 
 void main() {
     mut shell sh = default;
-    _ = dispatch(mut sh, "reset");
-    _ = dispatch(mut sh, "reset");
-    _ = dispatch(mut sh, "status");
+    dispatch(mut sh, "reset");
+    dispatch(mut sh, "reset");
+    dispatch(mut sh, "status");
     std::println(f"unknown: {dispatch(mut sh, "nope")}");
     for compile_time (std::meta::function m : std::meta::methods<shell>()) {
         std::print(f"{m.name}/{m.parameters.length()}{if (m.is_mut) { "mut" } else { "" }} ");

@@ -33,7 +33,7 @@ bump(counter);            // ERROR: mutable reference needs 'mut' at the call si
 ```
 - Only the **receiver** of a method call (`obj.method()`) has no call-site marker. Whether the method is `mut` is checked against the variable (see [Classes](../user-types/classes.md)).
 - **One mutable reference at a time:** `f(mut a, a)` and `f(mut a, mut a)` are errors (see [Ownership, Copies, Moves and References](../memory/ownership-and-references.md)).
-- References may be returned only under the rules in 12.
+- References may be returned only under the rules in [Ownership, Copies, Moves and References](../memory/ownership-and-references.md).
 
 ### `compile_time` parameters
 A parameter marked `compile_time` takes a **compile-time value** and is a compile-time constant in the body:

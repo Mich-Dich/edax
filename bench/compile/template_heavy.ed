@@ -20,7 +20,7 @@ u64 weigh(std::darray<T>& items) {
     mut std::darray<T> sorted = items.clone();
     sorted.as_mut_span().sort_by([](T& a, T& b) -> bool { return a.value > b.value; });
     mut std::hash_map<u32, T> by_value = default;
-    for (T item : sorted) { _ = by_value.insert(item.value, item); }
+    for (T item : sorted) { by_value.insert(item.value, item); }
     mut holder<T> h = holder<T>{};
     for (T item : sorted) { h.add(item); }
     return h.total() + cast<u64>(by_value.length()) + cast<u64>(sorted[0].value);

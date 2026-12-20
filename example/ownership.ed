@@ -4,7 +4,6 @@ import std;
 
 // A class that owns a resource. Its destructor runs exactly once, when its owner goes away.
 class connection {
-public:
     std::string host = std::string::from("");
 
     static connection open(std::str host) {

@@ -14,7 +14,7 @@ void bump(u64 k) {
     calls += 1;
     mine.a += k * step;
     mine.b = mine.b *% 31 +% k;
-    if (calls % 1000 == 0) { _ = total.fetch_wrapping_add(1, std::memory_order::relaxed); }
+    if (calls % 1000 == 0) { total.fetch_wrapping_add(1, std::memory_order::relaxed); }
 }
 
 i32 main() {

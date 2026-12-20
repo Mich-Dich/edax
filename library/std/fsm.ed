@@ -29,7 +29,6 @@ namespace std::fsm {
     }
 
     class machine {
-    public:
         static std::result<machine, std::string> make(usize states, usize values, std::darray<std::fsm::transition> transitions) {
             if (states == 0) { return std::error(std::string::from("a machine needs a state")); }
             mut std::darray<std::darray<u32>> from_state = default;
@@ -99,7 +98,6 @@ namespace std::fsm {
             return chosen.to;
         }
 
-    private:
         usize                                   state_total = 0;
         usize                                   value_total = 0;
         std::darray<std::fsm::transition>       all = default;

@@ -24,14 +24,14 @@ exit: 0
     (param rhs : f64)
     (block (return : never (+ : f64 (path lhs : f64) (path rhs : f64))))))
 (open class shape
-  (public field name : std::string)
-  (public virtual fn area -> f64 abstract)
-  (public virtual fn corners -> u32 (block (return : never (int 0 : u32)))))
+  (field name : std::string)
+  (virtual fn area -> f64 abstract)
+  (virtual fn corners -> u32 (block (return : never (int 0 : u32)))))
 (class square : shape
-  (public field side : f64 (float 1.0 : f64))
-  (public fn area -> f64 override
+  (field side : f64 (float 1.0 : f64))
+  (fn area -> f64 override
     (block (return : never (* : f64 (.side : f64 (this : square&)) (.side : f64 (this : square&))))))
-  (public fn corners -> u32 override (block (return : never (int 4 : u32)))))
+  (fn corners -> u32 override (block (return : never (int 4 : u32)))))
 (fn larger -> T
   (template (type T))
   (param a : T)

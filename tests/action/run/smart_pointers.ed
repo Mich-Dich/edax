@@ -3,13 +3,11 @@
 // virtual destruction, in a darray), shared_ptr (clone, owners) and weak_ptr (lock).
 import std;
 open class shape {
-public:
     std::string name = "";
     virtual f64 area() abstract;
     ~shape() { std::println(f"drop shape {this.name}"); }
 }
 class circle : shape {
-public:
     f64 radius = 0.0;
     f64 area() override { return 3.0 * this.radius * this.radius; }
     ~circle() { std::println("drop circle"); }

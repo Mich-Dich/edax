@@ -93,7 +93,6 @@ namespace std::graphics::vulkan {
 
     template<std::graphics::api A>
     class acceleration_structure : unsafe std::sendable, unsafe std::shareable {
-    public:
         // A structure of `size` bytes (build_sizes.structure) in a buffer of its own, empty until built.
         static std::result<acceleration_structure<A>, std::string> make(device<A>& gpu, structure_level level, u64 size, std::static_str name);
         u64 handle();
@@ -155,7 +154,6 @@ namespace std::graphics::vulkan {
     // the commands finished, then compact each into a structure of its size.
     template<std::graphics::api A>
     class compaction_queries : unsafe std::sendable, unsafe std::shareable {
-    public:
         static std::result<compaction_queries<A>, std::string> make(device<A>& gpu, u32 capacity);
         // Records resetting the pool and writing the compacted sizes of `structures` (handles).
         void write(u64 command_buffer, std::span<u64> structures) mut;
@@ -221,7 +219,6 @@ namespace std::graphics::vulkan {
 
     template<std::graphics::api A>
     class shader_binding_table : unsafe std::sendable, unsafe std::shareable {
-    public:
         // A table of `layout`'s groups of `pipeline` in a buffer of its own, records aligned as the
         // device wants.
         static std::result<shader_binding_table<A>, std::string> make(device<A>& gpu, u64 pipeline, table_layout& layout);

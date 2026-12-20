@@ -95,7 +95,7 @@ Libraries outside the standard library, for any project (`g.dependency` + `g.imp
 
 ### Tools
 
-- **`edaxc`**: `build`, `run`, `test`, `check`, `emit-llvm`, `explain`, `insights`, `expand`, `explain-checks`, `simd-report`, `package`, `pack`, `registry`, and `complete`/`definition` for editors. `edaxc --help` lists them all.
+- **`edaxc`**: `build`, `run`, `test`, `check`, `emit-llvm`, `explain`, `insights`, `expand`, `explain-checks`, `simd-report`, `package`, `pack`, `registry`, `fix`, and `complete`/`definition` for editors. `edaxc --help` lists them all. `edaxc fix --shorten-names <file>` adds a `namespace x = a::b;` alias for a long namespace written out three or more times and shortens its uses.
 - **`build.ed` projects:** a build script written in Edax. Targets (Edax programs, libraries, plugins and tests, C/C++ libraries, system libraries), build modes as classes, settings and options, custom steps that are verified after they run, module roots (`.modules`, `g.mount`, `g.export_modules`, `g.import_modules`) for projects that share code, and packages (git, archives, local folders, CMake projects) pinned in `build.lock`.
 - **VS Code** ([`editors/vscode`](editors/vscode/README.md)): highlighting, suggestions, go to definition, code insights, F5 builds and debugs with LLDB and formatters for the std types.
 

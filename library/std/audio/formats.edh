@@ -55,7 +55,6 @@ namespace std::audio {
     // tells them apart. Not for the audio thread: reading decodes, and decoding allocates; a worker
     // reads ahead and hands blocks over (a ring).
     class decoder {
-    public:
         static std::result<decoder, decode_error> open(std::darray<u8> file);
 
         u32 rate();

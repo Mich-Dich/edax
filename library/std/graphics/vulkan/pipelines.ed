@@ -3,7 +3,6 @@
 namespace std::graphics::vulkan {
     template<std::graphics::api A>
     class shader {
-    public:
         static std::result<shader<A>, std::string> make(device<A>& gpu, std::span<u8> spirv) {
             if (spirv.length() < 4 || spirv.length() % 4 != 0) {
                 return std::error(std::format(f"SPIR-V is a multiple of 4 bytes; this is {spirv.length()}"));
@@ -11,13 +10,13 @@ namespace std::graphics::vulkan {
             // A copy as words: SPIR-V must be 4-byte aligned, embedded bytes needn't be.
             mut std::darray<u32> words = default;
             words.resize(spirv.length() / 4, 0);
-            unsafe { std::raw::copy(cast::reinterpret<std::raw_ptr<mut u8>>(mut &words[0]), &spirv[0], spirv.length()); }
+            unsafe { std::raw::copy(cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut words[0])), std::raw::address_of(spirv[0]), spirv.length()); }
             if (words[0] != 0x07230203) {
                 return std::error(std::string::from("not SPIR-V (the magic number is missing)"));
             }
-            VkShaderModuleCreateInfo info_in = VkShaderModuleCreateInfo{ .codeSize = spirv.length(), .pCode = &words[0] };
+            VkShaderModuleCreateInfo info_in = VkShaderModuleCreateInfo{ .codeSize = spirv.length(), .pCode = std::raw::address_of(words[0]) };
             mut u64 made = 0;
-            i32 r = unsafe { gpu.vk().vkCreateShaderModule(gpu.handle(), &info_in, nullptr, mut &made) };
+            i32 r = unsafe { gpu.vk().vkCreateShaderModule(gpu.handle(), std::raw::address_of(info_in), nullptr, std::raw::address_of(mut made)) };
             if (r != VK_SUCCESS) {
                 return std::error(std::format(f"vkCreateShaderModule failed ({r})"));
             }
@@ -30,26 +29,24 @@ namespace std::graphics::vulkan {
             gpu.retire(retired_kind::shader_module, module, allocation{});
         }
 
-    private:
         device<A> gpu;
         u64 module;
     }
 
     template<std::graphics::api A>
     class pipeline_layout {
-    public:
         static std::result<pipeline_layout<A>, std::string> make(device<A>& gpu, std::span<u64> sets, u32 push_constant_bytes) {
             VkPushConstantRange range = VkPushConstantRange{ .stageFlags = VK_SHADER_STAGE_ALL, .offset = 0, .size = push_constant_bytes };
             mut VkPipelineLayoutCreateInfo info_in = VkPipelineLayoutCreateInfo{ .setLayoutCount = cast::truncate<u32>(sets.length()) };
             unsafe {
-                if (sets.length() > 0) { info_in.pSetLayouts = &sets[0]; }
+                if (sets.length() > 0) { info_in.pSetLayouts = std::raw::address_of(sets[0]); }
                 if (push_constant_bytes > 0) {
                     info_in.pushConstantRangeCount = 1;
-                    info_in.pPushConstantRanges = &range;
+                    info_in.pPushConstantRanges = std::raw::address_of(range);
                 }
             }
             mut u64 made = 0;
-            i32 r = unsafe { gpu.vk().vkCreatePipelineLayout(gpu.handle(), &info_in, nullptr, mut &made) };
+            i32 r = unsafe { gpu.vk().vkCreatePipelineLayout(gpu.handle(), std::raw::address_of(info_in), nullptr, std::raw::address_of(mut made)) };
             if (r != VK_SUCCESS) {
                 return std::error(std::format(f"vkCreatePipelineLayout failed ({r})"));
             }
@@ -62,14 +59,13 @@ namespace std::graphics::vulkan {
         void push(u64 command_buffer, T& value) {
             u32 size = cast::truncate<u32>(std::size_of<T>());
             run_time check (size <= push_bytes) else f"std::graphics::vulkan::pipeline_layout.push: {size} bytes, the layout has {push_bytes}";
-            unsafe { gpu.vk().vkCmdPushConstants(command_buffer, vk_layout, VK_SHADER_STAGE_ALL, 0, size, cast::reinterpret<std::raw_ptr<u8>>(&value)); }
+            unsafe { gpu.vk().vkCmdPushConstants(command_buffer, vk_layout, VK_SHADER_STAGE_ALL, 0, size, cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(value))); }
         }
 
         ~pipeline_layout() {
             gpu.retire(retired_kind::pipeline_layout, vk_layout, allocation{});
         }
 
-    private:
         device<A> gpu;
         u64 vk_layout;
         u32 push_bytes;
@@ -150,7 +146,6 @@ namespace std::graphics::vulkan {
 
     template<std::graphics::api A>
     class pipeline {
-    public:
         static std::result<pipeline<A>, std::string> make_graphics(device<A>& gpu, graphics_pipeline_desc desc, u64 cache) {
             std::string vertex_entry = std::format(f"{desc.vertex_entry}\0");
             std::string fragment_entry = std::format(f"{desc.fragment_entry}\0");
@@ -177,9 +172,9 @@ namespace std::graphics::vulkan {
             if (!bindings.is_empty()) {
                 unsafe {
                     vertex_input.vertexBindingDescriptionCount = cast::truncate<u32>(bindings.length());
-                    vertex_input.pVertexBindingDescriptions = &bindings[0];
+                    vertex_input.pVertexBindingDescriptions = std::raw::address_of(bindings[0]);
                     vertex_input.vertexAttributeDescriptionCount = cast::truncate<u32>(attributes.length());
-                    if (!attributes.is_empty()) { vertex_input.pVertexAttributeDescriptions = &attributes[0]; }
+                    if (!attributes.is_empty()) { vertex_input.pVertexAttributeDescriptions = std::raw::address_of(attributes[0]); }
                 }
             }
             VkPipelineInputAssemblyStateCreateInfo assembly = VkPipelineInputAssemblyStateCreateInfo{ .topology = desc.topology };
@@ -200,23 +195,23 @@ namespace std::graphics::vulkan {
             }
             mut VkPipelineColorBlendStateCreateInfo blend = VkPipelineColorBlendStateCreateInfo{ .attachmentCount = desc.color_count };
             if (!blends.is_empty()) {
-                unsafe { blend.pAttachments = &blends[0]; }
+                unsafe { blend.pAttachments = std::raw::address_of(blends[0]); }
             }
             std::array<i32, 2> dynamic_states = [VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR];
-            VkPipelineDynamicStateCreateInfo dynamic = VkPipelineDynamicStateCreateInfo{ .dynamicStateCount = 2, .pDynamicStates = &dynamic_states[0] };
+            VkPipelineDynamicStateCreateInfo dynamic = VkPipelineDynamicStateCreateInfo{ .dynamicStateCount = 2, .pDynamicStates = std::raw::address_of(dynamic_states[0]) };
             mut VkPipelineRenderingCreateInfo rendering = VkPipelineRenderingCreateInfo{
                 .colorAttachmentCount = desc.color_count, .depthAttachmentFormat = desc.depth_format, .stencilAttachmentFormat = desc.stencil_format };
             if (desc.color_count > 0) {
-                unsafe { rendering.pColorAttachmentFormats = &desc.color_formats[0]; }
+                unsafe { rendering.pColorAttachmentFormats = std::raw::address_of(desc.color_formats[0]); }
             }
             mut VkGraphicsPipelineCreateInfo info_in = VkGraphicsPipelineCreateInfo{
-                .stageCount = cast::truncate<u32>(stages.length()), .pStages = &stages[0],
-                .pVertexInputState = &vertex_input, .pInputAssemblyState = &assembly, .pViewportState = &viewport,
-                .pRasterizationState = &raster, .pMultisampleState = &multisample, .pDepthStencilState = &depth,
-                .pColorBlendState = &blend, .pDynamicState = &dynamic, .layout = desc.layout };
-            unsafe { info_in.pNext = cast::reinterpret<std::raw_ptr<u8>>(&rendering); }
+                .stageCount = cast::truncate<u32>(stages.length()), .pStages = std::raw::address_of(stages[0]),
+                .pVertexInputState = std::raw::address_of(vertex_input), .pInputAssemblyState = std::raw::address_of(assembly), .pViewportState = std::raw::address_of(viewport),
+                .pRasterizationState = std::raw::address_of(raster), .pMultisampleState = std::raw::address_of(multisample), .pDepthStencilState = std::raw::address_of(depth),
+                .pColorBlendState = std::raw::address_of(blend), .pDynamicState = std::raw::address_of(dynamic), .layout = desc.layout };
+            unsafe { info_in.pNext = cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(rendering)); }
             mut u64 made = 0;
-            i32 r = unsafe { gpu.vk().vkCreateGraphicsPipelines(gpu.handle(), cache, 1, &info_in, nullptr, mut &made) };
+            i32 r = unsafe { gpu.vk().vkCreateGraphicsPipelines(gpu.handle(), cache, 1, std::raw::address_of(info_in), nullptr, std::raw::address_of(mut made)) };
             if (r != VK_SUCCESS) {
                 return std::error(std::format(f"vkCreateGraphicsPipelines failed ({r})"));
             }
@@ -229,7 +224,7 @@ namespace std::graphics::vulkan {
                 .stage = VkPipelineShaderStageCreateInfo{ .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = compute_shader, .pName = entry_name.as_str().as_ptr() },
                 .layout = layout };
             mut u64 made = 0;
-            i32 r = unsafe { gpu.vk().vkCreateComputePipelines(gpu.handle(), cache, 1, &info_in, nullptr, mut &made) };
+            i32 r = unsafe { gpu.vk().vkCreateComputePipelines(gpu.handle(), cache, 1, std::raw::address_of(info_in), nullptr, std::raw::address_of(mut made)) };
             if (r != VK_SUCCESS) {
                 return std::error(std::format(f"vkCreateComputePipelines failed ({r})"));
             }
@@ -270,7 +265,7 @@ namespace std::graphics::vulkan {
                 if (!groups.is_empty()) { info_in.pGroups = groups.as_span().as_ptr(); }
             }
             mut u64 made = 0;
-            i32 r = unsafe { gpu.vk().vkCreateRayTracingPipelinesKHR(gpu.handle(), 0, cache, 1, &info_in, nullptr, mut &made) };
+            i32 r = unsafe { gpu.vk().vkCreateRayTracingPipelinesKHR(gpu.handle(), 0, cache, 1, std::raw::address_of(info_in), nullptr, std::raw::address_of(mut made)) };
             if (r != VK_SUCCESS) {
                 return std::error(std::format(f"vkCreateRayTracingPipelinesKHR failed ({r})"));
             }
@@ -288,7 +283,6 @@ namespace std::graphics::vulkan {
             gpu.retire(retired_kind::pipeline_object, vk_pipeline, allocation{});
         }
 
-    private:
         device<A> gpu;
         u64 vk_pipeline;
         i32 point;
@@ -296,7 +290,6 @@ namespace std::graphics::vulkan {
 
     template<std::graphics::api A>
     class pipeline_cache {
-    public:
         static std::result<pipeline_cache<A>, std::string> load(device<A>& gpu, std::filesystem::path& file, implicit compile_time std::call_site where) {
             std::darray<u8> data = match (std::filesystem::read_bytes(file, where)) {
                 std::ok(bytes) => move bytes,
@@ -304,14 +297,14 @@ namespace std::graphics::vulkan {
             };
             mut VkPipelineCacheCreateInfo info_in = VkPipelineCacheCreateInfo{ .initialDataSize = data.length() };
             if (!data.is_empty()) {
-                unsafe { info_in.pInitialData = &data[0]; }
+                unsafe { info_in.pInitialData = std::raw::address_of(data[0]); }
             }
             mut u64 made = 0;
-            mut i32 r = unsafe { gpu.vk().vkCreatePipelineCache(gpu.handle(), &info_in, nullptr, mut &made) };
+            mut i32 r = unsafe { gpu.vk().vkCreatePipelineCache(gpu.handle(), std::raw::address_of(info_in), nullptr, std::raw::address_of(mut made)) };
             if (r != VK_SUCCESS && !data.is_empty()) {
                 // Data the driver doesn't take: start empty.
                 VkPipelineCacheCreateInfo empty = VkPipelineCacheCreateInfo{};
-                r = unsafe { gpu.vk().vkCreatePipelineCache(gpu.handle(), &empty, nullptr, mut &made) };
+                r = unsafe { gpu.vk().vkCreatePipelineCache(gpu.handle(), std::raw::address_of(empty), nullptr, std::raw::address_of(mut made)) };
             }
             if (r != VK_SUCCESS) {
                 return std::error(std::format(f"vkCreatePipelineCache failed ({r})"));
@@ -323,11 +316,11 @@ namespace std::graphics::vulkan {
 
         std::result<void, std::string> save(std::filesystem::path& file, implicit compile_time std::call_site where) {
             mut usize size = 0;
-            unsafe { _ = gpu.vk().vkGetPipelineCacheData(gpu.handle(), vk_cache, mut &size, nullptr); }
+            unsafe { _ = gpu.vk().vkGetPipelineCacheData(gpu.handle(), vk_cache, std::raw::address_of(mut size), nullptr); }
             mut std::darray<u8> data = default;
             data.resize(size, 0);
             if (size > 0) {
-                unsafe { _ = gpu.vk().vkGetPipelineCacheData(gpu.handle(), vk_cache, mut &size, cast::reinterpret<std::raw_ptr<mut u8>>(mut &data[0])); }
+                unsafe { _ = gpu.vk().vkGetPipelineCacheData(gpu.handle(), vk_cache, std::raw::address_of(mut size), cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut data[0]))); }
             }
             std::filesystem::write_bytes(file, data.as_span(), where).map_error([](std::io_error e) { return std::format(f"the pipeline cache can't be written ({e})"); })?;
             return std::ok();
@@ -337,7 +330,6 @@ namespace std::graphics::vulkan {
             unsafe { gpu.vk().vkDestroyPipelineCache(gpu.handle(), vk_cache, nullptr); }
         }
 
-    private:
         device<A> gpu;
         u64 vk_cache;
     }

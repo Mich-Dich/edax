@@ -2,6 +2,7 @@
 #include "edax/llvm_backend.hpp"
 #include "edax/hot_image.hpp"
 #include "edax/lower_aggregates.hpp"
+#include "edax/jobs.hpp"
 #include "edax/thin_lto.hpp"
 #include "edax/std_library.hpp"
 #include "edax/ast_walk.hpp"
@@ -90,6 +91,8 @@
 #include <deque>
 #include <format>
 #include <map>
+#include <condition_variable>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <thread>
@@ -236,7 +239,10 @@ const std::vector<CpuLevel>& cpu_level_table() {
 }
 
 // The CPU level chosen with `--cpu=` or a target description; empty: the architecture's baseline.
-std::string g_cpu_level;
+// Each thread has its own (a target's g.target_cpu); a new thread starts with the first thread's.
+std::string             g_cpu_level_of_first_thread;
+thread_local std::string g_cpu_level = g_cpu_level_of_first_thread;
+const std::thread::id   g_first_thread = std::this_thread::get_id();
 
 // Capabilities, operating system and triple from a user target description; empty: the platform's own.
 std::optional<TargetPlatform> g_description;
@@ -249,7 +255,7 @@ const CpuLevel* find_cpu_level(const std::string& name) {
 }
 
 // The level a multiversion copy is checked and generated for (SIMD, "Choosing widths").
-std::string g_level_override;
+thread_local std::string g_level_override;
 
 // The level in effect: the chosen one, else the first of the target's architecture.
 const CpuLevel* current_cpu_level() {
@@ -284,6 +290,8 @@ void initialize_targets() {
     llvm::InitializeNativeTarget();
     llvm::InitializeNativeTargetAsmPrinter();
     llvm::InitializeNativeTargetAsmParser();   // inline assembly: cpuid for @std::simd::multiversion
+    static std::mutex once;
+    std::lock_guard<std::mutex> guard(once);
     static bool cross = false;
     if (g_target_triple.empty() || cross) return;
     cross = true;
@@ -746,11 +754,13 @@ private:
             }
         }
         if (options_.hot_reload) hot_reload_start();   // the entry calls it (dynamic libraries)
-        // Every singleton exists, also when no code names it: its initializer and destructor run.
+        // Every singleton exists, also when no code names it: its initializer and destructor run. So does every
+        // static that needs a destructor.
         for (auto& [name, m] : program_.modules) {
             for (Symbol* s : m->item_order) {
-                if (s->kind == SymbolKind::global && s->decl && s->decl->kind == DeclKind::variable &&
-                    s->decl->as<VariableDecl>().storage == Storage::singleton_) {
+                if (s->kind != SymbolKind::global || !s->decl || s->decl->kind != DeclKind::variable || generic(s)) continue;
+                const auto& v = s->decl->as<VariableDecl>();
+                if (v.storage == Storage::singleton_ || (v.storage == Storage::static_ && needs_drop(tc_.lower(*v.type, sema::substitution_of(s))))) {
                     global_of(s);
                 }
             }
@@ -767,7 +777,7 @@ private:
             }
         }
         while (!queue_.empty() || !global_queue_.empty() || !drop_queue_.empty() || !lambda_queue_.empty() ||
-               !clone_queue_.empty() || !generator_queue_.empty()) {
+               !clone_queue_.empty() || !generator_queue_.empty() || !level_queue_.empty()) {
             while (!generator_queue_.empty()) {
                 const Symbol* g = generator_queue_.front();
                 generator_queue_.pop_front();
@@ -802,6 +812,11 @@ private:
                 const Symbol* s = unchecked_queue_.front();
                 unchecked_queue_.pop_front();
                 gen_function(s, unchecked_fns_[s], true);
+            }
+            while (!level_queue_.empty()) {
+                auto key = level_queue_.front();
+                level_queue_.pop_front();
+                gen_function(key.first, level_fns_[key], false, &key.second);
             }
             while (!global_queue_.empty()) {
                 const Symbol* g = global_queue_.front();
@@ -867,6 +882,7 @@ private:
     // fiber continues on (no instruction is added for the barrier itself).
     llvm::Value* global_address(const Symbol* g) {
         llvm::GlobalVariable* gv = global_of(g);
+        if (auto lazy = lazy_tls_.find(g); lazy != lazy_tls_.end()) return b_.CreateCall(lazy->second, {});   // made on first use
         if (!eir_.switches_fibers || !gv->isThreadLocal()) return gv;
         auto* type = llvm::FunctionType::get(ptr_type(), {ptr_type()}, false);
         auto* barrier = llvm::InlineAsm::get(type, "", "=r,0", /*hasSideEffects=*/true);
@@ -1185,7 +1201,7 @@ private:
         for (const sema::Module* m : program_.plugin_own_modules) {
             for (const Symbol* item : m->item_order) {
                 if (item->kind == SymbolKind::global && item->decl && item->decl->kind == DeclKind::variable &&
-                    item->decl->as<VariableDecl>().storage == Storage::singleton_) {
+                    (item->decl->as<VariableDecl>().storage == Storage::singleton_ || item->decl->as<VariableDecl>().storage == Storage::static_)) {
                     return true;
                 }
             }
@@ -1260,7 +1276,8 @@ private:
             for (const types::Type* a : s->template_args) out += type_key(a) + ",";
             out += ">";
         }
-        if (!s->cpu_level.empty()) out += "@" + s->cpu_level;
+        // (not "@": in a shared library the linker reads name@node as a symbol version)
+        if (!s->cpu_level.empty()) out += ".cpu." + s->cpu_level;
         return symbol_keys_[s] = out;
     }
 
@@ -2131,6 +2148,156 @@ private:
         return call;
     }
 
+    // --- std::fn_ptr: C's calling convention (spec 18) ------------------------------------------
+    // A std::fn_ptr is what C calls and what C hands over, so structs (and arrays) go by value as C
+    // passes them, in registers or memory; everything else is passed as in an Edax call.
+
+    struct FnPtrAbi {
+        llvm::FunctionType* type = nullptr;   // the function as C sees it
+        CSignature          sig;
+        llvm::AttributeList attrs;            // byval and sret, for the function and its calls
+    };
+
+    // Whether this target's C convention for structs is known (c_classify); elsewhere a fn_ptr
+    // passes structs as Edax does.
+    static bool c_structs_known() {
+        llvm::Triple triple(target_triple());
+        return (triple.getArch() == llvm::Triple::x86_64 && !triple.isOSWindows()) || triple.getArch() == llvm::Triple::aarch64;
+    }
+
+    // The Edax signature of the std::fn_ptr type `ct`: references as pointers.
+    llvm::FunctionType* fn_ptr_edax_type(const types::Type* ct) {
+        auto lowered = [&](const types::Type* t) -> llvm::Type* { return t->is(Kind::reference) ? ptr_type() : lower_type(t); };
+        std::vector<llvm::Type*> params;
+        for (std::size_t i = 0; i + 1 < ct->args.size(); ++i) params.push_back(lowered(ct->args[i]));
+        const types::Type* rt = ct->args.back();
+        return llvm::FunctionType::get(is_void(rt) ? llvm::Type::getVoidTy(ctx_) : lowered(rt), params, false);
+    }
+
+    // How C passes the parameters and result of a function with the Edax signature `edax`.
+    const FnPtrAbi& fn_ptr_abi(llvm::FunctionType* edax) {
+        if (auto it = fn_ptr_abis_.find(edax); it != fn_ptr_abis_.end()) return it->second;
+        FnPtrAbi abi;
+        std::vector<llvm::Type*> params;
+        auto classify = [&](llvm::Type* lt, bool result) -> CArg {
+            if (c_structs_known() && (lt->isStructTy() || lt->isArrayTy())) return c_classify(lt, result, Span{});
+            CArg a;
+            a.edax = lt;
+            return a;
+        };
+        bool returns = !edax->getReturnType()->isVoidTy();
+        if (returns) {
+            abi.sig.result = classify(edax->getReturnType(), true);
+            if (abi.sig.result.kind == CArg::Kind::memory) params.push_back(ptr_type());   // sret
+        }
+        for (llvm::Type* pt : edax->params()) {
+            CArg a  = classify(pt, false);
+            a.first = static_cast<unsigned>(params.size());
+            if (a.kind == CArg::Kind::direct) params.insert(params.end(), a.parts.begin(), a.parts.end());
+            else if (a.kind == CArg::Kind::memory) params.push_back(ptr_type());
+            else params.push_back(a.edax);
+            abi.sig.params.push_back(std::move(a));
+        }
+        llvm::Type* ret = !returns || abi.sig.result.kind == CArg::Kind::memory ? llvm::Type::getVoidTy(ctx_)
+                        : abi.sig.result.kind == CArg::Kind::direct
+                            ? (abi.sig.result.parts.size() == 1 ? abi.sig.result.parts[0] : llvm::StructType::get(ctx_, abi.sig.result.parts))
+                            : abi.sig.result.edax;
+        abi.type = llvm::FunctionType::get(ret, params, false);
+        for (const CArg& a : abi.sig.params) {
+            if (a.kind != CArg::Kind::memory || !a.byval) continue;
+            abi.attrs = abi.attrs.addParamAttribute(ctx_, a.first, llvm::Attribute::getWithByValType(ctx_, a.edax));
+            abi.attrs = abi.attrs.addParamAttribute(ctx_, a.first, llvm::Attribute::getWithAlignment(ctx_, llvm::Align(8)));
+        }
+        if (returns && abi.sig.result.kind == CArg::Kind::memory) {
+            abi.attrs = abi.attrs.addParamAttribute(ctx_, 0, llvm::Attribute::getWithStructRetType(ctx_, abi.sig.result.edax));
+            abi.attrs = abi.attrs.addParamAttribute(ctx_, 0, llvm::Attribute::NoAlias);
+        }
+        return fn_ptr_abis_.emplace(edax, std::move(abi)).first->second;
+    }
+
+    // Calls the std::fn_ptr `target` of type `ct` with Edax values; the result as an Edax value
+    // (a reference result is its address), or null for void.
+    llvm::Value* fn_ptr_call(const types::Type* ct, llvm::Value* target, const std::vector<llvm::Value*>& edax_args) {
+        const FnPtrAbi&   abi = fn_ptr_abi(fn_ptr_edax_type(ct));
+        const CSignature& sig = abi.sig;
+        std::vector<llvm::Value*> args;
+        llvm::AllocaInst* sret = nullptr;
+        if (sig.result.kind == CArg::Kind::memory) {
+            sret = entry_alloca(sig.result.edax, "fn_ptr_result");
+            args.push_back(sret);
+        }
+        for (std::size_t i = 0; i < edax_args.size() && i < sig.params.size(); ++i) {
+            const CArg& a = sig.params[i];
+            if (a.kind == CArg::Kind::direct) {
+                for (llvm::Value* part : c_split(a, edax_args[i])) args.push_back(part);
+            } else if (a.kind == CArg::Kind::memory) {
+                llvm::AllocaInst* copy = entry_alloca(a.edax, "fn_ptr_arg");
+                b_.CreateStore(edax_args[i], copy);
+                args.push_back(copy);
+            } else {
+                args.push_back(edax_args[i]);
+            }
+        }
+        llvm::CallInst* call = b_.CreateCall(abi.type, target, args);
+        call->setAttributes(abi.attrs);
+        if (sret) return b_.CreateLoad(sig.result.edax, sret);
+        if (sig.result.kind == CArg::Kind::direct) {
+            std::vector<llvm::Value*> parts;
+            if (sig.result.parts.size() == 1) parts.push_back(call);
+            else {
+                for (unsigned k = 0; k < sig.result.parts.size(); ++k) parts.push_back(b_.CreateExtractValue(call, k));
+            }
+            return c_join(sig.result, parts);
+        }
+        return abi.type->getReturnType()->isVoidTy() ? nullptr : call;
+    }
+
+    // The function C calls for the lambda function `fn` (its closure pointer first, null here) as a
+    // std::fn_ptr: it takes C's registers and memory and calls `fn` with Edax values.
+    llvm::Function* fn_ptr_entry(llvm::Function* fn) {
+        std::string name = fn->getName().str() + ".ptr";
+        if (llvm::Function* w = mod_->getFunction(name)) return w;
+        llvm::FunctionType* ft = fn->getFunctionType();
+        std::vector<llvm::Type*> edax_params(ft->param_begin() + 1, ft->param_end());
+        const FnPtrAbi& abi = fn_ptr_abi(llvm::FunctionType::get(ft->getReturnType(), edax_params, false));
+        auto* w = llvm::Function::Create(abi.type, llvm::Function::InternalLinkage, name, mod_.get());
+        w->setAttributes(abi.attrs);
+        llvm::IRBuilderBase::InsertPoint saved = b_.saveIP();
+        b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", w));
+        std::vector<llvm::Value*> args{llvm::ConstantPointerNull::get(llvm::PointerType::get(ctx_, 0))};
+        for (const CArg& c : abi.sig.params) {
+            if (c.kind == CArg::Kind::direct) {
+                std::vector<llvm::Value*> parts;
+                for (unsigned k = 0; k < c.parts.size(); ++k) parts.push_back(w->getArg(c.first + k));
+                args.push_back(c_join(c, parts));
+            } else if (c.kind == CArg::Kind::memory) {
+                args.push_back(b_.CreateLoad(c.edax, w->getArg(c.first)));
+            } else {
+                args.push_back(w->getArg(c.first));
+            }
+        }
+        llvm::Value* r = b_.CreateCall(fn, args);
+        if (abi.sig.result.kind == CArg::Kind::memory) {
+            b_.CreateStore(r, w->getArg(0));
+            b_.CreateRetVoid();
+        } else if (abi.sig.result.kind == CArg::Kind::direct) {
+            std::vector<llvm::Value*> parts = c_split(abi.sig.result, r);
+            if (parts.size() == 1) {
+                b_.CreateRet(parts[0]);
+            } else {
+                llvm::Value* agg = llvm::UndefValue::get(w->getReturnType());
+                for (unsigned k = 0; k < parts.size(); ++k) agg = b_.CreateInsertValue(agg, parts[k], k);
+                b_.CreateRet(agg);
+            }
+        } else if (w->getReturnType()->isVoidTy()) {
+            b_.CreateRetVoid();
+        } else {
+            b_.CreateRet(r);
+        }
+        b_.restoreIP(saved);
+        return w;
+    }
+
     // A function's result type; `deduce` uses the type the checker found (spec 15).
     const types::Type* result_type(const FunctionDecl& f, const std::map<const Symbol*, const types::Type*>* subst) {
         if (f.result->kind == TypeKind::deduce) {
@@ -2437,7 +2604,7 @@ private:
     // `variant`: the copy of a function with run_time entry checks that takes its caller's
     // location as a last parameter (see site_variant_of), or, `unchecked`, the copy without them
     // (see unchecked_variant_of).
-    void gen_function(const Symbol* s, llvm::Function* variant = nullptr, bool unchecked = false) {
+    void gen_function(const Symbol* s, llvm::Function* variant = nullptr, bool unchecked = false, const std::string* level = nullptr) {
         if (!s->versions.empty() && !variant) {
             gen_dispatcher(s);
             return;
@@ -2449,8 +2616,9 @@ private:
                           "not checked");
             return;
         }
-        site_arg_              = variant && !unchecked ? variant->getArg(static_cast<unsigned>(variant->arg_size() - 1)) : nullptr;
+        site_arg_              = variant && !unchecked && !level ? variant->getArg(static_cast<unsigned>(variant->arg_size() - 1)) : nullptr;
         skip_entry_checks_     = unchecked;
+        level_                 = level ? *level : s->cpu_level;
         auto* saved_insights   = options_.insights;
         if (variant) options_.insights = nullptr;   // insights describe each function once
         cur_                   = s->span;
@@ -2504,6 +2672,7 @@ private:
         inspect_          = false;
         site_arg_         = nullptr;
         skip_entry_checks_ = false;
+        level_.clear();
         options_.insights = saved_insights;
     }
 
@@ -3590,6 +3759,34 @@ private:
         fn->setLinkage(llvm::Function::InternalLinkage);
         unchecked_fns_[s] = fn;
         unchecked_queue_.push_back(s);
+        return fn;
+    }
+
+    // Whether a call from a multiversion copy may go to a copy of `s` made for the copy's CPU level: a Edax function
+    // with a body here, not a dispatcher, a copy, C's or a generator. (Wider vectors are passed in other registers
+    // at a higher level, so a callee at the build's level would read the wrong ones.)
+    bool varies_by_level(const Symbol* s) {
+        if (!s->versions.empty() || !s->cpu_level.empty() || from_shared_library(s)) return false;
+        const FunctionDecl* f = body_decl(s);
+        return f && f->body && !f->is_extern && !f->is_generator && !f->is_resumable && !(f->is_template && !s->template_of);
+    }
+
+    // The copy of `s` generated for the CPU level `level`: what a `@std::simd::multiversion` copy calls, and so on
+    // down (the documented "functions it calls are compiled for the same level")
+    llvm::Function* level_variant_of(const Symbol* s, const std::string& level) {
+        auto key = std::make_pair(s, level);
+        if (auto it = level_fns_.find(key); it != level_fns_.end()) return it->second;
+        llvm::Function* original = function_of(s);
+        auto* fn = llvm::Function::Create(original->getFunctionType(), llvm::Function::InternalLinkage, original->getName() + ".cpu." + level,
+                                          mod_.get());
+        fn->copyAttributesFrom(original);
+        fn->setLinkage(llvm::Function::InternalLinkage);
+        if (const CpuLevel* l = find_cpu_level(level)) {
+            fn->addFnAttr("target-cpu", l->llvm_cpu);
+            if (*l->llvm_features) fn->addFnAttr("target-features", l->llvm_features);
+        }
+        level_fns_[key] = fn;
+        level_queue_.push_back(key);
         return fn;
     }
 
@@ -5059,6 +5256,133 @@ private:
         unsupported(c.span, "this float method");
     }
 
+    // Lane-wise sin, cos, tan, exp, exp2, log, log2 and pow of a float vector, as inline polynomials: LLVM's
+    // intrinsics for these would become one libm call per lane. f32 pow runs in f64 lanes.
+    llvm::Value* vector_math(const std::string& name, llvm::Value* v, llvm::Value* y) {
+        auto*       vt   = llvm::cast<llvm::FixedVectorType>(v->getType());
+        unsigned    n    = vt->getNumElements();
+        bool        wide = vt->getElementType()->isDoubleTy();
+        if (name == "pow" && !wide) {
+            auto*        dt = llvm::FixedVectorType::get(llvm::Type::getDoubleTy(ctx_), n);
+            llvm::Value* r  = vector_math("pow", b_.CreateFPExt(v, dt), b_.CreateFPExt(y, dt));
+            return b_.CreateFPTrunc(r, vt);
+        }
+        unsigned    ib   = wide ? 64 : 32;
+        auto*       it   = llvm::FixedVectorType::get(llvm::IntegerType::get(ctx_, ib), n);
+        auto k   = [&](double d) -> llvm::Value* { return llvm::ConstantFP::get(vt, d); };
+        auto ki  = [&](std::int64_t d) -> llvm::Value* { return llvm::ConstantInt::get(it, static_cast<std::uint64_t>(d), true); };
+        // fused where the CPU level has it, else a multiply and an add (llvm.fma would be a call per lane there)
+        auto fma = [&](llvm::Value* a, llvm::Value* b, llvm::Value* c) { return b_.CreateIntrinsic(llvm::Intrinsic::fmuladd, {vt}, {a, b, c}); };
+        auto poly = [&](llvm::Value* x, std::initializer_list<double> cs) {   // cs from the highest power down
+            auto it2 = cs.begin();
+            llvm::Value* r = k(*it2++);
+            for (; it2 != cs.end(); ++it2) r = fma(r, x, k(*it2));
+            return r;
+        };
+        // round to nearest by adding and taking away 1.5 * 2^23 (2^52): no rounding instruction is needed before SSE4.1.
+        // Larger values are whole numbers already, and every caller clamps or reduces before they matter
+        auto rnd = [&](llvm::Value* x) {
+            llvm::Value* magic = k(wide ? 6755399441055744.0 : 12582912.0);
+            llvm::Value* r     = b_.CreateFSub(b_.CreateFAdd(x, magic), magic);
+            llvm::Value* big   = b_.CreateFCmpOGE(b_.CreateUnaryIntrinsic(llvm::Intrinsic::fabs, x), k(wide ? 4503599627370496.0 : 4194304.0));
+            return b_.CreateSelect(big, x, r);
+        };
+        // sin and cos: x = j * pi/2 + r with |r| <= pi/4; the quadrant j picks sin or cos of r and the sign
+        auto sincos = [&](llvm::Value* x, bool cosine) {
+            llvm::Value* j = rnd(b_.CreateFMul(x, k(0.63661977236758134308)));
+            llvm::Value* r;
+            if (wide) {
+                r = fma(j, k(-1.57079632673412561417e+00), x);
+                r = fma(j, k(-6.07710050630396597660e-11), r);
+                r = fma(j, k(-2.02226624871116645580e-21), r);
+            } else {
+                r = fma(j, k(-1.5703125), x);
+                r = fma(j, k(-4.837512969970703125e-4), r);
+                r = fma(j, k(-7.54978995489188216e-8), r);
+            }
+            llvm::Value* z = b_.CreateFMul(r, r);
+            llvm::Value* s;
+            llvm::Value* co;
+            if (wide) {
+                s  = fma(b_.CreateFMul(r, z), poly(z, {1.58969099521155010221e-10, -2.50507602534068634195e-08, 2.75573137070700676789e-06,
+                                                    -1.98412698298579493134e-04, 8.33333333332248946124e-03, -1.66666666666666324348e-01}), r);
+                co = fma(b_.CreateFMul(z, z), poly(z, {-1.13596475577881948265e-11, 2.08757232129817482790e-09, -2.75573143513906633035e-07,
+                                                    2.48015872894767294178e-05, -1.38888888888741095749e-03, 4.16666666666666019037e-02}),
+                         fma(z, k(-0.5), k(1.0)));
+            } else {
+                s  = fma(b_.CreateFMul(r, z), poly(z, {-1.9515295891e-4, 8.3321608736e-3, -1.6666654611e-1}), r);
+                co = fma(b_.CreateFMul(z, z), poly(z, {2.443315711809948e-5, -1.388731625493765e-3, 4.166664568298827e-2}),
+                         fma(z, k(-0.5), k(1.0)));
+            }
+            llvm::Value* q = b_.CreateFPToSI(j, it);
+            if (cosine) q = b_.CreateAdd(q, ki(1));
+            llvm::Value* odd  = b_.CreateICmpNE(b_.CreateAnd(q, ki(1)), ki(0));
+            llvm::Value* neg  = b_.CreateICmpNE(b_.CreateAnd(q, ki(2)), ki(0));
+            llvm::Value* pick = b_.CreateSelect(odd, co, s);
+            return b_.CreateSelect(neg, b_.CreateFNeg(pick), pick);
+        };
+        // e^x = 2^m * e^r with |r| <= ln2 / 2
+        auto expo = [&](llvm::Value* x) {
+            double hi = wide ? 709.78 : 88.72, lo = wide ? -708.39 : -87.33;
+            llvm::Value* xc = b_.CreateBinaryIntrinsic(llvm::Intrinsic::maxnum, b_.CreateBinaryIntrinsic(llvm::Intrinsic::minnum, x, k(hi)), k(lo));
+            llvm::Value* m  = rnd(b_.CreateFMul(xc, k(1.44269504088896340736)));
+            llvm::Value* r  = fma(m, k(wide ? -6.93147180369123816490e-01 : -0.693359375), xc);
+            r = fma(m, k(wide ? -1.90821492927058770002e-10 : 2.12194440e-4), r);
+            llvm::Value* e;
+            if (wide) {
+                e = poly(r, {1.0 / 6227020800.0, 1.0 / 479001600.0, 1.0 / 39916800.0, 1.0 / 3628800.0, 1.0 / 362880.0, 1.0 / 40320.0,
+                             1.0 / 5040.0, 1.0 / 720.0, 1.0 / 120.0, 1.0 / 24.0, 1.0 / 6.0, 0.5, 1.0, 1.0});
+            } else {
+                llvm::Value* p = poly(r, {1.9875691500e-4, 1.3981999507e-3, 8.3334519073e-3, 4.1665795894e-2, 1.6666665459e-1, 5.0000001201e-1});
+                e = fma(b_.CreateFMul(r, r), p, b_.CreateFAdd(r, k(1.0)));
+            }
+            // 2^m in halves, so m = 128 (or 1024) at the very top still fits in the exponent
+            llvm::Value* mi    = b_.CreateFPToSI(m, it);
+            llvm::Value* half  = b_.CreateAShr(mi, ki(1));
+            llvm::Value* rest  = b_.CreateSub(mi, half);
+            unsigned     shift = wide ? 52 : 23;
+            std::int64_t bias  = wide ? 1023 : 127;
+            auto scale = [&](llvm::Value* e2) { return b_.CreateBitCast(b_.CreateShl(b_.CreateAdd(e2, ki(bias)), ki(shift)), vt); };
+            llvm::Value* out = b_.CreateFMul(b_.CreateFMul(e, scale(half)), scale(rest));
+            out = b_.CreateSelect(b_.CreateFCmpOGT(x, k(hi)), k(std::numeric_limits<double>::infinity()), out);
+            out = b_.CreateSelect(b_.CreateFCmpOLT(x, k(lo)), k(0.0), out);
+            return b_.CreateSelect(b_.CreateFCmpUNO(x, x), x, out);
+        };
+        // ln x = e * ln2 + ln m, with m in [sqrt(1/2), sqrt(2)) and ln m from s = (m - 1) / (m + 1)
+        auto loga = [&](llvm::Value* x) {
+            unsigned     shift = wide ? 52 : 23;
+            std::int64_t bias  = wide ? 1023 : 127;
+            std::int64_t mant  = wide ? 0x000FFFFFFFFFFFFFll : 0x007FFFFFll;
+            llvm::Value* bits  = b_.CreateBitCast(x, it);
+            llvm::Value* e     = b_.CreateSub(b_.CreateLShr(bits, ki(shift)), ki(bias));
+            llvm::Value* m     = b_.CreateBitCast(b_.CreateOr(b_.CreateAnd(bits, ki(mant)), ki(bias << shift)), vt);
+            llvm::Value* big   = b_.CreateFCmpOGT(m, k(1.41421356237309504880));
+            m = b_.CreateSelect(big, b_.CreateFMul(m, k(0.5)), m);
+            e = b_.CreateSelect(big, b_.CreateAdd(e, ki(1)), e);
+            llvm::Value* s  = b_.CreateFDiv(b_.CreateFSub(m, k(1.0)), b_.CreateFAdd(m, k(1.0)));
+            llvm::Value* s2 = b_.CreateFMul(s, s);
+            llvm::Value* p  = wide ? poly(s2, {2.0 / 21, 2.0 / 19, 2.0 / 17, 2.0 / 15, 2.0 / 13, 2.0 / 11, 2.0 / 9, 2.0 / 7, 2.0 / 5, 2.0 / 3, 2.0})
+                                   : poly(s2, {2.0 / 9, 2.0 / 7, 2.0 / 5, 2.0 / 3, 2.0});
+            llvm::Value* lm = b_.CreateFMul(s, p);
+            llvm::Value* ef = b_.CreateSIToFP(e, vt);
+            llvm::Value* out = fma(ef, k(wide ? 6.93147180369123816490e-01 : 0.693359375), fma(ef, k(wide ? 1.90821492927058770002e-10 : -2.12194440e-4), lm));
+            out = b_.CreateSelect(b_.CreateFCmpOEQ(x, k(0.0)), k(-std::numeric_limits<double>::infinity()), out);
+            out = b_.CreateSelect(b_.CreateFCmpOEQ(x, k(std::numeric_limits<double>::infinity())), x, out);
+            return b_.CreateSelect(b_.CreateFCmpULT(x, k(0.0)), k(std::numeric_limits<double>::quiet_NaN()), out);
+        };
+        if (name == "sin") return sincos(v, false);
+        if (name == "cos") return sincos(v, true);
+        if (name == "tan") return b_.CreateFDiv(sincos(v, false), sincos(v, true));
+        if (name == "exp") return expo(v);
+        if (name == "exp2") return expo(b_.CreateFMul(v, k(0.69314718055994530942)));
+        if (name == "log") return loga(v);
+        if (name == "log2") return b_.CreateFMul(loga(v), k(1.44269504088896340736));
+        // pow: e^(y ln x) for x > 0; x^0 = 1; 0^y = 0 for y > 0 and infinity for y < 0; a negative x gives NaN
+        llvm::Value* r = expo(b_.CreateFMul(y, loga(v)));
+        r = b_.CreateSelect(b_.CreateFCmpOEQ(v, k(0.0)), b_.CreateSelect(b_.CreateFCmpOGT(y, k(0.0)), k(0.0), k(std::numeric_limits<double>::infinity())), r);
+        return b_.CreateSelect(b_.CreateFCmpOEQ(y, k(0.0)), k(1.0), r);
+    }
+
     llvm::Value* vector_method(CallExpr& c, MemberExpr& me, const types::Type* t, const std::string& name) {
         auto*        i64 = llvm::Type::getInt64Ty(ctx_);
         llvm::Value* v   = gen_expr(*me.object);
@@ -5108,6 +5432,8 @@ private:
             return b_.CreateAdd(b_.CreateMul(v, b), cc);
         }
         if (name == "sqrt") return b_.CreateUnaryIntrinsic(llvm::Intrinsic::sqrt, v);
+        if (name == "sin" || name == "cos" || name == "tan" || name == "exp" || name == "exp2" || name == "log" || name == "log2") return vector_math(name, v, nullptr);
+        if (name == "pow") return vector_math(name, v, arg(0));
         if (name == "floor") return b_.CreateUnaryIntrinsic(llvm::Intrinsic::floor, v);
         if (name == "ceil") return b_.CreateUnaryIntrinsic(llvm::Intrinsic::ceil, v);
         if (name == "round") return b_.CreateUnaryIntrinsic(llvm::Intrinsic::round, v);
@@ -5514,8 +5840,9 @@ private:
                 if (args[i]->getType()->isIntegerTy(1)) args[i] = b_.CreateZExt(args[i], llvm::Type::getInt8Ty(ctx_));
             }
         }
-        bool tracked = !indirect && has_run_time_entry_checks(s);
-        bool by_arg  = tracked && !imported && !f->is_extern && s->versions.empty() && !s->version_of && !from_shared_library(s);
+        bool tracked  = !indirect && has_run_time_entry_checks(s);
+        bool at_level = !level_.empty() && !indirect && !imported && varies_by_level(s);   // from a multiversion copy
+        bool by_arg   = tracked && !at_level && !imported && !f->is_extern && s->versions.empty() && !s->version_of && !from_shared_library(s);
         if (tracked && !by_arg) b_.CreateStore(loc_global(span), call_site_global());
         llvm::Value* call = nullptr;
         if (by_arg && checked_before) {   // EIR checked the entry checks at the call (E6b)
@@ -5548,6 +5875,7 @@ private:
         } else {
             call = indirect ? b_.CreateCall(function_type(s), indirect, args)   // a virtual or interface call
                  : imported ? c_call(function_of(s), args)                       // C's calling convention
+                 : at_level ? b_.CreateCall(level_variant_of(s, level_), args)
                             : b_.CreateCall(function_of(s), args);
         }
         if (tracked && !by_arg) b_.CreateStore(llvm::ConstantPointerNull::get(llvm::PointerType::get(ctx_, 0)), call_site_global());
@@ -5673,6 +6001,19 @@ private:
             main_in.push_back(v);
         }
         llvm::CallInst*     call   = b.CreateCall(edax_main_, main_in);
+        if (!lazy_tls_.empty() && target_platform().os == "linux") {
+            // the main thread's thread_locals go first, as another thread's go when it ends (glibc would run them in
+            // exit(), after the statics)
+            llvm::FunctionCallee tls_dtors = mod_->getOrInsertFunction("__call_tls_dtors", llvm::FunctionType::get(llvm::Type::getVoidTy(ctx_), {}, false));
+            if (auto* f = llvm::dyn_cast<llvm::Function>(tls_dtors.getCallee())) f->setLinkage(llvm::GlobalValue::ExternalWeakLinkage);
+            llvm::BasicBlock* call_them = llvm::BasicBlock::Create(ctx_, "tls_dtors", entry);
+            llvm::BasicBlock* after     = llvm::BasicBlock::Create(ctx_, "statics", entry);
+            b.CreateCondBr(b.CreateICmpNE(tls_dtors.getCallee(), llvm::ConstantPointerNull::get(ptr)), call_them, after);
+            b.SetInsertPoint(call_them);
+            b.CreateCall(tls_dtors);
+            b.CreateBr(after);
+            b.SetInsertPoint(after);
+        }
         b.CreateCall(emit_drop_singletons());
         b.CreateCall(mod_->getOrInsertFunction("free", llvm::FunctionType::get(llvm::Type::getVoidTy(ctx_), {ptr}, false)), {array});
         const types::Type*  result = f->result ? tc_.lower(*f->result, sema::substitution_of(main)) : nullptr;
@@ -6421,7 +6762,11 @@ private:
         switch (e.kind) {
         case ExprKind::path: {
             const Symbol* s = e.as<PathExpr>().symbol;
-            if (s && s->kind == SymbolKind::global) return global_of(s);
+            if (s && s->kind == SymbolKind::global) {
+                llvm::GlobalVariable* gv = global_of(s);
+                if (auto lazy = lazy_tls_.find(s); lazy != lazy_tls_.end()) return b_.CreateCall(lazy->second, {});   // made on first use
+                return gv;
+            }
             if (!s || s->kind != SymbolKind::local) unsupported(e.span, "this place");
             auto it = locals_.find(s);
             if (it == locals_.end()) unsupported(e.span, "this name");
@@ -7386,6 +7731,10 @@ private:
         const types::Type* t = types::strip_ref(v.type);
         switch (v.kind) {
         case ct::Value::Kind::integer: {
+            if (t && (t->is(Kind::nullptr_) || !lower_type(t)->isIntegerTy())) {   // nullptr: the one pointer computed at compile time
+                if (v.integer != 0) return nullptr;
+                return llvm::ConstantPointerNull::get(llvm::PointerType::get(ctx_, 0));
+            }
             auto* lt = llvm::cast<llvm::IntegerType>(lower_type(t));
             return llvm::ConstantInt::get(ctx_, wide(v.integer, lt->getBitWidth()));
         }
@@ -7540,7 +7889,9 @@ private:
     llvm::Constant* constant_of(const ct::Value& v, llvm::Type* lt) {
         const types::Type* t = types::strip_ref(v.type);
         switch (v.kind) {
-        case ct::Value::Kind::integer: return llvm::ConstantInt::get(ctx_, wide(v.integer, lt->getIntegerBitWidth()));
+        case ct::Value::Kind::integer:
+            if (lt->isPointerTy()) return v.integer == 0 ? llvm::ConstantPointerNull::get(llvm::cast<llvm::PointerType>(lt)) : nullptr;   // nullptr
+            return llvm::ConstantInt::get(ctx_, wide(v.integer, lt->getIntegerBitWidth()));
         case ct::Value::Kind::floating: return float_constant(v, lt);
         case ct::Value::Kind::boolean: return llvm::ConstantInt::getBool(ctx_, v.boolean);
         case ct::Value::Kind::character: return llvm::ConstantInt::get(lt, static_cast<std::uint64_t>(v.character));
@@ -8005,7 +8356,8 @@ private:
 
     std::map<const Symbol*, llvm::GlobalVariable*> globals_;
     std::map<const Symbol*, llvm::Function*>       global_inits_;
-    std::map<const Symbol*, llvm::Function*>       singleton_drops_;   // the destructor of each singleton that needs one
+    std::map<const Symbol*, llvm::Function*>       singleton_drops_;   // the destructor of each singleton or static that needs one
+    std::map<const Symbol*, llvm::Function*>       lazy_tls_;          // a thread_local made on first use: the function giving its address
     std::deque<const Symbol*>                      global_queue_;
 
     // The storage of a global variable. Its initializer runs at startup (edax_init_globals).
@@ -8023,14 +8375,24 @@ private:
         }
         const auto&              v     = g->decl->as<VariableDecl>();
         const types::Type*       vt    = tc_.lower(*v.type, sema::substitution_of(g));
-        if (needs_drop(vt) && v.storage != Storage::singleton_ && v.storage != Storage::compile_time) {   // compile_time: static data, never destroyed
-            unsupported(v.span, "global variables that need a destructor");
+        // A thread_local that needs a destructor (spec 27): its storage is the value and a flag "seen", and every use
+        // goes through a function that, the first time on a thread, has it destroyed when the thread ends (its first
+        // value is still the constant computed at compile time)
+        bool                     lazy  = v.storage == Storage::thread_local_ && needs_drop(vt);
+        if (lazy && needs_drop(vt)) {
+            const std::string& os = target_platform().os;
+            if (os != "linux") unsupported(v.span, std::format("a thread_local that needs a destructor on {}", os.empty() ? "this target" : os));
         }
         llvm::Type*              t     = lower_type(vt);
         std::vector<std::string> parts = symbol_scope(g);
         parts.push_back(g->name);
-        auto* gv = new llvm::GlobalVariable(*mod_, t, false, llvm::GlobalValue::InternalLinkage,
-                                            llvm::Constant::getNullValue(t), "rg_" + mangle_parts(parts));
+        llvm::Type*              held  = lazy ? static_cast<llvm::Type*>(llvm::StructType::get(ctx_, {t, llvm::Type::getInt8Ty(ctx_)})) : t;
+        auto* gv = new llvm::GlobalVariable(*mod_, held, false, llvm::GlobalValue::InternalLinkage,
+                                            llvm::Constant::getNullValue(held), "rg_" + mangle_parts(parts));
+        if (lazy) {
+            lazy_tls_[g] = llvm::Function::Create(llvm::FunctionType::get(ptr_type(), {}, false), llvm::Function::InternalLinkage,
+                                                  "tls_" + mangle_parts(parts), mod_.get());
+        }
         if (v.storage == Storage::thread_local_) {   // one copy per thread (spec 27)
             gv->setThreadLocalMode(own_tls_model());
         }
@@ -8041,7 +8403,10 @@ private:
                 gv->setThreadLocalMode(from_shared_library(g) ? llvm::GlobalValue::InitialExecTLSModel
                                                               : llvm::GlobalValue::GeneralDynamicTLSModel);
             }
-            if (from_shared_library(g)) return gv;   // initialized by the library when it is loaded
+            if (from_shared_library(g)) {   // initialized by the library when it is loaded
+                if (lazy) global_queue_.push_back(g);   // ...but made on first use by whoever uses it first
+                return gv;
+            }
         }
         global_queue_.push_back(g);
         return gv;
@@ -8058,6 +8423,10 @@ private:
             if (!c) unsupported(v.span, "storing this compile_time constant in the program");
             gv->setInitializer(c);
             gv->setConstant(true);
+            return;
+        }
+        if (auto lazy = lazy_tls_.find(g); lazy != lazy_tls_.end()) {
+            gen_lazy_thread_local(g, lazy->second);
             return;
         }
         if (v.storage == Storage::thread_local_) {   // the initial value is a constant: no code runs per thread
@@ -8079,21 +8448,92 @@ private:
         locals_.clear();
         loops_.clear();
         b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", init));
+        auto saved_scopes = std::exchange(scopes_, {});
+        open_scope();   // the temporaries of the initializer end with it
         if (v.init) {
-            b_.CreateStore(gen_expr(*v.init), gv);
+            llvm::Value* first = gen_expr(*v.init);
+            const types::Type* vt = tc_.lower(*v.type, sema::substitution_of(g));
+            if (v.init->constant && v.storage == Storage::static_ && needs_drop(vt)) {
+                // a value computed at compile time keeps its texts and elements in read-only memory: the static gets
+                // its own copy, which it can change and its destructor frees
+                llvm::Value* held = entry_alloca(lower_type(vt), "constant");
+                b_.CreateStore(first, held);
+                first = clone_value(vt, held);
+            }
+            b_.CreateStore(first, gv);
         } else if (v.storage == Storage::singleton_) {   // `singleton T name;`: T's default
             b_.CreateStore(default_value(tc_.lower(*v.type, sema::substitution_of(g)), v.span), gv);
         }
+        close_scope();
+        scopes_ = std::move(saved_scopes);
         b_.CreateRetVoid();
         cur_fn_ = saved_fn;
         self_   = saved_self;
         locals_ = saved_locals;
         b_.restoreIP(saved_ip);
         global_inits_[g] = init;
-        if (v.storage == Storage::singleton_) {   // destroyed after main, in the reverse order (singletons)
+        if (v.storage == Storage::singleton_ || v.storage == Storage::static_) {   // destroyed after main, in the reverse order
             const types::Type* vt = tc_.lower(*v.type, sema::substitution_of(g));
             if (needs_drop(vt)) singleton_drops_[g] = drop_function(vt);
         }
+    }
+
+    // The function giving the address of the thread_local `g` that is made on first use (see global_of): the first
+    // call on a thread marks it made, stores its first value and, when it needs one, has its destructor run when the
+    // thread ends (__cxa_thread_atexit_impl on Linux: the program or library stays loaded until then)
+    void gen_lazy_thread_local(const Symbol* g, llvm::Function* fn) {
+        const auto&           v  = g->decl->as<VariableDecl>();
+        llvm::GlobalVariable* gv = globals_[g];
+        const types::Type*    vt = tc_.lower(*v.type, sema::substitution_of(g));
+        llvm::Type*           held = gv->getValueType();
+        if (v.init && !gv->isDeclaration()) {   // every thread's copy starts as the constant (and not seen yet)
+            llvm::Type*     t = llvm::cast<llvm::StructType>(held)->getElementType(0);
+            llvm::Constant* c = v.init->constant ? constant_of(*v.init->constant, t) : nullptr;
+            if (!c) unsupported(v.init->span, "this initial value of a thread_local (it must be a constant)");
+            gv->setInitializer(llvm::ConstantStruct::get(llvm::cast<llvm::StructType>(held), {c, llvm::ConstantInt::get(llvm::Type::getInt8Ty(ctx_), 0)}));
+        }
+        llvm::IRBuilderBase::InsertPoint saved_ip = b_.saveIP();
+        llvm::Function*                  saved_fn = cur_fn_;
+        llvm::Value*                     saved_self = self_;
+        auto                             saved_locals = locals_;
+        cur_fn_ = fn;
+        self_   = nullptr;
+        locals_.clear();
+        loops_.clear();
+        fn->addFnAttr(llvm::Attribute::NoUnwind);
+        llvm::BasicBlock* entry = llvm::BasicBlock::Create(ctx_, "entry", fn);
+        llvm::BasicBlock* make  = llvm::BasicBlock::Create(ctx_, "make", fn);
+        llvm::BasicBlock* made  = llvm::BasicBlock::Create(ctx_, "made", fn);
+        b_.SetInsertPoint(entry);
+        llvm::Value* value = b_.CreateStructGEP(held, gv, 0);
+        llvm::Value* flag  = b_.CreateStructGEP(held, gv, 1);
+        b_.CreateCondBr(b_.CreateICmpNE(b_.CreateLoad(llvm::Type::getInt8Ty(ctx_), flag), llvm::ConstantInt::get(llvm::Type::getInt8Ty(ctx_), 0)),
+                        made, make);
+        b_.SetInsertPoint(make);
+        b_.CreateStore(llvm::ConstantInt::get(llvm::Type::getInt8Ty(ctx_), 1), flag);
+        // its first value (the constant every thread starts with) keeps its texts and elements in read-only memory:
+        // the thread gets its own copy, which it can change and its destructor frees
+        llvm::Value* here = value;
+        b_.CreateStore(clone_value(vt, here), here);
+        if (needs_drop(vt)) {
+            llvm::Function* drop = drop_function(vt);
+            auto*           ptr  = ptr_type();
+            llvm::GlobalVariable* dso = mod_->getNamedGlobal("__dso_handle");
+            if (!dso) {
+                dso = new llvm::GlobalVariable(*mod_, llvm::Type::getInt8Ty(ctx_), false, llvm::GlobalValue::ExternalLinkage, nullptr, "__dso_handle");
+                dso->setVisibility(llvm::GlobalValue::HiddenVisibility);
+            }
+            llvm::FunctionCallee at_exit = mod_->getOrInsertFunction("__cxa_thread_atexit_impl",
+                llvm::FunctionType::get(llvm::Type::getInt32Ty(ctx_), {ptr, ptr, ptr}, false));
+            b_.CreateCall(at_exit, {drop, here, dso});
+        }
+        b_.CreateBr(made);
+        b_.SetInsertPoint(made);
+        b_.CreateRet(value);
+        cur_fn_ = saved_fn;
+        self_   = saved_self;
+        locals_ = saved_locals;
+        b_.restoreIP(saved_ip);
     }
 
     // edax_drop_singletons: destroys the singletons the program made, the last made first.
@@ -8170,6 +8610,9 @@ private:
     std::deque<const Symbol*>                    site_queue_;
     std::map<const Symbol*, llvm::Function*>     unchecked_fns_;
     std::deque<const Symbol*>                    unchecked_queue_;
+    std::map<std::pair<const Symbol*, std::string>, llvm::Function*> level_fns_;     // level_variant_of
+    std::deque<std::pair<const Symbol*, std::string>>               level_queue_;
+    std::string                                  level_;        // the CPU level of the body being generated, "" for the build's
     bool                                         skip_entry_checks_ = false;   // generating an unchecked_variant_of
     llvm::Value*                                 site_arg_ = nullptr;
     std::map<std::uint32_t, std::string>         file_levels_;
@@ -8177,6 +8620,7 @@ private:
     bool                                         alias_attributes_ = true;
     std::map<const Symbol*, llvm::Function*>     drop_fns_;
     std::map<llvm::Function*, CSignature>        c_sigs_;   // extern functions: how C passes their structs
+    std::map<llvm::FunctionType*, FnPtrAbi>      fn_ptr_abis_;   // std::fn_ptr types: C's calling convention for them
     std::deque<const Symbol*>                    drop_queue_;
     std::map<const Symbol*, llvm::Function*>     clone_fns_;
     std::set<const Expr*>                        converting_;
@@ -8430,18 +8874,7 @@ private:
                                                : llvm::ConstantPointerNull::get(llvm::PointerType::get(ctx_, 0));
             return b_.CreateInsertValue(r, drop, 2);
         }
-        std::string name = fn->getName().str() + ".ptr";
-        if (llvm::Function* w = mod_->getFunction(name)) return w;
-        std::vector<llvm::Type*> params(fn->getFunctionType()->param_begin() + 1, fn->getFunctionType()->param_end());
-        auto* w = llvm::Function::Create(llvm::FunctionType::get(fn->getReturnType(), params, false), llvm::Function::InternalLinkage,
-                                         name, mod_.get());
-        llvm::IRBuilder<> b(llvm::BasicBlock::Create(ctx_, "entry", w));
-        std::vector<llvm::Value*> args{llvm::ConstantPointerNull::get(llvm::PointerType::get(ctx_, 0))};
-        for (llvm::Argument& a : w->args()) args.push_back(&a);
-        llvm::Value* r = b.CreateCall(fn, args);
-        if (w->getReturnType()->isVoidTy()) b.CreateRetVoid();
-        else b.CreateRet(r);
-        return w;
+        return fn_ptr_entry(fn);
     }
 
     // EIR's call of a virtual method (the object's address first) or of an interface's (its
@@ -8545,6 +8978,11 @@ private:
             }
             params.push_back(ptr_type());
         }
+        if (ct->is(Kind::fn_ptr)) {
+            std::vector<llvm::Value*> edax(ops.begin() + 1, ops.end());
+            llvm::Value* v = fn_ptr_call(ct, target, edax);
+            return r.type->is(Kind::void_) || r.type->is(Kind::never) ? nullptr : v;
+        }
         for (std::size_t i = 1; i < ops.size(); ++i) {
             values.push_back(ops[i]);
             params.push_back(ct->args[i - 1]->is(Kind::reference) ? ptr_type() : lower_type(ct->args[i - 1]));
@@ -8584,7 +9022,8 @@ private:
         }
         const types::Type* rt  = t->args.back();
         llvm::Type*        ret = is_void(rt) ? llvm::Type::getVoidTy(ctx_) : rt->is(Kind::reference) ? ptr_type() : lower_type(rt);
-        llvm::Value* r = b_.CreateCall(llvm::FunctionType::get(ret, params, false), target, values);
+        llvm::Value* r = t->is(Kind::fn_ptr) ? fn_ptr_call(t, target, values)
+                                             : b_.CreateCall(llvm::FunctionType::get(ret, params, false), target, values);
         if (rt->is(Kind::reference)) return b_.CreateLoad(lower_type(types::strip_ref(rt)), r);
         return r;
     }
@@ -9560,7 +9999,7 @@ struct LoopCheckVersioning : llvm::PassInfoMixin<LoopCheckVersioning> {
         for (int hops = 0; hops < 4; ++hops) {
             if (llvm::isa<llvm::UnreachableInst>(b->getTerminator())) return b;
             auto* br = llvm::dyn_cast<llvm::BranchInst>(b->getTerminator());
-            if (!br || br->isConditional() || b->getFirstNonPHIOrDbg() != br) return nullptr;
+            if (!br || br->isConditional() || &*b->getFirstNonPHIOrDbg() != br) return nullptr;   // an instruction (LLVM 18, 19) or an iterator (20)
             b = br->getSuccessor(0);
         }
         return nullptr;
@@ -10384,7 +10823,13 @@ void register_edax_passes(llvm::PassBuilder& pb) {
         fpm.addPass(SpanAliasScopes());
     });
     pb.registerPeepholeEPCallback([](llvm::FunctionPassManager& fpm, llvm::OptimizationLevel) { fpm.addPass(SplitAggregateChoices()); });
+#if LLVM_VERSION_MAJOR >= 20   // the callback also gets the LTO phase
+    pb.registerOptimizerEarlyEPCallback([](llvm::ModulePassManager& mpm, llvm::OptimizationLevel, llvm::ThinOrFullLTOPhase) {
+        mpm.addPass(UnfoldSelfCalls());
+    });
+#else
     pb.registerOptimizerEarlyEPCallback([](llvm::ModulePassManager& mpm, llvm::OptimizationLevel) { mpm.addPass(UnfoldSelfCalls()); });
+#endif
     pb.registerVectorizerStartEPCallback([](llvm::FunctionPassManager& fpm, llvm::OptimizationLevel) {
         fpm.addPass(ConditionalStoreSelect());
         fpm.addPass(llvm::InstCombinePass());
@@ -11610,9 +12055,51 @@ std::unique_ptr<llvm::Module> unit_module(llvm::Module& whole, const Units& unit
     return part;
 }
 
+// An object of the cache that a thread of this edaxc is making (targets built at the same time
+// share the units of the standard library). The first thread to ask makes it; the others wait
+// for it without holding a job slot, and make it themselves only if it failed.
+class InFlight {
+public:
+    explicit InFlight(std::string path) : path_(std::move(path)) {
+        std::unique_lock<std::mutex> guard(lock_);
+        while (making_.contains(path_)) {
+            guard.unlock();
+            {
+                jobs::Pause                  pause;
+                std::unique_lock<std::mutex> waiting(lock_);
+                done_.wait(waiting, [&] { return !making_.contains(path_); });
+            }
+            guard.lock();
+            std::error_code ec;
+            if (std::filesystem::file_size(path_, ec) > 0 && !ec) return;
+        }
+        making_.insert(path_);
+        mine_ = true;
+    }
+    ~InFlight() {
+        if (!mine_) return;
+        {
+            std::lock_guard<std::mutex> guard(lock_);
+            making_.erase(path_);
+        }
+        done_.notify_all();
+    }
+    InFlight(const InFlight&)            = delete;
+    InFlight& operator=(const InFlight&) = delete;
+    bool mine() const { return mine_; }
+
+private:
+    std::string                         path_;
+    bool                                mine_ = false;
+    static inline std::mutex            lock_;
+    static inline std::condition_variable done_;
+    static inline std::set<std::string> making_;
+};
+
 // Compiles `mod` unit by unit through the cache; `objects` gets the object files to link.
 bool compile_units(llvm::Module& mod, const llvm::Target* target, const std::string& triple_name, const std::string& cache_dir,
-                   const std::string& default_level, bool asan, bool tsan, std::vector<std::string>& objects, std::string& error) {
+                   const std::string& default_level, bool asan, bool tsan, std::vector<std::string>& objects, std::string& error,
+                   const std::function<void(std::size_t, std::size_t)>& progress) {
     Units units(mod);
     units.default_level = default_level;
     // A function or global another unit uses becomes visible to the other objects of the
@@ -11676,40 +12163,48 @@ bool compile_units(llvm::Module& mod, const llvm::Target* target, const std::str
         }
         objects.push_back(path);
     }
-    // The units that aren't cached yet, in parallel: each worker has its own LLVM context.
+    // The units that aren't cached yet, in parallel: each worker has its own LLVM context, and the
+    // CPU level of the thread that builds the target.
     std::vector<std::string> errors(misses.size());
-    std::atomic<std::size_t> next{0};
-    auto work = [&] {
-        for (std::size_t i; (i = next.fetch_add(1)) < misses.size();) {
-            const Miss& m = misses[i];
-            llvm::LLVMContext ctx;
-            llvm::SMDiagnostic err;
-            std::unique_ptr<llvm::Module> part =
-                llvm::parseIR(llvm::MemoryBufferRef(llvm::StringRef(m.text.data(), m.text.size()), "edax-unit.bc"), err, ctx);
-            if (!part) {
-                std::string text;
-                llvm::raw_string_ostream os(text);
-                err.print("edaxc", os);
-                errors[i] = "internal error: a unit's LLVM IR does not parse\n" + text;
-                continue;
-            }
-            // Written next to its final name and renamed: another edaxc may be writing it too.
-            std::string temporary = std::format("{}.tmp{}-{}", m.path, llvm::sys::Process::getProcessId(), i);
-            if (!emit_object(*part, target, triple_name, m.level, asan, tsan, temporary, errors[i])) {
-                llvm::sys::fs::remove(temporary);
-                continue;
-            }
-            if (std::error_code ec = llvm::sys::fs::rename(temporary, m.path)) {
-                errors[i] = "cannot write " + m.path + ": " + ec.message();
-                llvm::sys::fs::remove(temporary);
-            }
+    std::atomic<std::size_t> finished{hits};
+    std::mutex               reporting;
+    std::string              cpu_level = g_cpu_level;
+    if (progress) progress(hits, units.members.size());
+    auto compile = [&](std::size_t i) {
+        const Miss& m = misses[i];
+        InFlight flight(m.path);
+        if (!flight.mine()) return;
+        llvm::LLVMContext ctx;
+        llvm::SMDiagnostic err;
+        std::unique_ptr<llvm::Module> part =
+            llvm::parseIR(llvm::MemoryBufferRef(llvm::StringRef(m.text.data(), m.text.size()), "edax-unit.bc"), err, ctx);
+        if (!part) {
+            std::string text;
+            llvm::raw_string_ostream os(text);
+            err.print("edaxc", os);
+            errors[i] = "internal error: a unit's LLVM IR does not parse\n" + text;
+            return;
+        }
+        // Written next to its final name and renamed: another edaxc may be writing it too.
+        static std::atomic<std::size_t> written{0};
+        std::string temporary = std::format("{}.tmp{}-{}", m.path, llvm::sys::Process::getProcessId(), written++);
+        if (!emit_object(*part, target, triple_name, m.level, asan, tsan, temporary, errors[i])) {
+            llvm::sys::fs::remove(temporary);
+            return;
+        }
+        if (std::error_code ec = llvm::sys::fs::rename(temporary, m.path)) {
+            errors[i] = "cannot write " + m.path + ": " + ec.message();
+            llvm::sys::fs::remove(temporary);
         }
     };
-    unsigned threads = std::max(1u, std::min<unsigned>(std::thread::hardware_concurrency(), static_cast<unsigned>(misses.size())));
-    std::vector<std::thread> pool;
-    for (unsigned t = 1; t < threads; ++t) pool.emplace_back(work);
-    work();
-    for (std::thread& t : pool) t.join();
+    jobs::parallel_for(misses.size(), [&](std::size_t i) {
+        g_cpu_level = cpu_level;
+        compile(i);
+        std::size_t n = ++finished;
+        if (!progress) return;
+        std::lock_guard<std::mutex> guard(reporting);
+        progress(n, units.members.size());
+    });
     for (const std::string& e : errors) {
         if (!e.empty()) {
             error = e;
@@ -11740,7 +12235,8 @@ bool compile_units(llvm::Module& mod, const llvm::Target* target, const std::str
 // changed and the units that imported from them.
 // EDAX_THINLTO=off keeps optimized builds in one module.
 bool compile_thin(llvm::Module& mod, const llvm::Target* target, const std::string& triple_name, const std::string& cache_dir,
-                  const std::string& level, const std::string& work_dir, std::vector<std::string>& objects, std::string& error) {
+                  const std::string& level, const std::string& work_dir, std::vector<std::string>& objects, std::string& error,
+                  const std::function<void(std::size_t, std::size_t)>& progress) {
     Units units(mod);
     units.default_level = level;
     for (const auto& [gv, unit] : units.of) {   // what another unit uses: visible to the program's objects only
@@ -11797,17 +12293,21 @@ bool compile_thin(llvm::Module& mod, const llvm::Target* target, const std::stri
         parts.push_back(std::move(p));
     }
     std::vector<std::string> errors(missing.size());
-    std::atomic<std::size_t> next{0};
-    auto work = [&] {
-        for (std::size_t i; (i = next.fetch_add(1)) < missing.size();) {
-            thin_prelink(job, parts[missing[i]].text, parts[missing[i]].path, errors[i]);
+    std::atomic<std::size_t> finished{parts.size() - missing.size()};
+    std::mutex               reporting;
+    std::string              cpu_level = g_cpu_level;
+    if (progress) progress(finished, parts.size());
+    jobs::parallel_for(missing.size(), [&](std::size_t i) {
+        g_cpu_level = cpu_level;
+        {
+            InFlight flight(parts[missing[i]].path);
+            if (flight.mine()) thin_prelink(job, parts[missing[i]].text, parts[missing[i]].path, errors[i]);
         }
-    };
-    unsigned threads = std::max(1u, std::min<unsigned>(std::thread::hardware_concurrency(), static_cast<unsigned>(missing.size())));
-    std::vector<std::thread> pool;
-    for (unsigned t = 1; t < threads; ++t) pool.emplace_back(work);
-    work();
-    for (std::thread& t : pool) t.join();
+        std::size_t n = ++finished;
+        if (!progress) return;
+        std::lock_guard<std::mutex> guard(reporting);
+        progress(n, parts.size());
+    });
     for (const std::string& e : errors) {
         if (!e.empty()) {
             error = e;
@@ -11990,12 +12490,12 @@ bool build_module(std::unique_ptr<llvm::Module> mod, const std::string& out_path
         mod->setDataLayout(machine->createDataLayout());
         std::string work = out_path + ".thin";
         std::filesystem::create_directories(work);
-        if (!compile_thin(*mod, target, triple_name, thin_dir, level, work, objects, error)) return false;
+        if (!compile_thin(*mod, target, triple_name, thin_dir, level, work, objects, error, codegen.progress)) return false;
     } else if (!cache_dir.empty()) {
         set_target_triple(*mod, triple_name);
         std::unique_ptr<llvm::TargetMachine> machine(make_target_machine(target, triple_name, llvm::TargetOptions(), llvm::CodeGenOptLevel::None));
         mod->setDataLayout(machine->createDataLayout());
-        if (!compile_units(*mod, target, triple_name, cache_dir, codegen.optimization, asan, tsan, objects, error)) return false;
+        if (!compile_units(*mod, target, triple_name, cache_dir, codegen.optimization, asan, tsan, objects, error, codegen.progress)) return false;
         temporary = false;
     } else {
         // An optimized executable with nothing else linked in is the whole program: nothing
@@ -12130,7 +12630,7 @@ TargetPlatform platform_for(const std::string& triple_name, const CpuLevel* leve
 } // namespace
 
 const TargetPlatform& target_platform() {
-    static TargetPlatform current;
+    thread_local TargetPlatform current;
     current = platform_for(target_triple(), current_cpu_level());
     if (g_description) {
         current.os           = g_description->os;
@@ -12156,6 +12656,7 @@ TargetPlatform host_platform() {
 bool set_build_cpu(const std::string& level, std::string& error) {
     if (level.empty()) {
         g_cpu_level.clear();
+        if (std::this_thread::get_id() == g_first_thread) g_cpu_level_of_first_thread.clear();
         return true;
     }
     const CpuLevel* l = find_cpu_level(level);
@@ -12169,6 +12670,7 @@ bool set_build_cpu(const std::string& level, std::string& error) {
         return false;
     }
     g_cpu_level = level;
+    if (std::this_thread::get_id() == g_first_thread) g_cpu_level_of_first_thread = level;
     return true;
 }
 

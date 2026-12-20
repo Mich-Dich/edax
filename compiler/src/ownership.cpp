@@ -819,6 +819,9 @@ private:
         }
         case ExprKind::member:
         case ExprKind::index: break;
+        case ExprKind::call:   // a call that gives a reference (`first(xs)`, `map.get(k).value_or(...)`) names a place
+            if (e.type && e.type->is(Kind::reference)) break;
+            return;
         default: return;   // temporaries are moved
         }
         const Type* t = types::strip_ref(e.type);

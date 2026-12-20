@@ -57,7 +57,7 @@ compile_time std::graphics::api gl_21 = std::graphics::api{
 
 void setup(gl::functions<gl_21>& f) {
     mut u32 vao = 0;
-    unsafe { f.glGenVertexArrays(1, mut &vao); }
+    unsafe { f.glGenVertexArrays(1, std::raw::address_of(mut vao)); }
     // error: glGenVertexArrays isn't in OpenGL Compatibility 2.1: it is in OpenGL Core 3.2+,
     //        OpenGL Compatibility 3.0+, OpenGL ES 3.0+
 }
@@ -108,9 +108,9 @@ namespace vk = std::graphics::vulkan;
 
 vk::VkApplicationInfo application = vk::VkApplicationInfo{ .apiVersion = vk::make_version(vk_14.version) };
 vk::VkInstanceCreateInfo info = vk::VkInstanceCreateInfo{
-    .pApplicationInfo        = &application,
+    .pApplicationInfo        = std::raw::address_of(application),
     .enabledExtensionCount   = 2,
-    .ppEnabledExtensionNames = cast::reinterpret<std::raw_ptr<std::raw_ptr<u8>>>(&extensions),
+    .ppEnabledExtensionNames = cast::reinterpret<std::raw_ptr<std::raw_ptr<u8>>>(std::raw::address_of(extensions)),
 };
 ```
 - `vk::make_version(v)` is `VK_MAKE_API_VERSION(0, major, minor, patch)`; `vk::version_of(packed)` turns a packed version back into a `std::version`.

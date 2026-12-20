@@ -1,7 +1,6 @@
 // feature 09: the spec's counter module (spec 06), header part.
 namespace counter {
     class counter {
-    public:
         u32  get();
         void inc() mut;
         static counter starting_at(u32 value);

@@ -46,8 +46,7 @@ namespace std::audio::alsa {
 
     // libasound and its functions, shared by a system and the streams it opened (a stream may
     // outlive its system): the library stays loaded until the last of them is gone.
-    class library : unsafe std::sendable, unsafe std::shareable {
-    public:
+    class library : unsafe std::shareable {
         // libasound.so.2, or none when it isn't there or lacks a function std::audio uses. ALSA's
         // own messages on stderr ("ALSA lib pcm.c: Unknown PCM ...") are turned off: std::audio
         // reports failures as error values.
@@ -61,7 +60,6 @@ namespace std::audio::alsa {
 
     // An open PCM (snd_pcm_t*), handed from the thread that opened it to the stream's audio thread.
     class pcm : unsafe std::sendable {
-    public:
         static pcm make(std::raw_ptr<mut u8> handle);
 
         std::raw_ptr<mut u8> handle();

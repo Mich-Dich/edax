@@ -1,5 +1,7 @@
 # Generators and Resumable Functions
 
+> **Experimental:** generators, resumable functions and fibers are implemented but still change; code that uses them may need updates.
+
 > **Implemented:** generators (rule 1) with `std::sequence<T>` and `std::boxed_generator<T>`; resumable functions
 > (rule 2) with `std::awaitable<U>` and `std::boxed_awaitable<T>`; fibers (rule 3) with `std::raw::stack_switch` and `std::fiber`.
 > Both are compiled from the mid-level IR

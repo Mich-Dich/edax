@@ -7,9 +7,7 @@ struct item {
 }
 
 class bag {
-public:
     std::darray<item> empty_out() mut { return items; }      //~ error[E5001]
-private:
     std::darray<item> items = default;
 }
 

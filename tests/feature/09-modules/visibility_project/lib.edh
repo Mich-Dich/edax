@@ -2,7 +2,6 @@ import std;
 
 namespace lib {
     class account {
-    public:
         static account open_with(u32 amount);
         u32 balance();
     protected:
@@ -10,7 +9,6 @@ namespace lib {
     }
 
     class locked {
-    public:
         u32 get();
     }
 

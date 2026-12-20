@@ -6,6 +6,6 @@ exit: 0
 2: vel std::darray<vec2>
 3: alive std::darray<u32>
 4: count usize
-body: 3 fields, mass 1.0
+body: 4 fields, mass 1.0
 table: 1.0 2.0 3.0 1
 --- stderr

@@ -1,0 +1,4 @@
+exit: 0
+--- stdout
+sum 7992000.0, holder alignment 32, aligned true
+--- stderr

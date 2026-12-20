@@ -10,3 +10,8 @@ void generic(T x) { }
 
 @std::simd::multiversion{ .levels = [std::build::cpu::x86_64_v3] }
 void fine() { }
+
+// the dispatcher passes its arguments on at the build's level: no vectors wider than 16 bytes in or out
+@std::simd::multiversion{ .levels = [std::build::cpu::x86_64_v3] }
+f32x8 doubled(f32x8 v, f32x4 narrow, f32x8& by_reference) { return v; }    //~ error[E4210]: a @std::simd::multiversion function can't take a vector wider than 16 bytes by value
+//~^ error[E4210]: a @std::simd::multiversion function can't return a vector wider than 16 bytes

@@ -1,7 +1,6 @@
 // feature 06: classes with access sections, mut methods, static factories and destructors.
 // STOP-AFTER: parse   (syntax test: names are not declared)
 class counter {
-public:
     u32 get() {
         return this.value;
     }
@@ -16,7 +15,7 @@ public:
     }
 protected:
     u32 step = 1;
-private:
+public:
     u32 value = 0;
 }
 

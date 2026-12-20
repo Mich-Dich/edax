@@ -1,0 +1,28 @@
+// RUN: edaxc run %s
+// 8-wide noise: perlin and fbm over f32x8 give the f32 functions' values, bit for bit, lane by lane.
+import std;
+namespace noise = std::math::noise;
+std::exit_code main() {
+    mut u32 diff2 = 0;
+    mut u32 diff3 = 0;
+    mut f32 worst = 0.0;
+    for (i32 j : -40..40) {
+        for (i32 i : -40..40) {
+            f32 bx = cast::round<f32>(i) * 0.37 + 0.013;
+            f32 by = cast::round<f32>(j) * 0.29 - 0.71;
+            f32x8 xs = [bx, bx + 0.11, bx + 0.22, bx + 0.33, bx + 0.44, bx + 0.55, bx + 0.66, bx + 0.77];
+            f32x8 ys = f32x8::splat(by);
+            f32x8 zs = f32x8::splat(by * 0.5 + 3.0);
+            f32x8 f2 = noise::fbm(xs, ys, 6, 2.0, 0.5, 7);
+            f32x8 f3 = noise::fbm(xs, ys, zs, 5, 2.0, 0.5, 9);
+            for (usize k : 0..8) {
+                f32 s2 = noise::fbm(std::math::vec2::make(xs[k], ys[k]), 6, 2.0, 0.5, 7);
+                f32 s3 = noise::fbm(std::math::vec3::make(xs[k], ys[k], zs[k]), 5, 2.0, 0.5, 9);
+                if (s2 != f2[k]) { diff2 += 1; worst = worst.max((s2 - f2[k]).abs()); }
+                if (s3 != f3[k]) { diff3 += 1; worst = worst.max((s3 - f3[k]).abs()); }
+            }
+        }
+    }
+    std::println(f"2d differ {diff2} 3d differ {diff3} worst {worst}");
+    return std::exit_code::success;
+}

@@ -156,7 +156,6 @@ namespace std::ui::immediate {
     // ---- context ---------------------------------------------------------------------------------------
 
     class context {
-    public:
         static context create(std::ui::theme start) {
             return context{ .look = start, .fade_from = start, .fade_to = start };
         }
@@ -527,7 +526,6 @@ namespace std::ui::immediate {
     // ---- frame -------------------------------------------------------------------------------------------
 
     view class frame {
-    public:
         scope window(std::str title, std::ui::rect start, implicit compile_time std::call_site where) mut {
             u64 wid = hash_id(0, where, title);
             this.ctx.touch(wid);
@@ -673,7 +671,6 @@ namespace std::ui::immediate {
     // ---- scope -------------------------------------------------------------------------------------------
 
     view class scope {
-    public:
         bool open() {
             return this.visible;
         }
@@ -825,7 +822,7 @@ namespace std::ui::immediate {
                 x += size + 4.0;
             }
             f32 line = p.faces.line_height(style);
-            _ = p.text(ui::vec2{ .x = x, .y = (body.y + (pill - line) * 0.5).round() }, content, style);
+            p.text(ui::vec2{ .x = x, .y = (body.y + (pill - line) * 0.5).round() }, content, style);
         }
 
         void placeholder(std::str hint) mut {
@@ -873,7 +870,7 @@ namespace std::ui::immediate {
                 return;
             }
             this.ctx.next_width = std::some(ui::fill(1.0));
-            _ = this.ctx.place(0.0, 1.0);
+            this.ctx.place(0.0, 1.0);
         }
 
         void bar_separator() mut {
@@ -1212,12 +1209,12 @@ namespace std::ui::immediate {
             f32 left = r.x + bar + t.space.s;
             f32 y = (r.y + (height - line) * 0.5).round();
             p.list.push_clip(ui::rect{ .x = r.x, .y = r.y, .width = (label_width - t.space.s).max(0.0), .height = r.height });
-            _ = p.text(ui::vec2{ .x = left, .y = y }, label, style);
+            p.text(ui::vec2{ .x = left, .y = y }, label, style);
             p.list.pop_clip();
             if (!detail.is_empty() && label_width < r.width) {
                 f32 small = p.faces.line_height(faint);
                 p.list.push_clip(ui::rect{ .x = r.x + label_width, .y = r.y, .width = r.width - label_width - t.space.s, .height = r.height });
-                _ = p.text(ui::vec2{ .x = r.x + label_width, .y = (r.y + (height - small) * 0.5).round() }, detail, faint);
+                p.text(ui::vec2{ .x = r.x + label_width, .y = (r.y + (height - small) * 0.5).round() }, detail, faint);
                 p.list.pop_clip();
             }
             if (resp.clicked) {
@@ -1369,7 +1366,7 @@ namespace std::ui::immediate {
             {
                 mut ui::painter p = ui::painter{ .list = this.ctx.layers[this.layer_index].list, .faces = this.ctx.faces, .tokens = this.ctx.look };
                 this.ctx.painters.checkbox(mut p, ui::check_part{ .bounds = box, .checked = value, .amount = amount, .state = resp.state });
-                _ = p.text(ui::vec2{ .x = box.right() + t.space.s, .y = r.y + ((height - p.faces.line_height(style)) * 0.5).round() }, label, style);
+                p.text(ui::vec2{ .x = box.right() + t.space.s, .y = r.y + ((height - p.faces.line_height(style)) * 0.5).round() }, label, style);
             }
             return resp.clicked;
         }
@@ -1395,7 +1392,7 @@ namespace std::ui::immediate {
             ui::rect track = ui::rect{ .x = r.right() - track_width, .y = r.y + ((height - track_height) * 0.5).round(), .width = track_width, .height = track_height };
             {
                 mut ui::painter p = ui::painter{ .list = this.ctx.layers[this.layer_index].list, .faces = this.ctx.faces, .tokens = this.ctx.look };
-                _ = p.text(ui::vec2{ .x = r.x, .y = r.y + ((height - p.faces.line_height(style)) * 0.5).round() }, label, style);
+                p.text(ui::vec2{ .x = r.x, .y = r.y + ((height - p.faces.line_height(style)) * 0.5).round() }, label, style);
                 this.ctx.painters.toggle(mut p, ui::toggle_part{ .bounds = track, .on = value, .amount = amount, .state = resp.state });
             }
             return resp.clicked;
@@ -1515,6 +1512,76 @@ namespace std::ui::immediate {
             return changed;
         }
 
+        bool search_combo(std::str label, mut usize& selected, std::span<std::str> items, mut std::string& search, std::str hint,
+                          std::str empty, implicit compile_time std::call_site where) mut {
+            if (!this.visible) {
+                return false;
+            }
+            u64 wid = this.make_id(label, where);
+            ui::theme t = this.ctx.look;
+            (ui::rect area, f32 height) = labelled_row(mut this, label);
+            response resp = this.interact(wid, area);
+            ui::text_style style = t.style(ui::text_role::body, t.colors.text);
+            {
+                mut ui::painter p = ui::painter{ .list = this.ctx.layers[this.layer_index].list, .faces = this.ctx.faces, .tokens = this.ctx.look };
+                this.ctx.painters.field(mut p, ui::field_part{ .bounds = area, .editing = false, .state = resp.state });
+                f32 line = p.faces.line_height(style);
+                f32 mark = (area.height * 0.5).round();
+                p.list.push_clip(ui::rect{ .x = area.x, .y = area.y, .width = (area.width - mark - 10.0).max(0.0), .height = area.height }.shrunk(1.0));
+                bool shown = selected < items.length();
+                p.text(ui::vec2{ .x = area.x + t.space.s, .y = area.y + ((area.height - line) * 0.5).round() },
+                    if (shown) { items[selected] } else { empty }, if (shown) { style } else { t.style(ui::text_role::body, t.colors.text_muted) });
+                p.list.pop_clip();
+                p.list.draw_icon(ui::icon::chevron_down, ui::rect{ .x = area.right() - mark - 6.0, .y = (area.y + (area.height - mark) * 0.5).round(), .width = mark, .height = mark }, t.colors.text_muted);
+            }
+            if (resp.clicked) {
+                search.clear();
+            }
+            mut bool changed = false;
+            std::string popup_name = std::format(f"search list {wid}");
+            mut scope list = this.popup_at(popup_name.as_str(), area, area.width.max(200.0), resp.clicked, where);
+            if (list.visible) {
+                list.placeholder(hint);
+                if (resp.clicked) {
+                    list.edit_next_field();
+                }
+                list.width(std::ui::px(list.available_width())).input_text("", mut search);
+                std::string wanted = search.as_str().trim().to_lower();
+                mut std::darray<usize> hits = default;
+                for (usize i : 0..items.length()) {
+                    if (wanted.is_empty() || items[i].to_lower().as_str().contains(wanted.as_str())) {
+                        hits.push(i);
+                    }
+                }
+                mut std::option<usize> picked = std::none;
+                if (!hits.is_empty() && this.ctx.in.pressed(ui::key::enter)) {
+                    picked = std::some(hits[0]);
+                }
+                {
+                    f32 item_height = t.controls.row_height * t.density;
+                    mut scope rows = list.scroll((item_height * cast::round<f32>(hits.length().max(1))).min(item_height * 10.0));
+                    if (hits.is_empty()) {
+                        rows.muted(f"Nothing holds \"{search.as_str()}\"");
+                    }
+                    for (usize i : hits) {
+                        mut scope one = rows.id(i);
+                        if (one.menu_item(ui::icon::none, items[i], "")) {
+                            picked = std::some(i);
+                        }
+                    }
+                }
+                match (picked) {
+                    std::some(i) => {
+                        changed = selected != i;
+                        selected = i;
+                        list.close_popup();
+                    },
+                    std::none => {},
+                }
+            }
+            return changed;
+        }
+
         bool combo(std::str label, mut usize& selected, std::span<std::str> items, implicit compile_time std::call_site where) mut {
             if (!this.visible || items.is_empty()) {
                 return false;
@@ -1546,7 +1613,7 @@ namespace std::ui::immediate {
                 this.ctx.painters.field(mut p, ui::field_part{ .bounds = area, .editing = is_open, .state = resp.state });
                 f32 line = p.faces.line_height(style);
                 p.list.push_clip(area.shrunk(1.0));
-                _ = p.text(ui::vec2{ .x = area.x + t.space.s, .y = area.y + ((area.height - line) * 0.5).round() }, items[selected], style);
+                p.text(ui::vec2{ .x = area.x + t.space.s, .y = area.y + ((area.height - line) * 0.5).round() }, items[selected], style);
                 p.list.pop_clip();
                 f32 turn = this.ctx.ease(std::hash_combine(wid, 3), if (is_open) { 1.0 } else { 0.0 }, t.motion.fast);
                 f32 mark = (area.height * 0.5).round();
@@ -1988,7 +2055,7 @@ namespace std::ui::immediate {
                 mut ui::painter p = ui::painter{ .list = this.ctx.layers[this.layer_index].list, .faces = this.ctx.faces, .tokens = this.ctx.look };
                 this.ctx.painters.radio(mut p, ui::check_part{ .bounds = circle, .checked = i == picked, .amount = amount, .state = resp.state });
                 f32 line = p.faces.line_height(style);
-                _ = p.text(ui::vec2{ .x = circle.right() + t.space.s, .y = r.y + ((row_height - line) * 0.5).round() }, names[i].as_str(), style);
+                p.text(ui::vec2{ .x = circle.right() + t.space.s, .y = r.y + ((row_height - line) * 0.5).round() }, names[i].as_str(), style);
             }
             if (picked == index) {
                 return false;
@@ -2100,12 +2167,12 @@ namespace std::ui::immediate {
                     std::none => {},
                 }
                 if (this.kind == 9) {
-                    _ = this.ctx.widget_stack.pop();
+                    this.ctx.widget_stack.pop();
                 }
                 return;
             }
             if (this.kind == 8) {
-                _ = this.ctx.scoped_forms.pop();
+                this.ctx.scoped_forms.pop();
                 return;
             }
             flow inner = match (this.ctx.layouts.pop()) {
@@ -2157,7 +2224,7 @@ namespace std::ui::immediate {
                 f32 span = inner.width + 2.0 * padding;
                 this.ctx.state_of(this.owner).size = ui::vec2{ .x = span, .y = height };
                 this.ctx.next_width = this.own_width;
-                _ = this.ctx.place(span, height);
+                this.ctx.place(span, height);
                 return;
             }
             if (this.kind == 11) {
@@ -2189,11 +2256,11 @@ namespace std::ui::immediate {
                     s.items = inner.items;
                 }
                 this.ctx.next_width = this.own_width;
-                _ = this.ctx.place((inner.right - inner.left).max(0.0), inner.bottom - inner.top);
+                this.ctx.place((inner.right - inner.left).max(0.0), inner.bottom - inner.top);
                 return;
             }
             if (this.kind == 7) {
-                _ = this.ctx.place(inner.width, (inner.bottom - inner.top).max(0.0));
+                this.ctx.place(inner.width, (inner.bottom - inner.top).max(0.0));
                 return;
             }
             if (this.owner != 0 && this.visible) {
@@ -2219,12 +2286,12 @@ namespace std::ui::immediate {
         f32 line = s.ctx.faces.line_height(style);
         if (extent.x <= room || s.ctx.top().row) {
             std::ui::rect r = s.ctx.place(extent.x, extent.y.max(line));
-            _ = s.ctx.layers[s.layer_index].list.text(mut s.ctx.faces, r.origin(), content, style);
+            s.ctx.layers[s.layer_index].list.text(mut s.ctx.faces, r.origin(), content, style);
             return;
         }
         usize lines = s.ctx.faces.wrap(content, style, room).length();
         std::ui::rect r = s.ctx.place(room, line * cast::round<f32>(lines));
-        _ = s.ctx.layers[s.layer_index].list.paragraph(mut s.ctx.faces, r.origin(), room, content, style);
+        s.ctx.layers[s.layer_index].list.paragraph(mut s.ctx.faces, r.origin(), room, content, style);
     }
 
     // A square icon button with the id `wid`, pressed-looking while `on`; true when clicked.
@@ -2291,10 +2358,10 @@ namespace std::ui::immediate {
         }
         f32 line = p.faces.line_height(style);
         f32 y = (r.y + (height - line) * 0.5).round();
-        _ = p.text(std::ui::vec2{ .x = label_x, .y = y }, label, style);
+        p.text(std::ui::vec2{ .x = label_x, .y = y }, label, style);
         if (!shortcut.is_empty()) {
             f32 w = p.faces.measure(shortcut, faint).x;
-            _ = p.text(std::ui::vec2{ .x = (r.right() - pad - w).round(), .y = y }, shortcut, faint);
+            p.text(std::ui::vec2{ .x = (r.right() - pad - w).round(), .y = y }, shortcut, faint);
         }
         if (mark.a > 0.0) {
             f32 bar = (3.0 * t.density).max(2.0).round();
@@ -2360,7 +2427,7 @@ namespace std::ui::immediate {
                 mut std::ui::painter p = std::ui::painter{ .list = s.ctx.layers[s.layer_index].list, .faces = s.ctx.faces, .tokens = s.ctx.look };
                 std::ui::text_style style = t.style(std::ui::text_role::body, t.colors.text);
                 f32 line = p.faces.line_height(style);
-                _ = p.text(std::ui::vec2{ .x = r.x, .y = r.y + ((height - line) * 0.5).round() }, label, style);
+                p.text(std::ui::vec2{ .x = r.x, .y = r.y + ((height - line) * 0.5).round() }, label, style);
             }
             return value != before;
         }
@@ -2397,13 +2464,13 @@ namespace std::ui::immediate {
         {
             mut std::ui::painter p = std::ui::painter{ .list = s.ctx.layers[s.layer_index].list, .faces = s.ctx.faces, .tokens = s.ctx.look };
             f32 line = p.faces.line_height(style);
-            _ = p.text(std::ui::vec2{ .x = r.x, .y = r.y + ((height - line) * 0.5).round() }, label, style);
+            p.text(std::ui::vec2{ .x = r.x, .y = r.y + ((height - line) * 0.5).round() }, label, style);
             std::ui::slider_part part = std::ui::slider_part{ .bounds = track, .fraction = fraction, .state = resp.state };
             s.ctx.painters.slider_track(mut p, part);
             s.ctx.painters.slider_knob(mut p, part);
             f32 number_line = p.faces.line_height(number);
             std::ui::text_style number_style = if (number_resp.state.hovered) { t.style(std::ui::text_role::code, t.colors.text) } else { number };
-            _ = p.text(std::ui::vec2{ .x = area.right() + t.space.s, .y = r.y + ((height - number_line) * 0.5).round() }, shown, number_style);
+            p.text(std::ui::vec2{ .x = area.right() + t.space.s, .y = r.y + ((height - number_line) * 0.5).round() }, shown, number_style);
         }
         return changed;
     }
@@ -2517,7 +2584,7 @@ namespace std::ui::immediate {
         f32 label_width = label_column(mut s, label, r.width);
         std::ui::text_style style = t.style(std::ui::text_role::body, t.colors.text);
         f32 line = s.ctx.faces.line_height(style);
-        _ = s.ctx.layers[s.layer_index].list.text(mut s.ctx.faces, std::ui::vec2{ .x = r.x, .y = r.y + ((height - line) * 0.5).round() }, label, style);
+        s.ctx.layers[s.layer_index].list.text(mut s.ctx.faces, std::ui::vec2{ .x = r.x, .y = r.y + ((height - line) * 0.5).round() }, label, style);
         f32 inset = 2.0 * t.density;
         return (std::ui::rect{ .x = r.x + label_width, .y = r.y + inset, .width = r.width - label_width, .height = height - 2.0 * inset }, height);
     }
@@ -2631,10 +2698,10 @@ namespace std::ui::immediate {
                 p.list.fill(std::ui::rect{ .x = inner.x + from, .y = text_y, .width = to - from, .height = line }, t.colors.primary.with_alpha(0.3), 2.0);
             }
             if (text.is_empty() && !hint.is_empty()) {
-                _ = p.text(std::ui::vec2{ .x = inner.x, .y = text_y }, hint, t.style(std::ui::text_role::body, t.colors.text_faint));
+                p.text(std::ui::vec2{ .x = inner.x, .y = text_y }, hint, t.style(std::ui::text_role::body, t.colors.text_faint));
             }
             if (marks.is_empty()) {
-                _ = p.text(std::ui::vec2{ .x = inner.x - scroll, .y = text_y }, text.as_str(), style);
+                p.text(std::ui::vec2{ .x = inner.x - scroll, .y = text_y }, text.as_str(), style);
             } else {
                 // the text in runs: the marked parts in their colours, the rest as usual
                 mut usize at = 0;
@@ -2655,7 +2722,7 @@ namespace std::ui::immediate {
                     f32 x = s.ctx.faces.measure(text.as_str().slice(0, at), style).x;
                     mut std::ui::text_style run = style;
                     run.color = tone;
-                    _ = p.text(std::ui::vec2{ .x = inner.x - scroll + x, .y = text_y }, text.as_str().slice(at, end), run);
+                    p.text(std::ui::vec2{ .x = inner.x - scroll + x, .y = text_y }, text.as_str().slice(at, end), run);
                     at = end;
                 }
             }
@@ -3021,7 +3088,7 @@ namespace std::ui::immediate {
         std::ui::theme t = s.ctx.look;
         std::ui::text_style style = t.style(std::ui::text_role::body, t.colors.text_muted);
         f32 line = s.ctx.faces.line_height(style);
-        _ = s.ctx.layers[s.layer_index].list.text(mut s.ctx.faces, std::ui::vec2{ .x = field.x + t.space.s, .y = field.y + ((field.height - line) * 0.5).round() }, shown, style);
+        s.ctx.layers[s.layer_index].list.text(mut s.ctx.faces, std::ui::vec2{ .x = field.x + t.space.s, .y = field.y + ((field.height - line) * 0.5).round() }, shown, style);
     }
 
     // A rule's message under a field, in the value column, in the theme's danger colour.
@@ -3034,7 +3101,7 @@ namespace std::ui::immediate {
         f32 room = s.ctx.room();
         f32 line = s.ctx.faces.line_height(style);
         std::ui::rect r = s.ctx.place(room, line);
-        _ = s.ctx.layers[s.layer_index].list.text(mut s.ctx.faces, std::ui::vec2{ .x = r.x + (room * 0.3).round(), .y = r.y }, message, style);
+        s.ctx.layers[s.layer_index].list.text(mut s.ctx.faces, std::ui::vec2{ .x = r.x + (room * 0.3).round(), .y = r.y }, message, style);
     }
 
     // Whether all of an enum's alternatives are without payloads, and how many there are.
@@ -3594,7 +3661,7 @@ namespace std::ui::immediate {
         }
         match (remove) {
             std::some(i) => {
-                _ = value.remove(i);
+                value.remove(i);
                 result.changed = true;
                 result.path = std::string::from(path);
             },

@@ -52,6 +52,10 @@ true  false  nullptr  default  auto  cast  unsafe
 | `implement` | at the start of a declaration (`implement I for T { ... }`) | [Templates](../compile-time/templates.md) |
 | `is` | after the value in an `if` or `while` condition (`if (x is std::some(v))`) | [Control flow](control-flow.md) |
 | `implicit` | directly before a parameter's type (`implicit std::call_site where`) | [Functions](../functions/functions.md) |
+| `generator`, `resumable` | as a function's return type, with `<T>` (`generator<u32> count_to(u32 n)`) | [Generators and resumable functions](../functions/generators.md) |
+| `yield` | at the start of a statement in a generator's body (`yield i;`) | [Generators and resumable functions](../functions/generators.md) |
+| `await` | before an expression in a resumable function's body (`await r.read_all(p)`) | [Generators and resumable functions](../functions/generators.md) |
+| `singleton` | at the start of a file-scope variable (`singleton counters stats;`) | [Singletons](../memory/singletons.md) |
 | `annotated`, `generate`, `wrap` | inside an `annotation` declaration | [Annotations](../compile-time/annotations.md) |
 
 `@` starts an annotation (see [Annotations](../compile-time/annotations.md)); before an expression only `@std::dispatch_hint<T>` (see [Performance](../performance/performance.md)).

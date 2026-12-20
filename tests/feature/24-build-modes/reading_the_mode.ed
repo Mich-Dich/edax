@@ -9,7 +9,6 @@ compile_time check (std::build::current_mode().optimization() == std::build::opt
 
 // A mode written in ordinary code: a class like any other.
 class quiet : std::build::mode::debug {
-public:
     compile_time std::build::debug_info debug_info() override { return std::build::debug_info::none; }
 }
 

@@ -143,7 +143,6 @@ namespace std::audio {
     // ---- synth_voice -----------------------------------------------------------------------------
 
     class synth_voice {
-    public:
         static synth_voice make(waveform shape, f32 frequency) {
             return synth_voice{ .shape = shape, .frequency = parameter::of(frequency),
                 .first = oscillator::make(shape), .second = oscillator::make(shape),
@@ -196,8 +195,8 @@ namespace std::audio {
                 this.elapsed += 1;
             }
             // the filter follows its controls a block at a time (it smooths them itself)
-            _ = this.filter.set(0, this.cutoff.value, b.frames);
-            _ = this.filter.set(1, this.resonance.value, b.frames);
+            this.filter.set(0, this.cutoff.value, b.frames);
+            this.filter.set(1, this.resonance.value, b.frames);
             this.cutoff.skip(b.frames);
             this.resonance.skip(b.frames);
             this.filter.process(samples, block_info{ .frame = b.frame, .frames = b.frames, .rate = rate, .channels = 1 });
@@ -206,7 +205,6 @@ namespace std::audio {
 
         bool set(usize index, f32 value, u32 frames) mut override { return set_control(mut this, index, value, frames); }
 
-    private:
         oscillator  first;
         oscillator  second;         // detuned, for width
         biquad      filter;
@@ -223,7 +221,6 @@ namespace std::audio {
     // ---- engine ----------------------------------------------------------------------------------
 
     class engine {
-    public:
         static engine make(u32 cylinders) {
             return engine{ .cylinders = cylinders.max(1), .sample_rate = 48000, .firing = 0.0, .pulse = 0.0, .strength = 1.0,
                 .crank = 0.0, .grit = noise::make(4242), .filter = biquad::make(filter_shape::low_pass, 800.0, 0.9, 0.0) };
@@ -262,14 +259,13 @@ namespace std::audio {
                 samples[f] = (body + hum) * v * (0.4 + 0.6 * l);
             }
             // brighter under load and at speed
-            _ = this.filter.set(0, 150.0 + this.load.value * 2500.0 + this.rpm.value * 0.25, b.frames);
+            this.filter.set(0, 150.0 + this.load.value * 2500.0 + this.rpm.value * 0.25, b.frames);
             this.filter.process(samples, block_info{ .frame = b.frame, .frames = b.frames, .rate = this.sample_rate, .channels = 1 });
             return true;
         }
 
         bool set(usize index, f32 value, u32 frames) mut override { return set_control(mut this, index, value, frames); }
 
-    private:
         u32         sample_rate;
         f64         firing;         // 0 to 1 between firings
         f32         pulse;          // the last firing, dying away
@@ -282,7 +278,6 @@ namespace std::audio {
     // ---- wind ------------------------------------------------------------------------------------
 
     class wind {
-    public:
         static wind make(f32 strength, u32 seed) {
             return wind{ .strength = parameter::of(strength), .sample_rate = 48000, .left = noise::make(seed * 2 + 1),
                 .right = noise::make(seed * 2 + 2), .chance = noise::make(seed + 99), .gust = 0.5, .gust_goal = 0.5,
@@ -309,21 +304,20 @@ namespace std::audio {
             for (usize f : 0..cast<usize>(b.frames)) {
                 f32 s = this.strength.next();
                 f32 v = this.volume.next();
-                _ = this.gustiness.next();
+                this.gustiness.next();
                 this.gust += (this.gust_goal - this.gust) * follow;
                 f32 level = s * (0.3 + 0.7 * this.gust) * v * 3.0;
                 samples[f * 2] = this.left.pink() * level;
                 samples[f * 2 + 1] = this.right.pink() * level;
             }
             // the howl rises with the gust
-            _ = this.filter.set(0, 180.0 + 900.0 * this.gust * this.strength.value, b.frames);
+            this.filter.set(0, 180.0 + 900.0 * this.gust * this.strength.value, b.frames);
             this.filter.process(samples, block_info{ .frame = b.frame, .frames = b.frames, .rate = this.sample_rate, .channels = 2 });
             return true;
         }
 
         bool set(usize index, f32 value, u32 frames) mut override { return set_control(mut this, index, value, frames); }
 
-    private:
         u32         sample_rate;
         noise       left;
         noise       right;

@@ -1,6 +1,5 @@
 // feature 06: mut methods change 'this' and need a mutable receiver.
 class counter {
-public:
     u32 get() {
         this.value += 1;            //~ error[E4021]: non-mut method
         this.inc();                 //~ error[E4021]: mut method
@@ -14,7 +13,6 @@ public:
         this.value = 0;
     }
     static counter make() { return counter{}; }
-private:
     u32 value = 0;
 }
 

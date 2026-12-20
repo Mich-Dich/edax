@@ -6,7 +6,7 @@
 - `std::result<T, E>` is used for operations that can fail. Its alternatives are `std::ok(x)` and `std::error(e)`.
 - `std::option<T>` is used for values that may be absent. Its alternatives are `std::some(x)` and `std::none`.
 - No exceptions: there is no `throw`, `try` or `catch`. Foreign code that may throw must be wrapped in `unsafe` (see [Raw Pointers and `unsafe`](../memory/raw-pointers-and-unsafe.md)).
-- **Results must be used.** Ignoring a returned `std::result` is a compile error. To discard one on purpose, write `_ = f();`.
+- **Results must be used.** Ignoring a returned `std::result` is a compile error. To discard one on purpose, write `_ = f();`. `_ =` in front of a call whose result nothing requires to be used (not a `std::result`, not `@std::must_use` or `@std::check_result`) is warning W4151: the marker means something only where ignoring would be an error.
 
 ### Consuming a result
 | Form | Effect |

@@ -35,7 +35,7 @@ unsafe raw_buffer make_buffer(usize n) {
 i32 main() {
     std::println("-- pointers to locals");
     mut i32 x = 10;
-    std::raw_ptr<mut i32> p = mut &x;
+    std::raw_ptr<mut i32> p = std::raw::address_of(mut x);
     unsafe { *p += 5; }
     std::println(f"x = {x}, p is set: {p != nullptr}");
 
@@ -59,7 +59,7 @@ i32 main() {
     samples[3] = 8.0;
     mut f64 mean = 0.0;
     unsafe {
-        std::raw_ptr<f64> first = cast::reinterpret<std::raw_ptr<f64>>(&samples);
+        std::raw_ptr<f64> first = cast::reinterpret<std::raw_ptr<f64>>(std::raw::address_of(samples));
         mean = native::stats_mean(first, samples.length());
     }
     std::println(f"mean = {mean}");

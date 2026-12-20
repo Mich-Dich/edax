@@ -2,9 +2,7 @@
 import std;
 
 class bus {
-public:
     void on(std::function<void(u32)> handler) mut { handlers.push(move handler); }
-private:
     std::darray<std::function<void(u32)>> handlers = default;
 }
 

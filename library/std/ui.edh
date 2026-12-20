@@ -86,7 +86,7 @@ namespace std::ui {
         display,
         code,
         // Small capitals above a group: "ENGINE", "TRIGGER SETTINGS" (letter-spaced; the text is
-        // written in capitals with ui::upper).
+        // written in capitals with to_upper()).
         overline,
     }
 
@@ -406,10 +406,6 @@ namespace std::ui {
         f32 tracking = 0.0;
     }
 
-    // `text` with the ASCII letters in capitals (overline labels), and in small letters (searches that ignore case).
-    std::string upper(std::str text);
-    std::string lower(std::str text);
-
     // The pixel size glyphs' distance fields are rendered at, and how far they reach (pixels at
     // that size). One atlas then serves every text size.
     compile_time f32 glyph_atlas_size = 40.0;
@@ -438,7 +434,6 @@ namespace std::ui {
     // as distance fields the first time they are drawn (at glyph_atlas_size pixels), so one
     // atlas serves every size. The renderer uploads the atlas again when `version()` changed.
     class fonts {
-    public:
         // The faces std brings (std::text::font): DM Sans regular and semi-bold, DejaVu Sans Mono.
         static fonts make();
         // Other faces.
@@ -635,7 +630,6 @@ namespace std::ui {
 
     // Where painters draw: a draw list, the fonts and the theme.
     view class painter {
-    public:
         mut draw_list& list;
         mut fonts& faces;
         // The theme: colours, sizes, radii and the shapes of controls.
@@ -838,7 +832,6 @@ namespace std::ui {
     // The library's painters are the functions of std::ui::paint; a painter of a program's own
     // can call them and draw something more.
     class skin {
-    public:
         // The library's painters.
         static skin standard();
         // Flat, crisp painters for dense tools and editors (with `theme::studio`): hairline borders,
@@ -1335,7 +1328,6 @@ namespace std::ui {
     //         .rule("name", ui::rules::min_length(3)));
     template<type T>
     class form {
-    public:
         // The annotations of `T`, unchanged.
         static form<T> annotated();
 
@@ -1416,7 +1408,6 @@ namespace std::ui {
     //     w.undo_shortcuts(mut history, mut player);         // Ctrl+Z, Ctrl+Y / Ctrl+Shift+Z
     template<type T>
     class undo_history {
-    public:
         // At most `limit` steps back.
         static undo_history<T> make(usize limit);
 

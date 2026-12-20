@@ -11,23 +11,19 @@ interface named {
 }
 
 class console : sink {
-public:
     void write(std::str line) mut override { std::println(line); }
     bool colored() override { return true; }
 }
 
 class plain : sink {
-public:
     void write(std::str line) mut override { std::println(line); }
 }
 
 class both : sink, named {     //~ error[E3045]: 'both' gets two defaults for 'colored()'
-public:
     void write(std::str line) mut override { std::println(line); }
 }
 
 class fixed : sink, named {
-public:
     void write(std::str line) mut override { std::println(line); }
     bool colored() override { return false; }
 }

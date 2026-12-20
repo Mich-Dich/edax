@@ -129,9 +129,9 @@ namespace jolt {
 
     // A collision shape: one reference to a Jolt shape. Shapes are shared: bodies, compounds and characters keep their
     // own references, so a shape can be destroyed as soon as nothing new is made from it. `clone()` is another
-    // reference to the same shape (no copy of its data)
-    class shape {
-    public:
+    // reference to the same shape (no copy of its data). Jolt counts the references atomically and a shape doesn't
+    // change once made, so a shape may be made on one thread and used on another
+    class shape : unsafe std::sendable, unsafe std::shareable {
 
         static std::result<jolt::shape, jolt::error> make(jolt::sphere desc);
 

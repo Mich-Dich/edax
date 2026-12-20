@@ -16,6 +16,15 @@ std::string d = move a;           // OK: a is now unusable
 std::println(a);                  // ERROR: a was moved
 ```
 
+A call that gives a reference names an object that lives somewhere else, so its value is not a temporary: binding it
+to an owning variable would copy it.
+
+```edax
+std::string e = names.get(key).value_or(std::string::from("?"));          // ERROR: std::option<std::string&>
+std::string f = names.get(key).value_or(std::string::from("?")).clone();  // OK
+std::string& g = first(list);                                             // OK: still a reference
+```
+
 ### Where moves are implicit
 1. **Temporaries** are always moved: `push(employee{...})`, `std::ok(parse())`.
 2. **`return x;`** of a local variable or by-value parameter.
@@ -31,7 +40,8 @@ If a variable is moved in only some branches, it counts as moved after them. It 
 ### Destruction (RAII)
 - Locals are destroyed at the end of their scope, in **reverse declaration order**.
 - A moved-from variable is not destroyed.
-- Temporaries are destroyed at the end of the full statement.
+- Temporaries are destroyed at the end of the full statement, also one an `if` or `match` makes in a branch and lends
+  by reference: `(if (c) { make(1) } else { make(2) }).name()` reads it before it is destroyed.
 - An object's destructor body runs first, then its fields are destroyed in reverse declaration order.
 
 ### References

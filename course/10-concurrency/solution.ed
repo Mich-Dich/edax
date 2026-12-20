@@ -43,7 +43,7 @@ i32 main() {
         workers.push(std::thread::spawn([move input, move output, &jobs_done]() {
             for (range_job j : input) {                  // ends when the channel is closed and empty
                 _ = output.send(range_result{ .id = j.id, .primes = count_primes(j.from, j.to) });
-                _ = jobs_done.fetch_wrapping_add(1, std::memory_order::relaxed);
+                jobs_done.fetch_wrapping_add(1, std::memory_order::relaxed);
             }
         }));
     }

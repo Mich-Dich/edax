@@ -43,15 +43,14 @@ namespace std::graphics::vulkan {
             .oldLayout = old_layout, .newLayout = new_layout,
             .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
             .image = image, .subresourceRange = range };
-        VkDependencyInfo dependency = VkDependencyInfo{ .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &barrier };
-        unsafe { f.vkCmdPipelineBarrier2(command_buffer, &dependency); }
+        VkDependencyInfo dependency = VkDependencyInfo{ .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = std::raw::address_of(barrier) };
+        unsafe { f.vkCmdPipelineBarrier2(command_buffer, std::raw::address_of(dependency)); }
     }
 
     // ---- buffers -------------------------------------------------------------------------------
 
     template<std::graphics::api A>
     class buffer {
-    public:
         static std::result<buffer<A>, std::string> make(device<A>& gpu, buffer_desc desc) {
             mut u32 usage = desc.usage;
             if (gpu.info().buffer_device_address) {
@@ -59,7 +58,7 @@ namespace std::graphics::vulkan {
             }
             VkBufferCreateInfo info_in = VkBufferCreateInfo{ .size = desc.size.max(1), .usage = usage, .sharingMode = VK_SHARING_MODE_EXCLUSIVE };
             mut u64 made = 0;
-            i32 r = unsafe { gpu.vk().vkCreateBuffer(gpu.handle(), &info_in, nullptr, mut &made) };
+            i32 r = unsafe { gpu.vk().vkCreateBuffer(gpu.handle(), std::raw::address_of(info_in), nullptr, std::raw::address_of(mut made)) };
             if (r != VK_SUCCESS) {
                 return std::error(std::format(f"vkCreateBuffer failed ({r}) for '{desc.name}'"));
             }
@@ -68,7 +67,7 @@ namespace std::graphics::vulkan {
                     mut u64 where = 0;
                     if (gpu.info().buffer_device_address) {
                         VkBufferDeviceAddressInfo address_info = VkBufferDeviceAddressInfo{ .buffer = made };
-                        where = unsafe { gpu.vk().vkGetBufferDeviceAddress(gpu.handle(), &address_info) };
+                        where = unsafe { gpu.vk().vkGetBufferDeviceAddress(gpu.handle(), std::raw::address_of(address_info)) };
                     }
                     if (desc.name.length() > 0) {
                         gpu.set_name(VK_OBJECT_TYPE_BUFFER, made, desc.name);
@@ -98,7 +97,7 @@ namespace std::graphics::vulkan {
             }
             unsafe {
                 std::raw_ptr<mut T> to = cast::reinterpret<std::raw_ptr<mut T>>(memory.mapped.offset(cast::truncate<usize>(offset)));
-                std::raw::copy(to, &items[0], items.length());
+                std::raw::copy(to, std::raw::address_of(items[0]), items.length());
             }
             gpu.memory().flush(memory, offset, length);
         }
@@ -123,7 +122,6 @@ namespace std::graphics::vulkan {
             gpu.retire(retired_kind::buffer_object, vk_buffer, memory);
         }
 
-    private:
         device<A> gpu;
         u64 vk_buffer;
         u64 bytes;
@@ -135,7 +133,6 @@ namespace std::graphics::vulkan {
 
     template<std::graphics::api A>
     class gpu_image {
-    public:
         static std::result<gpu_image<A>, std::string> make(device<A>& gpu, image_desc desc) {
             i32 image_type = if (desc.kind == image_kind::volume) { VK_IMAGE_TYPE_3D } else { VK_IMAGE_TYPE_2D };
             u32 flags = if (desc.kind == image_kind::cube) { VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT } else { 0u32 };
@@ -146,7 +143,7 @@ namespace std::graphics::vulkan {
                 .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = desc.usage, .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
                 .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED };
             mut u64 made = 0;
-            i32 r = unsafe { gpu.vk().vkCreateImage(gpu.handle(), &info_in, nullptr, mut &made) };
+            i32 r = unsafe { gpu.vk().vkCreateImage(gpu.handle(), std::raw::address_of(info_in), nullptr, std::raw::address_of(mut made)) };
             if (r != VK_SUCCESS) {
                 return std::error(std::format(f"vkCreateImage failed ({r}) for '{desc.name}'"));
             }
@@ -167,7 +164,7 @@ namespace std::graphics::vulkan {
                 .subresourceRange = VkImageSubresourceRange{ .aspectMask = aspect_of(desc.format), .baseMipLevel = 0,
                                                              .levelCount = desc.mips, .baseArrayLayer = 0, .layerCount = desc.layers } };
             mut u64 made_view = 0;
-            i32 rv = unsafe { gpu.vk().vkCreateImageView(gpu.handle(), &view_info, nullptr, mut &made_view) };
+            i32 rv = unsafe { gpu.vk().vkCreateImageView(gpu.handle(), std::raw::address_of(view_info), nullptr, std::raw::address_of(mut made_view)) };
             if (rv != VK_SUCCESS) {
                 unsafe { gpu.vk().vkDestroyImage(gpu.handle(), made, nullptr); }
                 gpu.memory().free(a);
@@ -189,7 +186,6 @@ namespace std::graphics::vulkan {
             gpu.retire(retired_kind::image_object, vk_image, memory);
         }
 
-    private:
         device<A> gpu;
         u64 vk_image;
         u64 vk_view;
@@ -201,7 +197,6 @@ namespace std::graphics::vulkan {
 
     template<std::graphics::api A>
     class sampler {
-    public:
         static std::result<sampler<A>, std::string> make(device<A>& gpu, sampler_desc desc) {
             i32 filter = if (desc.linear) { VK_FILTER_LINEAR } else { VK_FILTER_NEAREST };
             i32 mip_mode = if (desc.linear) { VK_SAMPLER_MIPMAP_MODE_LINEAR } else { VK_SAMPLER_MIPMAP_MODE_NEAREST };
@@ -219,7 +214,7 @@ namespace std::graphics::vulkan {
                 info_in.compareOp = op;
             }
             mut u64 made = 0;
-            i32 r = unsafe { gpu.vk().vkCreateSampler(gpu.handle(), &info_in, nullptr, mut &made) };
+            i32 r = unsafe { gpu.vk().vkCreateSampler(gpu.handle(), std::raw::address_of(info_in), nullptr, std::raw::address_of(mut made)) };
             if (r != VK_SUCCESS) {
                 return std::error(std::format(f"vkCreateSampler failed ({r})"));
             }
@@ -232,7 +227,6 @@ namespace std::graphics::vulkan {
             gpu.retire(retired_kind::sampler_object, vk_sampler, allocation{});
         }
 
-    private:
         device<A> gpu;
         u64 vk_sampler;
     }
@@ -241,7 +235,6 @@ namespace std::graphics::vulkan {
 
     template<std::graphics::api A>
     class uploader {
-    public:
         static std::result<uploader<A>, std::string> make(device<A>& gpu) {
             return std::ok(uploader<A>{ .gpu = gpu.clone() });
         }
@@ -253,7 +246,7 @@ namespace std::graphics::vulkan {
             u64 cmd = recording();
             buffer<A> staging = staging_with(bytes);
             VkBufferCopy region = VkBufferCopy{ .srcOffset = 0, .dstOffset = offset, .size = cast<u64>(bytes.length()) };
-            unsafe { gpu.vk().vkCmdCopyBuffer(cmd, staging.handle(), target.handle(), 1, &region); }
+            unsafe { gpu.vk().vkCmdCopyBuffer(cmd, staging.handle(), target.handle(), 1, std::raw::address_of(region)); }
             staged.push(move staging);
         }
 
@@ -272,7 +265,7 @@ namespace std::graphics::vulkan {
             VkBufferImageCopy region = VkBufferImageCopy{
                 .imageSubresource = VkImageSubresourceLayers{ .aspectMask = target.aspect(), .mipLevel = mip, .baseArrayLayer = layer, .layerCount = 1 },
                 .imageExtent = VkExtent3D{ .width = (d.width >> mip).max(1), .height = (d.height >> mip).max(1), .depth = (d.depth >> mip).max(1) } };
-            unsafe { f.vkCmdCopyBufferToImage(cmd, staging.handle(), target.handle(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region); }
+            unsafe { f.vkCmdCopyBufferToImage(cmd, staging.handle(), target.handle(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, std::raw::address_of(region)); }
             image_barrier(f, cmd, target.handle(), range, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                           VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
                           VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
@@ -315,7 +308,6 @@ namespace std::graphics::vulkan {
             }
         }
 
-    private:
         device<A> gpu;
         u64 pool = 0;
         u64 command_buffer = 0;
@@ -329,12 +321,12 @@ namespace std::graphics::vulkan {
             VkCommandPoolCreateInfo pool_info = VkCommandPoolCreateInfo{
                 .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT, .queueFamilyIndex = gpu.info().queue_family };
             unsafe {
-                _ = gpu.vk().vkCreateCommandPool(gpu.handle(), &pool_info, nullptr, mut &this.pool);
+                gpu.vk().vkCreateCommandPool(gpu.handle(), std::raw::address_of(pool_info), nullptr, std::raw::address_of(mut this.pool));
                 VkCommandBufferAllocateInfo alloc = VkCommandBufferAllocateInfo{
                     .commandPool = this.pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1 };
-                _ = gpu.vk().vkAllocateCommandBuffers(gpu.handle(), &alloc, mut &command_buffer);
+                gpu.vk().vkAllocateCommandBuffers(gpu.handle(), std::raw::address_of(alloc), std::raw::address_of(mut command_buffer));
                 VkCommandBufferBeginInfo begin = VkCommandBufferBeginInfo{ .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
-                _ = gpu.vk().vkBeginCommandBuffer(command_buffer, &begin);
+                gpu.vk().vkBeginCommandBuffer(command_buffer, std::raw::address_of(begin));
             }
             return command_buffer;
         }

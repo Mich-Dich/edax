@@ -14,6 +14,7 @@
 #include "edax/symbols.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -67,6 +68,9 @@ struct CodegenOptions {
     // Hot reload of programs (dynamic libraries): the program's code goes into this image (a shared
     // library, `<name>.hot.so`) and the output is a runner that loads it.
     std::string hot_image;
+    // Called while the program's units are compiled (from several threads, never at once):
+    // `done` of `total` units are ready. Units found in the object cache count as done at once.
+    std::function<void(std::size_t done, std::size_t total)> progress;
 };
 
 // The checked program as an LLVM module with the runtime linked in, ready for build_executable
@@ -136,9 +140,11 @@ TargetPlatform host_platform();
 
 // Sets the CPU level (`--cpu=x86_64_v3`); empty: the baseline of the architecture. False with
 // `error` set when the level doesn't exist or doesn't fit the target's architecture.
+// The level is the calling thread's (targets built at the same time can have their own, with
+// g.target_cpu); on the thread that started edaxc it is also the level other threads start with.
 bool set_build_cpu(const std::string& level, std::string& error);
 
-// The CPU level set with set_build_cpu (empty: the baseline).
+// The calling thread's CPU level, set with set_build_cpu (empty: the baseline).
 const std::string& build_cpu();
 
 // The CPU levels edaxc knows, for the architecture of the target (for messages).

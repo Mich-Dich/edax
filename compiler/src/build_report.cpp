@@ -53,6 +53,9 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
+// The item the thread works for (BuildReport::ItemScope).
+thread_local std::optional<std::size_t> t_item;
+
 double seconds_since(Clock::time_point t) { return std::chrono::duration<double>(Clock::now() - t).count(); }
 
 std::string seconds_text(double s) {
@@ -233,6 +236,7 @@ BuildReport::~BuildReport() {
     err_buf_.reset();
     out_buf_.reset();
     std::lock_guard<std::mutex> guard(lock_);
+    release_locked(true);
     erase_locked();
     out_.flush();
 }
@@ -323,6 +327,17 @@ void BuildReport::unit_up_to_date(std::size_t item, std::size_t unit) {
     dirty_                         = true;
 }
 
+void BuildReport::unit_progress(std::size_t item, std::size_t unit, std::size_t done, std::size_t total) {
+    std::lock_guard<std::mutex> guard(lock_);
+    Unit& u      = items_[item].units[unit];
+    u.parts_done = done;
+    u.parts      = total;
+    dirty_       = true;
+}
+
+BuildReport::ItemScope::ItemScope(std::size_t item) : before_(t_item) { t_item = item; }
+BuildReport::ItemScope::~ItemScope() { t_item = before_; }
+
 void BuildReport::add_diagnostics(std::size_t item, std::size_t errors, std::size_t warnings) {
     std::lock_guard<std::mutex> guard(lock_);
     items_[item].errors += errors;
@@ -356,17 +371,24 @@ double BuildReport::percent(const Item& it) const {
         double w = std::max(p->second, 0.001);
         all += w;
         if (u.state == State::done || u.state == State::up_to_date) done += w;
+        else if (u.state == State::running && u.parts > 0) done += w * static_cast<double>(u.parts_done) / static_cast<double>(u.parts);
     }
     if (known && all > 0) return done / all;
-    std::size_t finished = 0;
-    for (const Unit& u : it.units) finished += u.state == State::done || u.state == State::up_to_date;
-    return static_cast<double>(finished) / static_cast<double>(it.units.size());
+    double finished = 0;
+    for (const Unit& u : it.units) {
+        if (u.state == State::done || u.state == State::up_to_date) finished += 1;
+        else if (u.state == State::running && u.parts > 0) finished += static_cast<double>(u.parts_done) / static_cast<double>(u.parts);
+    }
+    return finished / static_cast<double>(it.units.size());
 }
 
 std::string BuildReport::running_text(const Item& it) const {
     std::vector<std::pair<double, std::string>> running;
     for (const Unit& u : it.units) {
-        if (u.state == State::running) running.emplace_back(seconds_since(u.started), std::filesystem::path(u.name).filename().string());
+        if (u.state != State::running) continue;
+        std::string name = std::filesystem::path(u.name).filename().string();
+        if (u.parts > 0) name += std::format(" {}/{}", u.parts_done, u.parts);
+        running.emplace_back(seconds_since(u.started), name);
     }
     std::sort(running.begin(), running.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
     std::string text;
@@ -529,7 +551,16 @@ std::vector<std::string> BuildReport::frame_locked() const {
         }
     }
     std::size_t limit = size.rows > 2 ? size.rows - 1 : 1;
-    if (rows.size() > limit) rows.resize(limit);
+    if (rows.size() > limit) {   // too tall: the running targets' lines, without their tables, and a count of the waiting ones
+        std::size_t waiting = 0;
+        rows.clear();
+        for (const Item& it : items_) {
+            if (it.state == State::running) rows.push_back(item_line(it));
+            waiting += it.state == State::waiting;
+        }
+        if (rows.size() + (waiting > 0) > limit) rows.resize(limit - (waiting > 0));
+        if (waiting > 0) rows.push_back(std::format(" {} {} more waiting", mark(State::waiting), waiting));
+    }
     for (std::string& r : rows) r = cut(r, size.columns > 1 ? size.columns - 1 : 1);
     return rows;
 }
@@ -613,8 +644,23 @@ void BuildReport::emit_locked(const std::string& text, bool to_err, bool to_log)
         log_ << plain;
     }
     if (progress_ == Progress::quiet && !to_err) return;
+    if (!live() && t_item && *t_item >= released_ && *t_item < items_.size()) {
+        items_[*t_item].held.emplace_back(to_err, text);
+        return;
+    }
     if (to_err) paint_locked({}, text, true);
     else paint_locked(text, {}, true);
+}
+
+void BuildReport::release_locked(bool all) {
+    while (released_ < items_.size() && (all || items_[released_].finished)) {
+        for (const auto& [to_err, text] : items_[released_].held) {
+            if (to_err) paint_locked({}, text, true);
+            else paint_locked(text, {}, true);
+        }
+        items_[released_].held.clear();
+        ++released_;
+    }
 }
 
 void BuildReport::print(const std::string& text, bool to_err) {
@@ -708,7 +754,13 @@ void BuildReport::finish(std::size_t item, State state, const std::string& summa
         }
         log_ << plain;
     }
-    if (progress_ != Progress::quiet) paint_locked(console, {}, true);
+    it.finished = true;
+    if (live()) {
+        if (progress_ != Progress::quiet) paint_locked(console, {}, true);
+    } else {
+        if (progress_ != Progress::quiet) it.held.emplace_back(false, console);
+        release_locked(false);
+    }
     dirty_ = true;
 }
 
@@ -726,6 +778,7 @@ void BuildReport::end(bool ok) {
     if (captured_out_) captured_out_->rdbuf(saved_out_), captured_out_ = nullptr;
     if (captured_err_) captured_err_->rdbuf(saved_err_), captured_err_ = nullptr;
     std::lock_guard<std::mutex> guard(lock_);
+    release_locked(true);
     erase_locked();
     std::size_t targets = 0, up_to_date = 0, errors = 0, warnings = 0;
     for (const Item& it : items_) {

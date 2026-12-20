@@ -46,11 +46,9 @@ interface settings {
 open class debug : settings { ... }            // every method returns the debug value
 open class release : settings { ... }
 open class development : debug {
-public:
     compile_time std::build::optimization optimization() override { return std::build::optimization::basic; }
 }
 open class release_with_debug_info : release {
-public:
     compile_time std::build::debug_info debug_info() override { return std::build::debug_info::full; }
 }
 ```
@@ -104,7 +102,6 @@ Code that must keep a guarantee in **every** mode uses the explicit operators, w
 - `std_optimization()`: how the standard library's own code is optimized, whatever `optimization()` says for the program's code. `speed` in every built-in mode, `debug` included: the containers, sorts, hashing and formatting a game leans on run at full speed in a debug build, while the program's own code stays unoptimized and steppable. Calls from unoptimized code into the library are calls (they aren't inlined into it); the library inlines into itself. A mode returns `none` to step through the library in a debugger:
   ```edax
   class debug_std : std::build::mode::debug {
-  public:
       compile_time std::build::optimization std_optimization() override { return std::build::optimization::none; }
   }
   ```
@@ -113,7 +110,6 @@ Code that must keep a guarantee in **every** mode uses the explicit operators, w
 - `sanitize()`: `none` (the default), `address` or `thread`. Every Edax function is instrumented (AddressSanitizer: out-of-bounds and use-after-free in `unsafe` code; ThreadSanitizer: data races), the program is linked with the sanitizer runtime, and the C and C++ targets of the build are compiled with the same `-fsanitize=`. Safe Edax code can't have these bugs; the setting finds them in `unsafe` code and in C/C++ dependencies.
   ```edax
   class asan : std::build::mode::debug {
-  public:
       compile_time std::build::sanitizer sanitize() override { return std::build::sanitizer::address; }
   }
   ```
@@ -180,13 +176,11 @@ if compile_time (std::build::current_mode().debug_info() != std::build::debug_in
 namespace build {
     // release with debug info and link-time optimization, for profiling.
     open class profile : std::build::mode::release_with_debug_info {
-    public:
         compile_time bool link_time_optimization() override { return true; }
     }
 
     // Fast and unchecked: for benchmarks only.
     class fast : std::build::mode::release {
-    public:
         compile_time std::build::overflow overflow() override { return std::build::overflow::wrap; }
         compile_time std::build::bounds bounds() override { return std::build::bounds::unchecked; }
         compile_time bool allow_undefined_behavior() override { return true; }   // required because of bounds()

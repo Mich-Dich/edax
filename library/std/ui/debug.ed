@@ -37,7 +37,6 @@ namespace std::ui::debug {
     }
 
     class log_feed {
-    public:
         std::darray<log_line> snapshot() {
             mut std::darray<log_line> out = default;
             std::mutex_guard<log_lines> g = this.shared->lock();
@@ -67,7 +66,6 @@ namespace std::ui::debug {
     }
 
     class log_sink {
-    public:
         static (std::unique_ptr<log_sink>, log_feed) create(usize capacity) {
             log_feed feed = log_feed{
                 .shared = std::shared_ptr<std::mutex<log_lines>>::make(std::mutex<log_lines>::make(log_lines{ .capacity = capacity.max(1) })),
@@ -204,7 +202,7 @@ namespace std::ui::debug {
             mut std::ui::immediate::scope bar = s.row();
             bar.icon(std::ui::icon::search, t.colors.text_faint);
             bar.placeholder("Filter the log…");
-            _ = bar.width(std::ui::fill(1.0)).input_text("", mut search);
+            bar.width(std::ui::fill(1.0)).input_text("", mut search);
             std::array<std::str, 5> names = ["Trace", "Debug", "Info", "Warn", "Error"];
             for (usize i : 0..5) {
                 mut std::ui::immediate::scope item = bar.id(i);
@@ -270,7 +268,7 @@ namespace std::ui::debug {
             if (l.level == std::log::level::error || l.level == std::log::level::fatal) {
                 g.list.fill(std::ui::rect{ .x = r.x, .y = y, .width = r.width, .height = row }, t.colors.danger.with_alpha(0.08), 0.0);
             }
-            _ = g.text(std::ui::vec2{ .x = r.x + pad, .y = y }, l.text.as_str(), style);
+            g.text(std::ui::vec2{ .x = r.x + pad, .y = y }, l.text.as_str(), style);
         }
         g.list.pop_clip();
         if (most > 0.0) {

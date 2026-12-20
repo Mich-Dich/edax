@@ -21,7 +21,6 @@
 namespace std::graphics::vulkan {
     template<std::graphics::api A>
     class shader : unsafe std::sendable, unsafe std::shareable {
-    public:
         // A shader module from SPIR-V bytes (a multiple of 4; the magic number is checked).
         static std::result<shader<A>, std::string> make(device<A>& gpu, std::span<u8> spirv);
         u64 handle();
@@ -30,7 +29,6 @@ namespace std::graphics::vulkan {
 
     template<std::graphics::api A>
     class pipeline_layout : unsafe std::sendable, unsafe std::shareable {
-    public:
         // A layout with descriptor set layouts `sets` (set 0, 1, ...) and `push_constant_bytes`
         // of push constants visible to every stage (0: none).
         static std::result<pipeline_layout<A>, std::string> make(device<A>& gpu, std::span<u64> sets, u32 push_constant_bytes);
@@ -131,7 +129,6 @@ namespace std::graphics::vulkan {
 
     template<std::graphics::api A>
     class pipeline : unsafe std::sendable, unsafe std::shareable {
-    public:
         // `cache` is a VkPipelineCache or 0.
         static std::result<pipeline<A>, std::string> make_graphics(device<A>& gpu, graphics_pipeline_desc desc, u64 cache);
         static std::result<pipeline<A>, std::string> make_compute(device<A>& gpu, u64 layout, u64 compute_shader, std::static_str entry, u64 cache);
@@ -148,7 +145,6 @@ namespace std::graphics::vulkan {
 
     template<std::graphics::api A>
     class pipeline_cache : unsafe std::sendable, unsafe std::shareable {
-    public:
         // `file` goes through the file table of the calling file (std::filesystem).
         // A cache filled from `file` when it exists and was written by the same driver and GPU
         // (the driver checks); empty otherwise.

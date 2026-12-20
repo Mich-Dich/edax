@@ -23,7 +23,7 @@ i32 main() {
             if ((seed >> 30) == 0) { r.post(heal{ .target = k, .amount = (seed >> 8) & 255 }); }
             else { r.post(damage{ .target = k, .amount = (seed >> 8) & 255 }); }
         }
-        _ = r.deliver();
+        r.deliver();
         for (damage d : hits) { hit_sum += cast<u64>(d.amount); }
         for (damage d : log) { log_count += 1; }
         for (heal h : heals) { heal_sum += cast<u64>(h.amount + h.target % 3); }
@@ -38,14 +38,14 @@ i32 main() {
         std::shared_ptr<std::atomic<u32>> finished = done.clone();
         ts.push(std::thread::spawn([move p, move finished, t]() {
             for (u32 k : 0..500000) { _ = p.post(damage{ .target = t, .amount = k & 255 }); }
-            _ = finished->fetch_wrapping_add(1, std::memory_order::release);
+            finished->fetch_wrapping_add(1, std::memory_order::release);
         }));
     }
     mut u64 cross = 0;
     mut bool last = false;
     while (!last) {
         last = done->load(std::memory_order::acquire) == 2;   // after both finished, one more round
-        _ = r2.deliver();
+        r2.deliver();
         for (damage d : arrivals) { cross += cast<u64>(d.amount); }
     }
     for (std::thread::handle<void> t : move ts) { t.join(); }

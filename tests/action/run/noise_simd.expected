@@ -1,0 +1,4 @@
+exit: 0
+--- stdout
+2d differ 0 3d differ 0 worst 0.0
+--- stderr

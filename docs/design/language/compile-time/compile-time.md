@@ -35,7 +35,7 @@ compile_time u32 area = square(16);
 ```
 - These are immutable, with no storage and no address.
 - They can be used as template arguments: `std::array<u8, buffer_size>`.
-- Values that need heap memory may be built at compile time. They're stored in **read-only static memory** and can never be changed. This is allowed for types whose fields are numbers, `bool`, `char`, strings, containers of these (`std::darray`, `std::hash_map`, ...) and structs and enums made of these. Types holding resources (files, mutexes, pointers) can't be built at compile time:
+- Values that need heap memory may be built at compile time. They're stored in **read-only static memory** and can never be changed. This is allowed for types whose fields are numbers, `bool`, `char`, strings, containers of these (`std::darray`, `std::hash_map`, ...) and structs and enums made of these. Types holding resources (files, mutexes, pointers) can't be built at compile time; `nullptr` is the one pointer that exists there (a value that points at nothing, so an empty `std::hash_map` is a constant):
   ```edax
   compile_time std::darray<argument_spec> specs = build_specs();
   ```
@@ -94,9 +94,9 @@ compile_time run_time f32 sum(f32 a, f32 b, f32 c, f32 d) {
 ```
 It is not a constant: `if compile_time (std::at_compile_time())` is an error. In the compiled program the test is `false` and its branch costs nothing. Both branches must compute the same result; nothing checks that.
 
-Types as compile-time values, reflection (`std::meta`) and `for compile_time` loops are described in 26.
+Types as compile-time values, reflection (`std::meta`) and `for compile_time` loops are described in [Metaprogramming](metaprogramming.md).
 
-Checks (`compile_time check`, `run_time check`) and the diagnostic functions (`std::compile_error`, `std::compile_warning`, `std::compile_note`) are described in 23.
+Checks (`compile_time check`, `run_time check`) and the diagnostic functions (`std::compile_error`, `std::compile_warning`, `std::compile_note`) are described in [Checks](../errors/checks.md).
 
 ## Rationale
 - **`run_time` spelling:** matches `compile_time`, so the two read as a pair.

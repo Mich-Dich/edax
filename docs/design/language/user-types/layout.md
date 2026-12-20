@@ -49,6 +49,7 @@ rgba color = std::bit_cast<rgba>(0x04030201u32);    // struct rgba { u8 r; u8 g;
 u64  wide  = std::bit_cast<u64>(bits);              // ERROR: different sizes
 ```
 - A type with padding is not plain bits: its padding bytes have no value. `std::padding<N>` fields count as plain bits.
+- Generic code asks the same question: `std::is_plain_bits<T>()` at compile time, or the constraint `template<type T : std::plain_bits>` (for hashing or copying a value's bytes, uploading it to the GPU).
 - Anything else is `cast::reinterpret` in `unsafe` code (see [Casts](../basics/casts.md)).
 
 ### 5. Unions
@@ -68,7 +69,7 @@ u64  wide  = std::bit_cast<u64>(bits);              // ERROR: different sizes
   - an enum with a tag: a tag value no alternative uses (so `std::option<std::option<u32>>` is 8 bytes, the inner option's tag says which);
   - a struct or class: the first niche of its fields.
 - An enum stored without a tag has no niche left: an option of it gets a tag.
-- `@std::never_zero` is a promise the compiler doesn't check: a value with 0 there reads as the empty alternative. Code that can't keep it uses `std::nonzero<T>`, whose `make` checks.
+- `@std::never_zero` is a promise the compiler doesn't check: a value with 0 there reads as the empty alternative. So it is written **`unsafe @std::never_zero`** (without `unsafe`: E4234), like every other unchecked promise. Code that can't keep it uses `std::nonzero<T>`, whose `make` checks.
 
 ### 7. Layout checks in code
 Everything about a layout is a compile-time value, so checks can state it (see [Checks](../errors/checks.md)):

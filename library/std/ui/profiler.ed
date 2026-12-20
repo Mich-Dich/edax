@@ -210,9 +210,9 @@ namespace std::ui::profiler {
             p.list.dashed_line(std::ui::vec2{ .x = strip.x, .y = y60 }, std::ui::vec2{ .x = strip.right(), .y = y60 }, 1.0, 3.0, 3.0, t.colors.text_faint.with_alpha(0.6));
         }
         p.list.pop_clip();
-        _ = p.text(std::ui::vec2{ .x = area.x + 10.0, .y = strip.y + 4.0 }, "Frames", strong);
+        p.text(std::ui::vec2{ .x = area.x + 10.0, .y = strip.y + 4.0 }, "Frames", strong);
         std::darray<f64> recent = c.frame_milliseconds(1);
-        if (!recent.is_empty()) { _ = p.text(std::ui::vec2{ .x = area.x + 10.0, .y = strip.y + 20.0 }, duration_text(recent[0] * 1000000.0).as_str(), label); }
+        if (!recent.is_empty()) { p.text(std::ui::vec2{ .x = area.x + 10.0, .y = strip.y + 20.0 }, duration_text(recent[0] * 1000000.0).as_str(), label); }
 
         p.list.fill(ruler, t.colors.surface, 0.0);
         p.list.line(std::ui::vec2{ .x = area.x, .y = ruler.bottom() - 0.5 }, std::ui::vec2{ .x = area.right(), .y = ruler.bottom() - 0.5 }, 1.0, t.colors.border);
@@ -223,7 +223,7 @@ namespace std::ui::profiler {
             f32 x = plot.x + cast::round<f32>((tick - view_from) / per_px);
             p.list.line(std::ui::vec2{ .x = x, .y = ruler.bottom() - 6.0 }, std::ui::vec2{ .x = x, .y = ruler.bottom() }, 1.0, t.colors.line);
             p.list.line(std::ui::vec2{ .x = x, .y = ruler.bottom() }, std::ui::vec2{ .x = x, .y = area.bottom() }, 1.0, t.colors.line.with_alpha(0.35));
-            _ = p.text(std::ui::vec2{ .x = x + 4.0, .y = ruler.y + 3.0 }, duration_text(tick - oldest).as_str(), label);
+            p.text(std::ui::vec2{ .x = x + 4.0, .y = ruler.y + 3.0 }, duration_text(tick - oldest).as_str(), label);
             tick += step;
         }
         // Frame boundaries across the lanes.
@@ -248,8 +248,8 @@ namespace std::ui::profiler {
             if (y > lanes_area.bottom()) { break; }
             if (y + lane_h >= lanes_area.y) {
                 p.list.fill(std::ui::rect{ .x = area.x, .y = y - 3.0, .width = area.width, .height = lane_h + 6.0 }, t.colors.surface.with_alpha(0.25), 0.0);
-                _ = p.text(std::ui::vec2{ .x = area.x + 10.0, .y = y + 1.0 }, fitted(l.name.as_str(), gutter - 12.0, 7.0).as_str(), strong);
-                if (l.gpu && l.name.as_str() != "GPU") { _ = p.text(std::ui::vec2{ .x = area.x + 10.0, .y = y + 17.0 }, "GPU", label); }
+                p.text(std::ui::vec2{ .x = area.x + 10.0, .y = y + 1.0 }, fitted(l.name.as_str(), gutter - 12.0, 7.0).as_str(), strong);
+                if (l.gpu && l.name.as_str() != "GPU") { p.text(std::ui::vec2{ .x = area.x + 10.0, .y = y + 17.0 }, "GPU", label); }
                 p.list.push_clip(std::ui::rect{ .x = plot.x, .y = lanes_area.y, .width = plot.width, .height = lanes_area.height });
                 mut std::array<merged_run, 16> runs = default;
                 f64 longest = cast::round<f64>(l.longest);
@@ -285,7 +285,7 @@ namespace std::ui::profiler {
                         std::string shown = fitted(site.name.as_str(), box.width, 6.6);
                         if (!shown.is_empty()) {
                             p.list.push_clip(box);
-                            _ = p.text(std::ui::vec2{ .x = box.x.max(plot.x) + 4.0, .y = box.y + 1.0 }, shown.as_str(), on_zone);
+                            p.text(std::ui::vec2{ .x = box.x.max(plot.x) + 4.0, .y = box.y + 1.0 }, shown.as_str(), on_zone);
                             p.list.pop_clip();
                         }
                     }
@@ -318,8 +318,8 @@ namespace std::ui::profiler {
                 f64 last = series.points[series.points.length() - 1].value;
                 bool bytes = site.name.as_str().starts_with("heap: bytes");
                 std::string value = if (bytes) { std::format(f"{last / 1048576.0:.2} MiB") } else { number_text(last) };
-                _ = p.text(std::ui::vec2{ .x = area.x + 10.0, .y = y + 1.0 }, fitted(site.name.as_str(), gutter - 12.0, 7.0).as_str(), strong);
-                _ = p.text(std::ui::vec2{ .x = area.x + 10.0, .y = y + 15.0 }, value.as_str(), label);
+                p.text(std::ui::vec2{ .x = area.x + 10.0, .y = y + 1.0 }, fitted(site.name.as_str(), gutter - 12.0, 7.0).as_str(), strong);
+                p.text(std::ui::vec2{ .x = area.x + 10.0, .y = y + 15.0 }, value.as_str(), label);
                 p.list.fill(box, t.colors.surface.with_alpha(0.35), 2.0);
                 f64 low = series.low;
                 f64 range = (series.high - series.low).max(1e-12);
@@ -423,9 +423,9 @@ namespace std::ui::profiler {
             g.list.fill(tip, t.colors.surface_raised, t.radius.small);
             g.list.stroke(tip, t.colors.border, t.radius.small, 1.0);
             g.list.fill(std::ui::rect{ .x = tip.x + 8.0, .y = tip.y + 9.0, .width = 4.0, .height = 12.0 }, zone_color(site.hue, dark), 1.0);
-            _ = g.text(std::ui::vec2{ .x = tip.x + 16.0, .y = tip.y + 6.0 }, first.as_str(), strong);
-            _ = g.text(std::ui::vec2{ .x = tip.x + 10.0, .y = tip.y + 24.0 }, second.as_str(), t.style(std::ui::text_role::caption, t.colors.text));
-            _ = g.text(std::ui::vec2{ .x = tip.x + 10.0, .y = tip.y + 39.0 }, third.as_str(), label);
+            g.text(std::ui::vec2{ .x = tip.x + 16.0, .y = tip.y + 6.0 }, first.as_str(), strong);
+            g.text(std::ui::vec2{ .x = tip.x + 10.0, .y = tip.y + 24.0 }, second.as_str(), t.style(std::ui::text_role::caption, t.colors.text));
+            g.text(std::ui::vec2{ .x = tip.x + 10.0, .y = tip.y + 39.0 }, third.as_str(), label);
         }
     }
 
@@ -489,7 +489,7 @@ namespace std::ui::profiler {
             mut std::ui::painter p = s.painter();
             f32 tw = p.measure(title, head_style).x;
             f32 tx = if (k == 0) { x + 10.0 } else { x + w - tw - 22.0 };
-            _ = p.text(std::ui::vec2{ .x = tx, .y = head.y + 6.0 }, title, t.style(std::ui::text_role::caption, tone));
+            p.text(std::ui::vec2{ .x = tx, .y = head.y + 6.0 }, title, t.style(std::ui::text_role::caption, tone));
             if (v.sort_column == k) {   // a small triangle: up when ascending
                 f32 ax = tx + tw + 6.0;
                 f32 ay = head.y + head.height * 0.5;
@@ -521,7 +521,7 @@ namespace std::ui::profiler {
             f32 share = cast::round<f32>((cast::round<f64>(z.total) / window).min(1.0));
             q.list.fill(std::ui::rect{ .x = row.x + 6.0, .y = row.bottom() - 4.0, .width = ((name_w - 16.0) * share).max(1.0), .height = 2.0 }, zone_color(site.hue, dark).with_alpha(0.8), 1.0);
             q.list.fill(std::ui::rect{ .x = row.x + 8.0, .y = row.y + 6.0, .width = 4.0, .height = 11.0 }, zone_color(site.hue, dark), 1.0);
-            _ = q.text(std::ui::vec2{ .x = row.x + 18.0, .y = row.y + 3.0 }, fitted(site.name.as_str(), name_w - 24.0, 6.8).as_str(), cell_style);
+            q.text(std::ui::vec2{ .x = row.x + 18.0, .y = row.y + 3.0 }, fitted(site.name.as_str(), name_w - 24.0, 6.8).as_str(), cell_style);
             std::array<std::string, 5> values = [
                 std::format(f"{z.count}"),
                 duration_text(cast::round<f64>(z.total)),
@@ -532,7 +532,7 @@ namespace std::ui::profiler {
             for (u32 k : 0..5) {
                 f32 right = row.x + name_w + cast::round<f32>(k + 1) * 92.0 - 10.0;
                 std::str text = values[cast<usize>(k)].as_str();
-                _ = q.text(std::ui::vec2{ .x = right - q.measure(text, cell_style).x, .y = row.y + 3.0 }, text, if (k == 0) { faint } else { cell_style });
+                q.text(std::ui::vec2{ .x = right - q.measure(text, cell_style).x, .y = row.y + 3.0 }, text, if (k == 0) { faint } else { cell_style });
             }
         }
         if (rows.is_empty()) {

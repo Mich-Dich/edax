@@ -63,7 +63,6 @@ namespace std::process {
     // A started program. Destroying a child neither stops nor waits for the program: it keeps
     // running (a launcher's game outlives the launcher), and is reaped when the parent ends.
     class child {
-    public:
         // The process id.
         i32 id();
         // The status if the program has ended (once; later calls return the same status), none while
@@ -80,7 +79,6 @@ namespace std::process {
     // A program to start: its name, arguments, working directory and streams. A consuming
     // builder: `command::make("git").arg("pull").working_dir(dir).spawn()`.
     class command {
-    public:
         static command make(std::str program);
 
         // Adds an argument.

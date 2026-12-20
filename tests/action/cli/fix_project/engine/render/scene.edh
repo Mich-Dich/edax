@@ -1,0 +1,6 @@
+import std;
+namespace engine::render {
+    struct transform { f32 x = 0.0; }
+    struct light { f32 power = 1.0; }
+    f32 brightness(light& l);
+}

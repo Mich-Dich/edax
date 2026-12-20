@@ -1,0 +1,14 @@
+// feature 06: a class follows the struct rule. Its header is public, its .ed-only members are
+// private; `protected:` starts a section of protected members and `public:` ends one.
+// STOP-AFTER: parse
+class shape {
+    f32 area();
+protected:
+    f32 scale;
+public:
+    f32 perimeter();
+public:                    //~ error[E2021]: 'public:' only ends a 'protected:' section
+    u32 sides();
+private:                   //~ error[E2021]: a class has no 'private:' section
+    u32 cache;
+}

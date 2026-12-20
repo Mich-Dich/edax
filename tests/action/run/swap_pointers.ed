@@ -4,7 +4,6 @@
 import std;
 
 class box {
-public:
     void flip(mut box& other) mut {
         std::swap(mut this.n, mut other.n);
         std::swap(mut this.p, mut other.p);
@@ -16,11 +15,11 @@ public:
 i32 main() {
     i32 one = 1;
     i32 two = 2;
-    mut box a = box{ .n = 1, .p = &one };
-    mut box b = box{ .n = 2, .p = &two };
+    mut box a = box{ .n = 1, .p = std::raw::address_of(one) };
+    mut box b = box{ .n = 2, .p = std::raw::address_of(two) };
     a.flip(mut b);
-    mut std::raw_ptr<i32> x = &one;
-    mut std::raw_ptr<i32> y = &two;
+    mut std::raw_ptr<i32> x = std::raw::address_of(one);
+    mut std::raw_ptr<i32> y = std::raw::address_of(two);
     std::swap(mut x, mut y);
     unsafe { std::println(f"{a.n} {b.n} {*a.p} {*b.p} {*x} {*y}"); }
     return 0;

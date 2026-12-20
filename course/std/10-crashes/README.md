@@ -40,7 +40,7 @@ Examples: [`panic_message.ed`](examples/panic_message.ed), [`expect.ed`](example
 |---|---|---|
 | the caller can do something about it (missing file, bad input) | return a `std::result` / `std::option` | a value the caller handles |
 | bad input you want logged and skipped | `std::log::validate(c, f"...") else { ... }` | an `error` record, returns `false` |
-| an invariant that should hold, but recovering is possible | `std::log::assert(c, f"...") else { ... }` | a `fatal` record, a debugger stop, returns `false` |
+| an invariant that should hold, but recovering is possible | `std::log::ensure(c, f"...") else { ... }` | a `fatal` record, a debugger stop, returns `false` |
 | "this can't fail here" | `.expect(f"why")` | a panic with your reason |
 | a precondition / invariant whose failure leaves nothing safe | `run_time check (c) else f"...";` | a panic |
 | arithmetic overflow, an index out of range | (automatic) | a panic with the values |

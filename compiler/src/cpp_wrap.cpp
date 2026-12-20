@@ -615,8 +615,8 @@ private:
         ext << ind << "    void free(std::raw_ptr<mut u8> p);\n";
         for (const Class& c : classes_) {
             h << ind << std::format("// The C++ class {}, owned through a pointer (g.wrap_cpp).\n", c.qualified);
-            h << ind << "class " << c.edax << " {\n" << ind << "public:\n";
-            src << ind << "class " << c.edax << " {\n" << ind << "public:\n";
+            h << ind << "class " << c.edax << " {\n";
+            src << ind << "class " << c.edax << " {\n";
             for (const Method& f : c.methods) write_method(c, f, h, src, cpp, ext);
             if (c.destructible) {
                 h << ind << "    ~" << c.edax << "();\n";
@@ -627,7 +627,7 @@ private:
                 result_.report.emplace_back(c.qualified + "::~" + last_component(c.qualified), "not public: the Edax class never deletes the object");
             }
             h << ind << "}\n\n";
-            src << "\n" << ind << "private:\n" << ind << "    std::raw_ptr<mut u8> handle;\n" << ind << "}\n\n";
+            src << "\n" << ind << "    std::raw_ptr<mut u8> handle;\n" << ind << "}\n\n";
         }
         ext << ind << "}\n";
         // Helpers: a malloc'd C string as a std::string (then freed), the caught exception.
@@ -770,16 +770,16 @@ private:
             if (x.kind == Crossing::Kind::object_in) cargs.push_back(pname + ".handle");
         }
         switch (r.kind) {
-        case Crossing::Kind::scalar: cargs.push_back("mut &out"); break;
+        case Crossing::Kind::scalar: cargs.push_back("std::raw::address_of(mut out)"); break;
         case Crossing::Kind::string_out:
-            cargs.push_back("mut &out");
-            cargs.push_back("mut &out_len");
+            cargs.push_back("std::raw::address_of(mut out)");
+            cargs.push_back("std::raw::address_of(mut out_len)");
             break;
-        case Crossing::Kind::object_out: cargs.push_back("mut &out"); break;
+        case Crossing::Kind::object_out: cargs.push_back("std::raw::address_of(mut out)"); break;
         default: break;
         }
-        cargs.push_back("mut &error");
-        cargs.push_back("mut &error_len");
+        cargs.push_back("std::raw::address_of(mut error)");
+        cargs.push_back("std::raw::address_of(mut error_len)");
         std::string call_args;
         for (std::size_t i = 0; i < cargs.size(); ++i) call_args += (i ? ", " : "") + cargs[i];
         src << in << "mut i32 status = 0;\n";

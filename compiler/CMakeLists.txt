@@ -29,6 +29,7 @@ add_library(edax STATIC
     src/complete.cpp
     src/graphics_registry.cpp
     src/build_report.cpp
+    src/jobs.cpp
     ${CMAKE_CURRENT_BINARY_DIR}/std_library.cpp
 )
 target_include_directories(edax PUBLIC include)

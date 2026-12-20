@@ -4,7 +4,6 @@ namespace std::filesystem {
     // --- paths -----------------------------------------------------------------------------------
 
     class path {
-    public:
         static path from(std::str text) { return path{ .text = std::string::from(text) }; }
 
         static std::filesystem::relative_path relative(std::str text) {
@@ -112,7 +111,7 @@ namespace std::filesystem {
                 if (part == "..") {
                     bool can_drop = !parts.is_empty() && parts[parts.length() - 1] != "..";
                     if (can_drop) {
-                        _ = parts.pop();
+                        parts.pop();
                     } else if (!absolute) {
                         parts.push(part);
                     }
@@ -132,7 +131,6 @@ namespace std::filesystem {
 
         bool operator==(path& other) { return this.text.as_str() == other.text.as_str(); }
 
-    private:
         std::string text = default;
     }
 
@@ -256,9 +254,9 @@ namespace std::filesystem {
         mut std::raw::array<u8, 256> buffer = default;
         i32 flags = if (name.is_empty()) { at_empty_path } else { 0 };
         mut i32 r = 0;
-        unsafe { r = statx(fd, c.as_ptr(), flags, statx_basic, cast::reinterpret<std::raw_ptr<mut u8>>(mut &buffer)); }
+        unsafe { r = statx(fd, c.as_ptr(), flags, statx_basic, cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut buffer))); }
         if (r != 0) { return std::error(last_error()); }
-        std::raw_ptr<u8> b = unsafe { cast::reinterpret<std::raw_ptr<u8>>(&buffer) };
+        std::raw_ptr<u8> b = unsafe { cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(buffer)) };
         mut u32 mode = 0;
         unsafe { mode = cast<u32>(*b.offset(28)) | (cast<u32>(*b.offset(29)) << 8); }
         kind k = match (mode & 0xF000) {
@@ -289,7 +287,6 @@ namespace std::filesystem {
     private compile_time usize write_buffer = 65536;
 
     private class native_stream : std::filesystem::stream {
-    public:
         std::result<usize, std::io_error> read(std::span_mut<u8> into) mut override {
             this.drain()?;
             mut isize n = 0;
@@ -328,10 +325,9 @@ namespace std::filesystem {
 
         ~native_stream() {
             _ = this.drain();
-            unsafe { _ = close(this.fd); }
+            unsafe { close(this.fd); }
         }
 
-    private:
         i32 fd = -1;
         std::darray<u8> pending = default;
 
@@ -358,7 +354,6 @@ namespace std::filesystem {
 
     // Bytes mapped from a file.
     private class native_region : std::filesystem::region {
-    public:
         std::span<u8> bytes() override {
             if (this.len == 0) { return unsafe { std::span<u8>::from_raw(nullptr, 0) }; }
             return unsafe { std::span<u8>::from_raw(this.data, this.len) };
@@ -366,17 +361,15 @@ namespace std::filesystem {
 
         ~native_region() {
             if (this.len > 0) {
-                unsafe { _ = munmap(this.data, this.len); }
+                unsafe { munmap(this.data, this.len); }
             }
         }
 
-    private:
         std::raw_ptr<mut u8> data = nullptr;
         usize len = 0;
     }
 
     class native {
-    public:
         static native at(path root) { return native{ .root = root.normalized() }; }
 
         static native os() { return native{ .root = path::from("") }; }
@@ -396,7 +389,7 @@ namespace std::filesystem {
                 match (stat_of(fd, "")) {
                     std::ok(i) => {
                         if (i.kind == kind::directory) {
-                            unsafe { _ = close(fd); }
+                            unsafe { close(fd); }
                             return std::error(std::io_error::is_directory);
                         }
                     },
@@ -449,7 +442,7 @@ namespace std::filesystem {
                 }
                 out.push(entry{ .name = std::string::from(name), .kind = k });
             }
-            unsafe { _ = closedir(d); }
+            unsafe { closedir(d); }
             sort_entries(mut out);
             return std::ok(move out);
         }
@@ -498,12 +491,12 @@ namespace std::filesystem {
             if (fd < 0) { return std::error(last_error()); }
             std::result<file_info, std::io_error> got = stat_of(fd, "");
             if (got.is_error()) {
-                unsafe { _ = close(fd); }
+                unsafe { close(fd); }
                 return std::error(std::io_error::other);
             }
             file_info i = got.expect("stat");
             if (i.kind == kind::directory) {
-                unsafe { _ = close(fd); }
+                unsafe { close(fd); }
                 return std::error(std::io_error::is_directory);
             }
             usize len = cast::saturate<usize>(i.size);
@@ -511,7 +504,7 @@ namespace std::filesystem {
             if (len > 0) {
                 unsafe { data = mmap(nullptr, len, 1, 2, fd, 0); }   // PROT_READ, MAP_PRIVATE
             }
-            unsafe { _ = close(fd); }
+            unsafe { close(fd); }
             if (len > 0 && unsafe { cast::reinterpret<usize>(data) } == usize::max) { return std::error(std::io_error::other); }   // MAP_FAILED
             std::unique_ptr<region> r = std::unique_ptr<native_region>::make(native_region{ .data = data, .len = len });
             return std::ok(move r);
@@ -519,7 +512,6 @@ namespace std::filesystem {
 
         std::option<path> os_path(std::str at) override { return std::some(this.full(at)); }
 
-    private:
         path root = default;
 
         // `at` under the root.
@@ -599,7 +591,7 @@ namespace std::filesystem {
     // The bytes of `s` as a span.
     private std::span<u8> span_of(std::darray<u8>& d) {
         if (d.is_empty()) { return unsafe { std::span<u8>::from_raw(nullptr, 0) }; }
-        return unsafe { std::span<u8>::from_raw(cast::reinterpret<std::raw_ptr<u8>>(&d[0]), d.length()) };
+        return unsafe { std::span<u8>::from_raw(cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(d[0])), d.length()) };
     }
 
     // Copies `from` (starting at `offset`) into `into`; returns how many bytes.
@@ -617,7 +609,6 @@ namespace std::filesystem {
     }
 
     private class memory_reader : std::filesystem::stream {
-    public:
         std::result<usize, std::io_error> read(std::span_mut<u8> into) mut override {
             usize n = copy_out(span_of(*this.data), this.pos, move into);
             this.pos += cast<u64>(n);
@@ -634,14 +625,12 @@ namespace std::filesystem {
 
         u64 size() override { return cast<u64>((*this.data).length()); }
 
-    private:
         std::shared_ptr<std::darray<u8>> data;
         u64 pos = 0;
     }
 
     // Writes collect in a buffer that replaces the file on flush (and when the stream closes).
     private class memory_writer : std::filesystem::stream {
-    public:
         std::result<usize, std::io_error> read(std::span_mut<u8> into) mut override { return std::error(std::io_error::not_supported); }
 
         std::result<usize, std::io_error> read_at(u64 offset, std::span_mut<u8> into) override { return std::error(std::io_error::not_supported); }
@@ -665,7 +654,6 @@ namespace std::filesystem {
 
         ~memory_writer() { _ = this.flush(); }
 
-    private:
         std::shared_ptr<std::mutex<memory_files>> store;
         std::string at;
         std::darray<u8> buffer = default;
@@ -673,15 +661,12 @@ namespace std::filesystem {
     }
 
     private class memory_region : std::filesystem::region {
-    public:
         std::span<u8> bytes() override { return span_of(*this.data); }
 
-    private:
         std::shared_ptr<std::darray<u8>> data;
     }
 
     class memory {
-    public:
         static memory make() {
             return memory{ .store = std::shared_ptr<std::mutex<memory_files>>::make(std::mutex<memory_files>::make(memory_files{})) };
         }
@@ -764,7 +749,7 @@ namespace std::filesystem {
             match (memory_find(*files, from)) {
                 std::some(i) => {
                     std::shared_ptr<std::darray<u8>> data = (*files).files[i].data.clone();
-                    _ = (*files).files.swap_remove(i);
+                    (*files).files.swap_remove(i);
                     match (memory_find(*files, to)) {
                         std::some(j) => { (*files).files[j].data = move data; },
                         std::none => { (*files).files.push(memory_file{ .at = std::string::from(to), .data = move data }); },
@@ -779,7 +764,7 @@ namespace std::filesystem {
             mut std::mutex_guard<memory_files> files = (*this.store).lock();
             match (memory_find(*files, at)) {
                 std::some(i) => {
-                    _ = (*files).files.swap_remove(i);
+                    (*files).files.swap_remove(i);
                     return std::ok();
                 },
                 std::none => {},
@@ -790,7 +775,7 @@ namespace std::filesystem {
                     for (memory_file& f : (*files).files) {
                         if (f.at.as_str().starts_with(prefix.as_str())) { return std::error(std::io_error::already_exists); }   // not empty
                     }
-                    _ = (*files).dirs.swap_remove(i);
+                    (*files).dirs.swap_remove(i);
                     return std::ok();
                 }
             }
@@ -808,7 +793,6 @@ namespace std::filesystem {
             }
         }
 
-    private:
         std::shared_ptr<std::mutex<memory_files>> store;
     }
 
@@ -859,8 +843,7 @@ namespace std::filesystem {
         u64   size = 0;
     }
 
-    private class archive_data : unsafe std::sendable, unsafe std::shareable {
-    public:
+    private class archive_data {
         mapped                     bytes;
         std::darray<archive_entry> index = default;
 
@@ -898,7 +881,6 @@ namespace std::filesystem {
     }
 
     private class archive_stream : std::filesystem::stream {
-    public:
         std::result<usize, std::io_error> read(std::span_mut<u8> into) mut override {
             usize n = copy_out(this.content(), this.pos, move into);
             this.pos += cast<u64>(n);
@@ -915,7 +897,6 @@ namespace std::filesystem {
 
         u64 size() override { return this.length; }
 
-    private:
         std::shared_ptr<archive_data> data;
         u64 start = 0;
         u64 length = 0;
@@ -928,20 +909,17 @@ namespace std::filesystem {
     }
 
     private class archive_region : std::filesystem::region {
-    public:
         std::span<u8> bytes() override {
             std::span<u8> all = (*this.data).bytes.bytes();
             return all.slice(this.start, this.start + this.length);
         }
 
-    private:
         std::shared_ptr<archive_data> data;
         usize start = 0;
         usize length = 0;
     }
 
     class archive {
-    public:
         static std::result<archive, std::io_error> load(path& p, implicit compile_time std::call_site where) {
             table t = table_at(where)?;
             mapped m = t.map(p)?;
@@ -1031,7 +1009,6 @@ namespace std::filesystem {
             }
         }
 
-    private:
         std::shared_ptr<archive_data> data;
     }
 
@@ -1079,7 +1056,7 @@ namespace std::filesystem {
             std::ok(_) => { return made; },
             std::error(first) => {   // another thread made one first: use it, drop ours
                 unsafe {
-                    _ = std::raw::read(made);   // destroys it
+                    std::raw::read(made);   // destroys it
                     std::raw::free(made);
                 }
                 return first;
@@ -1192,14 +1169,12 @@ namespace std::filesystem {
     }
 
     class mounted {
-    public:
         std::str prefix() { return this.at; }
 
         void unmount() move { this.take_out(); }
 
         ~mounted() { this.take_out(); }
 
-    private:
         u32 table_id = 0;
         u64 id = 0;
         std::string at = default;
@@ -1216,19 +1191,17 @@ namespace std::filesystem {
     }
 
     class mapped {
-    public:
         std::span<u8> bytes() { return (*this.r).bytes(); }
 
         usize length() { return (*this.r).bytes().length(); }
 
-    private:
         std::shared_ptr<source> keep;   // the source stays alive while its bytes are used
         std::unique_ptr<region> r;
     }
 
     struct table {
         static table global() {
-            _ = registry_of();
+            registry_of();
             return table{ .id = 0 };
         }
 
@@ -1588,7 +1561,6 @@ namespace std::filesystem {
 
     template<type P>
     class walker {
-    public:
         std::option<walk_entry<P>> next() mut {
             this.enter_pending();
             while (true) {
@@ -1598,7 +1570,7 @@ namespace std::filesystem {
                 }
                 usize top = this.open.length() - 1;
                 if (this.open[top].next >= this.open[top].entries.length()) {
-                    _ = this.open.pop();
+                    this.open.pop();
                     continue;
                 }
                 usize          at    = this.open[top].next;
@@ -1639,7 +1611,6 @@ namespace std::filesystem {
 
         std::span<walk_problem> problems() { return this.found.as_span(); }
 
-    private:
         table                       from;
         walk_options                options;
         // Depth first: the directories on the way down, the deepest last. Breadth first: the one
@@ -1830,9 +1801,9 @@ namespace std::filesystem {
         std::str c = c_name;
         mut std::raw::array<u8, 4096> buffer = default;
         mut isize n = 0;
-        unsafe { n = readlink(c.as_ptr(), cast::reinterpret<std::raw_ptr<mut u8>>(mut &buffer), 4096); }
+        unsafe { n = readlink(c.as_ptr(), cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut buffer)), 4096); }
         if (n < 0) { return std::error(last_error()); }
-        return std::ok(path::from(unsafe { std::raw::str_from(cast::reinterpret<std::raw_ptr<u8>>(&buffer), cast::saturate<usize>(n)) }));
+        return std::ok(path::from(unsafe { std::raw::str_from(cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(buffer)), cast::saturate<usize>(n)) }));
     }
 
     // --- places ----------------------------------------------------------------------------------
@@ -1887,7 +1858,6 @@ namespace std::filesystem {
     }
 
     class rotating_file {
-    public:
         static std::result<rotating_file, std::io_error> open(path p, rotating_options o, implicit compile_time std::call_site where) {
             table t = table_at(where)?;
             path dir = p.parent();
@@ -1939,7 +1909,6 @@ namespace std::filesystem {
 
         std::result<void, std::io_error> flush() mut override { return this.out.flush(); }
 
-    private:
         table t;
         path at;
         rotating_options options;
@@ -1981,7 +1950,6 @@ namespace std::filesystem {
     private compile_time u32 watch_is_dir = 0x40000000u32;   // IN_ISDIR
 
     class watcher {
-    public:
         std::darray<path> changes() mut { return this.wait(0); }
 
         std::darray<path> wait(i32 milliseconds) mut {
@@ -1991,9 +1959,9 @@ namespace std::filesystem {
                 mut std::raw::array<u8, 8> poll_fd = default;   // struct pollfd { int fd; short events; short revents; }
                 mut i32 ready = 0;
                 unsafe {
-                    std::raw::write(cast::reinterpret<std::raw_ptr<mut i32>>(mut &poll_fd), this.fd);
-                    std::raw::write(cast::reinterpret<std::raw_ptr<mut u16>>(mut &poll_fd).offset(2), 1u16);   // POLLIN
-                    ready = poll(cast::reinterpret<std::raw_ptr<mut u8>>(mut &poll_fd), 1, timeout);
+                    std::raw::write(cast::reinterpret<std::raw_ptr<mut i32>>(std::raw::address_of(mut poll_fd)), this.fd);
+                    std::raw::write(cast::reinterpret<std::raw_ptr<mut u16>>(std::raw::address_of(mut poll_fd)).offset(2), 1u16);   // POLLIN
+                    ready = poll(cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut poll_fd)), 1, timeout);
                 }
                 if (ready <= 0) { return out; }
                 this.read_events(mut out);
@@ -2004,11 +1972,10 @@ namespace std::filesystem {
 
         ~watcher() {
             if (this.fd >= 0) {
-                unsafe { _ = close(this.fd); }
+                unsafe { close(this.fd); }
             }
         }
 
-    private:
         i32 fd = -1;
         std::darray<i32> handles = default;   // watch descriptors, in step with `dirs`
         std::darray<path> dirs = default;
@@ -2060,14 +2027,14 @@ namespace std::filesystem {
                     this.add(sub);
                 }
             }
-            unsafe { _ = closedir(d); }
+            unsafe { closedir(d); }
         }
 
         // Reads the queued events; adds each changed file to `out` once. A new directory is watched too.
         void read_events(mut std::darray<path>& out) mut {
             mut std::raw::array<u8, 4096> buffer = default;
             mut isize n = 0;
-            unsafe { n = read(this.fd, cast::reinterpret<std::raw_ptr<mut u8>>(mut &buffer), 4096); }
+            unsafe { n = read(this.fd, cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut buffer)), 4096); }
             if (n <= 0) { return; }
             mut usize at = 0;
             usize end = cast::saturate<usize>(n);
@@ -2078,7 +2045,7 @@ namespace std::filesystem {
                 mut u32 len = 0;
                 mut std::str name = "";
                 unsafe {
-                    std::raw_ptr<u8> base = cast::reinterpret<std::raw_ptr<u8>>(mut &buffer).offset(at);
+                    std::raw_ptr<u8> base = cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(mut buffer)).offset(at);
                     handle = std::raw::read(cast::reinterpret<std::raw_ptr<i32>>(base));
                     mask = std::raw::read(cast::reinterpret<std::raw_ptr<u32>>(base.offset(4)));
                     len = std::raw::read(cast::reinterpret<std::raw_ptr<u32>>(base.offset(12)));

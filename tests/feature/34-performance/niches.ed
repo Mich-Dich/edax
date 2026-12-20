@@ -25,7 +25,7 @@ struct handle {
 }
 
 struct id {
-    @std::never_zero
+    unsafe @std::never_zero
     u64 value;
 }
 
@@ -47,6 +47,11 @@ compile_time check (std::size_of<std::option<flags>>() == 8) else "a struct hold
 compile_time check (std::size_of<std::option<sparse>>() == 1) else "explicit tags 0 and 255: 1 is free";
 
 struct bad {
-    @std::never_zero   //~ error[E4210]: is for integer and pointer fields
+    unsafe @std::never_zero   //~ error[E4210]: is for integer and pointer fields
     f32 weight;
+}
+
+struct unchecked {
+    @std::never_zero   //~ error[E4234]: write 'unsafe @std::never_zero'
+    u32 slot;
 }

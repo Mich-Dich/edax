@@ -5,7 +5,6 @@ namespace std::windowing {
     private u8 button_bit(mouse_button b) { return cast::truncate<u8>(1u32 << cast<u32>(cast<u8>(b))); }
 
     class input_state {
-    public:
         compile_time check (key_count <= 128) else "std::windowing::input_state keeps 128 key bits";
 
         bool key_down(key k) { return this.held.test(key_index(k)); }
@@ -101,7 +100,6 @@ namespace std::windowing {
             old.clear();                      // keeps its capacity for the next frame's text
             this.pending_text = move old;
         }
-    private:
         std::bitset<128> held = default;
         std::bitset<128> went_down = default;
         std::bitset<128> went_up = default;

@@ -57,7 +57,6 @@ namespace std::graphics::graph {
     // What a pass function gets: the command buffer, the device and the pass's resources.
     template<std::graphics::api A>
     view class vulkan_pass {
-    public:
         u64 commands();
         std::graphics::vulkan::functions<A>& vk();
         std::graphics::vulkan::device<A>& gpu();
@@ -88,7 +87,6 @@ namespace std::graphics::graph {
 
     template<std::graphics::api A, type C>
     class vulkan_graph : unsafe std::sendable {
-    public:
         static std::result<vulkan_graph<A, C>, std::string> make(std::graphics::vulkan::device<A>& gpu, vulkan_graph_options options);
 
         void begin_frame() mut;

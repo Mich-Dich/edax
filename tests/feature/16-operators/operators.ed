@@ -9,7 +9,6 @@ struct version {
 std::filesystem::path operator/(std::filesystem::path& lhs, std::str rhs) { return lhs; }
 
 class buffer {
-public:
     u8& operator[](usize i) { return this.data[i]; }
     mut u8& operator[](usize i) mut { return this.data[i]; }
 }

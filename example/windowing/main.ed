@@ -21,7 +21,7 @@ import windowing::application;
 std::exit_code main() {
     std::thread::set_current_name("main");
     mut std::log::session logs = std::log::start(std::log::options{});
-    _ = logs.add(std::log::console::make(), std::log::sink_options{ .pattern = std::log::patterns::detailed });
+    logs.add(std::log::console::make(), std::log::sink_options{ .pattern = std::log::patterns::detailed });
 
     mut demo::application app = match (demo::application::make()) {
         std::ok(a)    => move a,

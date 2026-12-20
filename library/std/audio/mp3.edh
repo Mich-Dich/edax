@@ -17,7 +17,6 @@ namespace std::audio {
 
     // An MP3 stream being read frame by frame from its bytes.
     class mp3_stream {
-    public:
         // Positioned at the first audio frame (after tags and a Xing/Info frame).
         static std::result<mp3_stream, decode_error> open(std::darray<u8> file);
 

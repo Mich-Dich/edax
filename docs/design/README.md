@@ -17,7 +17,7 @@ Edax (Latin for "devouring") is a C++-inspired systems language: explicit, simpl
 ## Design principles
 
 1. **Explicit beats implicit.** If a value's type, cost or behaviour can't be read from the source, the compiler refuses to guess. The *complete* list of implicit conversions fits in one table (see [Built-in types](language/basics/types.md)).
-2. **One way to do each thing.** One way to initialize (`=`), one way to build a value (`T{...}`), one way to define a method body.
+2. **One general form, plus named shortcuts for the most common case.** One way to initialize (`=`), one way to build a value (`T{...}`), one way to define a method body. A shortcut exists only where one case dominates, and it has a name that says what it is (`is` for a one-arm `match`, `type x = ...;` for `compile_time type x = ...;`).
 3. **Safe by default.** Safe code cannot trigger undefined behaviour. Overflow, out-of-bounds access and bad shifts panic. Unsafe operations live inside a visible `unsafe { }` block. All built-in build modes are safe; a user mode can relax this only by saying so in `build.ed`.
 4. **Immutable by default.** Variables, parameters and `this` are immutable unless marked `mut`.
 5. **No uninitialized values.** Every variable has a value from its declaration on.
@@ -34,7 +34,7 @@ Edax (Latin for "devouring") is a C++-inspired systems language: explicit, simpl
 | Exceptions | `std::result`, `?` and panics ([Error handling](language/errors/error-handling.md)) |
 | Implicit conversions beyond one table | `cast` spellings that say what is lost |
 | Template specialization, SFINAE, ADL | `if compile_time` and interface constraints |
-| Global constructors | Compile-time initializers and registries (`std::meta::functions_with`, `types_with`) |
+| Global constructors | Compile-time initializers and registries (`std::meta::functions_with`, `types_with`). **The only code that runs before `main` is a `singleton`'s initializer, in import order** (see [Singletons](language/memory/singletons.md)) |
 | Lifetime annotations | Second-class references, field-precise borrows, views |
 | A garbage collector | Ownership and RAII. An opt-in collector is a possible far-future feature ([OPEN_QUESTIONS](OPEN_QUESTIONS.md)) |
 

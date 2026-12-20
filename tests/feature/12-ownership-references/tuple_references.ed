@@ -2,7 +2,6 @@
 import std;
 
 class world {
-public:
     static world make() { return world{ .bodies = default, .contacts = default }; }
     (mut std::darray<u32>&, std::darray<u32>&) both() mut {
         return (mut this.bodies, this.contacts);
@@ -14,7 +13,6 @@ public:
         std::darray<u32> tmp = default;
         return (mut this.bodies, tmp);                  //~ error[E5013]: local 'tmp'
     }
-private:
     std::darray<u32> bodies;
     std::darray<u32> contacts;
 }

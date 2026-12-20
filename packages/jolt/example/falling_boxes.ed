@@ -22,7 +22,7 @@ i32 main() {
     mut jolt::world w = jolt::world::make(jolt::world_settings{ .layers = layers }).expect("a world");
 
     jolt::shape ground = jolt::shape::make(jolt::plane{ .half_extent = 100.0 }).expect("a plane");
-    _ = w.add(jolt::body_desc{ .shape = ground, .motion = jolt::motion::still, .layer = floor_layer })
+    w.add(jolt::body_desc{ .shape = ground, .motion = jolt::motion::still, .layer = floor_layer })
         .expect("the floor");
     jolt::shape cube = jolt::shape::make(jolt::box{ .half_extent = std::math::vec3::splat(0.5) }).expect("a box");
     mut std::darray<jolt::body_id> boxes = default;
@@ -48,7 +48,7 @@ i32 main() {
     std::println(f"every box at rest after {frame} steps ({cast<f64>(frame) / 60.0} s), {touches} contacts started");
 
     mut std::darray<jolt::placement> placed = default;
-    _ = w.placements(boxes.as_span(), mut placed);
+    w.placements(boxes.as_span(), mut placed);
     for (usize i : 0..placed.length()) {
         std::println(f"{boxes[i]}: {placed[i].position}");
     }

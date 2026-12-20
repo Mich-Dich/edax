@@ -10,7 +10,6 @@ struct point : printable {
     std::string to_text() override { return std::format(f"({this.x})"); }
 }
 class label : printable {
-public:
     std::string text = std::string::from("");
     std::string name() override { return std::string::from("label"); }
     std::string to_text() override { return this.text.clone(); }

@@ -1,0 +1,7 @@
+// feature 20: std::any_ref and std::any_mut borrow the value they refer to, like T& and mut T&.
+import std;
+std::any_ref leak() {                         //~ error[E5012]: returns 'std::any_ref' but has no reference parameter
+    u32 x = 1;
+    return std::any_ref::of(x);
+}
+std::any_ref pass_on(u32& x) { return std::any_ref::of(x); }   // x outlives the call

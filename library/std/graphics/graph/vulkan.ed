@@ -151,7 +151,7 @@ namespace std::graphics::graph {
 
     private vk::VkClearValue clear_of(std::array<u32, 4> words) {
         mut vk::VkClearValue v = default;
-        unsafe { std::raw::copy(cast::reinterpret<std::raw_ptr<mut u32>>(mut &v.data), &words[0], 4); }
+        unsafe { std::raw::copy(cast::reinterpret<std::raw_ptr<mut u32>>(std::raw::address_of(mut v.data)), std::raw::address_of(words[0]), 4); }
         return v;
     }
 
@@ -200,16 +200,15 @@ namespace std::graphics::graph {
     // Decides the memory of transient textures from Vulkan's requirements.
     private template<std::graphics::api A>
     class vulkan_sizer : memory_sizer {
-    public:
         vk::device<A> gpu;
         // The memory type transient textures share; 0xffffffff until known.
         u32 shared_type = 0xffffffff;
 
         memory_need need(texture_desc& desc, u32 uses) mut override {
             vk::VkImageCreateInfo info_in = image_info_of(desc, vk_format_of(desc.format), image_usage_of(uses, is_depth(desc.format)));
-            vk::VkDeviceImageMemoryRequirements request = vk::VkDeviceImageMemoryRequirements{ .pCreateInfo = &info_in };
+            vk::VkDeviceImageMemoryRequirements request = vk::VkDeviceImageMemoryRequirements{ .pCreateInfo = std::raw::address_of(info_in) };
             mut vk::VkMemoryRequirements2 out = vk::VkMemoryRequirements2{};
-            unsafe { gpu.vk().vkGetDeviceImageMemoryRequirements(gpu.handle(), &request, mut &out); }
+            unsafe { gpu.vk().vkGetDeviceImageMemoryRequirements(gpu.handle(), std::raw::address_of(request), std::raw::address_of(mut out)); }
             vk::VkMemoryRequirements r = out.memoryRequirements;
             u32 wanted = gpu.memory().memory_type_for(0xffffffff, vk::memory_usage::gpu_only).value_or(0);
             if (shared_type == 0xffffffff) {
@@ -223,7 +222,6 @@ namespace std::graphics::graph {
     // What the pass functions see of the backend.
     private template<std::graphics::api A>
     class vulkan_state : unsafe std::sendable {
-    public:
         vk::device<A> gpu;
         u64 commands = 0;
         // Per texture of the frame: its image, default view, format and description.
@@ -253,7 +251,6 @@ namespace std::graphics::graph {
 
     template<std::graphics::api A>
     view class vulkan_pass {
-    public:
         u64 commands() { return state.commands; }
         std::graphics::vulkan::functions<A>& vk() { return state.gpu.vk(); }
         std::graphics::vulkan::device<A>& gpu() { return state.gpu; }
@@ -300,15 +297,15 @@ namespace std::graphics::graph {
                     .clearValue = clear_of([float_bits(d.clear.depth), d.clear.stencil, 0, 0]) };
             }
             unsafe {
-                if (!colors.is_empty()) { info_in.pColorAttachments = &colors[0]; }
-                if (state.depth.is_some()) { info_in.pDepthAttachment = &depth_info; }
+                if (!colors.is_empty()) { info_in.pColorAttachments = std::raw::address_of(colors[0]); }
+                if (state.depth.is_some()) { info_in.pDepthAttachment = std::raw::address_of(depth_info); }
                 vk::functions<A>& f = state.gpu.vk();
-                f.vkCmdBeginRendering(state.commands, &info_in);
+                f.vkCmdBeginRendering(state.commands, std::raw::address_of(info_in));
                 vk::VkViewport viewport = vk::VkViewport{
                     .width = cast::round<f32>(cast<f64>(state.area_width)), .height = cast::round<f32>(cast<f64>(state.area_height)), .maxDepth = 1.0 };
-                f.vkCmdSetViewport(state.commands, 0, 1, &viewport);
+                f.vkCmdSetViewport(state.commands, 0, 1, std::raw::address_of(viewport));
                 vk::VkRect2D scissor = vk::VkRect2D{ .extent = vk::VkExtent2D{ .width = state.area_width, .height = state.area_height } };
-                f.vkCmdSetScissor(state.commands, 0, 1, &scissor);
+                f.vkCmdSetScissor(state.commands, 0, 1, std::raw::address_of(scissor));
             }
         }
 
@@ -316,7 +313,6 @@ namespace std::graphics::graph {
             unsafe { state.gpu.vk().vkCmdEndRendering(state.commands); }
         }
 
-    private:
         vulkan_state<A>& state;
 
         i32 load_of(load_op l) {
@@ -341,7 +337,6 @@ namespace std::graphics::graph {
 
     template<std::graphics::api A, type C>
     class vulkan_graph {
-    public:
         static std::result<vulkan_graph<A, C>, std::string> make(std::graphics::vulkan::device<A>& gpu, vulkan_graph_options options) {
             mut vulkan_graph<A, C> made = vulkan_graph<A, C>{
                 .gpu = gpu.clone(),
@@ -355,7 +350,7 @@ namespace std::graphics::graph {
                     vk::VkQueryPoolCreateInfo pool_info = vk::VkQueryPoolCreateInfo{
                         .queryType = vk::VK_QUERY_TYPE_TIMESTAMP, .queryCount = options.max_timed_passes + 1 };
                     mut u64 pool = 0;
-                    i32 r = unsafe { gpu.vk().vkCreateQueryPool(gpu.handle(), &pool_info, nullptr, mut &pool) };
+                    i32 r = unsafe { gpu.vk().vkCreateQueryPool(gpu.handle(), std::raw::address_of(pool_info), nullptr, std::raw::address_of(mut pool)) };
                     if (r != vk::VK_SUCCESS) {
                         return std::error(std::format(f"vkCreateQueryPool failed ({r})"));
                     }
@@ -518,7 +513,6 @@ namespace std::graphics::graph {
             }
         }
 
-    private:
         vk::device<A> gpu;
         vulkan_graph_options settings;
         frame_graph<std::inline_function<void(mut C&, mut vulkan_pass<A>&), 64>> core;
@@ -572,7 +566,7 @@ namespace std::graphics::graph {
             i32 format = vk_format_of(d.format);
             vk::VkImageCreateInfo info_in = image_info_of(d, format, usage);
             mut u64 made = 0;
-            i32 r = unsafe { gpu.vk().vkCreateImage(gpu.handle(), &info_in, nullptr, mut &made) };
+            i32 r = unsafe { gpu.vk().vkCreateImage(gpu.handle(), std::raw::address_of(info_in), nullptr, std::raw::address_of(mut made)) };
             if (r != vk::VK_SUCCESS) {
                 return std::error(std::format(f"vkCreateImage failed ({r}) for '{d.name}'"));
             }
@@ -611,7 +605,7 @@ namespace std::graphics::graph {
                 .subresourceRange = vk::VkImageSubresourceRange{ .aspectMask = vk::aspect_of(format), .baseMipLevel = base_mip,
                                                                  .levelCount = mips, .baseArrayLayer = base_layer, .layerCount = layers } };
             mut u64 v = 0;
-            unsafe { _ = gpu.vk().vkCreateImageView(gpu.handle(), &view_info, nullptr, mut &v); }
+            unsafe { gpu.vk().vkCreateImageView(gpu.handle(), std::raw::address_of(view_info), nullptr, std::raw::address_of(mut v)); }
             return v;
         }
 
@@ -619,7 +613,7 @@ namespace std::graphics::graph {
         // never remake it.
         u32 persistent_usage(i32 format) {
             mut vk::VkFormatProperties props = default;
-            unsafe { gpu.vk().vkGetPhysicalDeviceFormatProperties(gpu.physical_device(), format, mut &props); }
+            unsafe { gpu.vk().vkGetPhysicalDeviceFormatProperties(gpu.physical_device(), format, std::raw::address_of(mut props)); }
             u32 features = props.optimalTilingFeatures;
             mut u32 usage = vk::VK_IMAGE_USAGE_TRANSFER_SRC_BIT | vk::VK_IMAGE_USAGE_TRANSFER_DST_BIT;
             if ((features & vk::VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0) { usage |= vk::VK_IMAGE_USAGE_SAMPLED_BIT; }
@@ -636,7 +630,7 @@ namespace std::graphics::graph {
             }
             vk::VkBufferCreateInfo info_in = vk::VkBufferCreateInfo{ .size = d.size.max(1), .usage = all, .sharingMode = vk::VK_SHARING_MODE_EXCLUSIVE };
             mut u64 made = 0;
-            i32 r = unsafe { gpu.vk().vkCreateBuffer(gpu.handle(), &info_in, nullptr, mut &made) };
+            i32 r = unsafe { gpu.vk().vkCreateBuffer(gpu.handle(), std::raw::address_of(info_in), nullptr, std::raw::address_of(mut made)) };
             if (r != vk::VK_SUCCESS) {
                 return std::error(std::format(f"vkCreateBuffer failed ({r}) for '{d.name}'"));
             }
@@ -645,7 +639,7 @@ namespace std::graphics::graph {
             mut u64 address = 0;
             if (gpu.info().buffer_device_address) {
                 vk::VkBufferDeviceAddressInfo address_info = vk::VkBufferDeviceAddressInfo{ .buffer = made };
-                address = unsafe { gpu.vk().vkGetBufferDeviceAddress(gpu.handle(), &address_info) };
+                address = unsafe { gpu.vk().vkGetBufferDeviceAddress(gpu.handle(), std::raw::address_of(address_info)) };
             }
             if (d.name.length() > 0) {
                 gpu.set_name(vk::VK_OBJECT_TYPE_BUFFER, made, d.name);
@@ -918,10 +912,10 @@ namespace std::graphics::graph {
                 .bufferMemoryBarrierCount = cast::truncate<u32>(buffer_barriers.length()),
                 .imageMemoryBarrierCount = cast::truncate<u32>(images.length()) };
             unsafe {
-                if (!memory.is_empty()) { dependency.pMemoryBarriers = &memory[0]; }
-                if (!buffer_barriers.is_empty()) { dependency.pBufferMemoryBarriers = &buffer_barriers[0]; }
-                if (!images.is_empty()) { dependency.pImageMemoryBarriers = &images[0]; }
-                gpu.vk().vkCmdPipelineBarrier2(command_buffer, &dependency);
+                if (!memory.is_empty()) { dependency.pMemoryBarriers = std::raw::address_of(memory[0]); }
+                if (!buffer_barriers.is_empty()) { dependency.pBufferMemoryBarriers = std::raw::address_of(buffer_barriers[0]); }
+                if (!images.is_empty()) { dependency.pImageMemoryBarriers = std::raw::address_of(images[0]); }
+                gpu.vk().vkCmdPipelineBarrier2(command_buffer, std::raw::address_of(dependency));
             }
         }
 
@@ -938,7 +932,7 @@ namespace std::graphics::graph {
             stamps.resize(n + 1, 0);
             i32 r = unsafe {
                 gpu.vk().vkGetQueryPoolResults(gpu.handle(), timing_slots[slot].pool, 0, cast::truncate<u32>(n + 1), (n + 1) * 8,
-                                               cast::reinterpret<std::raw_ptr<mut u8>>(mut &stamps[0]), 8, vk::VK_QUERY_RESULT_64_BIT)
+                                               cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut stamps[0])), 8, vk::VK_QUERY_RESULT_64_BIT)
             };
             timing_slots[slot].pending = false;
             if (r != vk::VK_SUCCESS) {

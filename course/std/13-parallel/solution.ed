@@ -17,7 +17,7 @@ compile_time std::static_str raw = "12.5\n13.0\nbad\n11.5\n14.0\n12.0\n\n15.5\no
             for (std::str line : input) {
                 match (line.trim().parse<f32>()) {
                     std::some(v) => { _ = output.send(v); },
-                    std::none => { _ = rejected.fetch_wrapping_add(1, std::memory_order::relaxed); },
+                    std::none => { rejected.fetch_wrapping_add(1, std::memory_order::relaxed); },
                 }
             }
         }));

@@ -300,7 +300,7 @@ std::string builtin_name(const CallExpr& c) {
     const auto& segs = pe.path.segments;
     if (segs.size() == 2 && segs[0].name == "std") {
         const std::string& n = segs[1].name;
-        if (n == "is_integer" || n == "is_float" || n == "is_same" || n == "implements" || n == "size_of" || n == "align_of" || n == "type_name" ||
+        if (n == "is_integer" || n == "is_float" || n == "is_same" || n == "implements" || n == "is_plain_bits" || n == "size_of" || n == "align_of" || n == "type_name" ||
             n == "compile_error" || n == "compile_warning" || n == "compile_note" || n == "is_compile_time" || n == "location_of" ||
             n == "literal_text" || n == "embed" || n == "embed_text" || n == "at_compile_time") {
             return n;
@@ -632,7 +632,8 @@ struct Evaluator::Impl {
             throw Flow::return_;
         }
         case ExprKind::range: not_constant(e.span, "a range is only a value in a 'for' loop");
-        case ExprKind::nullptr_literal: not_constant(e.span, "pointers do not exist at compile time");
+        case ExprKind::nullptr_literal:   // the one pointer that exists at compile time: it points at nothing
+            return Value::of_integer(0, e.type);
         case ExprKind::lambda: {   // a value: stored as a std::fn_ptr when it captures nothing (static data)
             const auto& l = e.as<ast::LambdaExpr>();
             if (!l.captures.empty()) not_constant(e.span, "a lambda with captures cannot be a compile-time value");
@@ -1870,6 +1871,10 @@ struct Evaluator::Impl {
         if (name == "is_integer") return Value::of_bool(t->is_integer(), tc.bool_());
         if (name == "is_float") return Value::of_bool(t->is_float(), tc.bool_());
         if (name == "is_same") return Value::of_bool(t == arg(1), tc.bool_());
+        if (name == "is_plain_bits") {   // spec 34: every bit pattern is a value and every bit is part of one
+            if (t->is_unknown() || t->is(Kind::type_param)) unknown();
+            return Value::of_bool(hooks.implements && hooks.implements(t, tc.external("std::plain_bits")), tc.bool_());
+        }
         if (name == "implements") {
             const Type* i = arg(1);
             if (t->is_unknown() || t->is(Kind::type_param) || i->is_unknown()) unknown();

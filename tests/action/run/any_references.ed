@@ -1,0 +1,42 @@
+// RUN: edaxc run %s
+// std::any_ref and std::any_mut (spec 20): a reference to a value of any type, its type checked by
+// `get<T>()`. A table of editors keyed by type takes them without `unsafe`.
+import std;
+
+struct health { u32 points = 100; }
+struct name_tag { std::string text; }
+
+void edit_health(std::any_mut value) {
+    match (value.get<health>()) {
+        std::some(h) => { h.points -= 25; },
+        std::none => { std::println("not a health"); },
+    }
+}
+
+void show(std::any_ref value) {
+    if (value.is<health>()) {
+        health& h = value.get<health>().expect("checked");
+        std::println(f"health {h.points}");
+    } else if (value.is<name_tag>()) {
+        name_tag& n = value.get<name_tag>().expect("checked");
+        std::println(f"name {n.text}");
+    } else {
+        std::println("unknown");
+    }
+}
+
+void main() {
+    mut health h = health{};
+    mut name_tag n = name_tag{ .text = std::string::from("crate") };
+    mut std::darray<std::fn_ptr<void(std::any_mut)>> editors = default;
+    editors.push(edit_health);
+    editors[0](std::any_mut::of(mut h));
+    show(std::any_ref::of(h));
+    show(std::any_ref::of(n));
+    edit_health(std::any_mut::of(mut n.text));
+    std::any_mut m = std::any_mut::of(mut h);
+    show(m.as_ref());
+    u32 x = 5;
+    show(std::any_ref::of(x));
+    std::println(f"{std::any_ref::of(x).type_id() == std::meta::type_id<u32>()}");
+}

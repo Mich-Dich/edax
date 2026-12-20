@@ -11,7 +11,6 @@ namespace shop {
 
     // A class: only the public part. The private fields are in inventory.ed.
     class stock {
-    public:
         static stock make();
         void add(std::str name, price p) mut;
         usize length();

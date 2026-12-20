@@ -80,7 +80,7 @@ namespace std::event {
     std::event::parcel pack_routed(E event) {
         if compile_time (std::event::in_parcel<E>()) {
             mut usize bits = 0;
-            unsafe { std::raw::write(cast::reinterpret<std::raw_ptr<mut E>>(mut &bits), move event); }
+            unsafe { std::raw::write(cast::reinterpret<std::raw_ptr<mut E>>(std::raw::address_of(mut bits)), move event); }
             return std::event::parcel{
                 .key     = std::meta::type_id<E>(),
                 .layout  = std::meta::layout_hash<E>(),
@@ -103,7 +103,7 @@ namespace std::event {
     E unpack(std::event::parcel p) {
         if compile_time (std::event::in_parcel<E>()) {
             usize bits = unsafe { cast::reinterpret<usize>(p.data) };
-            unsafe { return std::raw::read(cast::reinterpret<std::raw_ptr<E>>(&bits)); }
+            unsafe { return std::raw::read(cast::reinterpret<std::raw_ptr<E>>(std::raw::address_of(bits))); }
         }
         unsafe {
             E value = std::raw::read(cast::reinterpret<std::raw_ptr<mut E>>(p.data));
@@ -120,7 +120,6 @@ namespace std::event {
     // ---- subscriptions -------------------------------------------------------------------------
 
     class subscription {
-    public:
         bool is_active() {
             match (this.flag) {
                 std::some(f) => { return f->load(std::memory_order::acquire); },
@@ -145,7 +144,6 @@ namespace std::event {
             }
         }
 
-    private:
         // Shared with the bus's entry; none once kept or cancelled.
         std::option<std::shared_ptr<std::atomic<bool>>> flag = std::none;
     }
@@ -154,7 +152,6 @@ namespace std::event {
 
     template<type C>
     view class dispatch {
-    public:
         mut C& context() mut { return this.target; }
 
         template<type T>
@@ -162,7 +159,6 @@ namespace std::event {
 
         void unsubscribe_self() mut { this.remove_me = true; }
 
-    private:
         mut C&                              target;
         mut std::darray<std::event::parcel>& followups;
         mut bool&                           remove_me;
@@ -179,7 +175,6 @@ namespace std::event {
 
     template<type C>
     class bus {
-    public:
         static std::event::bus<C> make(std::event::bus_options options) { return std::event::bus<C>{ .settings = options }; }
 
         template<type E, type F>
@@ -215,7 +210,7 @@ namespace std::event {
             compile_time check (!std::meta::is_view<E>()) else f"an event may be kept for later, so it can't borrow; '{std::type_name<E>()}' is a view";
             mut E value = move event;
             mut std::darray<std::event::parcel> followups = default;
-            std::raw_ptr<mut u8> data = unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(mut &value) };
+            std::raw_ptr<mut u8> data = unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut value)) };
             std::event::flow result = this.deliver(mut context, std::meta::type_id<E>(), data, mut followups);
             this.run_followups(mut context, mut followups);
             return result;
@@ -258,7 +253,6 @@ namespace std::event {
             for (std::event::parcel p : this.queued) { std::event::discard(p); }
         }
 
-    private:
         std::event::bus_options                                         settings = default;
         std::hash_map<u64, std::darray<std::event::handler_entry<C>>>   tables = default;     // by event type, in priority order
         std::darray<std::event::parcel>                                 queued = default;
@@ -302,7 +296,7 @@ namespace std::event {
                     cascade += 1;
                     run_time check (cascade <= this.settings.max_cascade)
                         else f"std::event::bus: more than {this.settings.max_cascade} follow-ups in one send (an event loop?)";
-                    _ = this.deliver(mut context, p.key, p.data, mut followups);
+                    this.deliver(mut context, p.key, p.data, mut followups);
                     std::event::discard(p);
                 }
             }
@@ -339,7 +333,6 @@ namespace std::event {
 
     // The router's end of an inbox's queue.
     private class queue_writer : unsafe std::sendable {
-    public:
         // False when the queue is full (the parcel was not taken).
         bool push(std::event::parcel& p) mut {
             unsafe {
@@ -360,7 +353,6 @@ namespace std::event {
             unsafe { std::event::release_queue(this.state); }
         }
 
-    private:
         std::raw_ptr<mut std::event::queue_state> state;
         usize                                     written = 0;      // this end's count, and the other's as last read
         usize                                     taken_seen = 0;
@@ -368,7 +360,6 @@ namespace std::event {
 
     // The inbox's end of its queue.
     private class queue_reader : unsafe std::sendable {
-    public:
         std::option<std::event::parcel> pop() mut {
             unsafe {
                 std::raw_ptr<mut std::event::queue_state> s = this.state;
@@ -388,7 +379,6 @@ namespace std::event {
             unsafe { std::event::release_queue(this.state); }
         }
 
-    private:
         std::raw_ptr<mut std::event::queue_state> state;
         usize                                     taken = 0;        // this end's count, and the other's as last read
         usize                                     written_seen = 0;
@@ -410,7 +400,6 @@ namespace std::event {
 
     template<type E>
     class inbox {
-    public:
         std::option<E> next() mut {
             match (this.input.pop()) {
                 std::some(p) => { return std::some(std::event::unpack<E>(p)); },
@@ -429,7 +418,6 @@ namespace std::event {
             }
         }
 
-    private:
         std::event::queue_reader                    input;
         std::shared_ptr<std::atomic<bool>>          alive;      // cleared on destruction: the router removes its end
         std::shared_ptr<std::atomic<u64>>           drops;
@@ -437,7 +425,6 @@ namespace std::event {
     }
 
     class poster {
-    public:
         template<type E>
         std::result<void, E> post(E event) {
             compile_time check (!std::meta::is_view<E>()) else f"an event may be kept for later, so it can't borrow; '{std::type_name<E>()}' is a view";
@@ -453,7 +440,6 @@ namespace std::event {
 
         std::event::poster clone() { return std::event::poster{ .to = this.to.clone() }; }
 
-    private:
         std::channel_sender<std::event::parcel> to;
     }
 
@@ -483,7 +469,7 @@ namespace std::event {
                     continue;
                 }
                 taken = true;
-                if (!s.to.push(p)) { _ = s.drops->fetch_wrapping_add(1, std::memory_order::relaxed); }
+                if (!s.to.push(p)) { s.drops->fetch_wrapping_add(1, std::memory_order::relaxed); }
             }
             if (gone) { r.sinks.retain([](std::event::sink& s) -> bool { return s.alive->load(std::memory_order::acquire); }); }
             return taken;
@@ -499,7 +485,7 @@ namespace std::event {
             mut std::event::parcel one = p;
             if (i + 1 < count) { one.data = p.copy(p.data); }   // the last inbox gets the original
             if (!r.sinks[i].to.push(one)) {
-                _ = r.sinks[i].drops->fetch_wrapping_add(1, std::memory_order::relaxed);
+                r.sinks[i].drops->fetch_wrapping_add(1, std::memory_order::relaxed);
                 std::event::discard(one);
             }
         }
@@ -507,7 +493,6 @@ namespace std::event {
     }
 
     class router {
-    public:
         static std::event::router make() { return std::event::router{}; }
 
         template<type E>
@@ -564,7 +549,7 @@ namespace std::event {
             }
             this.local.clear();
             std::channel_receiver<std::event::parcel> input = this.inbound.receiver();
-            _ = input.receive_all(mut this.local);
+            input.receive_all(mut this.local);
             for (usize i : 0..this.local.length()) {
                 std::event::parcel p = this.local[i];
                 this.route_one(p);
@@ -594,10 +579,9 @@ namespace std::event {
 
         ~router() {
             this.inbound.close();
-            _ = this.deliver();         // what was still queued: copied to the inboxes or dropped with its poster's code
+            this.deliver();         // what was still queued: copied to the inboxes or dropped with its poster's code
         }
 
-    private:
         std::channel<std::event::parcel>            inbound = std::channel<std::event::parcel>::unbounded();
         std::darray<std::event::parcel>             local = default;       // posted on the router's own thread: no channel needed
         std::hash_map<u64, std::event::route>       routes = default;      // by type id
@@ -649,7 +633,7 @@ namespace std::event {
                         return;
                     }
                     this.last_keys[remembered] = p.key;       // the next event of this type finds its route here
-                    unsafe { this.last_routes[remembered] = mut &r; }
+                    unsafe { this.last_routes[remembered] = std::raw::address_of(mut r); }
                     if (std::event::hand_out(mut r, p)) { return; }
                     nobody = true;
                     name = r.name.clone();

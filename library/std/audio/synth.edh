@@ -115,7 +115,6 @@ namespace std::audio {
     // envelope. Its `gate` control at 0 releases it; it ends once the release has faded (or after
     // `length` seconds if that is set: a one-shot).
     class synth_voice : generator {
-    public:
         waveform    shape = waveform::saw;
         envelope    loudness = default;
         f32         length = 0.0;           // seconds until the gate goes off by itself (0: until `gate` is set to 0)
@@ -143,7 +142,6 @@ namespace std::audio {
     // A combustion engine: a firing per cylinder every two turns, its harmonics and roughness,
     // brighter and louder under load. Mono.
     class engine : generator {
-    public:
         u32         cylinders = 4;
         @std::audio::control{ .min = 300.0, .max = 12000.0, .unit = "rpm", .logarithmic = true }
         parameter   rpm = parameter::of(900.0);
@@ -164,7 +162,6 @@ namespace std::audio {
 
     // Wind: pink noise through a band pass whose pitch and loudness follow slow random gusts. Stereo.
     class wind : generator {
-    public:
         @std::audio::control{ .min = 0.0, .max = 1.0 }
         parameter   strength = parameter::of(0.5);
         @std::audio::control{ .min = 0.0, .max = 1.0 }

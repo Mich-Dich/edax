@@ -263,7 +263,6 @@ namespace std::audio {
     }
 
     class resampler {
-    public:
         static resampler make(u32 channels, u32 from_rate, u32 to_rate, resample_quality quality) {
             run_time check (channels > 0 && from_rate > 0 && to_rate > 0) else "std::audio::resampler: channels and rates must be above 0";
             usize half = match (quality) {
@@ -351,7 +350,6 @@ namespace std::audio {
             this.fraction = 0.0;
         }
 
-    private:
         u32                 channels;
         usize               half;           // taps on each side of the output's position
         std::darray<f32>    table;          // (phases + 1) rows of 2 * half weights

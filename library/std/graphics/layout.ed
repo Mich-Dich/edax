@@ -120,6 +120,12 @@ namespace std::graphics::layout {
         return std::type_name<T>().starts_with("std::array<");
     }
 
+    // `std::padding<N>`: bytes the GPU doesn't read, which take their room in a block as written.
+    private template<type T>
+    compile_time bool is_padding_type() {
+        return std::type_name<T>().starts_with("std::padding<");
+    }
+
     template<type T>
     compile_time std::option<format> format_of() {
         if compile_time (number_format<T>().is_some()) {
@@ -171,8 +177,8 @@ namespace std::graphics::layout {
             if (f.has<location>()) {
                 next = f.annotation<location>().expect("has it").index;
             }
-            mut field out = field{ .name = f.name, .offset = base + f.offset, .attribute = !f.has<skip>() };
-            if compile_time (f.has<skip>()) {
+            mut field out = field{ .name = f.name, .offset = base + f.offset, .attribute = !f.has<skip>() && !is_padding_type<ft>() };
+            if compile_time (f.has<skip>() || is_padding_type<ft>()) {
                 out.count = 0;
             } else if compile_time (f.has<as>()) {
                 std::graphics::layout::format given = f.annotation<as>().expect("has it").format;
@@ -249,7 +255,9 @@ namespace std::graphics::layout {
 
     template<type T>
     compile_time usize alignment_in(rules r) {
-        if compile_time (format_of<T>().is_some()) {
+        if compile_time (is_padding_type<T>()) {
+            return 1;
+        } else if compile_time (format_of<T>().is_some()) {
             format f = format_of<T>().expect("a format");
             if (r == rules::scalar || f.count == 1) {
                 return f.component_bytes();
@@ -280,7 +288,9 @@ namespace std::graphics::layout {
 
     template<type T>
     compile_time usize size_in(rules r) {
-        if compile_time (format_of<T>().is_some()) {
+        if compile_time (is_padding_type<T>()) {
+            return std::size_of<T>();
+        } else if compile_time (format_of<T>().is_some()) {
             return format_of<T>().expect("a format").bytes();
         } else if compile_time (is_matrix_type<T>()) {
             compile_time type column = std::meta::fields<T>()[0].type;
@@ -362,7 +372,7 @@ namespace std::graphics::layout {
                 if (element_stride<column>(r) != std::size_of<column>()) {
                     std::compile_error(f"'{std::type_name<T>()}.{f.name}': the columns of a {std::type_name<ft>()} are {std::size_of<column>()} bytes apart, but {element_stride<column>(r)} in {rule}; store its columns as vec4s (or use a mat4)");
                 }
-            } else if compile_time (std::meta::is_struct<ft>() && format_of<ft>().is_none()) {
+            } else if compile_time (std::meta::is_struct<ft>() && format_of<ft>().is_none() && !is_padding_type<ft>()) {
                 fits<ft>(r);
             }
             end = want + size_in<ft>(r);

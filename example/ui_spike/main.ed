@@ -72,8 +72,8 @@ namespace demo {
         {
             mut ui::scope w = f.window("Stats", ui::vec2{ .x = 24.0, .y = 24.0 });
             w.text(f"{fps} fps, {g.enemies.length()} enemies");
-            _ = w.slider("box speed", mut g.box_speed, 0.0, 10.0);
-            _ = w.checkbox("paused", mut g.paused);
+            w.slider("box speed", mut g.box_speed, 0.0, 10.0);
+            w.checkbox("paused", mut g.paused);
             if (w.button("Reset game")) {
                 g.box_x = 500.0;
                 g.resets += 1;
@@ -92,8 +92,8 @@ namespace demo {
         }
         {
             mut ui::scope w = f.window("Player", ui::vec2{ .x = 400.0, .y = 24.0 });
-            _ = w.field(mut g.hero.move, "speed");
-            _ = w.inspect("player", mut g.hero);
+            w.field(mut g.hero.move, "speed");
+            w.inspect("player", mut g.hero);
         }
     }
 
@@ -113,7 +113,7 @@ namespace demo {
             rgb.push(pixels[i * 4 + 1]);
             rgb.push(pixels[i * 4 + 2]);
         }
-        _ = out.write(unsafe { std::raw::str_from(&rgb[0], rgb.length()) });
+        _ = out.write(unsafe { std::raw::str_from(std::raw::address_of(rgb[0]), rgb.length()) });
     }
 }
 

@@ -41,16 +41,16 @@ g.import_c_headers(renderer, std::build::c_import{
 ```edax
 import vulkan_c;
 unsafe {
-    vk::VkResult r = vk::vkCreateInstance(mut &info, nullptr, mut &instance);
+    vk::VkResult r = vk::vkCreateInstance(std::raw::address_of(info), nullptr, std::raw::address_of(mut instance));
 }
 ```
 | C declaration | Becomes |
 |---|---|
 | Function | An `extern(std::build::language::c)` declaration |
 | `struct` | A struct with C's layout |
-| `union` | A struct with the union's size and alignment; its members are read and written through `unsafe` accessor methods |
+| `union` | An Edax `union` with the same members (see [Memory Layout](../user-types/layout.md)): writes are safe, reads are `unsafe`. A member that can't be translated leaves an `untranslated_storage` byte array so size and alignment still match |
 | `enum` | A simple enum with the underlying type GCC and Clang give it: `i32`, else `u32`, else `i64` or `u64`, the first that holds every value |
-| `typedef` | A `compile_time type` alias (see [Metaprogramming](../compile-time/metaprogramming.md)) |
+| `typedef` | A `type x = ...;` alias (see [Metaprogramming](../compile-time/metaprogramming.md)) |
 | `#define` of a number or string literal | A `compile_time` constant |
 | Function pointer type | `std::option<std::fn_ptr<R(A...)>>`: C's may be NULL, Edax's `std::fn_ptr` never is. Fields default to `std::none` (NULL); a lambda is passed as `std::some([](...) { ... })` |
 | Function-like macro, `inline` function, bit field | Not translated; listed in the step's report with the reason |

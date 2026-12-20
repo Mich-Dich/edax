@@ -207,7 +207,6 @@ namespace std::image {
     // into a buffer it grows itself. Past the end of the input it shifts in zero bytes and counts
     // them in `padding`: decoding fails once any of them are used.
     private class inflater {
-    public:
         // At least 56 bits in the buffer.
         @std::inline_always
         void refill() mut {
@@ -217,7 +216,7 @@ namespace std::image {
             unsafe {
                 if (this.at + 8 <= this.length) {
                     mut u64 word = 0;
-                    std::raw::copy(cast::reinterpret<std::raw_ptr<mut u8>>(mut &word), this.input.offset(this.at), 8);
+                    std::raw::copy(cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut word)), this.input.offset(this.at), 8);
                     // (wrapping and masked: the count is below 56 here, so neither can overflow)
                     this.buffer |= word << (this.count & 63);
                     this.at = this.at +% cast::truncate<usize>((63 -% this.count) >> 3);

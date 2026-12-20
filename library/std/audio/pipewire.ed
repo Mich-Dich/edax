@@ -95,7 +95,7 @@ namespace std::audio::pipewire {
             std::raw_ptr<mut u8> core = calls.pw_context_connect(context, nullptr, 0);
             if (core) {
                 answered = true;
-                _ = calls.pw_core_disconnect(core);
+                calls.pw_core_disconnect(core);
             }
             calls.pw_context_destroy(context);
         }
@@ -104,7 +104,6 @@ namespace std::audio::pipewire {
     }
 
     class library {
-    public:
         static std::option<library> open() {
             mut std::c_library lib = match (std::c_library::load("libpipewire-0.3.so.0")) {
                 std::ok(l)    => move l,
@@ -125,7 +124,6 @@ namespace std::audio::pipewire {
             return this.table;
         }
 
-    private:
         std::c_library  loaded;
         functions       table;
     }

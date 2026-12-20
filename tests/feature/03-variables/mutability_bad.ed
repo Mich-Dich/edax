@@ -31,6 +31,6 @@ void mutate(u32& by_ref, mut u32& by_mut_ref, u32 by_value, mut u32 by_mut_value
     bump(mut a);                    //~ error[E4020]: not mutable
     read(mut b);                    //~ error[E4024]
     read(b);
-    std::raw_ptr<mut u32> r = mut &a;    //~ error[E4020]
+    std::raw_ptr<mut u32> r = std::raw::address_of(mut a);    //~ error[E4020]
     1 = 2;                          //~ error[E4025]
 }

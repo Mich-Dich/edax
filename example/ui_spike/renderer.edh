@@ -13,7 +13,6 @@ namespace ui {
     // The GL objects of the UI: program, buffers, the font texture. Made in the context of the
     // frame passed to make(); used with frames of windows in the same share group.
     class renderer {
-    public:
         // Loads the functions from `frame`, compiles the shader, uploads the font.
         static std::result<renderer, std::string> make(wnd::opengl::frame& frame);
 

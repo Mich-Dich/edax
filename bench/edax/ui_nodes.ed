@@ -30,14 +30,14 @@ i32 main() {
                     n.input(id * 10, "in", nodes::pin_style{});
                     {
                         mut im::scope body = n.body();
-                        _ = body.slider("v", mut values[i], 0.0, 1.0);
+                        body.slider("v", mut values[i], 0.0, 1.0);
                     }
                     n.output(id * 10 + 1, "out", nodes::pin_style{});
                 }
                 for (usize k : 1..300) {
                     ed.link_via(cast<u64>(k) + 10000, cast<u64>(k) * 10 + 1, (cast<u64>(k) + 1) * 10, mut via[k]);
                 }
-                _ = ed.finish();
+                ed.finish();
             }
             f.finish();
         }

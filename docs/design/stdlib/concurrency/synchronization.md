@@ -96,4 +96,4 @@ T load(std::memory_order order) {
 ## Rationale
 - **The mutex owns its data:** you can't forget to lock, because without locking there is no way to reach the data.
 - **Memory orders always written out:** a hidden `sequentially_consistent` costs more than it looks on ARM, and a hidden `relaxed` would be a bug. The library rejects invalid orders at compile time with a `check` (see [Checks](../../language/errors/checks.md)).
-- **Performance is part of the contract:** lock-free atomics or a compile error, an inline one-word mutex, no allocation per message on bounded channels, no initialization check on `thread_local`. These are promises the standard library has to keep on every target, so you can plan with them.
+- **Performance is part of the contract:** lock-free atomics or a compile error, an inline one-word mutex, no allocation per message on bounded channels, no initialization check on a `thread_local` of plain data. These are promises the standard library has to keep on every target, so you can plan with them.

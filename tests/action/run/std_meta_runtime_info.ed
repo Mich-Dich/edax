@@ -46,23 +46,23 @@ i32 main() {
     mut f32 by = 3.0;
     mut f32 out = 0.0;
     std::meta::method_info& m = t.method("scaled").expect("scaled");
-    std::array<std::raw_ptr<mut u8>, 1> args = [unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(mut &by) }];
+    std::array<std::raw_ptr<mut u8>, 1> args = [unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut by)) }];
     unsafe {
-        m.invoke.expect("callable")(cast::reinterpret<std::raw_ptr<mut u8>>(mut &p), args.as_span(), cast::reinterpret<std::raw_ptr<mut u8>>(mut &out));
+        m.invoke.expect("callable")(cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut p)), args.as_span(), cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut out)));
     }
     std::println(f"scaled -> {out}");
     mut f64 amount = 1.5;
-    std::array<std::raw_ptr<mut u8>, 1> grow_args = [unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(mut &amount) }];
+    std::array<std::raw_ptr<mut u8>, 1> grow_args = [unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut amount)) }];
     unsafe {
-        t.method("grow").expect("grow").invoke.expect("callable")(cast::reinterpret<std::raw_ptr<mut u8>>(mut &p), grow_args.as_span(),
-                                                                  cast::reinterpret<std::raw_ptr<mut u8>>(mut &out));
+        t.method("grow").expect("grow").invoke.expect("callable")(cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut p)), grow_args.as_span(),
+                                                                  cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut out)));
     }
     std::println(f"grow -> {p.mass}");
     std::meta::field_info& speed = t.field("speed").expect("speed");
     unsafe {
-        std::raw_ptr<mut f32> at = speed.in<f32>(cast::reinterpret<std::raw_ptr<mut u8>>(mut &p)).expect("an f32");
+        std::raw_ptr<mut f32> at = speed.in<f32>(cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut p))).expect("an f32");
         std::raw::write(at, 9.5);
-        std::println(f"speed set to {p.speed}; as u32: {speed.in<u32>(cast::reinterpret<std::raw_ptr<mut u8>>(mut &p)).is_some()}");
+        std::println(f"speed set to {p.speed}; as u32: {speed.in<u32>(cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut p))).is_some()}");
     }
     std::meta::method_info& g = t.method("grow").expect("grow");
     std::println(f"{g.name} mut {g.is_mut} returns {g.result_name}, {g.parameters.length()} parameter {g.parameters[0].name}: {g.parameters[0].type_name}");

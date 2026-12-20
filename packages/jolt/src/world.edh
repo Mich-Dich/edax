@@ -34,7 +34,7 @@ namespace jolt {
     // A world position (bodies, characters, contacts, hits, rays, joints): `std::math::vec3<jolt::real>`, so plain
     // `std::math::vec3` unless the package is built with double precision. Directions, velocities, sizes and shapes'
     // own spaces stay `std::math::vec3`
-    compile_time type rvec3 = std::math::vec3<jolt::real>;
+    type rvec3 = std::math::vec3<jolt::real>;
 
 
     // A body of a world. Ids are reused after a body is removed, with another sequence number, so an old id doesn't
@@ -527,7 +527,6 @@ namespace jolt {
     // through each other at no cost. Broadphase layers (up to 16) group layers into separate trees: static level
     // geometry in one and moving bodies in another is the usual split, so the moving tree stays small
     class layers {
-    public:
 
         // `count` layers that collide with nothing, all in broadphase layer 0
         static jolt::layers make(u32 count);
@@ -565,7 +564,6 @@ namespace jolt {
     // first). Contacts are collected while it steps and read afterwards, so no code of the game runs on Jolt's
     // threads
     class world {
-    public:
 
         static std::result<jolt::world, jolt::error> make(jolt::world_settings settings);
 

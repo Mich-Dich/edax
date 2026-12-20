@@ -106,8 +106,7 @@ namespace std::audio {
 
     // An open output: its function is called on its audio thread until the stream is stopped or
     // destroyed.
-    class stream : unsafe std::sendable {
-    public:
+    class stream {
         stream_format format();
         stream_state state();
 
@@ -127,8 +126,7 @@ namespace std::audio {
     }
 
     // Where streams are opened: a backend and its devices.
-    class system : unsafe std::sendable {
-    public:
+    class system {
         // The platform's backend: on Linux PipeWire when its server answers, else ALSA;
         // `library_missing` without either. The environment variable EDAX_AUDIO (`pipewire`, `alsa`
         // or `null`) picks one instead.
@@ -167,7 +165,6 @@ namespace std::audio {
     // what it wrote. For tests, and for rendering sound into a file.
     template<type F>
     class offline_stream {
-    public:
         stream_format format();
 
         // The frames rendered so far.
@@ -188,7 +185,6 @@ namespace std::audio {
     @std::owns_values
     template<type T>
     class ring_writer : unsafe std::sendable(std::implements<T, std::sendable>()) {
-    public:
         // Puts `value` in; `error(value)` when the ring is full (the value comes back).
         std::result<void, T> push(T value) mut;
 
@@ -202,7 +198,6 @@ namespace std::audio {
     @std::owns_values
     template<type T>
     class ring_reader : unsafe std::sendable(std::implements<T, std::sendable>()) {
-    public:
         // The oldest value, or none when the ring is empty.
         std::option<T> pop() mut;
 

@@ -76,7 +76,6 @@ namespace std::time {
     // the operating system's database (`/usr/share/zoneinfo`, or `$TZDIR`), so they follow the
     // system's updates.
     class zone {
-    public:
         // Coordinated Universal Time.
         static zone utc();
 
@@ -133,7 +132,6 @@ namespace std::time {
     // wait, so the rate holds on average. A pass later than a whole interval drops the schedule and
     // starts a new one from now (no burst of quick passes to catch up).
     class loop_repeat_limiter {
-    public:
         // `rate` passes per second (more than 0).
         static loop_repeat_limiter per_second(f64 rate);
         // A pass every `interval`.

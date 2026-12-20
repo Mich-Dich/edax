@@ -412,7 +412,7 @@ namespace std::audio {
     @std::inline_always
     private unsafe u64 mp3_load_be64(std::raw_ptr<u8> p) {
         mut u64 v = 0;
-        std::raw::copy(cast::reinterpret<std::raw_ptr<mut u8>>(mut &v), p, 8);
+        std::raw::copy(cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut v)), p, 8);
         return ((v & 0xff) << 56) | ((v & 0xff00) << 40) | ((v & 0xff0000) << 24) | ((v & 0xff000000) << 8)
              | ((v >> 8) & 0xff000000) | ((v >> 24) & 0xff0000) | ((v >> 40) & 0xff00) | (v >> 56);
     }
@@ -1319,7 +1319,6 @@ namespace std::audio {
     }
 
     class mp3_stream {
-    public:
         static std::result<mp3_stream, decode_error> open(std::darray<u8> file_in) {
             // the tags at the end aren't frames
             mut std::darray<u8> file = move file_in;
@@ -1483,7 +1482,6 @@ namespace std::audio {
             return std::ok(this.produced);
         }
 
-    private:
         std::darray<u8>             data;           // the file
         usize                       first_frame;    // the first audio frame's byte
         usize                       cursor;         // the next frame's byte
@@ -1602,7 +1600,7 @@ namespace std::audio {
             std::span<u8> bytes = this.data.as_span();
             if (size < 12) { return std::none; }
             mut mp3_bits bs = mp3_bits{ .bytes = bytes.slice(frame + 4, frame + size), .pos = 0, .limit = (size - 4) * 8 };
-            if (h.crc()) { _ = bs.get(16); }
+            if (h.crc()) { bs.get(16); }
             mut std::array<mp3_granule, 4> gr = default;
             if (mp3_side_info(mut bs, mut gr, h) < 0) { return std::none; }
             mut usize where = frame + 4 + bs.pos / 8;
@@ -1637,7 +1635,7 @@ namespace std::audio {
         usize decode_frame(usize frame, usize size, mp3_header& h) mut {
             usize c = cast<usize>(h.channels());
             mut mp3_bits bs = mp3_bits{ .bytes = this.data.as_span().slice(frame + 4, frame + size), .pos = 0, .limit = (size - 4) * 8 };
-            if (h.crc()) { _ = bs.get(16); }
+            if (h.crc()) { bs.get(16); }
             i32 main_data_begin = mp3_side_info(mut bs, mut this.granules, h);
             if (main_data_begin < 0 || bs.pos > bs.limit) {
                 this.header = mp3_header{};

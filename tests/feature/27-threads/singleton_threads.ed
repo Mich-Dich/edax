@@ -4,7 +4,6 @@
 import std;
 
 class unsafe_cache {
-public:
     std::raw_ptr<mut u32> data = nullptr;
 }
 

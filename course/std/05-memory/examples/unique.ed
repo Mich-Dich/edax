@@ -2,19 +2,16 @@
 import std;
 
 open class shape {
-public:
     virtual f32 area() abstract;
 }
 
 class circle : shape {
-public:
     f32 radius = 0.0;
     f32 area() override { return 3.0 * radius * radius; }
     ~circle() { std::println(f"circle {radius} freed"); }
 }
 
 class node {
-public:
     u32 value = 0;
     std::option<std::unique_ptr<node>> next = std::none;   // a linked list: "maybe a next node"
 }

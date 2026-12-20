@@ -96,7 +96,6 @@ namespace std::trace {
 
     // `default` is a capture with the default options.
     class capture : std::trace::reader {
-    public:
         static capture make(capture_options options);
 
         // Takes what was recorded since the last call (std::trace::drain) and lets old data go.

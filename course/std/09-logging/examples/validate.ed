@@ -11,7 +11,7 @@ bool load_texture(u32 id, u32 count) {
 
 i32 main() {
     mut std::log::session logs = std::log::start(std::log::options{});
-    _ = logs.add(std::log::console::make(), std::log::sink_options{ .pattern = std::log::pattern::from("{level} {message}") });
+    logs.add(std::log::console::make(), std::log::sink_options{ .pattern = std::log::pattern::from("{level} {message}") });
     bool first = load_texture(2, 4);
     bool second = load_texture(9, 4);      // the failure is an ERROR record, which the console writes to stderr
     logs.flush();                          // the log thread writes asynchronously: flush before printing directly

@@ -99,7 +99,6 @@ if compile_time (verbose) { std::println("verbose: on"); }
 
 ```edax
 class fast : std::build::mode::release {
-public:
     compile_time std::build::overflow overflow() override { return std::build::overflow::wrap; }
 }
 ...

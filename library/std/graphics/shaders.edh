@@ -70,7 +70,6 @@ namespace std::graphics::shaders {
 
     // A shader compiler. Each thread compiling at the same time needs its own.
     class compiler : unsafe std::sendable {
-    public:
         // Loads libshaderc; the error says when it isn't installed.
         static std::result<compiler, std::string> make();
 

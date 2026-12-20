@@ -23,7 +23,6 @@ import renderer_api;                       // declares interface renderer_api::r
 namespace vulkan_backend {
     @std::plugin_entry
     class renderer : renderer_api::renderer {
-    public:
         void draw(renderer_api::frame& f) mut override { ... }
         static renderer make() { ... }
     }

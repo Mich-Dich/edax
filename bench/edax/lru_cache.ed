@@ -45,7 +45,7 @@ struct lru {
         } else {
             node = this.tail;
             this.unlink(node);
-            _ = this.where.remove(this.keys[cast<usize>(node)]);
+            this.where.remove(this.keys[cast<usize>(node)]);
             this.keys[cast<usize>(node)] = key;
         }
         this.where.insert(key, node);

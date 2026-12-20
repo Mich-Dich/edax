@@ -2,7 +2,6 @@
 import std;
 
 class resource {
-public:
     ~resource() {}
 }
 

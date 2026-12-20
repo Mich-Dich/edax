@@ -365,4 +365,141 @@ namespace std::math::noise {
         if (total == 0.0) { return 0.0; }
         return sum / total;
     }
+
+
+    // The lanes' lattice cells: floor as integers, and the position inside the cell.
+    private (i32x8, f32x8) cell_of(f32x8 v) {
+        // as floor_to_i32: a truncating conversion and one step down where it went up (floor itself is a call per lane
+        // before SSE4.1)
+        i32x8 cut = cast::truncate<i32x8>(v);
+        i32x8 low = (cast::round<f32x8>(cut) > v).select(cut -% i32x8::splat(1), cut);
+        return (low, v - cast::round<f32x8>(low));
+    }
+
+    private f32x8 fade8(f32x8 t) {
+        return t * t * t * (t * (t * f32x8::splat(6.0) - f32x8::splat(15.0)) + f32x8::splat(10.0));
+    }
+
+    private u32x8 corner8(u32x8 h) { return h *% u32x8::splat(0x27D4EB2D); }
+
+    // gradients_2d by selects: the top three bits choose a diagonal (±1, ±1) or an axis (±√2)
+    private f32x8 gradient8(u32x8 h, f32x8 x, f32x8 y) {
+        u32x8 g = h >> u32x8::splat(29);
+        std::simd::mask<8> axis = g >= u32x8::splat(4);
+        std::simd::mask<8> first = (g & u32x8::splat(1)) != u32x8::splat(0);
+        std::simd::mask<8> second = (g & u32x8::splat(2)) != u32x8::splat(0);
+        f32x8 one = f32x8::splat(1.0);
+        f32x8 root = f32x8::splat(1.4142135623730951);
+        f32x8 zero = f32x8::splat(0.0);
+        f32x8 diag_x = first.select(-one, one);
+        f32x8 diag_y = second.select(-one, one);
+        // axes: 4 (√2, 0), 5 (-√2, 0), 6 (0, √2), 7 (0, -√2)
+        f32x8 axis_sign = first.select(-root, root);
+        f32x8 gx = axis.select(second.select(zero, axis_sign), diag_x);
+        f32x8 gy = axis.select(second.select(axis_sign, zero), diag_y);
+        return gx * x + gy * y;
+    }
+
+    // gradients_3d by selects (no gather): the top four bits g choose u = x or y and v = y, x or z, and the signs
+    private f32x8 gradient8(u32x8 h, f32x8 x, f32x8 y, f32x8 z) {
+        u32x8 g = h >> u32x8::splat(28);
+        std::simd::mask<8> low = g < u32x8::splat(8);
+        std::simd::mask<8> first_four = g < u32x8::splat(4);
+        std::simd::mask<8> takes_x = (g == u32x8::splat(12)) | (g == u32x8::splat(14));
+        f32x8 u = low.select(x, y);
+        f32x8 v = first_four.select(y, takes_x.select(x, z));
+        f32x8 su = ((g & u32x8::splat(1)) != u32x8::splat(0)).select(-u, u);
+        f32x8 sv = ((g & u32x8::splat(2)) != u32x8::splat(0)).select(-v, v);
+        return su + sv;
+    }
+
+    f32x8 perlin(f32x8 x, f32x8 y, u32 seed) {
+        (i32x8 ix, f32x8 fx) = cell_of(x);
+        (i32x8 iy, f32x8 fy) = cell_of(y);
+        u32x8 x0 = std::bit_cast<u32x8>(ix) *% u32x8::splat(501125321);
+        u32x8 y0 = std::bit_cast<u32x8>(iy) *% u32x8::splat(1136930381);
+        u32x8 x1 = x0 +% u32x8::splat(501125321);
+        u32x8 y1 = y0 +% u32x8::splat(1136930381);
+        u32x8 s = u32x8::splat(seed);
+        f32x8 one = f32x8::splat(1.0);
+        f32x8 u = fade8(fx);
+        f32x8 v = fade8(fy);
+        f32x8 a = gradient8(corner8(s ^ x0 ^ y0), fx, fy);
+        f32x8 b = gradient8(corner8(s ^ x1 ^ y0), fx - one, fy);
+        f32x8 c = gradient8(corner8(s ^ x0 ^ y1), fx, fy - one);
+        f32x8 d = gradient8(corner8(s ^ x1 ^ y1), fx - one, fy - one);
+        f32x8 low = a + (b - a) * u;
+        f32x8 high = c + (d - c) * u;
+        return low + (high - low) * v;
+    }
+
+    f32x8 perlin(f32x8 x, f32x8 y, f32x8 z, u32 seed) {
+        (i32x8 ix, f32x8 fx) = cell_of(x);
+        (i32x8 iy, f32x8 fy) = cell_of(y);
+        (i32x8 iz, f32x8 fz) = cell_of(z);
+        u32x8 x0 = std::bit_cast<u32x8>(ix) *% u32x8::splat(501125321);
+        u32x8 y0 = std::bit_cast<u32x8>(iy) *% u32x8::splat(1136930381);
+        u32x8 z0 = std::bit_cast<u32x8>(iz) *% u32x8::splat(1720413743);
+        u32x8 x1 = x0 +% u32x8::splat(501125321);
+        u32x8 y1 = y0 +% u32x8::splat(1136930381);
+        u32x8 z1 = z0 +% u32x8::splat(1720413743);
+        u32x8 s = u32x8::splat(seed);
+        f32x8 one = f32x8::splat(1.0);
+        f32x8 u = fade8(fx);
+        f32x8 v = fade8(fy);
+        f32x8 w = fade8(fz);
+        f32x8 a = gradient8(corner8(s ^ x0 ^ y0 ^ z0), fx, fy, fz);
+        f32x8 b = gradient8(corner8(s ^ x1 ^ y0 ^ z0), fx - one, fy, fz);
+        f32x8 c = gradient8(corner8(s ^ x0 ^ y1 ^ z0), fx, fy - one, fz);
+        f32x8 d = gradient8(corner8(s ^ x1 ^ y1 ^ z0), fx - one, fy - one, fz);
+        f32x8 e = gradient8(corner8(s ^ x0 ^ y0 ^ z1), fx, fy, fz - one);
+        f32x8 f = gradient8(corner8(s ^ x1 ^ y0 ^ z1), fx - one, fy, fz - one);
+        f32x8 g = gradient8(corner8(s ^ x0 ^ y1 ^ z1), fx, fy - one, fz - one);
+        f32x8 h = gradient8(corner8(s ^ x1 ^ y1 ^ z1), fx - one, fy - one, fz - one);
+        f32x8 near_low = a + (b - a) * u;
+        f32x8 near_high = c + (d - c) * u;
+        f32x8 far_low = e + (f - e) * u;
+        f32x8 far_high = g + (h - g) * u;
+        f32x8 near = near_low + (near_high - near_low) * v;
+        f32x8 far = far_low + (far_high - far_low) * v;
+        return (near + (far - near) * w) * f32x8::splat(0.9649214);
+    }
+
+    f32x8 fbm(f32x8 x, f32x8 y, u32 octaves, f32 lacunarity, f32 gain, u32 seed) {
+        mut f32x8 sum = default;
+        mut f32 amplitude = 1.0;
+        mut f32 total = 0.0;
+        mut f32x8 qx = x;
+        mut f32x8 qy = y;
+        f32x8 step = f32x8::splat(lacunarity);
+        for (u32 i : 0..octaves) {
+            sum = sum + std::math::noise::perlin(qx, qy, seed +% i) * f32x8::splat(amplitude);
+            total += amplitude;
+            amplitude *= gain;
+            qx = qx * step;
+            qy = qy * step;
+        }
+        if (total == 0.0) { return default; }
+        return sum / f32x8::splat(total);
+    }
+
+    f32x8 fbm(f32x8 x, f32x8 y, f32x8 z, u32 octaves, f32 lacunarity, f32 gain, u32 seed) {
+        mut f32x8 sum = default;
+        mut f32 amplitude = 1.0;
+        mut f32 total = 0.0;
+        mut f32x8 qx = x;
+        mut f32x8 qy = y;
+        mut f32x8 qz = z;
+        f32x8 step = f32x8::splat(lacunarity);
+        for (u32 i : 0..octaves) {
+            sum = sum + std::math::noise::perlin(qx, qy, qz, seed +% i) * f32x8::splat(amplitude);
+            total += amplitude;
+            amplitude *= gain;
+            qx = qx * step;
+            qy = qy * step;
+            qz = qz * step;
+        }
+        if (total == 0.0) { return default; }
+        return sum / f32x8::splat(total);
+    }
 }

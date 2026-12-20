@@ -81,7 +81,6 @@ namespace std::windowing {
     // tens of bindings a program has is faster than a hash map and allocates nothing.
     template<type A>
     class bindings {
-    public:
         // The bindings written on A's alternatives. Two alternatives with the same default chord
         // are a compile error.
         static bindings<A> defaults();

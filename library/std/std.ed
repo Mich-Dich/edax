@@ -106,6 +106,8 @@ namespace std {
                 mut chosen_heap h = default;
                 return h.allocate(size, alignment);
             } else {
+                // (malloc promises 16 bytes: a struct with an f32x8 in it wants 32 where the CPU level has AVX)
+                if (alignment > 16) { return raw_heap_allocate_aligned(size, alignment); }
                 unsafe { return std::raw::allocate<u8>(size); }
             }
         }
@@ -124,6 +126,7 @@ namespace std {
                 mut chosen_heap h = default;
                 return h.reallocate(block, old_size, new_size, alignment);
             } else {
+                if (alignment > 16) { return raw_heap_reallocate_aligned(block, new_size, alignment); }
                 return std::raw::reallocate(block, new_size);
             }
         }
@@ -150,7 +153,6 @@ namespace std {
     }
 
     class no_allocations {
-    public:
         static no_allocations begin() {
             if compile_time (std::trace::allocations_compiled()) { heap_banned += 1; }
             return no_allocations{};
@@ -291,7 +293,6 @@ namespace std {
     }
 
     class arena {
-    public:
         static arena make(usize size) {
             unsafe {
                 std::raw_ptr<mut arena_block> block = std::raw::allocate<arena_block>(1);
@@ -321,7 +322,6 @@ namespace std {
             }
         }
 
-    private:
         std::raw_ptr<mut arena_block> block;
 
         // The next `size` bytes aligned to `alignment`, or nullptr when the arena is full.
@@ -364,7 +364,6 @@ namespace std {
     }
 
     class pool {
-    public:
         static pool make(usize block_size, usize alignment) {
             run_time check (alignment > 0 && (alignment & (alignment - 1)) == 0) else f"pool alignment {alignment} is not a power of two";
             usize align = alignment.max(8);
@@ -397,7 +396,6 @@ namespace std {
             }
         }
 
-    private:
         std::raw_ptr<mut block_pool> state;
 
         // Whether a request is served by a block of the pool (the rest goes to the global heap).
@@ -518,7 +516,6 @@ namespace std {
 
     template<type T, type A>
     class darray {
-    public:
         static darray<T, A> with_capacity(usize n) {
             mut darray<T, A> out = default;
             out.reserve(n);
@@ -778,6 +775,21 @@ namespace std {
             return false;
         }
 
+        template<type F>
+        std::option<usize> position(F matches) { return this.as_span().position(move matches); }
+
+        template<type F>
+        std::option<usize> last_position(F matches) { return this.as_span().last_position(move matches); }
+
+        template<type F>
+        bool any(F matches) { return this.as_span().any(move matches); }
+
+        template<type F>
+        bool all(F matches) { return this.as_span().all(move matches); }
+
+        template<type F>
+        usize count_matches(F matches) { return this.as_span().count_matches(move matches); }
+
         T& operator[](usize i) {
             if compile_time (checks_bounds()) { run_time check (i < this.count) else f"index {i} out of bounds (length {this.count})"; }
             unsafe { return *this.data.offset(i); }
@@ -845,7 +857,6 @@ namespace std {
             }
         }
 
-    private:
         std::raw_ptr<mut T> data = nullptr;
         usize count = 0;
         usize room = 0;
@@ -862,7 +873,6 @@ namespace std {
 
     template<type T, type A>
     class darray_drain {
-    public:
         std::option<T> next() mut {
             if (this.at >= this.end) { return std::none; }
             usize i = this.at;
@@ -884,7 +894,6 @@ namespace std {
             }
         }
 
-    private:
         std::raw_ptr<mut T> data = nullptr;
         usize at = 0;
         usize end = 0;
@@ -1223,7 +1232,6 @@ namespace std {
 
     template<type T>
     class span {
-    public:
         static unsafe span<T> from_raw(std::raw_ptr<T> data, usize count) { return span<T>{ .data = data, .count = count }; }
 
         std::raw_ptr<T> as_ptr() { return this.data; }
@@ -1261,14 +1269,63 @@ namespace std {
             return span_chunks<T>{ .data = this.data, .left = this.count, .size = n };
         }
 
-    private:
+        template<type F>
+        std::option<usize> position(F matches) {
+            mut usize i = 0;
+            while (i < this.count) {
+                unsafe { if (matches(*this.data.offset(i))) { return std::some(i); } }
+                i += 1;
+            }
+            return std::none;
+        }
+
+        template<type F>
+        std::option<usize> last_position(F matches) {
+            mut usize i = this.count;
+            while (i > 0) {
+                i -= 1;
+                unsafe { if (matches(*this.data.offset(i))) { return std::some(i); } }
+            }
+            return std::none;
+        }
+
+        template<type F>
+        bool any(F matches) {
+            mut usize i = 0;
+            while (i < this.count) {
+                unsafe { if (matches(*this.data.offset(i))) { return true; } }
+                i += 1;
+            }
+            return false;
+        }
+
+        template<type F>
+        bool all(F matches) {
+            mut usize i = 0;
+            while (i < this.count) {
+                unsafe { if (!matches(*this.data.offset(i))) { return false; } }
+                i += 1;
+            }
+            return true;
+        }
+
+        template<type F>
+        usize count_matches(F matches) {
+            mut usize found = 0;
+            mut usize i = 0;
+            while (i < this.count) {
+                unsafe { if (matches(*this.data.offset(i))) { found += 1; } }
+                i += 1;
+            }
+            return found;
+        }
+
         std::raw_ptr<T> data;
         usize count;
     }
 
     template<type T>
     view class span_mut {
-    public:
         static unsafe span_mut<T> from_raw(std::raw_ptr<mut T> data, usize count) { return span_mut<T>{ .data = data, .count = count }; }
 
         usize length() { return this.count; }
@@ -1370,14 +1427,27 @@ namespace std {
             return span_mut_chunks<T>{ .data = this.data, .left = this.count, .size = n };
         }
 
-    private:
+        template<type F>
+        std::option<usize> position(F matches) { return this.as_span().position(move matches); }
+
+        template<type F>
+        std::option<usize> last_position(F matches) { return this.as_span().last_position(move matches); }
+
+        template<type F>
+        bool any(F matches) { return this.as_span().any(move matches); }
+
+        template<type F>
+        bool all(F matches) { return this.as_span().all(move matches); }
+
+        template<type F>
+        usize count_matches(F matches) { return this.as_span().count_matches(move matches); }
+
         std::raw_ptr<mut T> data;
         usize count;
     }
 
     template<type T>
     view class span_chunks {
-    public:
         std::option<span<T>> next() mut {
             if (this.left == 0) { return std::none; }
             mut usize n = this.size;
@@ -1388,7 +1458,6 @@ namespace std {
             unsafe { return std::some(span<T>::from_raw(at, n)); }
         }
 
-    private:
         std::raw_ptr<T> data;
         usize left;
         usize size;
@@ -1396,7 +1465,6 @@ namespace std {
 
     template<type T>
     view class span_mut_chunks {
-    public:
         std::option<span_mut<T>> next() mut {
             if (this.left == 0) { return std::none; }
             mut usize n = this.size;
@@ -1407,16 +1475,61 @@ namespace std {
             unsafe { return std::some(span_mut<T>::from_raw(at, n)); }
         }
 
-    private:
         std::raw_ptr<mut T> data;
         usize left;
         usize size;
     }
 
+    // --- any_ref, any_mut: references to a value of any type ----------------------------------------
+    view class any_ref {
+        template<type T>
+        static any_ref of(T& value) {
+            std::raw_ptr<u8> address = unsafe { cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(value)) };
+            return any_ref{ .address = address, .id = std::meta::type_id<T>() };
+        }
+
+        template<type T>
+        std::option<T&> get() {
+            if (this.id != std::meta::type_id<T>()) { return std::none; }
+            unsafe { return std::some(*cast::reinterpret<std::raw_ptr<T>>(this.address)); }
+        }
+
+        template<type T>
+        bool is() { return this.id == std::meta::type_id<T>(); }
+
+        u64 type_id() { return this.id; }
+
+        std::raw_ptr<u8> address;
+        u64 id;
+    }
+
+    view class any_mut {
+        template<type T>
+        static any_mut of(mut T& value) {
+            std::raw_ptr<mut u8> address = unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut value)) };
+            return any_mut{ .address = address, .id = std::meta::type_id<T>() };
+        }
+
+        template<type T>
+        std::option<mut T&> get() {
+            if (this.id != std::meta::type_id<T>()) { return std::none; }
+            unsafe { return std::some(mut *cast::reinterpret<std::raw_ptr<mut T>>(this.address)); }
+        }
+
+        template<type T>
+        bool is() { return this.id == std::meta::type_id<T>(); }
+
+        u64 type_id() { return this.id; }
+
+        any_ref as_ref() { return any_ref{ .address = this.address, .id = this.id }; }
+
+        std::raw_ptr<mut u8> address;
+        u64 id;
+    }
+
     // --- string_with: text in an allocator's memory (allocators) ------------------------------------
     template<type A>
     class string_with {
-    public:
         static string_with<A> with_allocator(A alloc) { return string_with<A>{ .alloc = alloc }; }
 
         static string_with<A> from_in(std::str text, A alloc) {
@@ -1497,7 +1610,6 @@ namespace std {
             }
         }
 
-    private:
         std::raw_ptr<mut u8> data = nullptr;
         usize count = 0;
         usize room = 0;
@@ -1514,7 +1626,6 @@ namespace std {
     private compile_time u64 string_heap_bit = 0x8000000000000000u64;
 
     class string {
-    public:
         static string with_capacity(usize n) {
             mut string out = default;
             if (n > string_inline) { out.grow_to(n); }
@@ -1614,7 +1725,6 @@ namespace std {
             }
         }
 
-    private:
         // Moves the text to a heap buffer of exactly `next` bytes (more than the capacity now).
         void grow_to(usize next) mut {
             usize used = this.length();
@@ -1635,11 +1745,11 @@ namespace std {
         std::raw::array<u64, 3> repr = default;
 
         u64 word(usize i) {
-            unsafe { return std::raw::read(cast::reinterpret<std::raw_ptr<u64>>(&this.repr).offset(i)); }
+            unsafe { return std::raw::read(cast::reinterpret<std::raw_ptr<u64>>(std::raw::address_of(this.repr)).offset(i)); }
         }
 
         void set_word(usize i, u64 value) mut {
-            unsafe { std::raw::write(cast::reinterpret<std::raw_ptr<mut u64>>(mut &this.repr).offset(i), value); }
+            unsafe { std::raw::write(cast::reinterpret<std::raw_ptr<mut u64>>(std::raw::address_of(mut this.repr)).offset(i), value); }
         }
 
         bool on_heap() { return (this.word(2) & string_heap_bit) != 0; }
@@ -1650,12 +1760,12 @@ namespace std {
 
         std::raw_ptr<u8> bytes() {
             if (this.on_heap()) { unsafe { return this.heap_data(); } }
-            unsafe { return cast::reinterpret<std::raw_ptr<u8>>(&this.repr); }
+            unsafe { return cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(this.repr)); }
         }
 
         std::raw_ptr<mut u8> bytes_mut() mut {
             if (this.on_heap()) { unsafe { return this.heap_data(); } }
-            unsafe { return cast::reinterpret<std::raw_ptr<mut u8>>(mut &this.repr); }
+            unsafe { return cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut this.repr)); }
         }
 
         void set_len(usize n) mut {
@@ -1701,7 +1811,7 @@ namespace std {
                     if (file.slice(i, i + 1) == "/") { name_start = i + 1; }
                 }
                 std::array<u8, 32> name = default;
-                std::raw_ptr<mut u8> name_bytes = cast::reinterpret<std::raw_ptr<mut u8>>(&name);
+                std::raw_ptr<mut u8> name_bytes = cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(name));
                 mut usize name_length = 0;
                 if (pthread_getname_np(pthread_self(), name_bytes, 32) == 0) { name_length = strlen(cast::reinterpret<std::raw_ptr<u8>>(name_bytes)); }
                 std::panic_info info = std::panic_info{
@@ -1841,6 +1951,113 @@ namespace std {
         return str_find(text, needle).value_or(text.length() + 1) <= text.length();
     }
 
+    // `text.replace(from, to)`: a copy with every `from` written as `to`, searched left to right without
+    // overlaps; an empty `from` changes nothing.
+    private std::string str_replace(std::str text, std::str from, std::str to) {
+        mut std::string out = default;
+        if (from.is_empty()) {
+            out.push_str(text);
+            return out;
+        }
+        mut usize start = 0;
+        while (start <= text.length()) {
+            match (str_find(str_slice(text, start, text.length()), from)) {
+                std::some(at) => {
+                    out.push_str(str_slice(text, start, start + at));
+                    out.push_str(to);
+                    start += at + from.length();
+                },
+                std::none => break,
+            }
+        }
+        out.push_str(str_slice(text, start, text.length()));
+        return out;
+    }
+
+    // `text.replace_first(from, to)`: a copy with the first `from` written as `to`; the text as it is
+    // without one (or with an empty `from`).
+    private std::string str_replace_first(std::str text, std::str from, std::str to) {
+        mut std::string out = default;
+        match (str_find(text, from)) {
+            std::some(at) => {
+                if (from.is_empty()) {
+                    out.push_str(text);
+                } else {
+                    out.push_str(str_slice(text, 0, at));
+                    out.push_str(to);
+                    out.push_str(str_slice(text, at + from.length(), text.length()));
+                }
+            },
+            std::none => out.push_str(text),
+        }
+        return out;
+    }
+
+    // `text.count(needle)`: how many times `needle` is in the text, without overlaps; 0 for an empty needle.
+    private usize str_count(std::str text, std::str needle) {
+        if (needle.is_empty()) { return 0; }
+        mut usize found = 0;
+        mut usize start = 0;
+        while (start < text.length()) {
+            match (str_find(str_slice(text, start, text.length()), needle)) {
+                std::some(at) => {
+                    found += 1;
+                    start += at + needle.length();
+                },
+                std::none => break,
+            }
+        }
+        return found;
+    }
+
+    // `text.repeat(n)`: the text `n` times in a row ("" for 0).
+    private std::string str_repeat(std::str text, usize n) {
+        mut std::string out = default;
+        out.reserve(text.length() * n);
+        for (usize i : 0..n) { out.push_str(text); }
+        return out;
+    }
+
+    // The characters (code points) of UTF-8 text: its bytes that don't continue a sequence.
+    private usize code_points(std::str text) {
+        mut usize n = 0;
+        for (usize at : 0..text.length()) {
+            if ((byte_at(text, at) & 192) != 128) { n += 1; }
+        }
+        return n;
+    }
+
+    // `text.pad_left(width)`, `text.pad_right(width)`: a copy with spaces before (after) it up to `width`
+    // characters (code points); a text that long or longer as it is.
+    private std::string str_pad_left(std::str text, usize width) {
+        usize have = code_points(text);
+        mut std::string out = default;
+        if (have < width) { out.push_str(str_repeat(" ", width - have).as_str()); }
+        out.push_str(text);
+        return out;
+    }
+
+    private std::string str_pad_right(std::str text, usize width) {
+        usize have = code_points(text);
+        mut std::string out = default;
+        out.push_str(text);
+        if (have < width) { out.push_str(str_repeat(" ", width - have).as_str()); }
+        return out;
+    }
+
+    // `text.trim_start()`, `text.trim_end()`: the text without the white space at its start (end).
+    private std::str str_trim_start(std::str text) {
+        mut usize from = 0;
+        while (from < text.length() && is_space(byte_at(text, from))) { from += 1; }
+        return str_slice(text, from, text.length());
+    }
+
+    private std::str str_trim_end(std::str text) {
+        mut usize to = text.length();
+        while (to > 0 && is_space(byte_at(text, to - 1))) { to -= 1; }
+        return str_slice(text, 0, to);
+    }
+
     private bool is_space(u8 b) {
         return b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12;
     }
@@ -1851,6 +2068,24 @@ namespace std {
         while (from < to && is_space(byte_at(text, from))) { from += 1; }
         while (to > from && is_space(byte_at(text, to - 1))) { to -= 1; }
         return str_slice(text, from, to);
+    }
+
+    std::string join(std::span<std::string> parts, std::str separator) {
+        mut std::string out = default;
+        for (usize i : 0..parts.length()) {
+            if (i > 0) { out.push_str(separator); }
+            out.push_str(parts[i].as_str());
+        }
+        return out;
+    }
+
+    std::string join(std::span<std::str> parts, std::str separator) {
+        mut std::string out = default;
+        for (usize i : 0..parts.length()) {
+            if (i > 0) { out.push_str(separator); }
+            out.push_str(parts[i]);
+        }
+        return out;
     }
 
     private std::darray<std::str> str_split(std::str text, char separator) {
@@ -2036,7 +2271,7 @@ namespace std {
             mut f64 value = 0.0;
             mut bool whole = false;
             unsafe {
-                value = strtod(copy, mut &end);
+                value = strtod(copy, std::raw::address_of(mut end));
                 whole = cast::reinterpret<usize>(end) == cast::reinterpret<usize>(copy) + text.length();
                 std::raw::free(copy);
             }
@@ -2105,10 +2340,9 @@ namespace std {
     }
 
     class output {
-    public:
         std::result<usize, io_error> write(std::str text) mut override {
             // C's buffered stdout (std::println) first, so the order on the screen is kept.
-            unsafe { _ = fflush(nullptr); }
+            unsafe { fflush(nullptr); }
             mut usize done = 0;
             while (done < text.length()) {
                 mut isize n = 0;
@@ -2125,7 +2359,7 @@ namespace std {
         }
 
         std::result<void, io_error> flush() mut override {
-            unsafe { _ = fflush(nullptr); }
+            unsafe { fflush(nullptr); }
             return std::ok();
         }
 
@@ -2135,7 +2369,6 @@ namespace std {
             return r != 0;
         }
 
-    private:
         i32 fd = 1;
     }
 
@@ -2156,7 +2389,6 @@ namespace std {
     }
 
     class file {
-    public:
         static std::result<file, io_error> open(std::filesystem::path& path, implicit compile_time std::call_site where) {
             return open_through(path, std::filesystem::open_mode::read, where);
         }
@@ -2201,7 +2433,7 @@ namespace std {
 
         file_lines lines() mut {
             mut std::raw_ptr<mut file> me = nullptr;
-            unsafe { me = mut &this; }
+            unsafe { me = std::raw::address_of(mut this); }
             return file_lines{ .from = me };
         }
 
@@ -2210,7 +2442,7 @@ namespace std {
             if (!valid_utf8(bytes)) { return std::error(io_error::invalid_data); }
             unsafe {
                 if (bytes.is_empty()) { return std::ok(std::string{}); }
-                return std::ok(std::string::from(std::raw::str_from(cast::reinterpret<std::raw_ptr<u8>>(&bytes[0]), bytes.length())));
+                return std::ok(std::string::from(std::raw::str_from(cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(bytes[0])), bytes.length())));
             }
         }
 
@@ -2249,12 +2481,10 @@ namespace std {
             _ = (*this.s).flush();
         }
 
-    private:
         std::unique_ptr<std::filesystem::stream> s;
     }
 
     class file_lines {
-    public:
         std::option<std::str> next() mut {
             this.start = this.next_start;   // the line handed out last is done
             while (true) {
@@ -2266,7 +2496,7 @@ namespace std {
                     mut usize end = i;
                     if (end > this.start && this.buffer[end - 1] == 13u8) { end -= 1; }
                     unsafe {
-                        std::raw_ptr<u8> first = cast::reinterpret<std::raw_ptr<u8>>(&this.buffer[0]).offset(this.start);
+                        std::raw_ptr<u8> first = cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(this.buffer[0])).offset(this.start);
                         return std::some(std::raw::str_from(first, end - this.start));
                     }
                 }
@@ -2283,7 +2513,7 @@ namespace std {
                     this.next_start = 0;
                 }
                 mut std::raw::array<u8, 4096> chunk = default;
-                mut std::span_mut<u8> into = unsafe { std::span_mut<u8>::from_raw(cast::reinterpret<std::raw_ptr<mut u8>>(mut &chunk), 4096) };
+                mut std::span_mut<u8> into = unsafe { std::span_mut<u8>::from_raw(cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut chunk)), 4096) };
                 mut usize n = 0;
                 unsafe {
                     match ((*this.from).read(move into)) {
@@ -2297,7 +2527,7 @@ namespace std {
                 }
                 mut usize k = 0;
                 while (k < n) {
-                    unsafe { this.buffer.push(*cast::reinterpret<std::raw_ptr<u8>>(&chunk).offset(k)); }
+                    unsafe { this.buffer.push(*cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(chunk)).offset(k)); }
                     k += 1;
                 }
             }
@@ -2306,7 +2536,6 @@ namespace std {
 
         ~file_lines() { }
 
-    private:
         std::raw_ptr<mut file> from;
         std::darray<u8> buffer = default;
         usize start = 0;
@@ -2337,7 +2566,7 @@ namespace std {
     private std::raw_ptr<u8> library_base_of(std::raw_ptr<u8> address) {
         mut dl_info info = dl_info{};
         unsafe {
-            if (dladdr(address, mut &info) == 0) { return nullptr; }
+            if (dladdr(address, std::raw::address_of(mut info)) == 0) { return nullptr; }
         }
         return info.base;
     }
@@ -2396,7 +2625,6 @@ namespace std {
     }
 
     class plugin_library {
-    public:
         static std::result<plugin_library, plugin_error> open(std::filesystem::path& path, implicit compile_time std::call_site where) {
             compile_time check (std::build::target_has(std::build::capability::dynamic_libraries))
                 else "std::plugin_library needs a target with dynamic libraries";
@@ -2415,18 +2643,18 @@ namespace std {
                 if (!handle) { return std::error(plugin_error::not_found); }
                 std::raw_ptr<u8> entry = dlsym(handle, c"edax_plugin_entry");
                 if (!entry) {
-                    _ = dlclose(handle);
+                    dlclose(handle);
                     return std::error(plugin_error::not_a_plugin);
                 }
                 std::fn_ptr<std::raw_ptr<plugin_descriptor>()> describe = cast::reinterpret<std::fn_ptr<std::raw_ptr<plugin_descriptor>()>>(entry);
                 std::raw_ptr<plugin_descriptor> d = describe();
                 if (!d || ((*d).magic != plugin_magic && (*d).magic != plugin_magic_previous)) {
-                    _ = dlclose(handle);
+                    dlclose(handle);
                     return std::error(plugin_error::not_a_plugin);
                 }
                 compile_time std::static_str ours = std::meta::compiler_version();
                 if ((*d).magic != plugin_magic || std::raw::str_from((*d).compiler, strlen((*d).compiler)) != ours) {
-                    _ = dlclose(handle);
+                    dlclose(handle);
                     return std::error(plugin_error::incompatible);
                 }
                 return std::ok(plugin_library{ .handle = handle, .descriptor = d });
@@ -2474,10 +2702,9 @@ namespace std {
         ~plugin_library() {
             // std::trace may hold records whose texts are in the library: copied before it goes.
             std::trace::release_library(library_base_of(unsafe { cast::reinterpret<std::raw_ptr<u8>>(this.descriptor) }));
-            unsafe { _ = dlclose(this.handle); }
+            unsafe { dlclose(this.handle); }
         }
 
-    private:
         std::raw_ptr<mut u8>            handle;
         std::raw_ptr<plugin_descriptor> descriptor;
     }
@@ -2497,7 +2724,6 @@ namespace std {
 
     template<type I>
     class plugin {
-    public:
         static std::result<plugin<I>, plugin_error> load(std::filesystem::path& path, implicit compile_time std::call_site where) {
             plugin_library library = plugin_library::open(path, where)?;
             return plugin<I>::create(move library);
@@ -2514,14 +2740,14 @@ namespace std {
                 if ((*d).interface_hash != std::meta::interface_hash<I>() && !itable) { return std::error(plugin_error::incompatible); }
                 std::fn_ptr<void(std::raw_ptr<mut u8>)> make = cast::reinterpret<std::fn_ptr<void(std::raw_ptr<mut u8>)>>((*d).create);
                 mut std::raw::array<u64, 2> slot = default;
-                make(cast::reinterpret<std::raw_ptr<mut u8>>(mut &slot));
-                if (std::raw::read(cast::reinterpret<std::raw_ptr<u64>>(mut &slot)) == 0) {   // the object's address
+                make(cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut slot)));
+                if (std::raw::read(cast::reinterpret<std::raw_ptr<u64>>(std::raw::address_of(mut slot))) == 0) {   // the object's address
                     return std::error(plugin_error::already_created);
                 }
                 if (itable) {   // the fat pointer's itable: I's
-                    std::raw::write(cast::reinterpret<std::raw_ptr<mut u64>>(mut &slot).offset(1), cast::reinterpret<u64>(itable));
+                    std::raw::write(cast::reinterpret<std::raw_ptr<mut u64>>(std::raw::address_of(mut slot)).offset(1), cast::reinterpret<u64>(itable));
                 }
-                std::raw_ptr<mut I> object = std::raw::read(cast::reinterpret<std::raw_ptr<mut std::raw_ptr<mut I>>>(mut &slot));
+                std::raw_ptr<mut I> object = std::raw::read(cast::reinterpret<std::raw_ptr<mut std::raw_ptr<mut I>>>(std::raw::address_of(mut slot)));
                 return std::ok(plugin<I>{ .loaded = move library, .object = object });
             }
         }
@@ -2555,8 +2781,8 @@ namespace std {
                     }
                     // Swap them: the new object gets the old values, the old object (destroyed with
                     // the old build below) the new defaults. Fields only one side has stay put.
-                    std::raw_ptr<mut u8> old_object = std::raw::read(cast::reinterpret<std::raw_ptr<std::raw_ptr<mut u8>>>(mut &this.object));
-                    std::raw_ptr<mut u8> new_object = std::raw::read(cast::reinterpret<std::raw_ptr<std::raw_ptr<mut u8>>>(mut &fresh.object));
+                    std::raw_ptr<mut u8> old_object = std::raw::read(cast::reinterpret<std::raw_ptr<std::raw_ptr<mut u8>>>(std::raw::address_of(mut this.object)));
+                    std::raw_ptr<mut u8> new_object = std::raw::read(cast::reinterpret<std::raw_ptr<std::raw_ptr<mut u8>>>(std::raw::address_of(mut fresh.object)));
                     i = 0;
                     while ((*old_state.offset(i)).name) {
                         std::raw_ptr<plugin_state_field> old = old_state.offset(i);
@@ -2598,7 +2824,6 @@ namespace std {
             }
         }   // then `loaded` unloads the library
 
-    private:
         std::plugin_library loaded;
         std::raw_ptr<mut I>  object;
     }
@@ -2621,7 +2846,6 @@ namespace std {
     }
 
     class c_library {
-    public:
         static std::result<c_library, c_library_error> load(std::str name) {
             compile_time check (std::build::target_has(std::build::capability::dynamic_libraries))
                 else "std::c_library needs a target with dynamic libraries";
@@ -2655,7 +2879,7 @@ namespace std {
                     // dlsym wants a NUL-terminated name: copied to the stack (symbol names are short)
                     mut std::raw::array<u8, 128> name = default;
                     run_time check (f.name.length() < 128) else f"std::c_library: symbol name too long: {f.name}";
-                    std::raw_ptr<mut u8> bytes = cast::reinterpret<std::raw_ptr<mut u8>>(mut &name);
+                    std::raw_ptr<mut u8> bytes = cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut name));
                     std::raw::copy(bytes, f.name.as_ptr(), f.name.length());
                     std::raw::write(bytes.offset(f.name.length()), 0u8);
                     std::raw_ptr<u8> address = dlsym(this.handle, bytes);
@@ -2673,10 +2897,9 @@ namespace std {
         }
 
         ~c_library() {
-            unsafe { _ = dlclose(this.handle); }
+            unsafe { dlclose(this.handle); }
         }
 
-    private:
         std::raw_ptr<mut u8> handle;
     }
 
@@ -2808,7 +3031,6 @@ namespace std {
 
     template<type T>
     class nonzero {
-    public:
         static nonzero<T> make(T value) {
             run_time check (value != 0) else "std::nonzero::make: the value is 0";
             return nonzero<T>{ .value = value };
@@ -2825,14 +3047,12 @@ namespace std {
             return this.value;
         }
 
-    private:
-        @std::never_zero
+        unsafe @std::never_zero
         T value;
     }
 
     template<type T, type A>
     class unique_ptr {
-    public:
         static unique_ptr<T, A> make(T value) {
             mut A alloc = default;
             mut std::raw_ptr<mut T> p = nullptr;
@@ -2869,15 +3089,13 @@ namespace std {
             }
         }
 
-    private:
-        @std::never_zero
+        unsafe @std::never_zero
         std::raw_ptr<mut T> target;
         A alloc = default;
     }
 
     template<type T>
     class boxed_generator {
-    public:
         template<type G>
         static boxed_generator<T> make(G source) {
             return boxed_generator<T>{ .state = std::unique_ptr<G>::make(move source) };
@@ -2887,13 +3105,11 @@ namespace std {
             return this.state->next();
         }
 
-    private:
         std::unique_ptr<std::sequence<T>> state;
     }
 
     template<type T>
     class boxed_awaitable {
-    public:
         template<type R>
         static boxed_awaitable<T> make(R source) {
             return boxed_awaitable<T>{ .state = std::unique_ptr<R>::make(move source) };
@@ -2903,13 +3119,11 @@ namespace std {
             return this.state->poll(mut w);
         }
 
-    private:
         std::unique_ptr<std::awaitable<T>> state;
     }
 
     template<type T>
     class shared_ptr {
-    public:
         static shared_ptr<T> make(T value) {
             mut std::raw_ptr<mut T> p = nullptr;
             mut std::raw_ptr<mut shared_counts> c = nullptr;
@@ -2919,8 +3133,8 @@ namespace std {
                     .counts = shared_counts{ .strong = std::atomic<usize>::make(1), .weak = std::atomic<usize>::make(1) },
                     .value = move value,
                 });
-                c = mut &(*b).counts;
-                p = mut &(*b).value;
+                c = std::raw::address_of(mut (*b).counts);
+                p = std::raw::address_of(mut (*b).value);
             }
             return shared_ptr<T>{ .target = p, .counts = c };
         }
@@ -2930,12 +3144,12 @@ namespace std {
         // and acquire make every other owner's use of the value happen before its destruction.
 
         shared_ptr<T> clone() {
-            unsafe { _ = this.counts->strong.fetch_wrapping_add(1, std::memory_order::relaxed); }
+            unsafe { this.counts->strong.fetch_wrapping_add(1, std::memory_order::relaxed); }
             return shared_ptr<T>{ .target = this.target, .counts = this.counts };
         }
 
         weak_ptr<T> weak() {
-            unsafe { _ = this.counts->weak.fetch_wrapping_add(1, std::memory_order::relaxed); }
+            unsafe { this.counts->weak.fetch_wrapping_add(1, std::memory_order::relaxed); }
             return weak_ptr<T>{ .target = this.target, .counts = this.counts };
         }
 
@@ -2957,8 +3171,7 @@ namespace std {
             }
         }
 
-    private:
-        @std::never_zero
+        unsafe @std::never_zero
         std::raw_ptr<mut T> target;
         std::raw_ptr<mut shared_counts> counts;
     }
@@ -2981,7 +3194,6 @@ namespace std {
 
     template<type T>
     class weak_ptr {
-    public:
         std::option<shared_ptr<T>> lock() {
             unsafe {
                 mut usize n = this.counts->strong.load(std::memory_order::relaxed);
@@ -2996,7 +3208,7 @@ namespace std {
         }
 
         weak_ptr<T> clone() {
-            unsafe { _ = this.counts->weak.fetch_wrapping_add(1, std::memory_order::relaxed); }
+            unsafe { this.counts->weak.fetch_wrapping_add(1, std::memory_order::relaxed); }
             return weak_ptr<T>{ .target = this.target, .counts = this.counts };
         }
 
@@ -3004,7 +3216,6 @@ namespace std {
             unsafe { release_counts(this.counts); }
         }
 
-    private:
         std::raw_ptr<mut T> target;
         std::raw_ptr<mut shared_counts> counts;
     }
@@ -3020,8 +3231,8 @@ namespace std {
     template<type T>
     T replace(mut T& place, T value) {
         unsafe {
-            T old = std::raw::read(&place);
-            std::raw::write(mut &place, move value);
+            T old = std::raw::read(std::raw::address_of(place));
+            std::raw::write(std::raw::address_of(mut place), move value);
             return old;
         }
     }
@@ -3029,9 +3240,9 @@ namespace std {
     template<type T>
     void swap(mut T& a, mut T& b) {
         unsafe {
-            T first = std::raw::read(&a);
-            std::raw::write(mut &a, std::raw::read(&b));
-            std::raw::write(mut &b, move first);
+            T first = std::raw::read(std::raw::address_of(a));
+            std::raw::write(std::raw::address_of(mut a), std::raw::read(std::raw::address_of(b)));
+            std::raw::write(std::raw::address_of(mut b), move first);
         }
     }
 
@@ -3043,21 +3254,21 @@ namespace std {
 
         std::option<T&> get(usize i) {
             if (i >= N) { return std::none; }
-            unsafe { return std::some(*cast::reinterpret<std::raw_ptr<T>>(&this.items).offset(i)); }
+            unsafe { return std::some(*cast::reinterpret<std::raw_ptr<T>>(std::raw::address_of(this.items)).offset(i)); }
         }
 
         T& operator[](usize i) {
             if compile_time (checks_bounds()) { run_time check (i < N) else f"index {i} out of bounds (length {N})"; }
-            unsafe { return *cast::reinterpret<std::raw_ptr<T>>(&this.items).offset(i); }
+            unsafe { return *cast::reinterpret<std::raw_ptr<T>>(std::raw::address_of(this.items)).offset(i); }
         }
 
         mut T& operator[](usize i) mut {
             if compile_time (checks_bounds()) { run_time check (i < N) else f"index {i} out of bounds (length {N})"; }
-            unsafe { return *cast::reinterpret<std::raw_ptr<mut T>>(mut &this.items).offset(i); }
+            unsafe { return *cast::reinterpret<std::raw_ptr<mut T>>(std::raw::address_of(mut this.items)).offset(i); }
         }
 
         span<T> as_span() {
-            unsafe { return span<T>::from_raw(cast::reinterpret<std::raw_ptr<T>>(&this.items), N); }
+            unsafe { return span<T>::from_raw(cast::reinterpret<std::raw_ptr<T>>(std::raw::address_of(this.items)), N); }
         }
     }
 
@@ -3068,7 +3279,7 @@ namespace std {
         bool test(usize i) {
             if compile_time (checks_bounds()) { run_time check (i < N) else f"bit index {i} out of bounds (size {N})"; }
             unsafe {
-                u64 word = *cast::reinterpret<std::raw_ptr<u64>>(&this.words).offset(i / 64);
+                u64 word = *cast::reinterpret<std::raw_ptr<u64>>(std::raw::address_of(this.words)).offset(i / 64);
                 return (word >> cast::truncate<u64>(i % 64)) & 1 == 1;
             }
         }
@@ -3076,7 +3287,7 @@ namespace std {
         void set(usize i, bool value) mut {
             if compile_time (checks_bounds()) { run_time check (i < N) else f"bit index {i} out of bounds (size {N})"; }
             unsafe {
-                std::raw_ptr<mut u64> word = cast::reinterpret<std::raw_ptr<mut u64>>(mut &this.words).offset(i / 64);
+                std::raw_ptr<mut u64> word = cast::reinterpret<std::raw_ptr<mut u64>>(std::raw::address_of(mut this.words)).offset(i / 64);
                 u64 mask = 1u64 << cast::truncate<u64>(i % 64);
                 if (value) { *word = *word | mask; } else { *word = *word & ~mask; }
             }
@@ -3086,7 +3297,7 @@ namespace std {
             // a word at a time (the bits past N in the last word are never set)
             mut usize n = 0;
             unsafe {
-                std::raw_ptr<u64> first = cast::reinterpret<std::raw_ptr<u64>>(&this.words);
+                std::raw_ptr<u64> first = cast::reinterpret<std::raw_ptr<u64>>(std::raw::address_of(this.words));
                 for (usize w : 0..(N + 63) / 64) { n = n +% cast<usize>(std::count_ones(*first.offset(w))); }
             }
             return n;
@@ -3094,7 +3305,7 @@ namespace std {
 
         void clear() mut {
             unsafe {
-                std::raw_ptr<mut u64> first = cast::reinterpret<std::raw_ptr<mut u64>>(mut &this.words);
+                std::raw_ptr<mut u64> first = cast::reinterpret<std::raw_ptr<mut u64>>(std::raw::address_of(mut this.words));
                 for (usize w : 0..(N + 63) / 64) { *first.offset(w) = 0; }
             }
         }
@@ -3116,13 +3327,13 @@ namespace std {
     // 8 bytes at `p` as a little-endian u64, without alignment requirements.
     private unsafe u64 load_u64(std::raw_ptr<u8> p) {
         mut u64 word = 0;
-        std::raw::copy(cast::reinterpret<std::raw_ptr<mut u8>>(mut &word), p, 8);
+        std::raw::copy(cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut word)), p, 8);
         return word;
     }
 
     private unsafe u64 load_u32(std::raw_ptr<u8> p) {
         mut u32 word = 0;
-        std::raw::copy(cast::reinterpret<std::raw_ptr<mut u8>>(mut &word), p, 4);
+        std::raw::copy(cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut word)), p, 4);
         return cast<u64>(word);
     }
 
@@ -3176,7 +3387,7 @@ namespace std {
                 return seed;
             }
         } else {
-            unsafe { return fold_multiply(cast::reinterpret<u64>(&hash_anchor) ^ hash_k2, hash_k0); }
+            unsafe { return fold_multiply(cast::reinterpret<u64>(std::raw::address_of(hash_anchor)) ^ hash_k2, hash_k0); }
         }
     }
 
@@ -3258,7 +3469,6 @@ namespace std {
             else f"'{std::type_name<K>()}' can't be a hash_map key: give it a 'u64 hash()' method (or @std::derive::hashable)";
         compile_time check (std::implements<K, std::equatable>())
             else f"'{std::type_name<K>()}' can't be a hash_map key: give it an '==' (bool operator==({std::type_name<K>()}& other) = default;)";
-    public:
         usize length() { return this.count; }
 
         bool is_empty() { return this.count == 0; }
@@ -3309,9 +3519,9 @@ namespace std {
                     std::raw::write(this.ctrl.offset(found), ctrl_deleted);
                 }
                 std::raw_ptr<mut hash_slot<K, V>> slot = this.slots.offset(found);
-                std::raw::drop(mut &(*slot).key);
+                std::raw::drop(std::raw::address_of(mut (*slot).key));
                 this.count -= 1;
-                return std::some(std::raw::read(mut &(*slot).value));
+                return std::some(std::raw::read(std::raw::address_of(mut (*slot).value)));
             }
         }
 
@@ -3437,7 +3647,6 @@ namespace std {
             }
         }
 
-    private:
         std::raw_ptr<mut u8> ctrl = nullptr;           // capacity control bytes, 16-byte aligned
         std::raw_ptr<mut hash_slot<K, V>> slots = nullptr;
         usize mask = 0;                                // capacity - 1; capacity 0 before the first insert
@@ -3577,7 +3786,6 @@ namespace std {
 
     template<type K, type V>
     view class hash_map_entries {
-    public:
         std::option<map_entry<K, V>> next() mut {
             // a group of 16 slots at a time: one compare says which hold entries, so there is no branch per slot
             while (this.pending == 0) {
@@ -3593,7 +3801,6 @@ namespace std {
             }
         }
 
-    private:
         std::raw_ptr<u8> ctrl;
         std::raw_ptr<hash_slot<K, V>> slots;
         usize at;            // the slot after the group being walked
@@ -3621,17 +3828,17 @@ namespace std {
 
     private unsafe template<type K, type V>
     std::raw_ptr<mut K> bt_key(std::raw_ptr<mut btree_node<K, V>> n, u32 i) {
-        return cast::reinterpret<std::raw_ptr<mut K>>(mut &(*n).keys).offset(i);
+        return cast::reinterpret<std::raw_ptr<mut K>>(std::raw::address_of(mut (*n).keys)).offset(i);
     }
 
     private unsafe template<type K, type V>
     std::raw_ptr<mut V> bt_value(std::raw_ptr<mut btree_node<K, V>> n, u32 i) {
-        return cast::reinterpret<std::raw_ptr<mut V>>(mut &(*n).values).offset(i);
+        return cast::reinterpret<std::raw_ptr<mut V>>(std::raw::address_of(mut (*n).values)).offset(i);
     }
 
     private unsafe template<type K, type V>
     std::raw_ptr<mut std::raw_ptr<mut btree_node<K, V>>> bt_child(std::raw_ptr<mut btree_node<K, V>> n, u32 i) {
-        return cast::reinterpret<std::raw_ptr<mut std::raw_ptr<mut btree_node<K, V>>>>(mut &(*n).children).offset(i);
+        return cast::reinterpret<std::raw_ptr<mut std::raw_ptr<mut btree_node<K, V>>>>(std::raw::address_of(mut (*n).children)).offset(i);
     }
 
     // The size of a node in words. A leaf has no children: it is allocated without the children
@@ -3646,8 +3853,8 @@ namespace std {
     private unsafe template<type K, type V, type A>
     std::raw_ptr<mut btree_node<K, V>> bt_new(mut A& a, bool leaf) {
         std::raw_ptr<mut btree_node<K, V>> n = cast::reinterpret<std::raw_ptr<mut btree_node<K, V>>>(allocate_in<u64, A>(mut a, bt_words<K, V>(leaf)));
-        std::raw::write(mut &(*n).len, 0u32);
-        std::raw::write(mut &(*n).leaf, leaf);
+        std::raw::write(std::raw::address_of(mut (*n).len), 0u32);
+        std::raw::write(std::raw::address_of(mut (*n).leaf), leaf);
         return n;
     }
 
@@ -3688,15 +3895,15 @@ namespace std {
         std::raw::copy(bt_key(z, 0), bt_key(y, t), cast<usize>(t - 1));
         std::raw::copy(bt_value(z, 0), bt_value(y, t), cast<usize>(t - 1));
         if (!(*y).leaf) { std::raw::copy(bt_child(z, 0), bt_child(y, t), cast<usize>(t)); }
-        std::raw::write(mut &(*z).len, t - 1);
-        std::raw::write(mut &(*y).len, t - 1);
+        std::raw::write(std::raw::address_of(mut (*z).len), t - 1);
+        std::raw::write(std::raw::address_of(mut (*y).len), t - 1);
         u32 len = (*x).len;
         std::raw::copy(bt_child(x, i + 2), bt_child(x, i + 1), cast<usize>(len - i));
         std::raw::write(bt_child(x, i + 1), z);
         bt_shift(x, i, false);
         std::raw::copy(bt_key(x, i), bt_key(y, t - 1), 1);
         std::raw::copy(bt_value(x, i), bt_value(y, t - 1), 1);
-        std::raw::write(mut &(*x).len, len + 1);
+        std::raw::write(std::raw::address_of(mut (*x).len), len + 1);
     }
 
     // Merges child `i + 1` of `x` and the key between into child `i`; frees child `i + 1`.
@@ -3711,11 +3918,11 @@ namespace std {
         std::raw::copy(bt_key(y, yl + 1), bt_key(z, 0), cast<usize>(zl));
         std::raw::copy(bt_value(y, yl + 1), bt_value(z, 0), cast<usize>(zl));
         if (!(*y).leaf) { std::raw::copy(bt_child(y, yl + 1), bt_child(z, 0), cast<usize>(zl + 1)); }
-        std::raw::write(mut &(*y).len, yl + zl + 1);
+        std::raw::write(std::raw::address_of(mut (*y).len), yl + zl + 1);
         u32 len = (*x).len;
         bt_shift(x, i, true);
         std::raw::copy(bt_child(x, i + 1), bt_child(x, i + 2), cast<usize>(len - i - 1));
-        std::raw::write(mut &(*x).len, len - 1);
+        std::raw::write(std::raw::address_of(mut (*x).len), len - 1);
         bt_free<K, V, A>(mut a, z);
     }
 
@@ -3736,8 +3943,8 @@ namespace std {
             if (!(*c).leaf) { std::raw::copy(bt_child(c, 0), bt_child(l, ll), 1); }
             std::raw::copy(bt_key(x, i - 1), bt_key(l, ll - 1), 1);
             std::raw::copy(bt_value(x, i - 1), bt_value(l, ll - 1), 1);
-            std::raw::write(mut &(*c).len, (*c).len + 1);
-            std::raw::write(mut &(*l).len, ll - 1);
+            std::raw::write(std::raw::address_of(mut (*c).len), (*c).len + 1);
+            std::raw::write(std::raw::address_of(mut (*l).len), ll - 1);
             return i;
         }
         if (i < (*x).len && (**bt_child(x, i + 1)).len >= t) {  // borrow from the right sibling
@@ -3750,8 +3957,8 @@ namespace std {
             std::raw::copy(bt_value(x, i), bt_value(r, 0), 1);
             bt_shift(r, 0, true);
             if (!(*r).leaf) { std::raw::copy(bt_child(r, 0), bt_child(r, 1), cast<usize>((*r).len)); }
-            std::raw::write(mut &(*c).len, cl + 1);
-            std::raw::write(mut &(*r).len, (*r).len - 1);
+            std::raw::write(std::raw::address_of(mut (*c).len), cl + 1);
+            std::raw::write(std::raw::address_of(mut (*r).len), (*r).len - 1);
             return i;
         }
         if (i < (*x).len) {
@@ -3778,7 +3985,7 @@ namespace std {
         std::raw::copy(key_to, bt_key(n, at), 1);
         std::raw::copy(value_to, bt_value(n, at), 1);
         if (!max) { bt_shift(n, 0, true); }
-        std::raw::write(mut &(*n).len, len - 1);
+        std::raw::write(std::raw::address_of(mut (*n).len), len - 1);
     }
 
     // Destroys every key and value below `n` and frees the nodes.
@@ -3805,7 +4012,6 @@ namespace std {
     class tree_map {
         compile_time check (std::implements<K, std::comparable>())
             else f"'{std::type_name<K>()}' can't be a tree_map key: give it an 'operator<=>' (or @std::derive::ordered)";
-    public:
         static tree_map<K, V, A> with_allocator(A alloc) {
             return tree_map<K, V, A>{ .alloc = alloc };
         }
@@ -3849,7 +4055,7 @@ namespace std {
                         std::raw::drop(bt_key(n, i));
                         out = std::some(std::raw::read(bt_value(n, i)));
                         bt_shift(n, i, true);
-                        std::raw::write(mut &(*n).len, (*n).len - 1);
+                        std::raw::write(std::raw::address_of(mut (*n).len), (*n).len - 1);
                         break;
                     }
                     if (found) {
@@ -3939,7 +4145,6 @@ namespace std {
             }
         }
 
-    private:
         std::raw_ptr<mut btree_node<K, V>> root = nullptr;
         usize count = 0;
         A alloc = default;
@@ -3977,7 +4182,7 @@ namespace std {
                         bt_shift(n, i, false);
                         std::raw::write(bt_key(n, i), move key);
                         std::raw::write(bt_value(n, i), move value);
-                        std::raw::write(mut &(*n).len, (*n).len + 1);
+                        std::raw::write(std::raw::address_of(mut (*n).len), (*n).len + 1);
                         this.count += 1;
                         return bt_value(n, i);
                     }
@@ -3996,7 +4201,6 @@ namespace std {
     // What `tree_map::entries()` returns: an in-order walk with an explicit stack.
     template<type K, type V>
     view class tree_map_entries {
-    public:
         std::option<map_entry<K, V>> next() mut {
             unsafe {
                 while (this.depth > 0) {
@@ -4019,17 +4223,16 @@ namespace std {
             if (root) { this.descend(cast::reinterpret<std::raw_ptr<mut btree_node<K, V>>>(root)); }
         }
 
-    private:
         std::raw::array<std::raw_ptr<mut btree_node<K, V>>, 40> nodes = default;
         std::raw::array<u32, 40> indexes = default;
         u32 depth = 0;
 
         unsafe std::raw_ptr<mut std::raw_ptr<mut btree_node<K, V>>> node_at(u32 d) {
-            return cast::reinterpret<std::raw_ptr<mut std::raw_ptr<mut btree_node<K, V>>>>(&this.nodes).offset(d);
+            return cast::reinterpret<std::raw_ptr<mut std::raw_ptr<mut btree_node<K, V>>>>(std::raw::address_of(this.nodes)).offset(d);
         }
 
         unsafe std::raw_ptr<mut u32> index_at(u32 d) {
-            return cast::reinterpret<std::raw_ptr<mut u32>>(&this.indexes).offset(d);
+            return cast::reinterpret<std::raw_ptr<mut u32>>(std::raw::address_of(this.indexes)).offset(d);
         }
 
         // Pushes `n` and its leftmost descendants.
@@ -4054,7 +4257,7 @@ namespace std {
     private thread_local mut std::raw::array<usize, 16> held_locks = default;
     private thread_local mut usize held_count = 0;
 
-    private unsafe std::raw_ptr<mut usize> held_slots() { return cast::reinterpret<std::raw_ptr<mut usize>>(mut &held_locks); }
+    private unsafe std::raw_ptr<mut usize> held_slots() { return cast::reinterpret<std::raw_ptr<mut usize>>(std::raw::address_of(mut held_locks)); }
 
     private unsafe bool holds_lock(usize address) {
         mut usize i = 0;
@@ -4088,7 +4291,6 @@ namespace std {
 
     template<type T>
     class atomic {
-    public:
         compile_time check (std::is_integer<T>() || std::is_same<T, bool>() || std::is_same<T, char>() ||
                             std::type_name<T>().starts_with("std::raw_ptr<"))
             else f"std::atomic<{std::type_name<T>()}>: atomics hold an integer, bool, char or std::raw_ptr";
@@ -4100,18 +4302,18 @@ namespace std {
         T load(std::memory_order order) {
             compile_time check (order != std::memory_order::release && order != std::memory_order::acquire_release)
                 else f"an atomic load can't use '{order}' ordering (use acquire, relaxed or sequentially_consistent)";
-            unsafe { return std::raw::atomic_load(&this.value, order); }
+            unsafe { return std::raw::atomic_load(std::raw::address_of(this.value), order); }
         }
 
         void store(T desired, std::memory_order order) {
             compile_time check (order != std::memory_order::acquire && order != std::memory_order::acquire_release)
                 else f"an atomic store can't use '{order}' ordering (use release, relaxed or sequentially_consistent)";
-            unsafe { std::raw::atomic_store(&this.value, desired, order); }
+            unsafe { std::raw::atomic_store(std::raw::address_of(this.value), desired, order); }
         }
 
         T exchange(T desired, std::memory_order order) {
             compile_time check (true) else "";
-            unsafe { return std::raw::atomic_exchange(&this.value, desired, order); }
+            unsafe { return std::raw::atomic_exchange(std::raw::address_of(this.value), desired, order); }
         }
 
         std::result<T, T> compare_exchange(T expected, T desired, std::memory_order success, std::memory_order failure) {
@@ -4119,7 +4321,7 @@ namespace std {
                 else f"a failed compare-exchange only reads: '{failure}' ordering doesn't apply (use acquire, relaxed or sequentially_consistent)";
             mut T seen = expected;
             unsafe {
-                if (std::raw::atomic_compare_exchange(&this.value, mut &seen, desired, success, failure, false)) { return std::ok(seen); }
+                if (std::raw::atomic_compare_exchange(std::raw::address_of(this.value), std::raw::address_of(mut seen), desired, success, failure, false)) { return std::ok(seen); }
             }
             return std::error(seen);
         }
@@ -4129,37 +4331,36 @@ namespace std {
                 else f"a failed compare-exchange only reads: '{failure}' ordering doesn't apply (use acquire, relaxed or sequentially_consistent)";
             mut T seen = expected;
             unsafe {
-                if (std::raw::atomic_compare_exchange(&this.value, mut &seen, desired, success, failure, true)) { return std::ok(seen); }
+                if (std::raw::atomic_compare_exchange(std::raw::address_of(this.value), std::raw::address_of(mut seen), desired, success, failure, true)) { return std::ok(seen); }
             }
             return std::error(seen);
         }
 
         T fetch_wrapping_add(T v, std::memory_order order) {
             compile_time check (std::is_integer<T>()) else "fetch_wrapping_add needs an integer atomic";
-            unsafe { return std::raw::atomic_fetch_add(&this.value, v, order); }
+            unsafe { return std::raw::atomic_fetch_add(std::raw::address_of(this.value), v, order); }
         }
 
         T fetch_wrapping_sub(T v, std::memory_order order) {
             compile_time check (std::is_integer<T>()) else "fetch_wrapping_sub needs an integer atomic";
-            unsafe { return std::raw::atomic_fetch_sub(&this.value, v, order); }
+            unsafe { return std::raw::atomic_fetch_sub(std::raw::address_of(this.value), v, order); }
         }
 
         T fetch_and(T v, std::memory_order order) {
             compile_time check (std::is_integer<T>()) else "fetch_and needs an integer atomic";
-            unsafe { return std::raw::atomic_fetch_and(&this.value, v, order); }
+            unsafe { return std::raw::atomic_fetch_and(std::raw::address_of(this.value), v, order); }
         }
 
         T fetch_or(T v, std::memory_order order) {
             compile_time check (std::is_integer<T>()) else "fetch_or needs an integer atomic";
-            unsafe { return std::raw::atomic_fetch_or(&this.value, v, order); }
+            unsafe { return std::raw::atomic_fetch_or(std::raw::address_of(this.value), v, order); }
         }
 
         T fetch_xor(T v, std::memory_order order) {
             compile_time check (std::is_integer<T>()) else "fetch_xor needs an integer atomic";
-            unsafe { return std::raw::atomic_fetch_xor(&this.value, v, order); }
+            unsafe { return std::raw::atomic_fetch_xor(std::raw::address_of(this.value), v, order); }
         }
 
-    private:
         T value = default;
     }
 
@@ -4179,7 +4380,7 @@ namespace std {
 
     private unsafe bool try_lock_word(std::raw_ptr<u32> word) {
         mut u32 expected = 0;
-        return std::raw::atomic_compare_exchange(word, mut &expected, 1, std::memory_order::acquire, std::memory_order::relaxed, false);
+        return std::raw::atomic_compare_exchange(word, std::raw::address_of(mut expected), 1, std::memory_order::acquire, std::memory_order::relaxed, false);
     }
 
     private unsafe void lock_word(std::raw_ptr<u32> word) {
@@ -4226,19 +4427,18 @@ namespace std {
 
     template<type T>
     class mutex {
-    public:
         static mutex<T> make(T value) { return mutex<T>{ .data = move value }; }
 
         mutex_guard<T> lock() {
             run_time(std::build::mode::debug) check (!this.held_here())
                 else "this thread already holds this mutex: locking it again would wait forever";
-            unsafe { lock_word(&this.state); }
+            unsafe { lock_word(std::raw::address_of(this.state)); }
             return this.guard();
         }
 
         std::option<mutex_guard<T>> try_lock() {
             mut bool locked = false;
-            unsafe { locked = try_lock_word(&this.state); }
+            unsafe { locked = try_lock_word(std::raw::address_of(this.state)); }
             if (!locked) { return std::none; }
             return std::some(this.guard());
         }
@@ -4248,30 +4448,28 @@ namespace std {
                 else "this thread already holds this mutex: waiting for it can only time out";
             u64 deadline = deadline_after(d);
             mut bool locked = false;
-            unsafe { locked = lock_word_until(&this.state, deadline); }
+            unsafe { locked = lock_word_until(std::raw::address_of(this.state), deadline); }
             if (!locked) { return std::none; }
             return std::some(this.guard());
         }
 
-    private:
         u32 state = 0;   // 0 free, 1 locked, 2 locked with sleepers
         T   data;
 
         bool held_here() {
-            unsafe { return holds_lock(cast::reinterpret<usize>(&this)); }
+            unsafe { return holds_lock(cast::reinterpret<usize>(std::raw::address_of(this))); }
         }
 
         mutex_guard<T> guard() {
             unsafe {
-                if compile_time (debug_mode()) { note_locked(cast::reinterpret<usize>(&this)); }
-                return mutex_guard<T>{ .lock = cast::reinterpret<std::raw_ptr<mut mutex<T>>>(&this), .held = true };
+                if compile_time (debug_mode()) { note_locked(cast::reinterpret<usize>(std::raw::address_of(this))); }
+                return mutex_guard<T>{ .lock = cast::reinterpret<std::raw_ptr<mut mutex<T>>>(std::raw::address_of(this)), .held = true };
             }
         }
     }
 
     template<type T>
     view class mutex_guard {
-    public:
         T& operator*() {
             unsafe { return (*this.lock).data; }
         }
@@ -4284,7 +4482,6 @@ namespace std {
 
         ~mutex_guard() { this.release(); }
 
-    private:
         std::raw_ptr<mut mutex<T>> lock;
         bool held = false;
 
@@ -4293,13 +4490,13 @@ namespace std {
             this.held = false;
             unsafe {
                 if compile_time (debug_mode()) { note_unlocked(cast::reinterpret<usize>(this.lock)); }
-                unlock_word(&(*this.lock).state);
+                unlock_word(std::raw::address_of((*this.lock).state));
             }
         }
 
         void reacquire() mut {
             unsafe {
-                lock_word(&(*this.lock).state);
+                lock_word(std::raw::address_of((*this.lock).state));
                 if compile_time (debug_mode()) { note_locked(cast::reinterpret<usize>(this.lock)); }
             }
             this.held = true;
@@ -4318,7 +4515,7 @@ namespace std {
         mut u32 s = std::raw::atomic_load(word, std::memory_order::relaxed);
         while ((s & (rw_writer | rw_waiting)) == 0) {
             run_time check ((s & rw_readers) != rw_readers) else "too many readers of one std::rw_mutex";
-            if (std::raw::atomic_compare_exchange(word, mut &s, s + 1, std::memory_order::acquire, std::memory_order::relaxed, false)) {
+            if (std::raw::atomic_compare_exchange(word, std::raw::address_of(mut s), s + 1, std::memory_order::acquire, std::memory_order::relaxed, false)) {
                 return true;
             }
         }
@@ -4328,7 +4525,7 @@ namespace std {
     private unsafe bool try_write_word(std::raw_ptr<u32> word) {
         mut u32 s = std::raw::atomic_load(word, std::memory_order::relaxed);
         while ((s & (rw_writer | rw_readers)) == 0) {
-            if (std::raw::atomic_compare_exchange(word, mut &s, rw_writer | (s & rw_sleepers), std::memory_order::acquire, std::memory_order::relaxed, false)) {
+            if (std::raw::atomic_compare_exchange(word, std::raw::address_of(mut s), rw_writer | (s & rw_sleepers), std::memory_order::acquire, std::memory_order::relaxed, false)) {
                 return true;
             }
         }
@@ -4344,7 +4541,7 @@ namespace std {
         }
         mut u32 expected = seen;
         u32 marked = seen | rw_sleepers | bits;
-        if (marked == seen || std::raw::atomic_compare_exchange(word, mut &expected, marked, std::memory_order::relaxed, std::memory_order::relaxed, false)) {
+        if (marked == seen || std::raw::atomic_compare_exchange(word, std::raw::address_of(mut expected), marked, std::memory_order::relaxed, std::memory_order::relaxed, false)) {
             std::raw::futex_wait(word, marked);
         }
     }
@@ -4376,7 +4573,7 @@ namespace std {
     private unsafe void read_unlock_word(std::raw_ptr<u32> word) {
         u32 old = std::raw::atomic_fetch_sub(word, 1, std::memory_order::release);
         if ((old & rw_readers) == 1 && (old & rw_sleepers) != 0) {   // the last reader, and someone sleeps
-            _ = std::raw::atomic_fetch_and(word, ~rw_sleepers, std::memory_order::relaxed);
+            std::raw::atomic_fetch_and(word, ~rw_sleepers, std::memory_order::relaxed);
             std::raw::futex_wake(word, 0x7FFFFFFF);
         }
     }
@@ -4389,45 +4586,42 @@ namespace std {
 
     template<type T>
     class rw_mutex {
-    public:
         static rw_mutex<T> make(T value) { return rw_mutex<T>{ .data = move value }; }
 
         read_guard<T> read() {
             unsafe {
-                read_lock_word(&this.state);
-                return read_guard<T>{ .lock = cast::reinterpret<std::raw_ptr<mut rw_mutex<T>>>(&this), .held = true };
+                read_lock_word(std::raw::address_of(this.state));
+                return read_guard<T>{ .lock = cast::reinterpret<std::raw_ptr<mut rw_mutex<T>>>(std::raw::address_of(this)), .held = true };
             }
         }
 
         write_guard<T> write() {
             unsafe {
-                write_lock_word(&this.state);
-                return write_guard<T>{ .lock = cast::reinterpret<std::raw_ptr<mut rw_mutex<T>>>(&this), .held = true };
+                write_lock_word(std::raw::address_of(this.state));
+                return write_guard<T>{ .lock = cast::reinterpret<std::raw_ptr<mut rw_mutex<T>>>(std::raw::address_of(this)), .held = true };
             }
         }
 
         std::option<read_guard<T>> try_read() {
             unsafe {
-                if (!try_read_word(&this.state)) { return std::none; }
-                return std::some(read_guard<T>{ .lock = cast::reinterpret<std::raw_ptr<mut rw_mutex<T>>>(&this), .held = true });
+                if (!try_read_word(std::raw::address_of(this.state))) { return std::none; }
+                return std::some(read_guard<T>{ .lock = cast::reinterpret<std::raw_ptr<mut rw_mutex<T>>>(std::raw::address_of(this)), .held = true });
             }
         }
 
         std::option<write_guard<T>> try_write() {
             unsafe {
-                if (!try_write_word(&this.state)) { return std::none; }
-                return std::some(write_guard<T>{ .lock = cast::reinterpret<std::raw_ptr<mut rw_mutex<T>>>(&this), .held = true });
+                if (!try_write_word(std::raw::address_of(this.state))) { return std::none; }
+                return std::some(write_guard<T>{ .lock = cast::reinterpret<std::raw_ptr<mut rw_mutex<T>>>(std::raw::address_of(this)), .held = true });
             }
         }
 
-    private:
         u32 state = 0;
         T   data;
     }
 
     template<type T>
     view class read_guard {
-    public:
         T& operator*() {
             unsafe { return (*this.lock).data; }
         }
@@ -4436,20 +4630,18 @@ namespace std {
 
         ~read_guard() { this.release(); }
 
-    private:
         std::raw_ptr<mut rw_mutex<T>> lock;
         bool held = false;
 
         void release() mut {
             if (!this.held) { return; }
             this.held = false;
-            unsafe { read_unlock_word(&(*this.lock).state); }
+            unsafe { read_unlock_word(std::raw::address_of((*this.lock).state)); }
         }
     }
 
     template<type T>
     view class write_guard {
-    public:
         T& operator*() {
             unsafe { return (*this.lock).data; }
         }
@@ -4462,19 +4654,17 @@ namespace std {
 
         ~write_guard() { this.release(); }
 
-    private:
         std::raw_ptr<mut rw_mutex<T>> lock;
         bool held = false;
 
         void release() mut {
             if (!this.held) { return; }
             this.held = false;
-            unsafe { write_unlock_word(&(*this.lock).state); }
+            unsafe { write_unlock_word(std::raw::address_of((*this.lock).state)); }
         }
     }
 
     class condition {
-    public:
         template<type T, type F>
         bool wait_for(mut mutex_guard<T>& guard, F ready, std::time::duration d) {
             u64 deadline = deadline_after(d);
@@ -4482,9 +4672,9 @@ namespace std {
                 u64 now = std::time::instant::now().nanos;
                 if (now >= deadline) { return false; }
                 mut u32 seen = 0;
-                unsafe { seen = std::raw::atomic_load(&this.sequence, std::memory_order::acquire); }
+                unsafe { seen = std::raw::atomic_load(std::raw::address_of(this.sequence), std::memory_order::acquire); }
                 guard.release();
-                unsafe { std::raw::futex_wait_for(&this.sequence, seen, deadline - now); }
+                unsafe { std::raw::futex_wait_for(std::raw::address_of(this.sequence), seen, deadline - now); }
                 guard.reacquire();
             }
             return true;
@@ -4494,28 +4684,27 @@ namespace std {
         void wait(mut mutex_guard<T>& guard, F ready) {
             while (!ready(*guard)) {
                 mut u32 seen = 0;
-                unsafe { seen = std::raw::atomic_load(&this.sequence, std::memory_order::acquire); }
+                unsafe { seen = std::raw::atomic_load(std::raw::address_of(this.sequence), std::memory_order::acquire); }
                 guard.release();
-                unsafe { std::raw::futex_wait(&this.sequence, seen); }
+                unsafe { std::raw::futex_wait(std::raw::address_of(this.sequence), seen); }
                 guard.reacquire();
             }
         }
 
         void notify_one() {
             unsafe {
-                _ = std::raw::atomic_fetch_add(&this.sequence, 1, std::memory_order::release);
-                std::raw::futex_wake(&this.sequence, 1);
+                std::raw::atomic_fetch_add(std::raw::address_of(this.sequence), 1, std::memory_order::release);
+                std::raw::futex_wake(std::raw::address_of(this.sequence), 1);
             }
         }
 
         void notify_all() {
             unsafe {
-                _ = std::raw::atomic_fetch_add(&this.sequence, 1, std::memory_order::release);
-                std::raw::futex_wake(&this.sequence, 0x7FFFFFFF);
+                std::raw::atomic_fetch_add(std::raw::address_of(this.sequence), 1, std::memory_order::release);
+                std::raw::futex_wake(std::raw::address_of(this.sequence), 0x7FFFFFFF);
             }
         }
 
-    private:
         u32 sequence = 0;   // bumped by every notification; waiters sleep on it
     }
 
@@ -4550,13 +4739,13 @@ namespace std {
     // Bumps the futex word and wakes its sleepers, if there may be any. The bump and the sleepers'
     // count are sequentially consistent with `sleep_until`'s, so a wake-up is never missed.
     private unsafe void signal(std::raw_ptr<u32> word, std::raw_ptr<u32> waiting, u32 count) {
-        _ = std::raw::atomic_fetch_add(word, 1, std::memory_order::sequentially_consistent);
+        std::raw::atomic_fetch_add(word, 1, std::memory_order::sequentially_consistent);
         if (std::raw::atomic_load(waiting, std::memory_order::sequentially_consistent) != 0) { std::raw::futex_wake(word, count); }
     }
 
     // Wakes one thread sleeping on the futex word (it moves on, so a thread about to sleep doesn't).
     private unsafe void wake_one(std::raw_ptr<u32> word) {
-        _ = std::raw::atomic_fetch_add(word, 1, std::memory_order::sequentially_consistent);
+        std::raw::atomic_fetch_add(word, 1, std::memory_order::sequentially_consistent);
         std::raw::futex_wake(word, 1);
     }
 
@@ -4609,8 +4798,8 @@ namespace std {
     private unsafe template<type T>
     void close_channel(std::raw_ptr<mut channel_state<T>> s) {
         if ((*s).closed.exchange(1, std::memory_order::sequentially_consistent) == 0) {
-            signal(&(*s).items.value, &(*s).waiting_items.value, 0x7FFFFFFF);
-            signal(&(*s).room.value, &(*s).waiting_room.value, 0x7FFFFFFF);
+            signal(std::raw::address_of((*s).items.value), std::raw::address_of((*s).waiting_items.value), 0x7FFFFFFF);
+            signal(std::raw::address_of((*s).room.value), std::raw::address_of((*s).waiting_room.value), 0x7FFFFFFF);
         }
     }
 
@@ -4647,13 +4836,13 @@ namespace std {
     private unsafe template<type T>
     std::option<T> put_value(std::raw_ptr<mut channel_state<T>> s, T value) {
         if (!(*s).bounded) {
-            lock_word(&(*s).lock);
+            lock_word(std::raw::address_of((*s).lock));
             if ((*s).count == (*s).capacity) { grow_ring(s); }
             usize at = ((*s).first + (*s).count) % (*s).capacity;
             std::raw::write((*s).values.offset(at), move value);
             (*s).count += 1;
-            unlock_word(&(*s).lock);
-            notify(&(*s).items.value, &(*s).waiting_items.value);
+            unlock_word(std::raw::address_of((*s).lock));
+            notify(std::raw::address_of((*s).items.value), std::raw::address_of((*s).waiting_items.value));
             return std::none;
         }
         usize cap = (*s).capacity;
@@ -4666,10 +4855,10 @@ namespace std {
                 // `send_at` (`value_coming`), so it sees this claim or this sees the receiver.
                 match ((*(*s).send_at).compare_exchange_weak(pos, pos + 1, std::memory_order::sequentially_consistent, std::memory_order::relaxed)) {
                     std::ok(_) => {
-                        u32 sleepers = std::raw::atomic_load(&(*s).waiting_items.value, std::memory_order::sequentially_consistent);
+                        u32 sleepers = std::raw::atomic_load(std::raw::address_of((*s).waiting_items.value), std::memory_order::sequentially_consistent);
                         std::raw::write((*s).values.offset(ring_slot(pos, cap)), move value);
                         std::raw::atomic_store(turn, 2 * pos + 1, std::memory_order::release);
-                        if (sleepers != 0) { wake_one(&(*s).items.value); }
+                        if (sleepers != 0) { wake_one(std::raw::address_of((*s).items.value)); }
                         return std::none;
                     },
                     std::error(now) => { pos = now; },
@@ -4688,16 +4877,16 @@ namespace std {
     private unsafe template<type T>
     std::option<T> take_value(std::raw_ptr<mut channel_state<T>> s) {
         if (!(*s).bounded) {
-            lock_word(&(*s).lock);
+            lock_word(std::raw::address_of((*s).lock));
             if ((*s).count == 0) {
-                unlock_word(&(*s).lock);
+                unlock_word(std::raw::address_of((*s).lock));
                 return std::none;
             }
             T out = std::raw::read((*s).values.offset((*s).first));
             (*s).first = ((*s).first + 1) % (*s).capacity;
             (*s).count -= 1;
-            unlock_word(&(*s).lock);
-            notify(&(*s).room.value, &(*s).waiting_room.value);
+            unlock_word(std::raw::address_of((*s).lock));
+            notify(std::raw::address_of((*s).room.value), std::raw::address_of((*s).waiting_room.value));
             return std::some(move out);
         }
         usize cap = (*s).capacity;
@@ -4708,10 +4897,10 @@ namespace std {
             if (t == 2 * pos + 1) {   // a sender filled the slot for this position
                 match ((*(*s).receive_at).compare_exchange_weak(pos, pos + 1, std::memory_order::sequentially_consistent, std::memory_order::relaxed)) {
                     std::ok(_) => {   // (the same pairing with sleeping senders, `room_coming`)
-                        u32 sleepers = std::raw::atomic_load(&(*s).waiting_room.value, std::memory_order::sequentially_consistent);
+                        u32 sleepers = std::raw::atomic_load(std::raw::address_of((*s).waiting_room.value), std::memory_order::sequentially_consistent);
                         std::option<T> out = std::some(std::raw::read((*s).values.offset(ring_slot(pos, cap))));
                         std::raw::atomic_store(turn, 2 * (pos + cap), std::memory_order::release);
-                        if (sleepers != 0) { wake_one(&(*s).room.value); }
+                        if (sleepers != 0) { wake_one(std::raw::address_of((*s).room.value)); }
                         return out;
                     },
                     std::error(now) => { pos = now; },
@@ -4748,7 +4937,6 @@ namespace std {
 
     template<type T>
     class channel {
-    public:
         static channel<T> bounded(usize capacity) {
             run_time check (capacity > 0) else "a bounded channel needs room for at least one value";
             unsafe { return channel<T>{ .state = new_channel_state<T>(true, capacity) }; }
@@ -4760,14 +4948,14 @@ namespace std {
 
         channel_sender<T> sender() {
             unsafe {
-                _ = (*this.state).handles.fetch_wrapping_add(1, std::memory_order::relaxed);
-                _ = (*this.state).senders.fetch_wrapping_add(1, std::memory_order::relaxed);
+                (*this.state).handles.fetch_wrapping_add(1, std::memory_order::relaxed);
+                (*this.state).senders.fetch_wrapping_add(1, std::memory_order::relaxed);
             }
             return channel_sender<T>{ .state = this.state };
         }
 
         channel_receiver<T> receiver() {
-            unsafe { _ = (*this.state).handles.fetch_wrapping_add(1, std::memory_order::relaxed); }
+            unsafe { (*this.state).handles.fetch_wrapping_add(1, std::memory_order::relaxed); }
             return channel_receiver<T>{ .state = this.state };
         }
 
@@ -4782,13 +4970,11 @@ namespace std {
             }
         }
 
-    private:
         std::raw_ptr<mut channel_state<T>> state;
     }
 
     template<type T>
     class channel_sender {
-    public:
         std::result<void, T> send(T value) {
             mut T pending = move value;
             unsafe {
@@ -4806,17 +4992,17 @@ namespace std {
                         continue;
                     }
                     // Sleep: count in as a sleeper, then try once more (see `notify`)
-                    u32 seen = std::raw::atomic_load(&(*s).room.value, std::memory_order::sequentially_consistent);
-                    _ = std::raw::atomic_fetch_add(&(*s).waiting_room.value, 1, std::memory_order::sequentially_consistent);
+                    u32 seen = std::raw::atomic_load(std::raw::address_of((*s).room.value), std::memory_order::sequentially_consistent);
+                    std::raw::atomic_fetch_add(std::raw::address_of((*s).waiting_room.value), 1, std::memory_order::sequentially_consistent);
                     match (put_value(s, move pending)) {
                         std::none => {
-                            _ = std::raw::atomic_fetch_sub(&(*s).waiting_room.value, 1, std::memory_order::relaxed);
+                            std::raw::atomic_fetch_sub(std::raw::address_of((*s).waiting_room.value), 1, std::memory_order::relaxed);
                             return std::ok();
                         },
                         std::some(back) => { pending = move back; },
                     }
-                    if ((*s).closed.load(std::memory_order::sequentially_consistent) == 0 && !room_coming(s)) { std::raw::futex_wait(&(*s).room.value, seen); }
-                    _ = std::raw::atomic_fetch_sub(&(*s).waiting_room.value, 1, std::memory_order::relaxed);
+                    if ((*s).closed.load(std::memory_order::sequentially_consistent) == 0 && !room_coming(s)) { std::raw::futex_wait(std::raw::address_of((*s).room.value), seen); }
+                    std::raw::atomic_fetch_sub(std::raw::address_of((*s).waiting_room.value), 1, std::memory_order::relaxed);
                     tries = 0;
                 }
             }
@@ -4840,8 +5026,8 @@ namespace std {
 
         channel_sender<T> clone() {
             unsafe {
-                _ = (*this.state).handles.fetch_wrapping_add(1, std::memory_order::relaxed);
-                _ = (*this.state).senders.fetch_wrapping_add(1, std::memory_order::relaxed);
+                (*this.state).handles.fetch_wrapping_add(1, std::memory_order::relaxed);
+                (*this.state).senders.fetch_wrapping_add(1, std::memory_order::relaxed);
             }
             return channel_sender<T>{ .state = this.state };
         }
@@ -4853,13 +5039,11 @@ namespace std {
             }
         }
 
-    private:
         std::raw_ptr<mut channel_state<T>> state;
     }
 
     template<type T>
     class channel_receiver {
-    public:
         usize receive_all(mut std::darray<T>& into) {
             unsafe {
                 std::raw_ptr<mut channel_state<T>> s = this.state;
@@ -4871,7 +5055,7 @@ namespace std {
                     }
                     return n;
                 }
-                lock_word(&(*s).lock);
+                lock_word(std::raw::address_of((*s).lock));
                 usize n = (*s).count;
                 into.reserve(into.length() + n);
                 mut usize i = 0;
@@ -4881,8 +5065,8 @@ namespace std {
                 }
                 (*s).first = 0;
                 (*s).count = 0;
-                unlock_word(&(*s).lock);
-                if (n > 0) { notify(&(*s).room.value, &(*s).waiting_room.value); }
+                unlock_word(std::raw::address_of((*s).lock));
+                if (n > 0) { notify(std::raw::address_of((*s).room.value), std::raw::address_of((*s).waiting_room.value)); }
                 return n;
             }
         }
@@ -4903,15 +5087,15 @@ namespace std {
                         std::raw::spin_hint();
                         continue;
                     }
-                    u32 seen = std::raw::atomic_load(&(*s).items.value, std::memory_order::sequentially_consistent);
-                    _ = std::raw::atomic_fetch_add(&(*s).waiting_items.value, 1, std::memory_order::sequentially_consistent);
+                    u32 seen = std::raw::atomic_load(std::raw::address_of((*s).items.value), std::memory_order::sequentially_consistent);
+                    std::raw::atomic_fetch_add(std::raw::address_of((*s).waiting_items.value), 1, std::memory_order::sequentially_consistent);
                     std::option<T> late = take_value(s);
                     if (late.is_some()) {
-                        _ = std::raw::atomic_fetch_sub(&(*s).waiting_items.value, 1, std::memory_order::relaxed);
+                        std::raw::atomic_fetch_sub(std::raw::address_of((*s).waiting_items.value), 1, std::memory_order::relaxed);
                         return late;
                     }
-                    if ((*s).closed.load(std::memory_order::sequentially_consistent) == 0 && !value_coming(s)) { std::raw::futex_wait(&(*s).items.value, seen); }
-                    _ = std::raw::atomic_fetch_sub(&(*s).waiting_items.value, 1, std::memory_order::relaxed);
+                    if ((*s).closed.load(std::memory_order::sequentially_consistent) == 0 && !value_coming(s)) { std::raw::futex_wait(std::raw::address_of((*s).items.value), seen); }
+                    std::raw::atomic_fetch_sub(std::raw::address_of((*s).waiting_items.value), 1, std::memory_order::relaxed);
                     tries = 0;
                 }
             }
@@ -4951,17 +5135,17 @@ namespace std {
                     }
                     u64 now = std::time::instant::now().nanos;
                     if (now >= deadline) { return std::error(std::receive_error::timed_out); }
-                    u32 seen = std::raw::atomic_load(&(*s).items.value, std::memory_order::sequentially_consistent);
-                    _ = std::raw::atomic_fetch_add(&(*s).waiting_items.value, 1, std::memory_order::sequentially_consistent);
+                    u32 seen = std::raw::atomic_load(std::raw::address_of((*s).items.value), std::memory_order::sequentially_consistent);
+                    std::raw::atomic_fetch_add(std::raw::address_of((*s).waiting_items.value), 1, std::memory_order::sequentially_consistent);
                     match (take_value(s)) {
                         std::some(v) => {
-                            _ = std::raw::atomic_fetch_sub(&(*s).waiting_items.value, 1, std::memory_order::relaxed);
+                            std::raw::atomic_fetch_sub(std::raw::address_of((*s).waiting_items.value), 1, std::memory_order::relaxed);
                             return std::ok(move v);
                         },
                         std::none => { },
                     }
-                    if ((*s).closed.load(std::memory_order::sequentially_consistent) == 0 && !value_coming(s)) { std::raw::futex_wait_for(&(*s).items.value, seen, deadline - now); }
-                    _ = std::raw::atomic_fetch_sub(&(*s).waiting_items.value, 1, std::memory_order::relaxed);
+                    if ((*s).closed.load(std::memory_order::sequentially_consistent) == 0 && !value_coming(s)) { std::raw::futex_wait_for(std::raw::address_of((*s).items.value), seen, deadline - now); }
+                    std::raw::atomic_fetch_sub(std::raw::address_of((*s).waiting_items.value), 1, std::memory_order::relaxed);
                 }
             }
             return std::error(std::receive_error::closed);
@@ -4970,7 +5154,7 @@ namespace std {
         std::option<T> next() { return this.receive(); }
 
         channel_receiver<T> clone() {
-            unsafe { _ = (*this.state).handles.fetch_wrapping_add(1, std::memory_order::relaxed); }
+            unsafe { (*this.state).handles.fetch_wrapping_add(1, std::memory_order::relaxed); }
             return channel_receiver<T>{ .state = this.state };
         }
 
@@ -4978,7 +5162,6 @@ namespace std {
             unsafe { release_channel(this.state); }
         }
 
-    private:
         std::raw_ptr<mut channel_state<T>> state;
     }
 
@@ -5046,9 +5229,9 @@ namespace std {
 
     // Wakes a sleeping worker, if there is one.
     private unsafe void pool_wake(std::raw_ptr<mut pool_state> pool) {
-        _ = std::raw::atomic_fetch_add(&(*pool).signal, 1, std::memory_order::sequentially_consistent);
-        if (std::raw::atomic_load(&(*pool).sleepers, std::memory_order::sequentially_consistent) != 0) {
-            std::raw::futex_wake(&(*pool).signal, 1);
+        std::raw::atomic_fetch_add(std::raw::address_of((*pool).signal), 1, std::memory_order::sequentially_consistent);
+        if (std::raw::atomic_load(std::raw::address_of((*pool).sleepers), std::memory_order::sequentially_consistent) != 0) {
+            std::raw::futex_wake(std::raw::address_of((*pool).signal), 1);
         }
     }
 
@@ -5066,12 +5249,12 @@ namespace std {
                 (*(*w).bottom).store(b + 1, std::memory_order::release);
             },
             std::none => {
-                lock_word(&(*pool).injector_lock);
+                lock_word(std::raw::address_of((*pool).injector_lock));
                 usize n = (*pool).injector_count.load(std::memory_order::relaxed);
                 if (n == (*pool).injector_room) { grow_injector(pool); }
                 std::raw::write((*pool).injector.offset(((*pool).injector_first + n) % (*pool).injector_room), address_of_job(job));
                 (*pool).injector_count.store(n + 1, std::memory_order::release);
-                unlock_word(&(*pool).injector_lock);
+                unlock_word(std::raw::address_of((*pool).injector_lock));
             },
         }
         pool_wake(pool);
@@ -5131,16 +5314,16 @@ namespace std {
 
     private unsafe std::raw_ptr<mut pool_job> pool_take_injected(std::raw_ptr<mut pool_state> pool) {
         if ((*pool).injector_count.load(std::memory_order::acquire) == 0) { return nullptr; }
-        lock_word(&(*pool).injector_lock);
+        lock_word(std::raw::address_of((*pool).injector_lock));
         usize n = (*pool).injector_count.load(std::memory_order::relaxed);
         if (n == 0) {
-            unlock_word(&(*pool).injector_lock);
+            unlock_word(std::raw::address_of((*pool).injector_lock));
             return nullptr;
         }
         usize found = std::raw::read((*pool).injector.offset((*pool).injector_first));
         (*pool).injector_first = ((*pool).injector_first + 1) % (*pool).injector_room;
         (*pool).injector_count.store(n - 1, std::memory_order::release);
-        unlock_word(&(*pool).injector_lock);
+        unlock_word(std::raw::address_of((*pool).injector_lock));
         return job_at(found);
     }
 
@@ -5230,12 +5413,12 @@ namespace std {
                 }
             }
             if (found) { continue; }
-            _ = std::raw::atomic_fetch_add(&(*pool).sleepers, 1, std::memory_order::sequentially_consistent);
-            u32 seen = std::raw::atomic_load(&(*pool).signal, std::memory_order::sequentially_consistent);
+            std::raw::atomic_fetch_add(std::raw::address_of((*pool).sleepers), 1, std::memory_order::sequentially_consistent);
+            u32 seen = std::raw::atomic_load(std::raw::address_of((*pool).signal), std::memory_order::sequentially_consistent);
             if (!pool_has_work(pool) && (*pool).stopping.load(std::memory_order::acquire) == 0) {
-                std::raw::futex_wait(&(*pool).signal, seen);
+                std::raw::futex_wait(std::raw::address_of((*pool).signal), seen);
             }
-            _ = std::raw::atomic_fetch_sub(&(*pool).sleepers, 1, std::memory_order::sequentially_consistent);
+            std::raw::atomic_fetch_sub(std::raw::address_of((*pool).sleepers), 1, std::memory_order::sequentially_consistent);
         }
     }
 
@@ -5266,13 +5449,13 @@ namespace std {
             std::trace::zone traced = std::trace::begin_named((*block).head.spawned_in);
             (*block).head.result = std::some(call_task_body<F, R>(mut (*block).body));
         }
-        std::raw::drop(mut &(*block).body);
-        if (std::raw::atomic_exchange(&(*block).head.state, task_finished, std::memory_order::acquire_release) == task_detached) {
-            std::raw::drop(mut &(*block).head);
+        std::raw::drop(std::raw::address_of(mut (*block).body));
+        if (std::raw::atomic_exchange(std::raw::address_of((*block).head.state), task_finished, std::memory_order::acquire_release) == task_detached) {
+            std::raw::drop(std::raw::address_of(mut (*block).head));
             std::raw::free(block);
             return;
         }
-        std::raw::futex_wake(&(*block).head.state, 0x7FFFFFFF);
+        std::raw::futex_wake(std::raw::address_of((*block).head.state), 0x7FFFFFFF);
     }
 
     private template<type F, type R>
@@ -5281,8 +5464,8 @@ namespace std {
     // Waits for a task (helping the pool) and takes its result; frees the block.
     private unsafe template<type R>
     std::option<R> join_task(std::raw_ptr<mut pool_task_head<R>> head) {
-        if (std::raw::atomic_load(&(*head).state, std::memory_order::acquire) == 0) { pool_help_until((*head).pool, &(*head).state); }
-        std::option<R> result = std::raw::read(mut &(*head).result);
+        if (std::raw::atomic_load(std::raw::address_of((*head).state), std::memory_order::acquire) == 0) { pool_help_until((*head).pool, std::raw::address_of((*head).state)); }
+        std::option<R> result = std::raw::read(std::raw::address_of(mut (*head).result));
         std::raw::free(head);
         return result;
     }
@@ -5310,7 +5493,7 @@ namespace std {
     private unsafe void run_chunk_part(std::raw_ptr<u8> argument) {
         std::raw_ptr<mut chunk_part> part = cast::reinterpret<std::raw_ptr<mut chunk_part>>(argument);
         run_chunk_range((*part).lp, (*part).first, (*part).end);
-        pool_finish(&(*part).done);
+        pool_finish(std::raw::address_of((*part).done));
     }
 
     // Runs chunks `first..end`: halves until one chunk is left, queueing the right halves so that
@@ -5325,14 +5508,14 @@ namespace std {
         usize mid = first + (end - first) / 2;
         mut chunk_part right = chunk_part{ .job = pool_job{ .run = [](std::raw_ptr<u8> p) -> void { run_chunk_part(p); } },
                                            .lp = lp, .first = mid, .end = end };
-        std::raw_ptr<mut pool_job> job = cast::reinterpret<std::raw_ptr<mut pool_job>>(mut &right);
+        std::raw_ptr<mut pool_job> job = cast::reinterpret<std::raw_ptr<mut pool_job>>(std::raw::address_of(mut right));
         if (!pool_push((*lp).pool, job)) {   // the deque is full: no split
             run_chunk_range(lp, first, mid);
             run_chunk_range(lp, mid, end);
             return;
         }
         run_chunk_range(lp, first, mid);
-        take_back_or_help((*lp).pool, job, &right.done);
+        take_back_or_help((*lp).pool, job, std::raw::address_of(right.done));
     }
 
     // After the left half: run the right half here if nobody stole it, otherwise help until it is done.
@@ -5375,7 +5558,7 @@ namespace std {
                                  std::fn_ptr<void(std::raw_ptr<u8>, usize)> call, usize chunks) {
         if (chunks == 0) { return; }
         chunk_loop lp = chunk_loop{ .pool = pool, .context = context, .call = call };
-        run_chunk_range(&lp, 0, chunks);
+        run_chunk_range(std::raw::address_of(lp), 0, chunks);
     }
 
     // --- reductions ---
@@ -5410,7 +5593,7 @@ namespace std {
     void run_reduce_part(std::raw_ptr<u8> argument) {
         std::raw_ptr<mut reduce_part<T, R, M, C>> part = cast::reinterpret<std::raw_ptr<mut reduce_part<T, R, M, C>>>(argument);
         (*part).result = std::some(reduce_range<T, R, M, C>((*part).context, (*part).first, (*part).end));
-        pool_finish(&(*part).done);
+        pool_finish(std::raw::address_of((*part).done));
     }
 
     // The reduction of chunks `first..end`, combined as a fixed binary tree: the split points depend
@@ -5427,23 +5610,21 @@ namespace std {
         mut reduce_part<T, R, M, C> right = reduce_part<T, R, M, C>{
             .job = pool_job{ .run = [](std::raw_ptr<u8> p) -> void { run_reduce_part<T, R, M, C>(p); } },
             .context = ctx, .first = mid, .end = end };
-        std::raw_ptr<mut pool_job> job = cast::reinterpret<std::raw_ptr<mut pool_job>>(mut &right);
+        std::raw_ptr<mut pool_job> job = cast::reinterpret<std::raw_ptr<mut pool_job>>(std::raw::address_of(mut right));
         if (!pool_push((*ctx).pool, job)) {
             R a = reduce_range<T, R, M, C>(ctx, first, mid);
             R b = reduce_range<T, R, M, C>(ctx, mid, end);
             return call_combine<C, R>(*(*ctx).combine, move a, move b);
         }
         R left = reduce_range<T, R, M, C>(ctx, first, mid);
-        take_back_or_help((*ctx).pool, job, &right.done);
+        take_back_or_help((*ctx).pool, job, std::raw::address_of(right.done));
         R taken = std::take(mut right.result).expect("a part of the reduction produced no result");
         return call_combine<C, R>(*(*ctx).combine, move left, move taken);
     }
 
     class thread_pool {
-    public:
         template<type R>
         class task {
-        public:
             compile_time check (std::implements<R, std::sendable>())
                 else f"the task's result type {std::type_name<R>()} can't be moved back to the thread that joins it (it isn't std::sendable)";
 
@@ -5457,7 +5638,7 @@ namespace std {
                 std::raw_ptr<mut pool_task_head<R>> header = this.head;
                 this.head = nullptr;
                 unsafe {
-                    if (std::raw::atomic_exchange(&(*header).state, task_detached, std::memory_order::acquire_release) == task_finished) {
+                    if (std::raw::atomic_exchange(std::raw::address_of((*header).state), task_detached, std::memory_order::acquire_release) == task_finished) {
                         std::raw::drop(header);
                         std::raw::free(header);
                     }
@@ -5466,17 +5647,15 @@ namespace std {
 
             ~task() {
                 if (this.head) {
-                    unsafe { _ = join_task(this.head); }
+                    unsafe { join_task(this.head); }
                 }
             }
 
-        private:
             std::raw_ptr<mut pool_task_head<R>> head = nullptr;
         }
 
         template<type R>
         view class scoped_task {
-        public:
             compile_time check (std::implements<R, std::sendable>())
                 else f"the task's result type {std::type_name<R>()} can't be moved back to the thread that joins it (it isn't std::sendable)";
 
@@ -5488,11 +5667,10 @@ namespace std {
 
             ~scoped_task() {
                 if (this.head) {
-                    unsafe { _ = join_task(this.head); }
+                    unsafe { join_task(this.head); }
                 }
             }
 
-        private:
             std::raw_ptr<mut pool_task_head<R>> head = nullptr;
         }
 
@@ -5517,23 +5695,23 @@ namespace std {
                         return argument;
                     };
                     mut std::raw::array<u64, 8> attributes = default;
-                    std::raw_ptr<mut u8> attr = cast::reinterpret<std::raw_ptr<mut u8>>(mut &attributes);
-                    _ = pthread_attr_init(attr);
-                    if (settings.stack_size > 0) { _ = pthread_attr_setstacksize(attr, settings.stack_size); }
+                    std::raw_ptr<mut u8> attr = cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut attributes));
+                    pthread_attr_init(attr);
+                    if (settings.stack_size > 0) { pthread_attr_setstacksize(attr, settings.stack_size); }
                     mut u64 thread = 0;
-                    i32 failed = pthread_create(mut &thread, attr, entry, cast::reinterpret<std::raw_ptr<u8>>(start));
-                    _ = pthread_attr_destroy(attr);
+                    i32 failed = pthread_create(std::raw::address_of(mut thread), attr, entry, cast::reinterpret<std::raw_ptr<u8>>(start));
+                    pthread_attr_destroy(attr);
                     run_time check (failed == 0) else "std::thread_pool::make: the operating system can't start another thread";
                     (*(*pool).workers.offset(i)).thread = thread;
                     std::string name = std::format(f"{settings.name}-{i}");
                     mut std::raw::array<u8, 16> bytes = default;
-                    std::raw_ptr<mut u8> out = cast::reinterpret<std::raw_ptr<mut u8>>(mut &bytes);
+                    std::raw_ptr<mut u8> out = cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut bytes));
                     mut usize k = 0;
                     while (k < 15 && k < name.length()) {
                         std::raw::write(out.offset(k), *name.as_str().as_ptr().offset(k));
                         k += 1;
                     }
-                    _ = pthread_setname_np(thread, out);
+                    pthread_setname_np(thread, out);
                     i += 1;
                 }
                 return thread_pool{ .state = pool };
@@ -5569,7 +5747,7 @@ namespace std {
         void for_chunks(std::span<T> data, usize chunk_size, F f) {
             unsafe {
                 chunk_context<T, F> ctx = chunk_context<T, F>{ .data = cast::reinterpret<std::raw_ptr<mut T>>(span_data(data)), .len = data.length(),
-                                                               .size = chunk_size, .body = &f };
+                                                               .size = chunk_size, .body = std::raw::address_of(f) };
                 std::fn_ptr<void(std::raw_ptr<u8>, usize)> call = [](std::raw_ptr<u8> c, usize chunk) -> void {
                     std::raw_ptr<chunk_context<T, F>> x = cast::reinterpret<std::raw_ptr<chunk_context<T, F>>>(c);
                     usize from = chunk * (*x).size;
@@ -5577,7 +5755,7 @@ namespace std {
                     if (from + n > (*x).len) { n = (*x).len - from; }
                     call_with<F, std::span<T>>(*(*x).body, std::span<T>::from_raw((*x).data.offset(from), n));
                 };
-                run_loop(this.state, cast::reinterpret<std::raw_ptr<u8>>(&ctx), call, chunk_count(data.length(), chunk_size));
+                run_loop(this.state, cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(ctx)), call, chunk_count(data.length(), chunk_size));
             }
         }
 
@@ -5585,7 +5763,7 @@ namespace std {
         void for_chunks(std::span<mut T> data, usize chunk_size, F f) {
             unsafe {
                 usize len = data.length();
-                chunk_context<T, F> ctx = chunk_context<T, F>{ .data = span_mut_data(move data), .len = len, .size = chunk_size, .body = &f };
+                chunk_context<T, F> ctx = chunk_context<T, F>{ .data = span_mut_data(move data), .len = len, .size = chunk_size, .body = std::raw::address_of(f) };
                 std::fn_ptr<void(std::raw_ptr<u8>, usize)> call = [](std::raw_ptr<u8> c, usize chunk) -> void {
                     std::raw_ptr<chunk_context<T, F>> x = cast::reinterpret<std::raw_ptr<chunk_context<T, F>>>(c);
                     usize from = chunk * (*x).size;
@@ -5593,14 +5771,14 @@ namespace std {
                     if (from + n > (*x).len) { n = (*x).len - from; }
                     call_with<F, std::span<mut T>>(*(*x).body, std::span_mut<T>::from_raw((*x).data.offset(from), n));
                 };
-                run_loop(this.state, cast::reinterpret<std::raw_ptr<u8>>(&ctx), call, chunk_count(len, chunk_size));
+                run_loop(this.state, cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(ctx)), call, chunk_count(len, chunk_size));
             }
         }
 
         template<type F : std::shareable>
         void for_index_chunks(usize count, usize chunk_size, F f) {
             unsafe {
-                chunk_context<u8, F> ctx = chunk_context<u8, F>{ .data = nullptr, .len = count, .size = chunk_size, .body = &f };
+                chunk_context<u8, F> ctx = chunk_context<u8, F>{ .data = nullptr, .len = count, .size = chunk_size, .body = std::raw::address_of(f) };
                 std::fn_ptr<void(std::raw_ptr<u8>, usize)> call = [](std::raw_ptr<u8> c, usize chunk) -> void {
                     std::raw_ptr<chunk_context<u8, F>> x = cast::reinterpret<std::raw_ptr<chunk_context<u8, F>>>(c);
                     usize from = chunk * (*x).size;
@@ -5608,7 +5786,7 @@ namespace std {
                     if (to > (*x).len) { to = (*x).len; }
                     call_range<F>(*(*x).body, from, to);
                 };
-                run_loop(this.state, cast::reinterpret<std::raw_ptr<u8>>(&ctx), call, chunk_count(count, chunk_size));
+                run_loop(this.state, cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(ctx)), call, chunk_count(count, chunk_size));
             }
         }
 
@@ -5620,8 +5798,8 @@ namespace std {
             if (chunks == 0) { return identity; }
             unsafe {
                 reduce_context<T, R, M, C> ctx = reduce_context<T, R, M, C>{ .data = span_data(data), .len = data.length(), .size = chunk_size,
-                                                                             .map = &map, .combine = &combine, .pool = this.state };
-                return reduce_range<T, R, M, C>(&ctx, 0, chunks);
+                                                                             .map = std::raw::address_of(map), .combine = std::raw::address_of(combine), .pool = this.state };
+                return reduce_range<T, R, M, C>(std::raw::address_of(ctx), 0, chunks);
             }
         }
 
@@ -5630,11 +5808,11 @@ namespace std {
             unsafe {
                 std::raw_ptr<mut pool_state> pool = this.state;
                 (*pool).stopping.store(1, std::memory_order::release);
-                _ = std::raw::atomic_fetch_add(&(*pool).signal, 1, std::memory_order::sequentially_consistent);
-                std::raw::futex_wake(&(*pool).signal, 0x7FFFFFFF);
+                std::raw::atomic_fetch_add(std::raw::address_of((*pool).signal), 1, std::memory_order::sequentially_consistent);
+                std::raw::futex_wake(std::raw::address_of((*pool).signal), 0x7FFFFFFF);
                 mut usize i = 0;
                 while (i < (*pool).count) {
-                    _ = pthread_join((*(*pool).workers.offset(i)).thread, nullptr);
+                    pthread_join((*(*pool).workers.offset(i)).thread, nullptr);
                     i += 1;
                 }
                 // Jobs queued from outside after the workers left: run them here.
@@ -5654,7 +5832,6 @@ namespace std {
             }
         }
 
-    private:
         std::raw_ptr<mut pool_state> state = nullptr;
     }
 
@@ -5709,14 +5886,12 @@ namespace std::simd {
 
 namespace std {
     view class formatter {
-    public:
         void write(std::str text) mut {
             unsafe { (*this.out).push_str(text); }
         }
 
         std::format_spec spec() { return this.hole; }
 
-    private:
         std::raw_ptr<mut std::string> out;
         std::format_spec              hole;
     }
@@ -5726,7 +5901,6 @@ namespace std {
 namespace std {
     template<type T>
     class versioned {
-    public:
         static versioned<T> make(T value) {
             return versioned<T>{ .latest = std::mutex<std::shared_ptr<T>>::make(std::shared_ptr<T>::make(move value)),
                                  .count = std::atomic<u64>::make(0) };
@@ -5743,12 +5917,11 @@ namespace std {
                 mut std::mutex_guard<std::shared_ptr<T>> held = this.latest.lock();
                 std::swap(mut *held, mut other);
             }
-            _ = this.count.fetch_wrapping_add(1, std::memory_order::relaxed);
+            this.count.fetch_wrapping_add(1, std::memory_order::relaxed);
         }   // `other`, the old version, is let go after the lock: destroyed with its last holder
 
         u64 published() { return this.count.load(std::memory_order::relaxed); }
 
-    private:
         std::mutex<std::shared_ptr<T>> latest;   // the current version
         std::atomic<u64>               count;    // versions published after the first
     }
@@ -5782,7 +5955,7 @@ namespace std {
 
         mut std::array<u8, 16> bits = default;
         unsafe {
-            isize got = std::getrandom(cast::reinterpret<std::raw_ptr<mut u8>>(mut &bits), 16, 0);
+            isize got = std::getrandom(cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut bits)), 16, 0);
             run_time check (got == 16) else "std::uuid: no random bits from the operating system";
         }
         return std::uuid::from_bytes(bits.as_span()).value_or(std::uuid{});
@@ -5874,7 +6047,7 @@ namespace std {
         static std::uuid time_ordered() {
 
             mut std::uuid_time now = default;
-            unsafe { std::clock_gettime(0, mut &now); }
+            unsafe { std::clock_gettime(0, std::raw::address_of(mut now)); }
             u64 millis = cast::truncate<u64>(now.seconds) *% 1000 +% cast::truncate<u64>(now.nanoseconds / 1000000);
             std::uuid bits = std::uuid_random_bits();
             return std::uuid_stamp(std::uuid{ .high = (millis << 16) | (bits.high & 0xFFFF), .low = bits.low }, 7);
@@ -5977,7 +6150,6 @@ namespace std {
 
     template<type T>
     class handle_pool {
-    public:
         static handle_pool<T> make() { return handle_pool<T>{}; }
 
         handle<T> insert(T value) mut {
@@ -6048,7 +6220,6 @@ namespace std {
             }
         }
 
-    private:
         std::raw_ptr<mut handle_slot<T>> slots = nullptr;   // `room` slots; the first `made` were handed out at least once
         usize            made = 0;
         usize            room = 0;
@@ -6073,7 +6244,6 @@ namespace std {
 
     template<type T>
     class deque {
-    public:
         static deque<T> with_capacity(usize n) {
             mut deque<T> out = default;
             mut usize room = 16;
@@ -6149,7 +6319,6 @@ namespace std {
             }
         }
 
-    private:
         std::raw_ptr<mut T> data = nullptr;   // `room` places (a power of two, or none yet), the values from `head` on, around the end
         usize head = 0;
         usize count = 0;
@@ -6185,7 +6354,6 @@ namespace std {
 
     template<type T>
     class priority_queue {
-    public:
         static priority_queue<T> with_capacity(usize n) { return priority_queue<T>{ .items = std::darray<T>::with_capacity(n) }; }
 
         usize length() { return this.items.length(); }
@@ -6253,7 +6421,6 @@ namespace std {
 
         void clear() mut { this.items.clear(); }
 
-    private:
         std::darray<T> items = default;   // a binary heap: the children of `i` at 2i + 1 and 2i + 2, none smaller than it
     }
 
@@ -6266,7 +6433,6 @@ namespace std {
 
     template<type T>
     class retire_queue {
-    public:
         static retire_queue<T> make() { return retire_queue<T>{}; }
 
         void retire(T value, u64 after) mut { this.waiting.push(retired<T>{ .value = move value, .after = after }); }
@@ -6293,7 +6459,6 @@ namespace std {
 
         usize length() { return this.waiting.length(); }
 
-    private:
         std::darray<retired<T>> waiting = default;   // in the order they were retired
     }
 }

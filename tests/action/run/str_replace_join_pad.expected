@@ -1,0 +1,7 @@
+exit: 0
+--- stdout
+[boat::hull::keel] [boat: hull/keel] [boat/hull/keel] [boat/hull/keel] [bb] 
+2 2 0
+[ababab] [] [  7] [grüß  ] [longer] [x  ] [  x] 
+[dinghy, catamaran] [boat > hull > keel] [] 
+--- stderr

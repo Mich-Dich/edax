@@ -4,7 +4,6 @@ import std;
 struct ok { std::string name; std::darray<u32> values; }
 struct with_file { std::file f; }
 class no_clone {
-public:
     std::string label = std::string::from("x");
 }
 struct holds_class { no_clone c = no_clone{}; }

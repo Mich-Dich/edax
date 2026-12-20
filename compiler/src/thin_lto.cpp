@@ -117,6 +117,10 @@ bool thin_link(const ThinLtoJob& job, const std::vector<std::string>& bitcode, s
     conf.RelocModel                = llvm::Reloc::PIC_;
     conf.DefaultTriple             = job.triple;
     conf.HasWholeProgramVisibility = true;
+    // One ThinLTO link at a time: its passes are found through g_post_link_passes, and it uses
+    // every core by itself.
+    static std::mutex                       one_at_a_time;
+    std::lock_guard<std::mutex>             guard(one_at_a_time);
     std::function<void(llvm::PassBuilder&)> post_link = job.post_link_passes;
     g_post_link_passes = &post_link;
     struct Reset {

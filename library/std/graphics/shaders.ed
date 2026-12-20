@@ -165,7 +165,6 @@ namespace std::graphics::shaders {
     }
 
     class compiler {
-    public:
         static std::result<compiler, std::string> make() {
             mut std::option<std::c_library> found = std::none;
             std::array<std::static_str, 4> names = ["libshaderc_shared.so.1", "libshaderc.so.1", "libshaderc_shared.so", "libshaderc.so"];
@@ -257,7 +256,6 @@ namespace std::graphics::shaders {
             }
         }
 
-    private:
         std::c_library lib;
         functions fns;
         std::raw_ptr<mut u8> shaderc;
@@ -284,7 +282,7 @@ namespace std::graphics::shaders {
                 }
                 fns.set_optimization(options_c, match (o.optimization) { optimization::none => 0, optimization::size => 1, optimization::speed => 2, });
                 fns.set_target_env(options_c, 0, (1u32 << 22) | (o.vulkan_minor << 12));
-                fns.set_include_callbacks(options_c, resolver(), releaser(), cast::reinterpret<std::raw_ptr<mut u8>>(&context));
+                fns.set_include_callbacks(options_c, resolver(), releaser(), cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(context)));
                 std::raw_ptr<mut u8> result = fns.compile_into_spv(shaderc, source.as_ptr(), source.length(), kind_of(o.stage),
                                                                    name_c.as_str().as_ptr(), entry_c.as_str().as_ptr(), options_c);
                 i32 status = fns.result_status(result);

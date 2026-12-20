@@ -6,14 +6,12 @@ import std;
 
 @std::must_consume
 class gpu_buffer {
-public:
     u32 id = 0;
     // Ends the buffer.
     void destroy() move { }
 }
 
 class device {
-public:
     std::retire_queue<gpu_buffer> retired = std::retire_queue<gpu_buffer>::make();
     void release(gpu_buffer buffer, u64 after) mut { retired.retire(move buffer, after); }
 }
@@ -108,9 +106,8 @@ void place_replaced(mut std::darray<gpu_buffer>& list) {
 
 // The destructor is where what it holds ends, so the owner itself may be destroyed implicitly.
 class gpu_pool {
-public:
     std::retire_queue<gpu_buffer> retired = std::retire_queue<gpu_buffer>::make();
-    ~gpu_pool() { _ = retired.release_all(); }
+    ~gpu_pool() { retired.release_all(); }
 }
 
 void owner_with_destructor() {

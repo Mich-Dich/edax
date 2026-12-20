@@ -33,7 +33,7 @@ connect(address) else { continue; }          // connect is declared @std::check_
 - It means `if (!f(...)) { ... }`, with the call written first.
 - Braces are required, as for `if`.
 - Only a call to a `@std::check_result` function may be followed by `else`; such a function returns `bool`. For any other call, write `if (!f(...)) { ... }`.
-- `@std::check_result` is for functions that report a failure themselves (log it, count it) and return whether the check passed, like `std::log::validate` and `std::log::assert`.
+- `@std::check_result` is for functions that report a failure themselves (log it, count it) and return whether the check passed, like `std::log::validate` and `std::log::ensure`.
 
 ### `while`
 ```edax
@@ -69,6 +69,18 @@ if (lookup(name) !is std::some(entry)) {
 }
 ```
 - The names bound by the pattern exist only in the branch (or loop body). `is` is not an operator: it is written only as the whole condition of `if` and `while`, and not after `if compile_time`.
+
+#### Rejected: `is` with `mut` or reference bindings, and let-else
+**Decided by the language owner. Don't propose these again.** They were raised on 2026-12-18 and again on 2026-12-20, and rejected both times.
+- **No `if (mut x is ...)`, no `is` that binds `mut` references.** `is` stays the one-arm `match` with the bindings described above.
+- **No let-else** (`auto std::some(v) = f() else { return; };` or any other spelling of "bind or leave the scope").
+- **Use `match` instead.** It already gives mutable bindings (`match (mut v)`), owned bindings (`match (move v)`) and an arm that leaves the function:
+  ```edax
+  match (mut slot.window) {
+      std::some(w) => w.resize(size),
+      std::none    => return,
+  }
+  ```
 
 ### `for`: range-based only
 ```edax

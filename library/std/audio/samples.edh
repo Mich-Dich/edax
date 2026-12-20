@@ -97,7 +97,6 @@ namespace std::audio {
     // hold. The ratio may change while it runs (pitch, Doppler): it changes the step only, so a
     // ratio far above the one it was made for aliases (make it for the highest one).
     class resampler {
-    public:
         static resampler make(u32 channels, u32 from_rate, u32 to_rate, resample_quality quality);
 
         // Plays the input `value` times as fast (1: as made; 2: an octave up, half as long).

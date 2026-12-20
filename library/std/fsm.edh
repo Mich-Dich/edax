@@ -54,8 +54,7 @@ namespace std::fsm {
 
     // States and transitions made from data. Transitions are tried in the order they were given,
     // the ones from a state before the ones from any state.
-    class machine : unsafe std::sendable, unsafe std::shareable {
-    public:
+    class machine {
         // A machine of `states` states over `values` values; error when a transition names a
         // state or a value it hasn't.
         static std::result<machine, std::string> make(usize states, usize values, std::darray<std::fsm::transition> transitions);

@@ -906,16 +906,16 @@ struct Writer {
             why = "a variadic function pointer";
             return "";
         }
-        // Edax calls a fn_ptr with its own convention, which matches C's for numbers and pointers
-        // but not for structs passed by value.
-        auto by_value = [&](CTypePtr t) {
+        // A std::fn_ptr passes structs by value as C does; a union by value is classified by its
+        // members in C, which its Edax form (bytes) doesn't keep.
+        auto union_by_value = [&](CTypePtr t) {
             while (t->kind == CType::Kind::named && parser.typedefs.contains(t->name)) t = parser.typedefs.at(t->name);
-            return t->kind == CType::Kind::record;
+            return t->kind == CType::Kind::record && t->is_union;
         };
-        bool structs = by_value(f->inner);
-        for (const CTypePtr& p : f->params) structs = structs || by_value(p);
-        if (structs) {
-            why = "a function pointer that passes structs by value";
+        bool unions = union_by_value(f->inner);
+        for (const CTypePtr& p : f->params) unions = unions || union_by_value(p);
+        if (unions) {
+            why = "a function pointer that passes a union by value";
             return "";
         }
         std::string r = type(f->inner, why);
@@ -1186,7 +1186,7 @@ CImportResult import_c_headers(const std::string& preprocessed, const CImportOpt
     out << "\n// Do not edit: it is written again when the headers change.\nimport std;\n\n";
     if (!options.ns.empty()) out << "namespace " << options.ns << " {\n";
     std::string indent = options.ns.empty() ? "" : "    ";
-    std::ostringstream source;   // the .ed: the bodies of the union accessors
+    std::ostringstream source;   // the .ed part of the import (empty: every translated declaration lives in the header)
 
     // Enums: simple enums with C's underlying type (int).
     for (const std::string& name : parser.enum_order) {
@@ -1235,25 +1235,22 @@ CImportResult import_c_headers(const std::string& preprocessed, const CImportOpt
             auto [size, align] = w.layout(rt);
             std::string cell = align >= 8 ? "u64" : align == 4 ? "u32" : align == 2 ? "u16" : "u8";
             std::uint64_t n  = size / std::max<std::uint64_t>(align, 1);
-            body << indent << "// A C union: its members are read and written through `unsafe` methods.\n";
-            source << indent << "struct " << safe_name(name) << " {\n";
-            body << indent << "struct " << safe_name(name) << " {\n";
-            body << indent << std::format("    std::raw::array<{}, {}> storage = default;\n", cell, std::max<std::uint64_t>(n, 1));
+            body << indent << "// A C union: its members share memory; reading one is `unsafe`.\n";
+            body << indent << "union " << safe_name(name) << " {\n";
+            bool skipped = false;
             for (const CField& f : r.fields) {
                 std::string ft = w.type(f.type, why);
                 if (ft.empty()) {
                     report.emplace_back(name + "." + f.name, why);
+                    skipped = true;
                     continue;
                 }
-                body << indent << std::format("    unsafe {} {}();\n", ft, safe_name(f.name));
-                body << indent << std::format("    unsafe void set_{}({} value) mut;\n", f.name, ft);
-                source << indent << std::format("    unsafe {} {}() {{ return std::raw::read(cast::reinterpret<std::raw_ptr<{}>>(&this.storage)); }}\n",
-                                                ft, safe_name(f.name), ft);
-                source << indent << std::format("    unsafe void set_{}({} value) mut {{ std::raw::write(cast::reinterpret<std::raw_ptr<mut {}>>(mut &this.storage), value); }}\n",
-                                                f.name, ft, ft);
+                body << indent << std::format("    {} {};\n", ft, safe_name(f.name));
+            }
+            if (skipped) {   // a member that isn't translated still takes its room
+                body << indent << std::format("    std::raw::array<{}, {}> untranslated_storage;\n", cell, std::max<std::uint64_t>(n, 1));
             }
             body << indent << "}\n\n";
-            source << indent << "}\n\n";
             out << body.str();
             return;
         }
@@ -1290,7 +1287,7 @@ CImportResult import_c_headers(const std::string& preprocessed, const CImportOpt
             const CRecord& r = parser.records.at(t->name);
             std::ostringstream body;
             bool bad = false;
-            body << indent << "struct " << safe_name(name) << " {\n";
+            body << indent << (r.is_union ? "union " : "struct ") << safe_name(name) << " {\n";
             for (const CField& f : r.fields) {
                 std::string ft = f.bitfield ? "" : w.type(f.type, why);
                 if (ft.empty()) {
@@ -1298,11 +1295,15 @@ CImportResult import_c_headers(const std::string& preprocessed, const CImportOpt
                     why = f.bitfield ? "a bit field" : why;
                     break;
                 }
-                body << indent << std::format("    {} {} = {};\n", ft, safe_name(f.name), w.initial(f.type));
+                if (r.is_union) {
+                    body << indent << std::format("    {} {};\n", ft, safe_name(f.name));
+                } else {
+                    body << indent << std::format("    {} {} = {};\n", ft, safe_name(f.name), w.initial(f.type));
+                }
             }
             body << indent << "}\n\n";
-            if (bad || r.is_union) {
-                report.emplace_back(name, bad ? why : "an anonymous union");
+            if (bad) {
+                report.emplace_back(name, why);
                 out << indent << "struct " << safe_name(name) << " { }\n\n";
             } else {
                 out << body.str();
@@ -1310,7 +1311,7 @@ CImportResult import_c_headers(const std::string& preprocessed, const CImportOpt
             continue;
         }
         if (t->kind == CType::Kind::enumeration && t->name.starts_with("anonymous")) {
-            out << indent << std::format("compile_time type {} = i32;\n", safe_name(name));
+            out << indent << std::format("type {} = i32;\n", safe_name(name));
             continue;
         }
         target = t->kind == CType::Kind::function ? w.function_pointer(t, why) : w.type(t, why);
@@ -1318,7 +1319,7 @@ CImportResult import_c_headers(const std::string& preprocessed, const CImportOpt
             report.emplace_back(name, why);
             continue;
         }
-        out << indent << std::format("compile_time type {} = {};\n", safe_name(name), target);
+        out << indent << std::format("type {} = {};\n", safe_name(name), target);
     }
     // #defines of numbers and strings: constants.
     std::map<std::string, std::int64_t> known = parser.enum_constants;

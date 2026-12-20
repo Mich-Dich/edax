@@ -20,7 +20,7 @@ i32 main() {
     }
     mut world w = world{};
     for (u32 i : 0..1000000) {
-        _ = bus.send(mut w, hit{ .amount = i & 255 });
+        bus.send(mut w, hit{ .amount = i & 255 });
     }
     std::println(f"{w.total}");
     return 0;

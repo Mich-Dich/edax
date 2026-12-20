@@ -204,7 +204,6 @@ namespace std::ui::dock {
     // what a dockspace remembers between frames (a dragged tab or divider). Mark it
     // @std::hot_reload_state in a plugin's state to keep the layout over a reload.
     class workspace {
-    public:
         static workspace make(dock::layout start);
         // A workspace written by to_text(); none when the text is not a workspace.
         static std::option<workspace> from_text(std::str text);
@@ -408,7 +407,6 @@ namespace std::ui::dock {
 
     // A frame's docked windows. Borrows the frame (and the workspace) until its `}`.
     view class space {
-    public:
         // The window `name` where the layout puts it: a scope for its widgets, closed (open() is
         // false) when its tab isn't the one shown or the window is closed. A window the layout
         // doesn't know yet joins the first stack.
@@ -454,7 +452,6 @@ namespace std::ui::dock {
     // Two panes side by side (split_x) or one above the other (split_y) with a divider between
     // them that the mouse drags. first() and second() give the panes' scopes, one after the other.
     view class split {
-    public:
         @std::must_use
         std::ui::immediate::scope first() mut;
         @std::must_use

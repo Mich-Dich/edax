@@ -3,7 +3,6 @@ namespace lib {
     u32 twice(u32 x);
 
     class box {
-    public:
         u32 size();
         u32 width();
     }

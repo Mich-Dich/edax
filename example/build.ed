@@ -15,7 +15,6 @@ namespace build {
     // The examples' benchmark mode: release without overflow checks. It still has no undefined
     // behaviour, so it does not need allow_undefined_behavior().
     class fast : std::build::mode::release {
-    public:
         compile_time std::build::overflow overflow() override { return std::build::overflow::wrap; }
     }
 

@@ -13,9 +13,9 @@ drop circle
 drop shape c
 --- stderr
 warning[W4002]: implicit allocation of a std::string from a string literal
- --> tests/action/run/smart_pointers.ed:7:24
+ --> tests/action/run/smart_pointers.ed:6:24
   |
-7 |     std::string name = "";
+6 |     std::string name = "";
   |                        ^^ allocates
   = note: write 'std::string::from("...")' to make the allocation visible
 

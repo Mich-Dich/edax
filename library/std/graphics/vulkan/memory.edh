@@ -46,7 +46,6 @@ namespace std::graphics::vulkan {
     // Neighbouring free blocks are merged when a block is freed. Knows nothing about Vulkan: it
     // places pieces in a memory block, and the render graph uses it to place transient textures.
     class tlsf {
-    public:
         // An empty range of `capacity` bytes.
         static tlsf make(u64 capacity);
 
@@ -172,7 +171,6 @@ namespace std::graphics::vulkan {
     // resources in them must be gone.
     template<std::graphics::api A>
     class memory_allocator : unsafe std::sendable, unsafe std::shareable {
-    public:
         // An allocator for `device` (made from `physical_device`); `f` has the instance's
         // commands loaded.
         static memory_allocator<A> make(std::shared_ptr<functions<A>> f, u64 physical_device, u64 device, allocator_options settings_in);

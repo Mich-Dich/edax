@@ -29,7 +29,7 @@ void work(shop& s) {
         };                                                // the board is unlocked here, before the work
         u32 price = *s.price_per_unit.read();
         s.receipts.lock()->push(units * price);
-        _ = s.done.fetch_wrapping_add(1, std::memory_order::relaxed);
+        s.done.fetch_wrapping_add(1, std::memory_order::relaxed);
     }
 }
 

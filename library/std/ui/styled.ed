@@ -299,7 +299,7 @@ namespace std::ui::styled {
         if (i.state.hover > 0.0) { p.list.fill(i.bounds, t.text.with_alpha(0.05 * i.state.hover), 0.0); }
         if (i.selected) { p.list.fill(std::ui::rect{ .x = i.bounds.x, .y = i.bounds.y, .width = 2.0, .height = i.bounds.height }, t.accent, 0.0); }
         std::ui::text_style style = body(13.0, if (i.selected) { t.text } else { t.muted });
-        _ = p.text(std::ui::vec2{ .x = i.bounds.x + 10.0, .y = (i.bounds.y + (i.bounds.height - p.faces.line_height(style)) * 0.5).round() }, i.label, style);
+        p.text(std::ui::vec2{ .x = i.bounds.x + 10.0, .y = (i.bounds.y + (i.bounds.height - p.faces.line_height(style)) * 0.5).round() }, i.label, style);
     }
 
     private void paint_toggle(mut std::ui::painter& p, std::ui::toggle_part& g) {
@@ -330,7 +330,7 @@ namespace std::ui::styled {
         box(mut p, tip.bounds, t.chrome, 0.0);
         outline(mut p, tip.bounds, t.line_strong, 0.0, 1.0);
         std::ui::text_style style = body(12.0, t.text);
-        _ = p.text(std::ui::vec2{ .x = tip.bounds.x + 8.0, .y = (tip.bounds.y + (tip.bounds.height - p.faces.line_height(style)) * 0.5).round() }, tip.text, style);
+        p.text(std::ui::vec2{ .x = tip.bounds.x + 8.0, .y = (tip.bounds.y + (tip.bounds.height - p.faces.line_height(style)) * 0.5).round() }, tip.text, style);
     }
 
     std::ui::skin make_skin() {
@@ -439,13 +439,13 @@ namespace std::ui::styled {
     }
 
     f32 tag_width(mut std::ui::painter& p, std::str text) {
-        std::string shown = std::ui::upper(text);
+        std::string shown = text.to_upper();
         return (p.measure(shown.as_str(), styled_text(std::ui::font_face::mono, 10.0, std::ui::color::white(), 0.08)).x + 14.0).round();
     }
 
     f32 tag(mut std::ui::painter& p, std::ui::vec2 at, std::str text, tone kind) {
         tokens t = tokens::of(p.tokens);
-        std::string shown = std::ui::upper(text);
+        std::string shown = text.to_upper();
         std::ui::color c = tone_color(t, kind);
         std::ui::text_style style = styled_text(std::ui::font_face::mono, 10.0, c, 0.08);
         std::ui::vec2 size = p.measure(shown.as_str(), style);
@@ -478,7 +478,7 @@ namespace std::ui::styled {
     // ---- widgets ------------------------------------------------------------------------------------
 
     private f32 button_width(mut std::ui::immediate::scope& s, std::ui::icon symbol, std::str label) {
-        std::string shown = std::ui::upper(label);
+        std::string shown = label.to_upper();
         mut std::ui::painter p = s.painter();
         f32 text = p.measure(shown.as_str(), mono(11.5, std::ui::color::white())).x;
         f32 icon = if (symbol == std::ui::icon::none) { 0.0 } else { 20.0 };
@@ -502,7 +502,7 @@ namespace std::ui::styled {
             text = t.text.mix(std::ui::color::white(), state.hover * 0.3);
         }
         if (state.focused) { outline(mut p, r.expanded(3.0), t.accent, 8.0, 1.0); }
-        std::string shown = std::ui::upper(label);
+        std::string shown = label.to_upper();
         std::ui::text_style style = mono(11.5, text);
         std::ui::vec2 size = p.measure(shown.as_str(), style);
         f32 icon = if (symbol == std::ui::icon::none) { 0.0 } else { 20.0 };
@@ -510,7 +510,7 @@ namespace std::ui::styled {
         if (symbol != std::ui::icon::none) {
             p.list.draw_icon(symbol, std::ui::rect{ .x = x, .y = (r.y + (r.height - 13.0) * 0.5).round(), .width = 13.0, .height = 13.0 }, text);
         }
-        _ = p.text(std::ui::vec2{ .x = x + icon, .y = (r.y + (r.height - p.faces.line_height(style)) * 0.5).round() }, shown.as_str(), style);
+        p.text(std::ui::vec2{ .x = x + icon, .y = (r.y + (r.height - p.faces.line_height(style)) * 0.5).round() }, shown.as_str(), style);
     }
 
     bool button(mut std::ui::immediate::scope& s, std::ui::icon symbol, std::str label, std::ui::variant look, f32 width,
@@ -531,7 +531,7 @@ namespace std::ui::styled {
 
     void page_header(mut std::ui::immediate::scope& s, std::str marker, std::str title, std::str note) {
         tokens t = tokens::of(s.theme());
-        std::string shown = std::ui::upper(marker);
+        std::string shown = marker.to_upper();
         f32 width = {
             mut std::ui::painter p = s.painter();
             f32 title_width = p.measure(title, display(28.0, t.text)).x;
@@ -541,10 +541,10 @@ namespace std::ui::styled {
         };
         std::ui::rect r = s.allocate(std::ui::vec2{ .x = width, .y = 52.0 });
         mut std::ui::painter p = s.painter();
-        _ = p.text(std::ui::vec2{ .x = r.x, .y = r.y }, shown.as_str(), caps(t.faint));
+        p.text(std::ui::vec2{ .x = r.x, .y = r.y }, shown.as_str(), caps(t.faint));
         f32 title_width = p.text(std::ui::vec2{ .x = r.x, .y = r.y + 16.0 }, title, display(28.0, t.text));
         if (!note.is_empty()) {
-            _ = p.text(std::ui::vec2{ .x = r.x + title_width + 14.0, .y = r.y + 31.0 }, note, mono(11.0, t.faint));
+            p.text(std::ui::vec2{ .x = r.x + title_width + 14.0, .y = r.y + 31.0 }, note, mono(11.0, t.faint));
         }
     }
 
@@ -553,7 +553,7 @@ namespace std::ui::styled {
         std::ui::rect r = s.allocate(std::ui::vec2{ .x = s.available_width(), .y = 18.0 });
         mut std::ui::painter p = s.painter();
         f32 a = p.text(std::ui::vec2{ .x = r.x, .y = r.y }, number, caps(t.accent));
-        std::string shown = std::ui::upper(title);
+        std::string shown = title.to_upper();
         f32 b = p.text(std::ui::vec2{ .x = r.x + a + 10.0, .y = r.y }, shown.as_str(), caps(t.text.mix(t.muted, 0.4)));
         f32 x = r.x + a + b + 20.0;
         if (x < r.right()) {
@@ -568,8 +568,8 @@ namespace std::ui::styled {
         std::ui::rect r = s.allocate(std::ui::vec2{ .x = s.available_width(), .y = 14.0 });
         {
             mut std::ui::painter p = s.painter();
-            std::string shown = std::ui::upper(label_text);
-            _ = p.text(std::ui::vec2{ .x = r.x, .y = r.y }, shown.as_str(), caps(t.faint));
+            std::string shown = label_text.to_upper();
+            p.text(std::ui::vec2{ .x = r.x, .y = r.y }, shown.as_str(), caps(t.faint));
         }
         if (!hint.is_empty()) { s.placeholder(hint); }
         mut std::ui::immediate::scope field = s.id(s.make_id(label_text, where));
@@ -585,7 +585,7 @@ namespace std::ui::styled {
         {
             mut std::ui::painter p = s.painter();
             for (std::str l : labels) {
-                std::string shown = std::ui::upper(l);
+                std::string shown = l.to_upper();
                 f32 w = (p.measure(shown.as_str(), mono(10.5, t.text)).x + 24.0).round();
                 widths.push(w);
                 total += w;
@@ -610,7 +610,7 @@ namespace std::ui::styled {
             } else if (resp.state.hover > 0.0) {
                 p.list.fill(cell, t.text.with_alpha(0.05 * resp.state.hover), 0.0);
             }
-            std::string shown = std::ui::upper(labels[i]);
+            std::string shown = labels[i].to_upper();
             p.centered_text(cell, shown.as_str(), mono(10.5, if (on) { t.on_accent } else { t.muted }));
             x += widths[i];
         }
@@ -640,7 +640,7 @@ namespace std::ui::styled {
         f32 height = (style.size * style.line_height).round();
         std::ui::rect r = s.allocate(std::ui::vec2{ .x = s.available_width(), .y = height });
         mut std::ui::painter p = s.painter();
-        _ = p.text(r.origin(), text, style);
+        p.text(r.origin(), text, style);
     }
 
     void text(mut std::ui::immediate::scope& s, std::str content, std::ui::text_style style) {
@@ -650,8 +650,8 @@ namespace std::ui::styled {
         };
         std::ui::rect r = s.allocate(std::ui::vec2{ .x = width, .y = 32.0 });
         mut std::ui::painter p = s.painter();
-        _ = p.text(std::ui::vec2{ .x = r.x, .y = (r.y + (r.height - (style.size * style.line_height)) * 0.5).round() }, content, style);
+        p.text(std::ui::vec2{ .x = r.x, .y = (r.y + (r.height - (style.size * style.line_height)) * 0.5).round() }, content, style);
     }
 
-    void gap(mut std::ui::immediate::scope& s, f32 height) { _ = s.allocate(std::ui::vec2{ .x = 1.0, .y = height }); }
+    void gap(mut std::ui::immediate::scope& s, f32 height) { s.allocate(std::ui::vec2{ .x = 1.0, .y = height }); }
 }

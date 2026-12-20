@@ -10,7 +10,7 @@ exit: 0
     (discard (<< (path x) (+ (int 2) (int 1))))
     (discard (|| (&& (< (path a) (path b)) (>= (path c) (path d))) (! (path e))))
     (discard (* (- (path a)) (~ (path b))))
-    (discard (+ (deref (path p)) (addr (path q))))
+    (discard (+ (deref (path p)) (call (path std::raw::address_of) (path q))))
     (discard (.. (int 0) (+ (path n) (int 1))))
     (discard (-% (+% (path a) (*% (path b) (path c))) (path d)))
     (discard (.h (index (.g (? (call (path f) (path x)))) (path i))))

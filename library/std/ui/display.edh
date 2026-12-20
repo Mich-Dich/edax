@@ -51,7 +51,6 @@ namespace std::ui::display {
     // window system): a screen without the window. The window's context must be of `api` or newer
     // (core profile), and the window must outlive the presenter.
     class presenter {
-    public:
         // Makes the GL objects in the context of `win`.
         static std::result<presenter, std::ui::display::error> make(mut std::windowing::gl_window& win);
 
@@ -68,7 +67,6 @@ namespace std::ui::display {
 
     // A window and the presenter that shows std::ui's lists in it.
     class screen {
-    public:
         // Opens the window and makes the GL objects in its context.
         static std::result<screen, std::ui::display::error> open(mut std::windowing::system& sys, std::ui::display::window_options options);
 

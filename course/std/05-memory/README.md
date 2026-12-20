@@ -34,7 +34,6 @@ A recursive structure is just an option of a pointer:
 
 ```edax
 class node {
-public:
     u32 value = 0;
     std::option<std::unique_ptr<node>> next = std::none;
 }

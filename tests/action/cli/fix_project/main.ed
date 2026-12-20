@@ -1,0 +1,12 @@
+// A program that writes the namespace engine::render out in full, for `edaxc fix --shorten-names`.
+import std;
+import engine::render::scene;
+
+f32 total(engine::render::light& a, engine::render::light& b) {
+    return engine::render::brightness(a) + engine::render::brightness(b);
+}
+
+void main() {
+    engine::render::transform t = engine::render::transform{};
+    std::println(f"{t.x}");
+}

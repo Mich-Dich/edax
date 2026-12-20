@@ -16,12 +16,10 @@ class bad4 : plain { }                       //~ error[E3046]: cannot inherit fr
 struct bad5 : base_a { }                     //~ error[E3046]: can only extend interfaces
 
 class closed {
-public:
     virtual void f() { }                     //~ error[E3042]: not an open class
 }
 
 open class animal {
-public:
     virtual u32 legs() { return 4; }
     virtual u32 sound() abstract;
     u32 age() { return 1; }
@@ -30,7 +28,6 @@ public:
 }
 
 class dog : animal {                         //~ error[E3045]: does not implement 'animal::sound()'
-public:
     u32 legs() { return 4; }                 //~ error[E3044]: same name as 'animal::legs()'
     u32 run(u32 speed) override { return speed; }   //~ error[E3043]: overrides nothing
     u32 age() override { return 2; }         //~ error[E3043]: overrides nothing

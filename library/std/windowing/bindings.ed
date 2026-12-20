@@ -33,7 +33,6 @@ namespace std::windowing {
 
     template<type A>
     class bindings {
-    public:
         compile_time check (std::meta::is_enum<A>())
             else f"std::windowing::bindings<{std::type_name<A>()}>: the actions must be an enum";
         compile_time check (first_payload(A).is_empty())
@@ -217,7 +216,6 @@ namespace std::windowing {
             }
             return std::ok(move out);
         }
-    private:
         std::darray<binding_entry<A>> entries = default;
     }
 

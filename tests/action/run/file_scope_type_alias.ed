@@ -1,0 +1,22 @@
+// RUN: edaxc run %s
+// `type name = T;` at file scope and in a namespace: a type alias, the same as `compile_time type`.
+import std;
+
+type entity_id = u32;
+type id_list   = std::darray<entity_id>;
+
+namespace geo {
+    struct point { i32 x; i32 y; }
+    type pt = point;
+}
+
+type gpt = geo::pt;
+
+entity_id next(entity_id last) { return last + 1; }
+
+void main() {
+    mut id_list ids = id_list{};
+    ids.push(next(41));
+    gpt p = gpt{ .x = 3, .y = 4 };
+    std::println(f"{ids[0]} {entity_id::max} {p.x + p.y}");
+}

@@ -13,7 +13,7 @@ void mine(std::panic_info& info) {
 
 i32 main() {
     mut std::log::session logs = std::log::start(std::log::options{});
-    _ = logs.add(std::log::console::make_with(std::log::colors::off), std::log::sink_options{ .pattern = std::log::pattern::from("{level} {message}") });
+    logs.add(std::log::console::make_with(std::log::colors::off), std::log::sink_options{ .pattern = std::log::pattern::from("{level} {message}") });
     unsafe { log_hook = std::set_panic_hook([](std::panic_info& info) { mine(info); }); }
     std::log::info("queued before the panic");
     std::option<u32> missing = std::none;

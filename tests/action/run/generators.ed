@@ -4,7 +4,6 @@
 import std;
 
 class noisy {
-public:
     std::string name;
     ~noisy() { std::println(f"drop {name}"); }
 }

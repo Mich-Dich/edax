@@ -21,7 +21,6 @@ namespace std::log {
 
     // A sink of the log thread with its options. (A class: it has no `clone()`.)
     private class slot {
-    public:
         std::log::sink_id               id;
         std::unique_ptr<std::log::sink> sink;
         std::log::sink_options          options;
@@ -150,7 +149,7 @@ namespace std::log {
                 mut std::string text = std::format(f"{getpid()}:{std::log::image_stamp()}:{found}");
                 text.push('\0');
                 std::str announced = text;
-                _ = setenv(c"EDAX_LOG_HUB", announced.as_ptr(), 1);
+                setenv(c"EDAX_LOG_HUB", announced.as_ptr(), 1);
             }
         }
         if (found == 0) { return 0; }
@@ -166,10 +165,10 @@ namespace std::log {
         if (at == 0) { return std::some(move e); }
         unsafe {
             std::raw_ptr<mut log_hub> hub = cast::reinterpret<std::raw_ptr<mut log_hub>>(at);
-            _ = std::raw::atomic_fetch_add(&(*hub).users, 1, std::memory_order::sequentially_consistent);
-            u64 state = std::raw::atomic_load(&(*hub).state, std::memory_order::sequentially_consistent);
+            std::raw::atomic_fetch_add(std::raw::address_of((*hub).users), 1, std::memory_order::sequentially_consistent);
+            u64 state = std::raw::atomic_load(std::raw::address_of((*hub).state), std::memory_order::sequentially_consistent);
             if (state == 0) {
-                _ = std::raw::atomic_fetch_sub(&(*hub).users, 1, std::memory_order::sequentially_consistent);
+                std::raw::atomic_fetch_sub(std::raw::address_of((*hub).users), 1, std::memory_order::sequentially_consistent);
                 return std::some(move e);
             }
             std::raw_ptr<mut std::log::shared> s = cast::reinterpret<std::raw_ptr<mut std::log::shared>>(cast::truncate<usize>(state));
@@ -183,7 +182,7 @@ namespace std::log {
             }
             std::log::unlock_early();
             std::log::send(s, move e);
-            _ = std::raw::atomic_fetch_sub(&(*hub).users, 1, std::memory_order::sequentially_consistent);
+            std::raw::atomic_fetch_sub(std::raw::address_of((*hub).users), 1, std::memory_order::sequentially_consistent);
         }
         return std::none;
     }
@@ -265,9 +264,9 @@ namespace std::log {
         std::log::flush_all();
     }
 
-    // --- asserts and validation ------------------------------------------------------------------
+    // --- ensure and validate ---------------------------------------------------------------------
 
-    bool assert(bool condition, std::format_args failure, implicit compile_time std::call_site where) {
+    bool ensure(bool condition, std::format_args failure, implicit compile_time std::call_site where) {
         compile_time check {
             if (std::literal_text(failure).ends_with("\n")) {
                 std::compile_warning(std::log::trailing_newline, "the message ends with '\\n'; sinks add the line break");
@@ -276,11 +275,11 @@ namespace std::log {
         if (condition) {
             return true;
         }
-        std::log::assert_failed(move failure, where);
+        std::log::ensure_failed(move failure, where);
         return false;
     }
 
-    bool assert(bool condition, std::format_args success, std::format_args failure, implicit compile_time std::call_site where) {
+    bool ensure(bool condition, std::format_args success, std::format_args failure, implicit compile_time std::call_site where) {
         compile_time check {
             if (std::literal_text(success).ends_with("\n") || std::literal_text(failure).ends_with("\n")) {
                 std::compile_warning(std::log::trailing_newline, "the message ends with '\\n'; sinks add the line break");
@@ -290,7 +289,7 @@ namespace std::log {
             std::log::write(std::log::level::trace, move success, where);
             return true;
         }
-        std::log::assert_failed(move failure, where);
+        std::log::ensure_failed(move failure, where);
         return false;
     }
 
@@ -321,13 +320,13 @@ namespace std::log {
         return false;
     }
 
-    // A failed assert: logged like `fatal`, then the debugger (if any) stops here.
+    // A failed ensure: logged like `fatal`, then the debugger (if any) stops here.
     @std::cold
-    private void assert_failed(std::format_args failure, std::call_site where) {
+    private void ensure_failed(std::format_args failure, std::call_site where) {
         std::log::submit(std::log::level::fatal, move failure, where);
         std::log::flush_all();
         if (std::log::debugger_attached()) {
-            unsafe { _ = raise(5); }   // SIGTRAP: the debugger stops at the failed assert
+            unsafe { raise(5); }   // SIGTRAP: the debugger stops at the failed ensure
         }
     }
 
@@ -373,13 +372,13 @@ namespace std::log {
         std::raw_ptr<mut std::log::shared> s = active.load(std::memory_order::sequentially_consistent);
         if (s) {
             unsafe {
-                _ = (*s).users.fetch_wrapping_add(1, std::memory_order::sequentially_consistent);
+                (*s).users.fetch_wrapping_add(1, std::memory_order::sequentially_consistent);
                 if (active.load(std::memory_order::sequentially_consistent) == s) {   // still running
                     std::log::send(s, move e);
-                    _ = (*s).users.fetch_wrapping_sub(1, std::memory_order::sequentially_consistent);
+                    (*s).users.fetch_wrapping_sub(1, std::memory_order::sequentially_consistent);
                     return;
                 }
-                _ = (*s).users.fetch_wrapping_sub(1, std::memory_order::sequentially_consistent);
+                (*s).users.fetch_wrapping_sub(1, std::memory_order::sequentially_consistent);
             }
         }
         // a plugin's copy of std: the program's session
@@ -424,7 +423,7 @@ namespace std::log {
         if ((*s).when_full == std::log::when_full::drop && cast<u8>(e.lvl) < cast<u8>(std::log::level::error)) {
             std::result<void, std::send_error<std::log::command>> r = (*s).sender.try_send(std::log::command::write(move e));
             if (r.is_error()) {
-                _ = (*s).dropped.fetch_wrapping_add(1, std::memory_order::relaxed);
+                (*s).dropped.fetch_wrapping_add(1, std::memory_order::relaxed);
                 return;
             }
         } else {
@@ -474,7 +473,7 @@ namespace std::log {
             if ((*early).length() < early_capacity) {
                 (*early).push(move e);
             } else {
-                _ = early_dropped.fetch_wrapping_add(1, std::memory_order::relaxed);
+                early_dropped.fetch_wrapping_add(1, std::memory_order::relaxed);
             }
         }
         std::log::unlock_early();
@@ -913,7 +912,6 @@ namespace std::log {
     // --- sinks ----------------------------------------------------------------------------------
 
     class console {
-    public:
         static std::unique_ptr<std::log::console> make() { return std::log::console::make_with(std::log::colors::automatic); }
 
         static std::unique_ptr<std::log::console> make_with(std::log::colors c) {
@@ -962,7 +960,6 @@ namespace std::log {
             this.paint("", false, false);
         }
 
-    private:
         // One frame, without flicker: the live lines are never erased and drawn again in two
         // steps. The cursor goes back to the first live line, `above` (a record, if any) and the
         // live lines overwrite the old ones in place, each cleared to its end (ESC[K), the lines
@@ -1122,7 +1119,6 @@ namespace std::log {
     }
 
     class writer_sink {
-    public:
         template<type W : std::writer>
         static std::unique_ptr<std::log::writer_sink> make(W out, std::log::writer_options o) {
             std::unique_ptr<std::writer> w = std::unique_ptr<W>::make(move out);
@@ -1152,7 +1148,6 @@ namespace std::log {
             this.banner("log stopped at ");
         }
 
-    private:
         std::unique_ptr<std::writer> out;
         std::log::writer_options     options;
 
@@ -1194,7 +1189,6 @@ namespace std::log {
     }
 
     class history {
-    public:
         static std::log::history make(usize capacity) {
             return std::log::history{
                 .shared = std::shared_ptr<std::mutex<std::log::history_lines>>::make(std::mutex<std::log::history_lines>::make(
@@ -1231,12 +1225,10 @@ namespace std::log {
             }
         }
 
-    private:
         std::shared_ptr<std::mutex<std::log::history_lines>> shared;
     }
 
     class memory {
-    public:
         static std::unique_ptr<std::log::memory> make(std::log::history& into) {
             return std::unique_ptr<std::log::memory>::make(std::log::memory{ .into = into.clone() });
         }
@@ -1247,7 +1239,6 @@ namespace std::log {
 
         void flush() mut override { }
 
-    private:
         std::log::history into;
     }
 
@@ -1276,7 +1267,7 @@ namespace std::log {
         }
         line.clear();
         if (s.sink->colored()) {
-            s.options.pattern.render(r, &s.options.palette, mut line);
+            s.options.pattern.render(r, std::raw::address_of(s.options.palette), mut line);
         } else {
             s.options.pattern.render(r, nullptr, mut line);
         }
@@ -1416,7 +1407,6 @@ namespace std::log {
     // --- live lines -----------------------------------------------------------------------------
 
     class status {
-    public:
         void set(std::format_args line) mut {
             mut std::darray<std::string> lines = default;
             lines.push(std::format(move line));
@@ -1447,7 +1437,6 @@ namespace std::log {
             }
         }
 
-    private:
         void send_lines(std::darray<std::string> lines) {
             _ = this.sender.send(std::log::command::status(move lines));
         }
@@ -1497,14 +1486,14 @@ namespace std::log {
             return;
         }
         unsafe {
-            _ = (*s).users.fetch_wrapping_add(1, std::memory_order::sequentially_consistent);
+            (*s).users.fetch_wrapping_add(1, std::memory_order::sequentially_consistent);
             if (active.load(std::memory_order::sequentially_consistent) == s) {
                 std::channel<u32> reply = std::channel<u32>::bounded(1);
                 if ((*s).sender.send(std::log::command::flush(reply.sender())).is_ok()) {
-                    _ = reply.receiver().receive();
+                    reply.receiver().receive();
                 }
             }
-            _ = (*s).users.fetch_wrapping_sub(1, std::memory_order::sequentially_consistent);
+            (*s).users.fetch_wrapping_sub(1, std::memory_order::sequentially_consistent);
         }
     }
 
@@ -1528,7 +1517,7 @@ namespace std::log {
     }
 
     private void set_panic_hook() {
-        _ = std::set_panic_hook([](std::panic_info& info) { std::log::on_panic(info); });
+        std::set_panic_hook([](std::panic_info& info) { std::log::on_panic(info); });
     }
 
     // --- the session ----------------------------------------------------------------------------
@@ -1576,7 +1565,7 @@ namespace std::log {
         usize hub_at = std::log::find_hub(true);
         if (hub_at != 0) {
             unsafe {
-                std::raw::atomic_store(&(*cast::reinterpret<std::raw_ptr<mut log_hub>>(hub_at)).state,
+                std::raw::atomic_store(std::raw::address_of((*cast::reinterpret<std::raw_ptr<mut log_hub>>(hub_at)).state),
                     cast<u64>(cast::reinterpret<usize>(state)), std::memory_order::sequentially_consistent);
             }
         }
@@ -1592,7 +1581,6 @@ namespace std::log {
     }
 
     class session {
-    public:
         std::log::sink_id add(std::unique_ptr<std::log::sink> s, std::log::sink_options o) mut {
             this.next_id += 1;
             std::log::sink_id id = std::log::sink_id{ .value = this.next_id };
@@ -1630,7 +1618,7 @@ namespace std::log {
         void flush() {
             std::channel<u32> reply = std::channel<u32>::bounded(1);
             this.send(std::log::command::flush(reply.sender()));
-            _ = reply.receiver().receive();
+            reply.receiver().receive();
         }
 
         std::log::status status() mut {
@@ -1643,8 +1631,8 @@ namespace std::log {
             unsafe {
                 if (hub_at != 0) {
                     std::raw_ptr<mut log_hub> hub = cast::reinterpret<std::raw_ptr<mut log_hub>>(hub_at);
-                    std::raw::atomic_store(&(*hub).state, 0, std::memory_order::sequentially_consistent);
-                    while (std::raw::atomic_load(&(*hub).users, std::memory_order::sequentially_consistent) != 0) {
+                    std::raw::atomic_store(std::raw::address_of((*hub).state), 0, std::memory_order::sequentially_consistent);
+                    while (std::raw::atomic_load(std::raw::address_of((*hub).users), std::memory_order::sequentially_consistent) != 0) {
                         std::thread::spin_hint();
                     }
                 }
@@ -1662,7 +1650,6 @@ namespace std::log {
             }
         }
 
-    private:
         // Sends a command, unless the log thread is gone.
         void send(std::log::command c) {
             unsafe { _ = (*this.state).sender.send(move c); }

@@ -72,7 +72,6 @@ namespace std::process {
     }
 
     class child {
-    public:
         i32 id() { return this.pid; }
 
         std::option<exit_status> try_wait() mut {
@@ -81,7 +80,7 @@ namespace std::process {
                 std::none => {},
             }
             mut i32 raw = 0;
-            i32 got = unsafe { waitpid(this.pid, mut &raw, wnohang) };
+            i32 got = unsafe { waitpid(this.pid, std::raw::address_of(mut raw), wnohang) };
             if (got == this.pid) {
                 this.finished = std::some(status_of(raw));
             } else if (got < 0 && last_errno() == echild) {
@@ -97,7 +96,7 @@ namespace std::process {
             }
             while (true) {
                 mut i32 raw = 0;
-                i32 got = unsafe { waitpid(this.pid, mut &raw, 0) };
+                i32 got = unsafe { waitpid(this.pid, std::raw::address_of(mut raw), 0) };
                 if (got == this.pid) {
                     exit_status s = status_of(raw);
                     this.finished = std::some(s);
@@ -116,7 +115,6 @@ namespace std::process {
 
         bool kill() mut { return this.signal(sigkill); }
 
-    private:
         i32 pid = 0;
         // Set once the program was reaped.
         std::option<exit_status> finished = std::none;
@@ -128,7 +126,6 @@ namespace std::process {
     }
 
     class command {
-    public:
         static command make(std::str program) {
             return command{ .program = std::string::from(program) };
         }
@@ -218,7 +215,6 @@ namespace std::process {
             return error_of(last_errno());
         }
 
-    private:
         std::string program = default;
         std::darray<std::string> arguments = default;
         std::option<std::string> directory = std::none;
@@ -255,46 +251,46 @@ namespace std::process {
             argv.push(unsafe { cast::reinterpret<std::raw_ptr<u8>>(0usize) });
 
             mut std::raw::array<u64, 16> actions = default;     // posix_spawn_file_actions_t: 80 bytes
-            std::raw_ptr<mut u8> acts = unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(mut &actions) };
+            std::raw_ptr<mut u8> acts = unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut actions)) };
             std::string dev_null = c_text("/dev/null");
             std::str null_name = dev_null;
             mut std::array<i32, 2> out_pipe = [-1, -1];
             mut std::array<i32, 2> err_pipe = [-1, -1];
             unsafe {
-                _ = posix_spawn_file_actions_init(acts);
-                if (out == stream::discard) { _ = posix_spawn_file_actions_addopen(acts, 1, null_name.as_ptr(), o_rdwr, 0); }
-                if (err == stream::discard) { _ = posix_spawn_file_actions_addopen(acts, 2, null_name.as_ptr(), o_rdwr, 0); }
+                posix_spawn_file_actions_init(acts);
+                if (out == stream::discard) { posix_spawn_file_actions_addopen(acts, 1, null_name.as_ptr(), o_rdwr, 0); }
+                if (err == stream::discard) { posix_spawn_file_actions_addopen(acts, 2, null_name.as_ptr(), o_rdwr, 0); }
                 if (out == stream::capture) {
-                    _ = pipe2(cast::reinterpret<std::raw_ptr<mut i32>>(mut &out_pipe), o_cloexec);
-                    _ = posix_spawn_file_actions_adddup2(acts, out_pipe[1], 1);   // dup2 clears close-on-exec
+                    pipe2(cast::reinterpret<std::raw_ptr<mut i32>>(std::raw::address_of(mut out_pipe)), o_cloexec);
+                    posix_spawn_file_actions_adddup2(acts, out_pipe[1], 1);   // dup2 clears close-on-exec
                 }
                 if (err == stream::capture) {
-                    _ = pipe2(cast::reinterpret<std::raw_ptr<mut i32>>(mut &err_pipe), o_cloexec);
-                    _ = posix_spawn_file_actions_adddup2(acts, err_pipe[1], 2);
+                    pipe2(cast::reinterpret<std::raw_ptr<mut i32>>(std::raw::address_of(mut err_pipe)), o_cloexec);
+                    posix_spawn_file_actions_adddup2(acts, err_pipe[1], 2);
                 }
             }
             std::string c_dir = c_text(match (this.directory) { std::some(d) => d.as_str(), std::none => "", });
             std::str dir_text = c_dir;
             if (this.directory.is_some()) {
-                unsafe { _ = posix_spawn_file_actions_addchdir_np(acts, dir_text.as_ptr()); }
+                unsafe { posix_spawn_file_actions_addchdir_np(acts, dir_text.as_ptr()); }
             }
 
             mut i32 pid = 0;
             std::str file = texts[0];
             i32 code = unsafe {
-                posix_spawnp(mut &pid, file.as_ptr(), cast::reinterpret<std::raw_ptr<u8>>(acts), cast::reinterpret<std::raw_ptr<u8>>(0usize),
+                posix_spawnp(std::raw::address_of(mut pid), file.as_ptr(), cast::reinterpret<std::raw_ptr<u8>>(acts), cast::reinterpret<std::raw_ptr<u8>>(0usize),
                              argv.as_span().as_ptr(), edax_environ())
             };
             unsafe {
-                _ = posix_spawn_file_actions_destroy(acts);
+                posix_spawn_file_actions_destroy(acts);
                 // The parent keeps only the read ends.
-                if (out_pipe[1] >= 0) { _ = close(out_pipe[1]); }
-                if (err_pipe[1] >= 0) { _ = close(err_pipe[1]); }
+                if (out_pipe[1] >= 0) { close(out_pipe[1]); }
+                if (err_pipe[1] >= 0) { close(err_pipe[1]); }
             }
             if (code != 0) {
                 unsafe {
-                    if (out_pipe[0] >= 0) { _ = close(out_pipe[0]); }
-                    if (err_pipe[0] >= 0) { _ = close(err_pipe[0]); }
+                    if (out_pipe[0] >= 0) { close(out_pipe[0]); }
+                    if (err_pipe[0] >= 0) { close(err_pipe[0]); }
                 }
                 return std::error(error_of(code));
             }
@@ -311,12 +307,12 @@ namespace std::process {
         while (ends.out >= 0 || ends.err >= 0) {
             mut std::raw::array<u8, 16> fds = default;   // two struct pollfd { int fd; short events; short revents; }
             unsafe {
-                std::raw_ptr<mut i32> words = cast::reinterpret<std::raw_ptr<mut i32>>(mut &fds);
+                std::raw_ptr<mut i32> words = cast::reinterpret<std::raw_ptr<mut i32>>(std::raw::address_of(mut fds));
                 std::raw::write(words, ends.out);                       // a negative fd is ignored by poll
                 std::raw::write(cast::reinterpret<std::raw_ptr<mut u16>>(words).offset(2), 1u16);   // POLLIN
                 std::raw::write(words.offset(2), ends.err);
                 std::raw::write(cast::reinterpret<std::raw_ptr<mut u16>>(words).offset(6), 1u16);
-                if (poll(cast::reinterpret<std::raw_ptr<mut u8>>(mut &fds), 2, -1) < 0) {
+                if (poll(cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut fds)), 2, -1) < 0) {
                     if (last_errno() == eintr) { continue; }
                     break;
                 }
@@ -325,8 +321,8 @@ namespace std::process {
             if (ends.err >= 0) { ends.err = drain_once(ends.err, mut buffer, mut into.stderr); }
         }
         unsafe {
-            if (ends.out >= 0) { _ = close(ends.out); }
-            if (ends.err >= 0) { _ = close(ends.err); }
+            if (ends.out >= 0) { close(ends.out); }
+            if (ends.err >= 0) { close(ends.err); }
         }
     }
 
@@ -335,19 +331,19 @@ namespace std::process {
         mut std::raw::array<u8, 8> probe = default;
         mut i32 ready = 0;
         unsafe {
-            std::raw::write(cast::reinterpret<std::raw_ptr<mut i32>>(mut &probe), fd);
-            std::raw::write(cast::reinterpret<std::raw_ptr<mut u16>>(mut &probe).offset(2), 1u16);
-            ready = poll(cast::reinterpret<std::raw_ptr<mut u8>>(mut &probe), 1, 0);
+            std::raw::write(cast::reinterpret<std::raw_ptr<mut i32>>(std::raw::address_of(mut probe)), fd);
+            std::raw::write(cast::reinterpret<std::raw_ptr<mut u16>>(std::raw::address_of(mut probe)).offset(2), 1u16);
+            ready = poll(cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut probe)), 1, 0);
         }
         if (ready <= 0) { return fd; }
-        isize n = unsafe { read(fd, cast::reinterpret<std::raw_ptr<mut u8>>(mut &buffer), 4096) };
+        isize n = unsafe { read(fd, cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut buffer)), 4096) };
         if (n <= 0) {
             if (n < 0 && last_errno() == eintr) { return fd; }
-            unsafe { _ = close(fd); }
+            unsafe { close(fd); }
             return -1;
         }
         usize count = cast::saturate<usize>(n);
-        std::str chunk = unsafe { std::raw::str_from(cast::reinterpret<std::raw_ptr<u8>>(mut &buffer), count) };
+        std::str chunk = unsafe { std::raw::str_from(cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(mut buffer)), count) };
         into.push_str(chunk);
         return fd;
     }

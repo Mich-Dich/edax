@@ -6,7 +6,7 @@ i32 main() {
         .b = geo::geo_vec2{ .x = 4.0f32, .y = 5.0f32 } };
     unsafe {
         geo::geo_vec2 sum = geo::geo_add(s.a, s.b);
-        std::println(f"sum {sum.x} {sum.y}, length2 {geo::geo_length2(&s)}, C++{geo::geo_standard()}");
+        std::println(f"sum {sum.x} {sum.y}, length2 {geo::geo_length2(std::raw::address_of(s))}, C++{geo::geo_standard()}");
     }
     return 0;
 }

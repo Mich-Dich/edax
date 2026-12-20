@@ -40,19 +40,19 @@ namespace std::graphics::vulkan {
 
     private VkAccelerationStructureGeometryDataKHR geometry_data_of(VkAccelerationStructureGeometryTrianglesDataKHR t) {
         mut VkAccelerationStructureGeometryDataKHR d = VkAccelerationStructureGeometryDataKHR{};
-        unsafe { *cast::reinterpret<std::raw_ptr<mut VkAccelerationStructureGeometryTrianglesDataKHR>>(mut &d) = t; }
+        unsafe { *cast::reinterpret<std::raw_ptr<mut VkAccelerationStructureGeometryTrianglesDataKHR>>(std::raw::address_of(mut d)) = t; }
         return d;
     }
 
     private VkAccelerationStructureGeometryDataKHR box_data_of(VkAccelerationStructureGeometryAabbsDataKHR b) {
         mut VkAccelerationStructureGeometryDataKHR d = VkAccelerationStructureGeometryDataKHR{};
-        unsafe { *cast::reinterpret<std::raw_ptr<mut VkAccelerationStructureGeometryAabbsDataKHR>>(mut &d) = b; }
+        unsafe { *cast::reinterpret<std::raw_ptr<mut VkAccelerationStructureGeometryAabbsDataKHR>>(std::raw::address_of(mut d)) = b; }
         return d;
     }
 
     private VkAccelerationStructureGeometryDataKHR instance_data_of(VkAccelerationStructureGeometryInstancesDataKHR i) {
         mut VkAccelerationStructureGeometryDataKHR d = VkAccelerationStructureGeometryDataKHR{};
-        unsafe { *cast::reinterpret<std::raw_ptr<mut VkAccelerationStructureGeometryInstancesDataKHR>>(mut &d) = i; }
+        unsafe { *cast::reinterpret<std::raw_ptr<mut VkAccelerationStructureGeometryInstancesDataKHR>>(std::raw::address_of(mut d)) = i; }
         return d;
     }
 
@@ -115,8 +115,8 @@ namespace std::graphics::vulkan {
         }
         mut VkAccelerationStructureBuildSizesInfoKHR out = VkAccelerationStructureBuildSizesInfoKHR{};
         unsafe {
-            gpu.vk().vkGetAccelerationStructureBuildSizesKHR(gpu.handle(), VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &info_in,
-                                                             counts.as_ptr(), mut &out);
+            gpu.vk().vkGetAccelerationStructureBuildSizesKHR(gpu.handle(), VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, std::raw::address_of(info_in),
+                                                             counts.as_ptr(), std::raw::address_of(mut out));
         }
         return build_sizes{ .structure = out.accelerationStructureSize, .build_scratch = out.buildScratchSize,
                             .update_scratch = out.updateScratchSize };
@@ -172,7 +172,7 @@ namespace std::graphics::vulkan {
         }
         std::raw_ptr<VkAccelerationStructureBuildRangeInfoKHR> first_range = unsafe { ranges.as_span().as_ptr() };
         std::array<std::raw_ptr<VkAccelerationStructureBuildRangeInfoKHR>, 1> range_lists = [first_range];
-        unsafe { gpu.vk().vkCmdBuildAccelerationStructuresKHR(command_buffer, 1, &info_in, range_lists.as_span().as_ptr()); }
+        unsafe { gpu.vk().vkCmdBuildAccelerationStructuresKHR(command_buffer, 1, std::raw::address_of(info_in), range_lists.as_span().as_ptr()); }
     }
 
     template<std::graphics::api A>
@@ -233,8 +233,8 @@ namespace std::graphics::vulkan {
                 | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
             .dstAccessMask = VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR,
         };
-        VkDependencyInfo dependency = VkDependencyInfo{ .memoryBarrierCount = 1, .pMemoryBarriers = &barrier };
-        unsafe { gpu.vk().vkCmdPipelineBarrier2(command_buffer, &dependency); }
+        VkDependencyInfo dependency = VkDependencyInfo{ .memoryBarrierCount = 1, .pMemoryBarriers = std::raw::address_of(barrier) };
+        unsafe { gpu.vk().vkCmdPipelineBarrier2(command_buffer, std::raw::address_of(dependency)); }
     }
 
     template<std::graphics::api A>
@@ -244,14 +244,13 @@ namespace std::graphics::vulkan {
             .dst = to.handle(),
             .mode = VK_COPY_ACCELERATION_STRUCTURE_MODE_COMPACT_KHR,
         };
-        unsafe { gpu.vk().vkCmdCopyAccelerationStructureKHR(command_buffer, &info_in); }
+        unsafe { gpu.vk().vkCmdCopyAccelerationStructureKHR(command_buffer, std::raw::address_of(info_in)); }
     }
 
     // ---- acceleration structures -------------------------------------------------------------------
 
     template<std::graphics::api A>
     class acceleration_structure {
-    public:
         static std::result<acceleration_structure<A>, std::string> make(device<A>& gpu, structure_level level, u64 size, std::static_str name) {
             if (!gpu.info().ray_tracing) {
                 return std::error(std::string::from("the device has no ray tracing (info().ray_tracing)"));
@@ -273,7 +272,7 @@ namespace std::graphics::vulkan {
                 .type = kind,
             };
             mut u64 made = 0;
-            i32 r = unsafe { gpu.vk().vkCreateAccelerationStructureKHR(gpu.handle(), &info_in, nullptr, mut &made) };
+            i32 r = unsafe { gpu.vk().vkCreateAccelerationStructureKHR(gpu.handle(), std::raw::address_of(info_in), nullptr, std::raw::address_of(mut made)) };
             if (r != VK_SUCCESS) {
                 return std::error(std::format(f"vkCreateAccelerationStructureKHR failed ({r}) for '{name}'"));
             }
@@ -281,7 +280,7 @@ namespace std::graphics::vulkan {
                 gpu.set_name(VK_OBJECT_TYPE_ACCELERATION_STRUCTURE_KHR, made, name);
             }
             VkAccelerationStructureDeviceAddressInfoKHR address_info = VkAccelerationStructureDeviceAddressInfoKHR{ .accelerationStructure = made };
-            u64 where = unsafe { gpu.vk().vkGetAccelerationStructureDeviceAddressKHR(gpu.handle(), &address_info) };
+            u64 where = unsafe { gpu.vk().vkGetAccelerationStructureDeviceAddressKHR(gpu.handle(), std::raw::address_of(address_info)) };
             return std::ok(acceleration_structure<A>{ .gpu = gpu.clone(), .storage = move storage, .vk_structure = made,
                                                       .device_address = where, .bytes = size, .made_level = level });
         }
@@ -296,7 +295,6 @@ namespace std::graphics::vulkan {
             gpu.retire(retired_kind::acceleration_structure, vk_structure, allocation{});
         }
 
-    private:
         device<A> gpu;
         buffer<A> storage;
         u64 vk_structure;
@@ -309,14 +307,13 @@ namespace std::graphics::vulkan {
 
     template<std::graphics::api A>
     class compaction_queries {
-    public:
         static std::result<compaction_queries<A>, std::string> make(device<A>& gpu, u32 capacity) {
             VkQueryPoolCreateInfo info_in = VkQueryPoolCreateInfo{
                 .queryType = VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR,
                 .queryCount = capacity.max(1),
             };
             mut u64 made = 0;
-            i32 r = unsafe { gpu.vk().vkCreateQueryPool(gpu.handle(), &info_in, nullptr, mut &made) };
+            i32 r = unsafe { gpu.vk().vkCreateQueryPool(gpu.handle(), std::raw::address_of(info_in), nullptr, std::raw::address_of(mut made)) };
             if (r != VK_SUCCESS) {
                 return std::error(std::format(f"vkCreateQueryPool failed ({r}) for compaction"));
             }
@@ -343,7 +340,7 @@ namespace std::graphics::vulkan {
             sizes.resize(cast<usize>(written), 0);
             i32 r = unsafe {
                 gpu.vk().vkGetQueryPoolResults(gpu.handle(), this.pool, 0, written, cast<usize>(written) * 8,
-                    cast::reinterpret<std::raw_ptr<mut u8>>(mut &sizes[0]), 8, VK_QUERY_RESULT_64_BIT)
+                    cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut sizes[0])), 8, VK_QUERY_RESULT_64_BIT)
             };
             if (r != VK_SUCCESS) {
                 return std::none;
@@ -355,7 +352,6 @@ namespace std::graphics::vulkan {
             gpu.retire(retired_kind::query_pool, this.pool, allocation{});
         }
 
-    private:
         device<A> gpu;
         u64 pool;
         u32 capacity;
@@ -371,7 +367,7 @@ namespace std::graphics::vulkan {
         out.resize(size.max(1), 0);
         i32 r = unsafe {
             gpu.vk().vkGetRayTracingShaderGroupHandlesKHR(gpu.handle(), pipeline, first, count, size,
-                                                          cast::reinterpret<std::raw_ptr<mut u8>>(mut &out[0]))
+                                                          cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut out[0])))
         };
         if (r != VK_SUCCESS) {
             return std::error(std::format(f"vkGetRayTracingShaderGroupHandlesKHR failed ({r})"));
@@ -382,7 +378,6 @@ namespace std::graphics::vulkan {
 
     template<std::graphics::api A>
     class shader_binding_table {
-    public:
         static std::result<shader_binding_table<A>, std::string> make(device<A>& gpu, u64 pipeline, table_layout& layout) {
             gpu_info& info = gpu.info();
             if (!info.ray_tracing) {
@@ -454,14 +449,13 @@ namespace std::graphics::vulkan {
 
         void trace(u64 command_buffer, u32 width, u32 height, u32 depth) {
             unsafe {
-                gpu.vk().vkCmdTraceRaysKHR(command_buffer, &made_regions[0], &made_regions[1], &made_regions[2], &made_regions[3],
+                gpu.vk().vkCmdTraceRaysKHR(command_buffer, std::raw::address_of(made_regions[0]), std::raw::address_of(made_regions[1]), std::raw::address_of(made_regions[2]), std::raw::address_of(made_regions[3]),
                                            width, height, depth);
             }
         }
 
         std::array<VkStridedDeviceAddressRegionKHR, 4> regions() { return made_regions; }
 
-    private:
         device<A> gpu;
         buffer<A> table;
         std::array<VkStridedDeviceAddressRegionKHR, 4> made_regions;

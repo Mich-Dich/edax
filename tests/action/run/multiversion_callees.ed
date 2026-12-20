@@ -1,0 +1,19 @@
+// RUN: edaxc run %s
+// A @std::simd::multiversion copy calls copies of its callees made for the same CPU level: an f32x8 passed to a
+// helper arrives whole (at x86-64-v3 it travels in one ymm register, at the build's level in two xmm registers).
+import std;
+
+f32x8 twice_plus_one(f32x8 v, f32 k) { return v * f32x8::splat(k) + f32x8::splat(1.0); }
+
+f32x8 nested(f32x8 v) { return twice_plus_one(v, 2.0) + twice_plus_one(v, 0.0); }
+
+@std::simd::multiversion{ .levels = [std::build::cpu::x86_64, std::build::cpu::x86_64_v3] }
+f32 run(f32 start) {
+    f32x8 v = [start, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
+    return nested(v).reduce_add();
+}
+
+std::exit_code main() {
+    std::println(f"{run(0.5)} (73 expected)");
+    return std::exit_code::success;
+}

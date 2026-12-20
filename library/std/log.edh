@@ -55,21 +55,21 @@ namespace std::log {
     @std::cold
     void fatal(std::format_args message, implicit std::call_site where);
 
-    // --- asserts and validation ------------------------------------------------------------------
+    // --- ensure and validate ---------------------------------------------------------------------
 
     // For conditions that must hold (a broken invariant, a bug). When `condition` is false: logs
     // `failure` like `fatal` (written and flushed at once), stops in the debugger if one is
     // attached, and returns false, so the caller can recover:
     //
-    //     std::log::assert(index < count, f"index {index} out of {count}") else { return; }
+    //     std::log::ensure(index < count, f"index {index} out of {count}") else { return; }
     //
     // The condition is checked in every build mode. Unlike `run_time check`, it never ends the
     // program. With a `success` message, that message is logged at `trace` when the condition
     // holds.
     @std::check_result
-    bool assert(bool condition, std::format_args failure, implicit compile_time std::call_site where);
+    bool ensure(bool condition, std::format_args failure, implicit compile_time std::call_site where);
     @std::check_result
-    bool assert(bool condition, std::format_args success, std::format_args failure, implicit compile_time std::call_site where);
+    bool ensure(bool condition, std::format_args success, std::format_args failure, implicit compile_time std::call_site where);
 
     // For conditions that may fail at run time (bad input, a missing file). When `condition` is
     // false: logs `failure` at `error` and returns false:
@@ -280,7 +280,6 @@ namespace std::log {
     // stdout; `error` and `fatal` records go to stderr. On a terminal it shows the session's
     // live lines (std::log::status) under the records.
     class console : std::log::sink {
-    public:
         static std::unique_ptr<std::log::console> make();
         static std::unique_ptr<std::log::console> make_with(std::log::colors c);
         bool colored() override;
@@ -311,7 +310,6 @@ namespace std::log {
     // the records go is the file system's business (mount tables, rotation), not the log's:
     // `std::log::writer_sink::make(std::file::create(path)?, std::log::writer_options{})`.
     class writer_sink : std::log::sink {
-    public:
         template<type W : std::writer>
         static std::unique_ptr<std::log::writer_sink> make(W out, std::log::writer_options o);
         bool colored() override;
@@ -321,8 +319,7 @@ namespace std::log {
     }
 
     // The last lines a `memory` sink kept, readable from any thread (an in-game console).
-    class history : unsafe std::sendable, unsafe std::shareable {
-    public:
+    class history {
         static std::log::history make(usize capacity);
         // A copy of the lines, oldest first.
         std::darray<std::string> snapshot();
@@ -333,7 +330,6 @@ namespace std::log {
 
     // Keeps the last lines in a `history`.
     class memory : std::log::sink {
-    public:
         static std::unique_ptr<std::log::memory> make(std::log::history& into);
         bool colored() override;
         void write(std::log::record& r, std::str line) mut override;
@@ -361,7 +357,6 @@ namespace std::log {
     // and finish() write ordinary `info` records there, so a program needs no `if` for CI.
     // Redrawn by the log thread at most every 50 ms, cut to the terminal's width and height.
     class status {
-    public:
         // The live lines from now on: one line.
         void set(std::format_args line) mut;
         // The live lines from now on: several lines (the last ones are kept when the
@@ -378,7 +373,6 @@ namespace std::log {
     // flushes and destroys the sinks, and joins the thread. Changes travel through the same
     // queue as records, so they apply between the records sent before and after them.
     class session {
-    public:
         std::log::sink_id add(std::unique_ptr<std::log::sink> s, std::log::sink_options o) mut;
         void remove(std::log::sink_id id) mut;
         void set_level(std::log::sink_id id, std::log::level l) mut;

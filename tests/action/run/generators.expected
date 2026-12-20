@@ -25,30 +25,30 @@ drop guard
 0 9 9
 --- stderr
 warning[W4002]: implicit allocation of a std::string from a string literal
-  --> tests/action/run/generators.ed:51:32
+  --> tests/action/run/generators.ed:50:32
    |
-51 |     for (std::string w : words("w", 3)) {
+50 |     for (std::string w : words("w", 3)) {
    |                                ^^^ allocates
    = note: write 'std::string::from("...")' to make the allocation visible
 
 warning[W4002]: implicit allocation of a std::string from a string literal
-  --> tests/action/run/generators.ed:56:28
+  --> tests/action/run/generators.ed:55:28
    |
-56 |         mut auto g = words("e", 5);
+55 |         mut auto g = words("e", 5);
    |                            ^^^ allocates
    = note: write 'std::string::from("...")' to make the allocation visible
 
 warning[W4002]: implicit allocation of a std::string from a string literal
-  --> tests/action/run/generators.ed:61:32
+  --> tests/action/run/generators.ed:60:32
    |
-61 |     for (std::string w : words("b", 5)) {
+60 |     for (std::string w : words("b", 5)) {
    |                                ^^^ allocates
    = note: write 'std::string::from("...")' to make the allocation visible
 
 warning[W4002]: implicit allocation of a std::string from a string literal
-  --> tests/action/run/generators.ed:67:24
+  --> tests/action/run/generators.ed:66:24
    |
-67 |         auto g = words("u", 2);
+66 |         auto g = words("u", 2);
    |                        ^^^ allocates
    = note: write 'std::string::from("...")' to make the allocation visible
 

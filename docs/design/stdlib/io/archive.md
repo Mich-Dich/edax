@@ -52,13 +52,12 @@ error[E4210]: std::archive can't save the field 'p' of 'has_ptr': 'std::raw_ptr<
 ### Classes and custom formats
 ```edax
 class counter : std::archive::archivable {
-public:
     void save(mut std::archive::writer& out) override { out.write_u32(n); }
     std::result<void, std::archive::error> load(mut std::archive::reader& in) mut override {
         n = in.read_u32()?;
         return std::ok();
     }
-private:
+
     u32 n = 0;
 }
 ```

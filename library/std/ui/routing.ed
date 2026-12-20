@@ -2,7 +2,6 @@
 
 namespace std::ui::immediate {
     view class router {
-    public:
         std::windowing::routing on_event(std::windowing::event e, std::windowing::input_state& input) mut override {
             bool keyboard = this.ctx.wants_keyboard();
             bool mouse = this.ctx.wants_mouse();

@@ -487,7 +487,6 @@ namespace std::ui::plot {
     // ---- the plot scope ------------------------------------------------------------------------------------
 
     view class scope {
-    public:
         void axis_x(axis a) mut {
             this.x_axis = a;
         }
@@ -708,7 +707,6 @@ namespace std::ui::plot {
             draw_plot(mut this);
         }
 
-    private:
         // Starts an entry named `name`; false when the plot is full or the series is hidden.
         bool begin_entry(std::str name, kind what, mut usize& at) mut {
             if (!this.parent.open() || this.entry_count >= max_entries) {
@@ -1140,7 +1138,7 @@ namespace std::ui::plot {
             }
             if (!y_label.is_empty()) {
                 f32 ly = if (title.is_empty()) { b.y + pad * 0.5 } else { b.y + pad * 0.5 + 1.0 };
-                _ = g.text(std::ui::vec2{ .x = title_end, .y = ly }, y_label, label_style);
+                g.text(std::ui::vec2{ .x = title_end, .y = ly }, y_label, label_style);
             }
             // Grid and tick labels.
             std::ui::color grid = t.colors.border.with_alpha(0.55);
@@ -1154,7 +1152,7 @@ namespace std::ui::plot {
                 g.list.line(std::ui::vec2{ .x = area.x, .y = yy }, std::ui::vec2{ .x = area.right(), .y = yy }, 1.0, grid);
                 std::string text = y_label_text(ty, i, log_y);
                 f32 w = g.measure(text.as_str(), label_style).x;
-                _ = g.text(std::ui::vec2{ .x = area.x - pad - w, .y = yy - line * 0.6 }, text.as_str(), label_style);
+                g.text(std::ui::vec2{ .x = area.x - pad - w, .y = yy - line * 0.6 }, text.as_str(), label_style);
             }
             for (u32 i : 0..tx.count) {
                 f64 x = tx.at(i);
@@ -1167,11 +1165,11 @@ namespace std::ui::plot {
                 std::string text = tx.label(i);
                 f32 w = g.measure(text.as_str(), label_style).x;
                 f32 lx = (xx - w * 0.5).max(b.x + pad).min(b.right() - pad - w);
-                _ = g.text(std::ui::vec2{ .x = lx, .y = area.bottom() + pad * 0.5 }, text.as_str(), label_style);
+                g.text(std::ui::vec2{ .x = lx, .y = area.bottom() + pad * 0.5 }, text.as_str(), label_style);
             }
             if (!x_label.is_empty()) {
                 f32 w = g.measure(x_label, label_style).x;
-                _ = g.text(std::ui::vec2{ .x = area.x + (area.width - w) * 0.5, .y = area.bottom() + pad * 0.5 + line }, x_label, label_style);
+                g.text(std::ui::vec2{ .x = area.x + (area.width - w) * 0.5, .y = area.bottom() + pad * 0.5 + line }, x_label, label_style);
             }
             g.list.stroke(area, t.colors.border, 0.0, 1.0);
 
@@ -1198,12 +1196,12 @@ namespace std::ui::plot {
                     if (at.y >= area.y && at.y <= area.bottom()) {
                         // Above the line, or below it when it runs along the top.
                         f32 ly = if (at.y - line - 3.0 < area.y) { at.y + 3.0 } else { at.y - line - 3.0 };
-                        _ = g.text(std::ui::vec2{ .x = area.right() - w - pad * 0.5, .y = ly }, name, s);
+                        g.text(std::ui::vec2{ .x = area.right() - w - pad * 0.5, .y = ly }, name, s);
                     }
                 } else {
                     std::ui::vec2 at = to_screen(area, v, en.value, v.y_max);
                     if (at.x >= area.x && at.x <= area.right()) {
-                        _ = g.text(std::ui::vec2{ .x = at.x + 4.0, .y = area.y + 2.0 }, name, s);
+                        g.text(std::ui::vec2{ .x = at.x + 4.0, .y = area.y + 2.0 }, name, s);
                     }
                 }
             }
@@ -1360,7 +1358,7 @@ namespace std::ui::plot {
                 g.list.fill(sw, en.color, 2.0);
             }
             std::str name = names.slice(cast<usize>(en.name_from), cast<usize>(en.name_to));
-            _ = g.text(std::ui::vec2{ .x = sw.right() + pad, .y = r.y + 1.0 }, name, if (is_hidden) { off } else { s });
+            g.text(std::ui::vec2{ .x = sw.right() + pad, .y = r.y + 1.0 }, name, if (is_hidden) { off } else { s });
         }
     }
 
@@ -1562,14 +1560,14 @@ namespace std::ui::plot {
         g.list.shadow(box, t.radius.small, t.elevation(2), t.colors.shadow);
         g.list.fill(box, t.colors.surface_raised, t.radius.small);
         g.list.stroke(box, t.colors.border, t.radius.small, 1.0);
-        _ = g.text(std::ui::vec2{ .x = box.x + pad, .y = box.y + pad * 0.5 }, head_text.as_str(), head);
+        g.text(std::ui::vec2{ .x = box.x + pad, .y = box.y + pad * 0.5 }, head_text.as_str(), head);
         for (usize k : 0..found) {
             entry en = entries[which[k]];
             f32 y = box.y + pad * 0.5 + row * cast<f32>(cast::truncate<u16>(k + 1));
             g.list.fill(std::ui::rect{ .x = box.x + pad, .y = y + 4.0, .width = 8.0, .height = 8.0 }, en.color, 2.0);
             std::str name = names.slice(cast<usize>(en.name_from), cast<usize>(en.name_to));
             std::string text = std::format(f"{name}: {format_number(values[k], y_decimals)}");
-            _ = g.text(std::ui::vec2{ .x = box.x + pad + 14.0, .y = y }, text.as_str(), s);
+            g.text(std::ui::vec2{ .x = box.x + pad + 14.0, .y = y }, text.as_str(), s);
         }
     }
 
@@ -1647,7 +1645,7 @@ namespace std::ui::plot {
             f32 f = cast::round<f32>(fraction.clamp(0.0, 1.0));
             mut std::ui::painter p = this.painter();
             if (!label.is_empty()) {
-                std::string caps = std::ui::upper(label);
+                std::string caps = label.to_upper();
                 _ = p.text(std::ui::vec2{ .x = r.x, .y = r.y }, caps.as_str(), over);
             }
             p.list.arc(c, radius, from, to, thick, t.colors.border);
@@ -1691,11 +1689,11 @@ namespace std::ui::plot {
                 g.list.shadow(r, t.radius.medium, t.elevation(1), t.colors.shadow);
                 g.list.fill(r, t.colors.surface_raised, t.radius.medium);
                 g.list.stroke(r, t.colors.border, t.radius.medium, 1.0);
-                _ = g.text(std::ui::vec2{ .x = r.x + pad, .y = r.y + pad }, label, label_style);
+                g.text(std::ui::vec2{ .x = r.x + pad, .y = r.y + pad }, label, label_style);
                 f32 w = g.text(std::ui::vec2{ .x = r.x + pad, .y = r.y + pad + label_height }, number_text.as_str(), big);
                 if (options.unit != "") {
                     f32 unit_h = g.faces.line_height(unit_style);
-                    _ = g.text(std::ui::vec2{ .x = r.x + pad + w + 6.0, .y = r.y + pad + label_height + big_height - unit_h - 2.0 }, options.unit, unit_style);
+                    g.text(std::ui::vec2{ .x = r.x + pad + w + 6.0, .y = r.y + pad + label_height + big_height - unit_h - 2.0 }, options.unit, unit_style);
                 }
             }
             if (spark > 0.0) {

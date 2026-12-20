@@ -28,7 +28,8 @@
 // a reroute point moves it, Alt and a click on one removes it; a double click on a link is reported in
 // `edits.link_double_click` (a program puts a reroute dot, a node with node_look.dot, there).
 // Keys (while the canvas has the focus): Delete removes the selection, Ctrl+A selects every node,
-// F fits the view to the selection (or to everything), Ctrl+D asks to duplicate the selection.
+// F fits the view to the selection (or to everything), Ctrl+D asks to duplicate the selection, the arrow keys move the
+// selected nodes a step of the snap grid (of the grid while nothing snaps) each press.
 //
 // The look is the style in `view_state.look`: sizes, how links run (curves, subway lines in 8
 // directions with rounded or sharp corners, straight), the grid (also in levels of 5 that follow
@@ -414,10 +415,21 @@ namespace std::ui::nodes {
         std::darray<node_place> boxes = default;
         std::darray<link_place> links = default;
         std::darray<u64> linked_now = default;
+        // place_link's lookups of this frame's first `pins_indexed` pins: where each is in `pins` by id (inputs and outputs
+        // apart), how many outputs each node has, and each output's place among its node's outputs.
+        std::hash_map<u64, usize> input_at = default;
+        std::hash_map<u64, usize> output_at = default;
+        std::hash_map<u64, u32> outputs_of = default;
+        std::darray<u32> output_number = default;
+        usize pins_indexed = 0;
         // The links' polylines, and room for routing one.
         std::darray<std::ui::vec2> path = default;
         std::darray<std::ui::vec2> corners = default;
         std::darray<u32> marks = default;
+        // The links' points as separate_links left them in an earlier frame, relative to the first point, and a hash of
+        // what they were made from: while it stays the same (the view only moved), they are used again.
+        u64 separated_key = 0;
+        std::darray<std::ui::vec2> separated = default;
         std::darray<reroute_place> reroutes = default;
         // A press on a node or a frame's title or corner, decided at finish() (a widget in the
         // node may take it).
@@ -492,7 +504,6 @@ namespace std::ui::nodes {
 
     // A node being built: its pins and its body, top to bottom. Ends at its `}`.
     view class node_view {
-    public:
         // An input pin on the left edge, with its label.
         void input(u64 pin, std::str label, pin_style style) mut;
         // An output pin on the right edge, its label right-aligned.
@@ -535,7 +546,6 @@ namespace std::ui::nodes {
     // A node editor in a scope's window. Declare frames first, then nodes (with their pins), then
     // links; finish() ends it and reports the edits.
     view class editor {
-    public:
         // A comment frame: a coloured box with a title over the nodes declared after it; dragging
         // its title moves it and the nodes inside, its corner resizes it. `area` is in canvas units.
         frame_view frame(u64 id, mut std::ui::rect& area, std::str title, std::ui::color tint) mut;

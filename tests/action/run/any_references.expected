@@ -1,0 +1,9 @@
+exit: 0
+--- stdout
+health 75
+name crate
+not a health
+health 75
+unknown
+true
+--- stderr

@@ -29,7 +29,7 @@ namespace gallery {
     void pill(mut ui::draw_list& list, mut ui::fonts& fonts, ui::rect r, ui::color fill, ui::text_style label, std::str text) {
         list.fill(r, fill, r.height * 0.5);
         ui::vec2 size = fonts.measure(text, label);
-        _ = list.text(mut fonts, ui::vec2{ .x = (r.x + (r.width - size.x) * 0.5).round(), .y = (r.y + (r.height - size.y) * 0.5).round() }, text, label);
+        list.text(mut fonts, ui::vec2{ .x = (r.x + (r.width - size.x) * 0.5).round(), .y = (r.y + (r.height - size.y) * 0.5).round() }, text, label);
     }
 
     // A button: `kind` 0 primary, 1 secondary, 2 ghost, 3 danger.
@@ -49,7 +49,7 @@ namespace gallery {
             list.stroke(r, t.colors.danger.with_alpha(0.4), t.radius.medium, 1.0);
         }
         ui::text_style styled = ui::text_style{ .face = label.face, .size = label.size, .line_height = label.line_height, .color = text_color };
-        _ = list.text(mut fonts, ui::vec2{ .x = r.x + t.space.l, .y = (r.y + (r.height - size.y) * 0.5).round() }, text, styled);
+        list.text(mut fonts, ui::vec2{ .x = r.x + t.space.l, .y = (r.y + (r.height - size.y) * 0.5).round() }, text, styled);
         return r.width;
     }
 
@@ -75,7 +75,7 @@ namespace gallery {
         list.circle(knob, 9.0, color_white());
         list.circle_stroke(knob, 9.0, t.colors.primary, 2.0);
         ui::text_style s = t.style(ui::text_role::code, t.colors.text_muted);
-        _ = list.text(mut fonts, ui::vec2{ .x = r.right() + t.space.m, .y = r.y + (r.height - fonts.line_height(s)) * 0.5 }, value, s);
+        list.text(mut fonts, ui::vec2{ .x = r.right() + t.space.m, .y = r.y + (r.height - fonts.line_height(s)) * 0.5 }, value, s);
     }
 
     ui::color color_white() {
@@ -96,8 +96,8 @@ namespace gallery {
         // Header: an avatar, a title, a caption and a badge.
         list.image(pics.landscape, ui::rect{ .x = x, .y = y, .width = 44.0, .height = 44.0 }, ui::rect{ .x = 0.55, .y = 0.15, .width = 0.35, .height = 0.5 }, color_white(), 22.0);
         list.circle_stroke(ui::vec2{ .x = x + 22.0, .y = y + 22.0 }, 22.0, t.colors.primary, 2.0);
-        _ = list.text(mut fonts, ui::vec2{ .x = x + 58.0, .y = y + 1.0 }, "Player", t.style(ui::text_role::title, t.colors.text));
-        _ = list.text(mut fonts, ui::vec2{ .x = x + 58.0, .y = y + 24.0 }, "entity #128 · last saved 2 min ago", t.style(ui::text_role::caption, t.colors.text_muted));
+        list.text(mut fonts, ui::vec2{ .x = x + 58.0, .y = y + 1.0 }, "Player", t.style(ui::text_role::title, t.colors.text));
+        list.text(mut fonts, ui::vec2{ .x = x + 58.0, .y = y + 24.0 }, "entity #128 · last saved 2 min ago", t.style(ui::text_role::caption, t.colors.text_muted));
         ui::text_style badge = t.style(ui::text_role::caption, t.colors.success);
         pill(mut list, mut fonts, ui::rect{ .x = box.right() - pad - 72.0, .y = y + 10.0, .width = 72.0, .height = 24.0 }, t.colors.success.with_alpha(0.15),
              ui::text_style{ .face = ui::font_face::semibold, .size = badge.size, .line_height = 1.0, .color = badge.color }, "dynamic");
@@ -108,7 +108,7 @@ namespace gallery {
         list.image(pics.landscape, picture, ui::rect{ .width = 1.0, .height = 1.0 }, color_white(), t.radius.medium);
         ui::rect shade = ui::rect{ .x = picture.x, .y = picture.bottom() - 56.0, .width = picture.width, .height = 56.0 };
         list.fill_gradient(shade, ui::color::black().with_alpha(0.0), ui::color::black().with_alpha(0.55), t.radius.medium);
-        _ = list.text(mut fonts, ui::vec2{ .x = picture.x + t.space.m, .y = picture.bottom() - 34.0 }, "Level 03 · Dusk valley", t.style(ui::text_role::label, color_white()));
+        list.text(mut fonts, ui::vec2{ .x = picture.x + t.space.m, .y = picture.bottom() - 34.0 }, "Level 03 · Dusk valley", t.style(ui::text_role::label, color_white()));
         y += picture.height + t.space.l;
 
         // Body text, wrapped.
@@ -119,20 +119,20 @@ namespace gallery {
 
         // Settings rows: label, control.
         ui::text_style label = t.style(ui::text_role::body, t.colors.text);
-        _ = list.text(mut fonts, ui::vec2{ .x = x, .y = y }, "Can jump", label);
+        list.text(mut fonts, ui::vec2{ .x = x, .y = y }, "Can jump", label);
         toggle(mut list, t, ui::vec2{ .x = box.right() - pad - 40.0, .y = y }, true);
         y += 34.0;
-        _ = list.text(mut fonts, ui::vec2{ .x = x, .y = y }, "God mode", label);
+        list.text(mut fonts, ui::vec2{ .x = x, .y = y }, "God mode", label);
         toggle(mut list, t, ui::vec2{ .x = box.right() - pad - 40.0, .y = y }, false);
         y += 34.0;
-        _ = list.text(mut fonts, ui::vec2{ .x = x, .y = y }, "Speed", label);
+        list.text(mut fonts, ui::vec2{ .x = x, .y = y }, "Speed", label);
         slider(mut list, mut fonts, t, ui::rect{ .x = x + 120.0, .y = y - 2.0, .width = 250.0, .height = 24.0 }, 0.35, "7.0 m/s");
         y += 34.0;
-        _ = list.text(mut fonts, ui::vec2{ .x = x, .y = y }, "Health", label);
+        list.text(mut fonts, ui::vec2{ .x = x, .y = y }, "Health", label);
         ui::rect bar = ui::rect{ .x = x + 120.0, .y = y + 6.0, .width = 250.0, .height = 10.0 };
         list.fill(bar, t.colors.surface_sunken, 5.0);
         list.fill_gradient(ui::rect{ .x = bar.x, .y = bar.y, .width = bar.width * progress, .height = bar.height }, t.colors.success.lighter(0.08), t.colors.success, 5.0);
-        _ = list.text(mut fonts, ui::vec2{ .x = bar.right() + t.space.m, .y = y }, "72 / 100", t.style(ui::text_role::code, t.colors.text_muted));
+        list.text(mut fonts, ui::vec2{ .x = bar.right() + t.space.m, .y = y }, "72 / 100", t.style(ui::text_role::code, t.colors.text_muted));
         y += 34.0;
 
         // A small line chart.
@@ -156,7 +156,7 @@ namespace gallery {
         bx += button(mut list, mut fonts, t, ui::vec2{ .x = bx, .y = y }, "Save", 0) + t.space.s;
         bx += button(mut list, mut fonts, t, ui::vec2{ .x = bx, .y = y }, "Cancel", 1) + t.space.s;
         bx += button(mut list, mut fonts, t, ui::vec2{ .x = bx, .y = y }, "Reset", 2) + t.space.s;
-        _ = button(mut list, mut fonts, t, ui::vec2{ .x = box.right() - pad - 82.0, .y = y }, "Delete", 3);
+        button(mut list, mut fonts, t, ui::vec2{ .x = box.right() - pad - 82.0, .y = y }, "Delete", 3);
     }
 
     // The colour roles of a theme as swatches.
@@ -169,7 +169,7 @@ namespace gallery {
             list.fill(r, colors[i], 6.0);
             list.stroke(r, t.colors.text.with_alpha(0.15), 6.0, 1.0);
         }
-        _ = list.text(mut fonts, ui::vec2{ .x = at.x + 250.0, .y = at.y + 3.0 }, if (t.mode == ui::brightness::dark) { "dark" } else { "light" },
+        list.text(mut fonts, ui::vec2{ .x = at.x + 250.0, .y = at.y + 3.0 }, if (t.mode == ui::brightness::dark) { "dark" } else { "light" },
                       t.style(ui::text_role::caption, t.colors.text_muted));
     }
 
@@ -275,7 +275,7 @@ std::exit_code main(std::span<std::str> args) {
                     std::image::rgba8 shot = renderer.read_pixels(frame);
                     std::darray<u8> png = std::image::encode_png(shot);
                     mut std::file out = std::file::create(path).expect("the screenshot file");
-                    _ = out.write(unsafe { std::raw::str_from(&png[0], png.length()) });
+                    _ = out.write(unsafe { std::raw::str_from(std::raw::address_of(png[0]), png.length()) });
                     std::println(f"{list.vertices.length()} vertices, {list.indices.length() / 3} triangles, {list.commands.length()} draw calls, atlas {fonts.atlas_width()}x{fonts.atlas_height()}");
                     finished = true;
                 },

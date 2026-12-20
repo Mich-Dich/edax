@@ -21,7 +21,7 @@ void main() {
     }
     std::unique_ptr<block> boxed = std::unique_ptr<block>::make(local);
     mut usize at = 0;
-    unsafe { at = cast::reinterpret<usize>(&local); }
+    unsafe { at = cast::reinterpret<usize>(std::raw::address_of(local)); }
     std::println(f"size {std::size_of<block>()}, align {std::align_of<block>()}");
     std::println(f"stack aligned: {at % 32 == 0}, boxed b = {boxed->b}, {many.length()} in a darray");
     light l = light{ .intensity = 2.0, .range = 10.0 };

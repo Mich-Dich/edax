@@ -209,7 +209,6 @@ namespace std::windowing {
     // "This frame" means: between the window's last two drain_events calls. Each drain_events
     // starts a new frame.
     class input_state {
-    public:
         // Whether `k` is held down.
         bool key_down(key k);
         // Whether `k` went down this frame (repeats don't count).

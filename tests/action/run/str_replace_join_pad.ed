@@ -1,0 +1,34 @@
+// RUN: edaxc run %s
+// std::str's replace, replace_first, count, repeat, pad_left, pad_right, trim_start, trim_end, and std::join.
+import std;
+
+void show(std::str s) { std::print(f"[{s}] "); }
+
+i32 main() {
+    std::str path = "boat/hull/keel";
+    show(path.replace("/", "::").as_str());
+    show(path.replace_first("/", ": ").as_str());
+    show(path.replace("", "x").as_str());
+    show(path.replace("sail", "x").as_str());
+    std::string owned = std::string::from("aaaa");
+    show(owned.replace("aa", "b").as_str());
+    std::println("");
+    std::println(f"{owned.count("aa")} {path.count("/")} {path.count("")}");
+    show("ab".repeat(3).as_str());
+    show("ab".repeat(0).as_str());
+    show("7".pad_left(3).as_str());
+    show("grüß".pad_right(6).as_str());
+    show("longer".pad_left(2).as_str());
+    show("  x  ".trim_start());
+    show("  x  ".trim_end());
+    std::println("");
+    mut std::darray<std::string> names = default;
+    names.push(std::string::from("dinghy"));
+    names.push(std::string::from("catamaran"));
+    show(std::join(names.as_span(), ", ").as_str());
+    show(std::join(path.split('/').as_span(), " > ").as_str());
+    std::darray<std::str> none = default;
+    show(std::join(none.as_span(), ",").as_str());
+    std::println("");
+    return 0;
+}

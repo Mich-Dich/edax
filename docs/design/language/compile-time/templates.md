@@ -79,7 +79,6 @@ the call's arguments like a function's:
 ```edax
 template<type T>
 class darray {
-public:
     template<type F>
     void retain(F keep) mut;           // keep: a lambda, deduced at each call
 }
@@ -122,17 +121,19 @@ std::string describe(T value) {
 Names in a template body are looked up **where the template is written** (see [Namespaces](../organization/namespaces.md)), never where it's instantiated. Behaviour that depends on `T` comes from `T`'s members and from the constraints' interfaces, so code at the instantiation site can't change which function a template calls.
 
 ### Associated types
+> **Experimental:** implemented, but the rules may still change.
+
 An interface can declare a type that each implementer chooses:
 ```edax
-interface iterable {
+interface source {
     type element;
     std::option<element> next() mut;
 }
 
-template<type C : iterable>
-usize count_matching(mut C& items, C::element& wanted) { ... }
+template<type S : source>
+usize count_matching(mut S& values, S::element& wanted) { ... }
 ```
-- An implementer writes `type element = u32;` in its body (a template can write `type element = T;`). In a template constrained by the interface, `C::element` is that type; outside, `counter::element` and `repeat<f64>::element` name it.
+- An implementer writes `type element = u32;` in its body (a template can write `type element = T;`). In a template constrained by the interface, `S::element` is that type; outside, `counter::element` and `repeat<f64>::element` name it.
 - Any struct or class may declare `type name = T;`, used as `name` in its body and `owner::name` outside. Only an interface may leave the type out (`type element;`); a type implementing the interface that doesn't give it is an error.
 
 ### Implementing an interface for an existing type
@@ -155,6 +156,8 @@ implement geometry::point for math::vec3 {
 - `template<std::static_str S>` takes a text: `std::name<"player">`, `units::quantity<f32, "m/s">`. Two instances are the same when the texts are equal.
 
 ### Distinct types
+> **Experimental:** implemented, but the rules may still change.
+
 `distinct type meters = f32;` is a new type with `f32`'s layout. Nothing converts implicitly: `cast<meters>(x)` and `cast<f32>(m)` are the only conversions (also at compile time), and only between the type and its underlying type. `meters{...}` is an error: the value has no named fields.
 ```edax
 @std::derive::arithmetic

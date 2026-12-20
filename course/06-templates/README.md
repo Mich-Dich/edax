@@ -135,17 +135,17 @@ in a template body rejects an instance with your own message, at the line that a
 
 ## 6. Type aliases and distinct types
 
-C++'s `using id = std::uint16_t;` is a compile-time constant whose value is a type:
+C++'s `using id = std::uint16_t;` is `type id = u16;` at file or namespace scope:
 
 ```edax
-compile_time type vec2i = vec2<i32>;     // an alias: the same type, another name
-compile_time type id = u16;
+type vec2i = vec2<i32>;                 // an alias: the same type, another name
+type id = u16;
 
 vec2i p = vec2i{ .x = 3, .y = -1 };      // builds values like the type itself
 id biggest = id::max;                    // and reaches its static members and limits
 ```
 
-Types are values at compile time, so an alias can also be *computed* by a `compile_time` function (lesson 8). Write aliases at file or namespace scope.
+`type x = ...;` is the short form of `compile_time type x = ...;`: types are values at compile time, so an alias can also be *computed* by a `compile_time` function (lesson 8). Inside a function, write the long form.
 
 When you want the opposite, a **new** type with the same layout that does *not* mix with the original, use `distinct type`:
 
@@ -176,7 +176,7 @@ Examples: [`aliases.ed`](examples/aliases.ed), [`err_distinct.ed`](examples/err_
 | `template<typename... A>` + fold | `template<type... A>` + `for compile_time` |
 | `sizeof...(A)` | `values.length()` |
 | `static_assert` in a template | `compile_time check (...) else "...";` |
-| `using id = uint16_t;` | `compile_time type id = u16;` |
+| `using id = uint16_t;` | `type id = u16;` |
 | strong typedef wrapper | `distinct type meters = f32;` |
 
 ---
@@ -233,7 +233,7 @@ Keep `mut std::option<T&> best = std::none;` and loop with `for (T& v : values)`
 2. Call `largest` on a span of a struct of yours. Then add `std::ordering operator<=>(...)` to the struct.
 3. Remove `: std::comparable` from `largest`, and call it with the struct again. Compare the two error messages.
 4. `ring<std::unique_ptr<u32>, 2>`: does it work? (The elements are never cloned.)
-5. Add `compile_time type names = ring<std::string, 3>;` and declare `recent` with it.
+5. Add `type names = ring<std::string, 3>;` and declare `recent` with it.
 
 <details>
 <summary>What happens</summary>

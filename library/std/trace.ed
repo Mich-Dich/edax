@@ -263,8 +263,8 @@ namespace std::trace {
     private usize own_base() {
         mut trace_dl_info info = trace_dl_info{};
         unsafe {
-            std::raw_ptr<u8> self = cast::reinterpret<std::raw_ptr<u8>>(&recording);
-            if (dladdr(self, mut &info) == 0) { return 0; }
+            std::raw_ptr<u8> self = cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(recording));
+            if (dladdr(self, std::raw::address_of(mut info)) == 0) { return 0; }
             return cast::reinterpret<usize>(info.base);
         }
     }
@@ -328,7 +328,7 @@ namespace std::trace {
             mut std::string text = std::format(f"{getpid()}:{image_stamp()}:{address}");
             text.push('\0');
             std::str value = text;
-            _ = setenv(c"EDAX_TRACE_HUB", value.as_ptr(), 1);
+            setenv(c"EDAX_TRACE_HUB", value.as_ptr(), 1);
             return address;
         }
     }
@@ -352,18 +352,18 @@ namespace std::trace {
             std::fn_ptr<void(std::raw_ptr<u8>)> on_exit = [](std::raw_ptr<u8> value) -> void {
                 unsafe {
                     if (value) {
-                        std::raw::atomic_store(&(*buffer_at(cast::reinterpret<usize>(value))).retired, 1, std::memory_order::release);
+                        std::raw::atomic_store(std::raw::address_of((*buffer_at(cast::reinterpret<usize>(value))).retired), 1, std::memory_order::release);
                     }
                 }
             };
-            if (pthread_key_create(mut &key, on_exit) == 0) { exit_key.store(cast<u64>(key) + 1, std::memory_order::release); }
+            if (pthread_key_create(std::raw::address_of(mut key), on_exit) == 0) { exit_key.store(cast<u64>(key) + 1, std::memory_order::release); }
             if (mirror) {
-                std::raw::write(mirror, trace_mirror{ .flag = cast::reinterpret<usize>(&recording), .owner = own_base(), .exit_key = exit_key.load(std::memory_order::acquire) });
-                lock_word(&(*hub).list_lock);
+                std::raw::write(mirror, trace_mirror{ .flag = cast::reinterpret<usize>(std::raw::address_of(recording)), .owner = own_base(), .exit_key = exit_key.load(std::memory_order::acquire) });
+                lock_word(std::raw::address_of((*hub).list_lock));
                 (*mirror).next = (*hub).mirrors;
                 (*hub).mirrors = mirror;
                 recording.store((*hub).on, std::memory_order::relaxed);
-                unlock_word(&(*hub).list_lock);
+                unlock_word(std::raw::address_of((*hub).list_lock));
             }
         }
         return found;
@@ -390,7 +390,7 @@ namespace std::trace {
         mut u32 spins = 0;
         while (true) {
             mut u32 expected = 0;
-            if (std::raw::atomic_compare_exchange(word, mut &expected, 1, std::memory_order::acquire, std::memory_order::relaxed, false)) { return; }
+            if (std::raw::atomic_compare_exchange(word, std::raw::address_of(mut expected), 1, std::memory_order::acquire, std::memory_order::relaxed, false)) { return; }
             if (spins < 64) {
                 std::raw::spin_hint();
                 spins += 1;
@@ -414,14 +414,14 @@ namespace std::trace {
         if (at == 0) { return; }
         unsafe {
             std::raw_ptr<mut trace_hub> hub = hub_at(at);
-            lock_word(&(*hub).list_lock);
+            lock_word(std::raw::address_of((*hub).list_lock));
             (*hub).on = on;
             mut std::raw_ptr<mut trace_mirror> m = (*hub).mirrors;
             while (m) {
                 std::raw::atomic_store(cast::reinterpret<std::raw_ptr<mut u32>>((*m).flag), on, std::memory_order::relaxed);
                 m = (*m).next;
             }
-            unlock_word(&(*hub).list_lock);
+            unlock_word(std::raw::address_of((*hub).list_lock));
         }
     }
 
@@ -448,7 +448,7 @@ namespace std::trace {
             std::raw_ptr<mut trace_hub> hub = hub_at(at);
             u64 slots = (*hub).slots;
             mut std::raw_ptr<mut u8> memory = nullptr;
-            if (posix_memalign(mut &memory, 64, std::size_of<trace_buffer>()) != 0 || !memory) { return 0; }
+            if (posix_memalign(std::raw::address_of(mut memory), 64, std::size_of<trace_buffer>()) != 0 || !memory) { return 0; }
             std::raw_ptr<mut u64> words = cast::reinterpret<std::raw_ptr<mut u64>>(malloc(cast::truncate<usize>(slots * 16)));
             if (!words) {
                 free(memory);
@@ -456,18 +456,18 @@ namespace std::trace {
             }
             std::raw_ptr<mut trace_buffer> b = cast::reinterpret<std::raw_ptr<mut trace_buffer>>(memory);
             std::raw::write(b, trace_buffer{ .words = words, .mask = slots - 1, .thread = cast::saturate<u64>(gettid()), .owner = own_base() });
-            std::raw_ptr<mut u8> name = cast::reinterpret<std::raw_ptr<mut u8>>(&(*b).name);
+            std::raw_ptr<mut u8> name = cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of((*b).name));
             if (pthread_getname_np(pthread_self(), name, 32) == 0) {
                 mut u64 length = 0;
                 while (length < 31 && *name.offset(cast::truncate<usize>(length)) != 0) { length += 1; }
                 (*b).name_length = length;
             }
-            lock_word(&(*hub).list_lock);
+            lock_word(std::raw::address_of((*hub).list_lock));
             (*b).next = (*hub).buffers;
             (*hub).buffers = b;
-            unlock_word(&(*hub).list_lock);
+            unlock_word(std::raw::address_of((*hub).list_lock));
             u64 key = exit_key.load(std::memory_order::acquire);
-            if (key != 0) { _ = pthread_setspecific(cast::truncate<u32>(key - 1), cast::reinterpret<std::raw_ptr<u8>>(b)); }
+            if (key != 0) { pthread_setspecific(cast::truncate<u32>(key - 1), cast::reinterpret<std::raw_ptr<u8>>(b)); }
             own_buffer = cast::reinterpret<usize>(b);
             return own_buffer;
         }
@@ -490,12 +490,12 @@ namespace std::trace {
 
     @std::inline_always
     private unsafe u64 written(std::raw_ptr<mut trace_buffer> b) {
-        return std::raw::atomic_load(&(*b).head, std::memory_order::relaxed);
+        return std::raw::atomic_load(std::raw::address_of((*b).head), std::memory_order::relaxed);
     }
 
     @std::inline_always
     private unsafe void publish(std::raw_ptr<mut trace_buffer> b, u64 head) {
-        std::raw::atomic_store(&(*b).head, head, std::memory_order::release);
+        std::raw::atomic_store(std::raw::address_of((*b).head), head, std::memory_order::release);
     }
 
     // Whether `needed` more slots fit after `head`, besides the slots kept for the ends of open zones.
@@ -509,9 +509,9 @@ namespace std::trace {
     // The ring looked full: reads the collector's position; counts a lost record when it is full.
     @std::cold
     private unsafe bool look_again(std::raw_ptr<mut trace_buffer> b, u64 want) {
-        (*b).cached_tail = std::raw::atomic_load(&(*b).tail, std::memory_order::acquire);
+        (*b).cached_tail = std::raw::atomic_load(std::raw::address_of((*b).tail), std::memory_order::acquire);
         if (want - (*b).cached_tail <= (*b).mask + 1) { return true; }
-        std::raw::atomic_store(&(*b).lost, (*b).lost + 1, std::memory_order::relaxed);
+        std::raw::atomic_store(std::raw::address_of((*b).lost), (*b).lost + 1, std::memory_order::relaxed);
         return false;
     }
 
@@ -581,12 +581,10 @@ namespace std::trace {
     }
 
     class zone {
-    public:
         ~zone() {
             if (this.live) { put_end(); }
         }
 
-    private:
         // Whether the begin was written (the end then is too).
         bool live = false;
         // A zone ends on the thread it began on.
@@ -727,11 +725,11 @@ namespace std::trace {
         unsafe {
             std::raw_ptr<mut trace_buffer> b = buffer_at(at);
             if (allocated) {
-                std::raw::atomic_store(&(*b).allocated, (*b).allocated + cast<u64>(bytes), std::memory_order::relaxed);
-                std::raw::atomic_store(&(*b).allocations, (*b).allocations + 1, std::memory_order::relaxed);
+                std::raw::atomic_store(std::raw::address_of((*b).allocated), (*b).allocated + cast<u64>(bytes), std::memory_order::relaxed);
+                std::raw::atomic_store(std::raw::address_of((*b).allocations), (*b).allocations + 1, std::memory_order::relaxed);
             } else {
-                std::raw::atomic_store(&(*b).freed, (*b).freed + cast<u64>(bytes), std::memory_order::relaxed);
-                std::raw::atomic_store(&(*b).frees, (*b).frees + 1, std::memory_order::relaxed);
+                std::raw::atomic_store(std::raw::address_of((*b).freed), (*b).freed + cast<u64>(bytes), std::memory_order::relaxed);
+                std::raw::atomic_store(std::raw::address_of((*b).frees), (*b).frees + 1, std::memory_order::relaxed);
             }
         }
     }
@@ -743,9 +741,9 @@ namespace std::trace {
         if (at == 0) { return ""; }
         unsafe {
             std::raw_ptr<mut trace_hub> hub = hub_at(at);
-            lock_word(&(*hub).list_lock);
+            lock_word(std::raw::address_of((*hub).list_lock));
             std::static_str kept = intern_locked(hub, text);
-            unlock_word(&(*hub).list_lock);
+            unlock_word(std::raw::address_of((*hub).list_lock));
             return kept;
         }
     }
@@ -804,31 +802,31 @@ namespace std::trace {
         if (at == 0) { return; }
         unsafe {
             std::raw_ptr<mut trace_hub> hub = hub_at(at);
-            lock_word(&(*hub).drain_lock);
+            lock_word(std::raw::address_of((*hub).drain_lock));
             u64 ticks = tick();
             u64 now = now_ns();
             mut calibration c = calibration{ .tick_base = (*hub).tick_base, .ns_base = (*hub).ns_base };
             if (ticks > c.tick_base + 1000 && now > c.ns_base) {
                 c.scale = cast::round<f64>(now - c.ns_base) / cast::round<f64>(ticks - c.tick_base);
             }
-            lock_word(&(*hub).list_lock);
+            lock_word(std::raw::address_of((*hub).list_lock));
             mut std::raw_ptr<mut trace_buffer> b = (*hub).buffers;
-            unlock_word(&(*hub).list_lock);
+            unlock_word(std::raw::address_of((*hub).list_lock));
             while (b) {
                 std::raw_ptr<mut trace_buffer> next = (*b).next;
                 read_buffer(mut r, b, c);
-                if (std::raw::atomic_load(&(*b).retired, std::memory_order::acquire) != 0 && (*b).tail == std::raw::atomic_load(&(*b).head, std::memory_order::acquire)) {
+                if (std::raw::atomic_load(std::raw::address_of((*b).retired), std::memory_order::acquire) != 0 && (*b).tail == std::raw::atomic_load(std::raw::address_of((*b).head), std::memory_order::acquire)) {
                     unlink(hub, b);
                 }
                 b = next;
             }
-            unlock_word(&(*hub).drain_lock);
+            unlock_word(std::raw::address_of((*hub).drain_lock));
         }
     }
 
     // Takes a drained buffer of an unloaded library out of the list and frees it; drain lock held.
     private unsafe void unlink(std::raw_ptr<mut trace_hub> hub, std::raw_ptr<mut trace_buffer> b) {
-        lock_word(&(*hub).list_lock);
+        lock_word(std::raw::address_of((*hub).list_lock));
         if ((*hub).buffers == b) {
             (*hub).buffers = (*b).next;
         } else {
@@ -836,8 +834,8 @@ namespace std::trace {
             while (p && (*p).next != b) { p = (*p).next; }
             if (p) { (*p).next = (*b).next; }
         }
-        (*hub).lost_before += std::raw::atomic_load(&(*b).lost, std::memory_order::relaxed);
-        unlock_word(&(*hub).list_lock);
+        (*hub).lost_before += std::raw::atomic_load(std::raw::address_of((*b).lost), std::memory_order::relaxed);
+        unlock_word(std::raw::address_of((*hub).list_lock));
         free(cast::reinterpret<std::raw_ptr<mut u8>>((*b).words));
         free(cast::reinterpret<std::raw_ptr<mut u8>>(b));
     }
@@ -845,10 +843,10 @@ namespace std::trace {
     private unsafe void read_buffer(mut reader& r, std::raw_ptr<mut trace_buffer> b, calibration& c) {
         u64 thread = (*b).thread;
         if ((*b).announced == 0) {
-            r.on_thread(thread, std::raw::str_from(cast::reinterpret<std::raw_ptr<u8>>(&(*b).name), cast::truncate<usize>((*b).name_length)));
+            r.on_thread(thread, std::raw::str_from(cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of((*b).name)), cast::truncate<usize>((*b).name_length)));
             (*b).announced = 1;
         }
-        u64 head = std::raw::atomic_load(&(*b).head, std::memory_order::acquire);
+        u64 head = std::raw::atomic_load(std::raw::address_of((*b).head), std::memory_order::acquire);
         mut u64 t = (*b).tail;
         while (t < head) {
             u64 first = word(b, t, 0);
@@ -889,9 +887,9 @@ namespace std::trace {
                 t = head;   // not a record: the rest can't be read
             }
         }
-        std::raw::atomic_store(&(*b).tail, t, std::memory_order::release);
-        r.on_heap(thread, std::raw::atomic_load(&(*b).allocated, std::memory_order::relaxed), std::raw::atomic_load(&(*b).freed, std::memory_order::relaxed),
-               std::raw::atomic_load(&(*b).allocations, std::memory_order::relaxed), std::raw::atomic_load(&(*b).frees, std::memory_order::relaxed));
+        std::raw::atomic_store(std::raw::address_of((*b).tail), t, std::memory_order::release);
+        r.on_heap(thread, std::raw::atomic_load(std::raw::address_of((*b).allocated), std::memory_order::relaxed), std::raw::atomic_load(std::raw::address_of((*b).freed), std::memory_order::relaxed),
+               std::raw::atomic_load(std::raw::address_of((*b).allocations), std::memory_order::relaxed), std::raw::atomic_load(std::raw::address_of((*b).frees), std::memory_order::relaxed));
     }
 
     u64 dropped() {
@@ -899,14 +897,14 @@ namespace std::trace {
         if (at == 0) { return 0; }
         unsafe {
             std::raw_ptr<mut trace_hub> hub = hub_at(at);
-            lock_word(&(*hub).list_lock);
+            lock_word(std::raw::address_of((*hub).list_lock));
             mut u64 total = (*hub).lost_before;
             mut std::raw_ptr<mut trace_buffer> b = (*hub).buffers;
             while (b) {
-                total += std::raw::atomic_load(&(*b).lost, std::memory_order::relaxed);
+                total += std::raw::atomic_load(std::raw::address_of((*b).lost), std::memory_order::relaxed);
                 b = (*b).next;
             }
-            unlock_word(&(*hub).list_lock);
+            unlock_word(std::raw::address_of((*hub).list_lock));
             return total;
         }
     }
@@ -917,8 +915,8 @@ namespace std::trace {
         usize owner = unsafe { cast::reinterpret<usize>(base) };
         unsafe {
             std::raw_ptr<mut trace_hub> hub = hub_at(at);
-            lock_word(&(*hub).drain_lock);
-            lock_word(&(*hub).list_lock);
+            lock_word(std::raw::address_of((*hub).drain_lock));
+            lock_word(std::raw::address_of((*hub).list_lock));
             // Its switch goes: `enable` must not write into an unloaded library.
             mut std::raw_ptr<mut trace_mirror> previous = nullptr;
             mut std::raw_ptr<mut trace_mirror> m = (*hub).mirrors;
@@ -926,7 +924,7 @@ namespace std::trace {
                 std::raw_ptr<mut trace_mirror> next = (*m).next;
                 if ((*m).owner == owner) {
                     if (previous) { (*previous).next = next; } else { (*hub).mirrors = next; }
-                    if ((*m).exit_key != 0) { _ = pthread_key_delete(cast::truncate<u32>((*m).exit_key - 1)); }
+                    if ((*m).exit_key != 0) { pthread_key_delete(cast::truncate<u32>((*m).exit_key - 1)); }
                     free(cast::reinterpret<std::raw_ptr<mut u8>>(m));
                 } else {
                     previous = m;
@@ -936,8 +934,8 @@ namespace std::trace {
             // Texts of records not yet drained may be in the library: they become the hub's.
             mut std::raw_ptr<mut trace_buffer> b = (*hub).buffers;
             while (b) {
-                if ((*b).owner == owner) { std::raw::atomic_store(&(*b).retired, 1, std::memory_order::release); }
-                u64 head = std::raw::atomic_load(&(*b).head, std::memory_order::acquire);
+                if ((*b).owner == owner) { std::raw::atomic_store(std::raw::address_of((*b).retired), 1, std::memory_order::release); }
+                u64 head = std::raw::atomic_load(std::raw::address_of((*b).head), std::memory_order::acquire);
                 mut u64 t = (*b).tail;
                 while (t < head) {
                     u64 second = word(b, t, 1);
@@ -962,8 +960,8 @@ namespace std::trace {
                 }
                 b = (*b).next;
             }
-            unlock_word(&(*hub).list_lock);
-            unlock_word(&(*hub).drain_lock);
+            unlock_word(std::raw::address_of((*hub).list_lock));
+            unlock_word(std::raw::address_of((*hub).drain_lock));
         }
     }
 }

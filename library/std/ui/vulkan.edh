@@ -51,7 +51,6 @@ namespace std::ui::vulkan {
     // the uploaded images and their descriptor sets.
     template<std::graphics::api A>
     class renderer : unsafe std::sendable {
-    public:
         // Loads the shaders and makes the white texture, for `frames_in_flight` slots (at least 1).
         static std::result<renderer<A>, std::string> make(std::graphics::vulkan::device<A>& gpu, u32 frames_in_flight);
 
@@ -85,7 +84,6 @@ namespace std::ui::vulkan {
     // window system), drawn with Vulkan. The window must outlive the presenter.
     template<std::graphics::api A>
     class presenter : unsafe std::sendable {
-    public:
         // A device that presents to the window `window` names (std::windowing::window.native(),
         // or one an engine hands out). The window must stay open until the presenter is gone,
         // which the compiler can't check: hence `unsafe`.

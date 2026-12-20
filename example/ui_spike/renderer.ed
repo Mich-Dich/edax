@@ -19,22 +19,21 @@ namespace ui {
             u32 shader = f.glCreateShader(kind);
             std::raw_ptr<u8> text = source.as_ptr();
             i32 length = cast::saturate<i32>(source.length());
-            f.glShaderSource(shader, 1, &text, &length);
+            f.glShaderSource(shader, 1, std::raw::address_of(text), std::raw::address_of(length));
             f.glCompileShader(shader);
             mut i32 ok = 0;
-            f.glGetShaderiv(shader, gl::GL_COMPILE_STATUS, mut &ok);
+            f.glGetShaderiv(shader, gl::GL_COMPILE_STATUS, std::raw::address_of(mut ok));
             if (ok == 0) {
                 mut std::raw::array<u8, 1024> log = default;
                 mut i32 written = 0;
-                f.glGetShaderInfoLog(shader, 1024, mut &written, cast::reinterpret<std::raw_ptr<mut u8>>(mut &log));
-                return std::error(std::string::from(std::raw::str_from(cast::reinterpret<std::raw_ptr<u8>>(&log), cast::saturate<usize>(written))));
+                f.glGetShaderInfoLog(shader, 1024, std::raw::address_of(mut written), cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut log)));
+                return std::error(std::string::from(std::raw::str_from(cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(log)), cast::saturate<usize>(written))));
             }
             return std::ok(shader);
         }
     }
 
     class renderer {
-    public:
         static std::result<renderer, std::string> make(wnd::opengl::frame& frame) {
             gl::functions<gl_33> f = gl::functions<gl_33>::load(frame)?;
             u32 vs = compile_stage(f, gl::GL_VERTEX_SHADER, vertex_source)?;
@@ -48,9 +47,9 @@ namespace ui {
                 f.glLinkProgram(r.program);
                 r.screen = f.glGetUniformLocation(r.program, c"screen");
 
-                f.glGenVertexArrays(1, mut &r.vao);
-                f.glGenBuffers(1, mut &r.vbo);
-                f.glGenBuffers(1, mut &r.ebo);
+                f.glGenVertexArrays(1, std::raw::address_of(mut r.vao));
+                f.glGenBuffers(1, std::raw::address_of(mut r.vbo));
+                f.glGenBuffers(1, std::raw::address_of(mut r.ebo));
                 f.glBindVertexArray(r.vao);
                 f.glBindBuffer(gl::GL_ARRAY_BUFFER, r.vbo);
                 f.glBindBuffer(gl::GL_ELEMENT_ARRAY_BUFFER, r.ebo);
@@ -63,12 +62,12 @@ namespace ui {
                 f.glVertexAttribPointer(2, 4, gl::GL_UNSIGNED_BYTE, 1, stride, cast::reinterpret<std::raw_ptr<u8>>(16usize));
                 f.glBindVertexArray(0);
 
-                f.glGenTextures(1, mut &r.font);
+                f.glGenTextures(1, std::raw::address_of(mut r.font));
                 f.glBindTexture(gl::GL_TEXTURE_2D, r.font);
                 f.glPixelStorei(gl::GL_UNPACK_ALIGNMENT, 1);
                 f.glTexParameteri(gl::GL_TEXTURE_2D, gl::GL_TEXTURE_MIN_FILTER, cast::truncate<i32>(gl::GL_NEAREST));
                 f.glTexParameteri(gl::GL_TEXTURE_2D, gl::GL_TEXTURE_MAG_FILTER, cast::truncate<i32>(gl::GL_NEAREST));
-                f.glTexImage2D(gl::GL_TEXTURE_2D, 0, gl::GL_R8, 144, 108, 0, gl::GL_RED, gl::GL_UNSIGNED_BYTE, &pixels[0]);
+                f.glTexImage2D(gl::GL_TEXTURE_2D, 0, gl::GL_R8, 144, 108, 0, gl::GL_RED, gl::GL_UNSIGNED_BYTE, std::raw::address_of(pixels[0]));
             }
             return std::ok(move r);
         }
@@ -90,10 +89,10 @@ namespace ui {
                 fns.glBindVertexArray(this.vao);
                 fns.glBindBuffer(gl::GL_ARRAY_BUFFER, this.vbo);
                 fns.glBufferData(gl::GL_ARRAY_BUFFER, cast::saturate<isize>(list.vertices.length() * std::size_of<vertex>()),
-                               cast::reinterpret<std::raw_ptr<u8>>(&list.vertices[0]), gl::GL_STREAM_DRAW);
+                               cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(list.vertices[0])), gl::GL_STREAM_DRAW);
                 fns.glBindBuffer(gl::GL_ELEMENT_ARRAY_BUFFER, this.ebo);
                 fns.glBufferData(gl::GL_ELEMENT_ARRAY_BUFFER, cast::saturate<isize>(list.indices.length() * 4),
-                               cast::reinterpret<std::raw_ptr<u8>>(&list.indices[0]), gl::GL_STREAM_DRAW);
+                               cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(list.indices[0])), gl::GL_STREAM_DRAW);
                 fns.glDrawElements(gl::GL_TRIANGLES, cast::saturate<i32>(list.indices.length()), gl::GL_UNSIGNED_INT, nullptr);
                 fns.glBindVertexArray(0);
                 fns.glDisable(gl::GL_BLEND);
@@ -108,7 +107,7 @@ namespace ui {
             unsafe {
                 this.f.glPixelStorei(gl::GL_PACK_ALIGNMENT, 1);
                 this.f.glReadPixels(0, 0, cast::saturate<i32>(fb.width), cast::saturate<i32>(fb.height), gl::GL_RGBA, gl::GL_UNSIGNED_BYTE,
-                                    cast::reinterpret<std::raw_ptr<mut u8>>(mut &bottom_up[0]));
+                                    cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut bottom_up[0])));
             }
             mut std::darray<u8> top_down = std::darray<u8>::with_capacity(bottom_up.length());
             for (usize y : 0..cast<usize>(fb.height)) {
@@ -124,7 +123,6 @@ namespace ui {
             return this.f;
         }
 
-    private:
         std::graphics::opengl::functions<gl_33> f;
         u32 program = 0;
         u32 vao = 0;

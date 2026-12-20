@@ -19,13 +19,13 @@ const std::set<std::string>& compiler_std_names() {
         // printing and formatting
         "print", "println", "eprint", "eprintln", "format",
         // compile-time functions
-        "is_integer", "is_float", "is_same", "implements", "size_of", "align_of", "type_name", "compile_error",
+        "is_integer", "is_float", "is_same", "implements", "is_plain_bits", "size_of", "align_of", "type_name", "compile_error",
         "compile_warning", "compile_note", "is_compile_time", "at_compile_time", "location_of", "literal_text", "embed", "embed_text",
         // arithmetic and bits
         "checked_add", "checked_sub", "checked_mul", "saturating_add", "saturating_sub", "saturating_mul",
         "trailing_zeros", "leading_zeros", "count_ones", "rotate_left", "rotate_right", "bit_cast",
         // types and interfaces the compiler knows
-        "function", "fn_ptr", "inline_function", "str", "static_str", "format_args", "ordering", "sendable", "shareable",
+        "function", "fn_ptr", "inline_function", "str", "static_str", "format_args", "ordering", "sendable", "shareable", "plain_bits",
         "cloneable", "comparable", "equatable", "formattable", "raw", "simd", "meta", "c_library", "raw_ptr", "panic",
         "addable", "subtractable", "multipliable", "dividable", "negatable", "never_zero", "cache_line_size",
         "exit_code", "diagnostic_frame", "check_result", "plugin_entry",
@@ -447,14 +447,11 @@ private:
                                    std::format("method '{}::{}' has a body in a header", d->name, mem->name), "body"),
                              "method bodies are defined only inside the type's block in the .ed");
                     }
-                    if (d->kind == DeclKind::class_ &&
-                        (mem->access == Access::private_ || mem->access == Access::none)) {
+                    if (d->kind == DeclKind::class_ && mem->access == Access::private_) {
                         Diagnostic& e = error(DiagCode::E3012, mem->name_span,
                                               std::format("'{}::{}' is private in a header", d->name, mem->name),
                                               "private member");
-                        note(e, mem->access == Access::none
-                                    ? "class members in a header go under 'public:' or 'protected:'"
-                                    : "private members are declared only in the class block of the .ed");
+                        note(e, "private members are declared only in the class block of the .ed");
                     }
                 }
             }
@@ -518,11 +515,14 @@ private:
         return sym;
     }
 
+    // A class follows the struct rule (spec 06): a member is public unless it is under `protected:`;
+    // a member only in the .ed block of a type its header declares is private (merge_type).
     static ast::Access member_access(const Symbol* type, const Decl& mem) {
         if (type->kind != SymbolKind::class_) {
             return Access::public_;
         }
-        return mem.access == Access::none ? Access::private_ : mem.access;
+        if (mem.access != Access::none) return mem.access;   // `protected:`, or a generate block's sections
+        return Access::public_;
     }
 
     Symbol* add_member(Module& m, Symbol* type, const Decl& mem, bool from_header) {
@@ -704,7 +704,7 @@ private:
         bool is_struct = type->kind == SymbolKind::struct_ || type->kind == SymbolKind::interface;
         for (const DeclPtr& mem : src.members) {
             if (mem->kind == DeclKind::check) continue;
-            Access access = member_access(type, *mem);
+            Access access = member_access(type, *mem);   // as if in the header: what a definition must match
             std::vector<Symbol*> cands;
             if (auto it = type->members.find(mem->name); it != type->members.end()) {
                 for (Symbol* s : it->second) {
@@ -725,7 +725,7 @@ private:
                              "first definition here", s->definition->name_span);
                         continue;
                     }
-                    if (!is_struct && s->access != access) {
+                    if (!is_struct && mem->access != Access::none && s->access != access) {
                         note(error(DiagCode::E3014, mem->name_span,
                                    std::format("'{}::{}' is in a different access section than in the header",
                                                type->name, mem->name),
@@ -735,8 +735,8 @@ private:
                     check_signature(s->function_decl(), fn);
                     s->definition    = mem.get();
                     symbol_of_[mem.get()] = s;
-                } else if (!is_struct && access == Access::private_) {
-                    add_member(m, type, *mem, false);
+                } else if (!is_struct && cands.empty() && access != Access::protected_) {   // a class's own helper: private
+                    if (Symbol* sym = add_member(m, type, *mem, false)) sym->access = Access::private_;
                 } else if (type->kind == SymbolKind::struct_ && cands.empty()) {   // a struct's own helper: private
                     if (Symbol* sym = add_member(m, type, *mem, false)) sym->access = Access::private_;
                 } else if (!cands.empty()) {
@@ -751,7 +751,7 @@ private:
                                           std::format("'{}::{}' is not declared in the header", type->name, mem->name),
                                           "not in the .edh");
                     note(e, is_struct ? "declare every method of an interface in its .edh block"
-                                      : "declare it under 'public:' in the .edh, or move it under 'private:'");
+                                      : "a protected method is declared under 'protected:' in the .edh; one only in the .ed is private");
                 }
                 continue;
             }
@@ -768,8 +768,8 @@ private:
                            std::format("interface '{}' cannot add field '{}' in its .ed block", type->name, mem->name),
                            "new field"),
                      "an interface has no fields");
-            } else if (access == Access::private_) {
-                add_member(m, type, *mem, false);
+            } else if (cands.empty() && access != Access::protected_) {   // the class's private state (spec 06)
+                if (Symbol* sym = add_member(m, type, *mem, false)) sym->access = Access::private_;
             } else if (!cands.empty()) {
                 note(error(DiagCode::E3010, mem->name_span,
                            std::format("field '{}::{}' is already declared in the header", type->name, mem->name),
@@ -777,9 +777,9 @@ private:
                      "header declaration here", cands.front()->span);
             } else {
                 note(error(DiagCode::E3015, mem->name_span,
-                           std::format("public field '{}::{}' is not declared in the header", type->name, mem->name),
+                           std::format("protected field '{}::{}' is not declared in the header", type->name, mem->name),
                            "not in the .edh"),
-                     "public and protected members are declared in the .edh; private ones go under 'private:'");
+                     "protected members are declared under 'protected:' in the .edh; a field only in the .ed is private");
             }
         }
     }
@@ -3198,6 +3198,9 @@ private:
         if (p && p->kind == ExprKind::path) {
             if (ExprPtr member = implicit_member(p->as<PathExpr>())) p = std::move(member);
         }
+        if (p && p->kind == ExprKind::call) {
+            if (ExprPtr address = raw_address_of(p->as<CallExpr>())) p = std::move(address);
+        }
         resolve_expr(*p, flags);
         if (p->kind == ExprKind::path && !flags.is_callee && !keep_function_names_) {
             if (ExprPtr lambda = function_value(p)) {
@@ -3205,6 +3208,27 @@ private:
                 resolve_expr(*p, flags);
             }
         }
+    }
+
+    // `std::raw::address_of(x)` / `std::raw::address_of(mut x)` (spec 13): the raw address of a place,
+    // a `std::raw_ptr<T>` / `std::raw_ptr<mut T>`. It becomes the address-of node the rest of the
+    // compiler knows; `&` itself only spells references.
+    ExprPtr raw_address_of(CallExpr& c) {
+        if (c.callee->kind != ExprKind::path) return nullptr;
+        const auto& segs = c.callee->as<PathExpr>().path.segments;
+        if (segs.size() != 3 || segs[0].name != "std" || segs[1].name != "raw" || segs[2].name != "address_of") return nullptr;
+        if (!segs[2].template_args.empty() || c.args.size() != 1) {
+            error(DiagCode::E4030, c.span, "'std::raw::address_of' takes one place: 'std::raw::address_of(x)' or 'std::raw::address_of(mut x)'",
+                  "wrong arguments");
+            return nullptr;
+        }
+        ExprPtr  operand = std::move(c.args[0]);
+        UnaryOp  op      = UnaryOp::address_of;
+        if (operand->kind == ExprKind::unary && operand->as<UnaryExpr>().op == UnaryOp::mut_marker) {
+            op      = UnaryOp::address_of_mut;
+            operand = std::move(operand->as<UnaryExpr>().operand);
+        }
+        return std::make_unique<UnaryExpr>(c.span, op, std::move(operand));
     }
 
     // A function named without calling it (`apply(add_one, 2)`): a lambda that calls it,
@@ -3379,7 +3403,7 @@ private:
             if (u.op == UnaryOp::mut_marker && !flags.allow_mut_marker) {
                 note(error(DiagCode::E3031, e.span, "'mut' is not allowed here", "misplaced 'mut'"),
                      "'mut x' marks a call argument passed as a mutable reference, or a match subject; "
-                     "'mut &x' takes a mutable pointer");
+                     "'std::raw::address_of(mut x)' takes a mutable pointer");
             }
             if ((u.op == UnaryOp::address_of || u.op == UnaryOp::address_of_mut) && u.operand->kind == ExprKind::path) {
                 bool saved = std::exchange(keep_function_names_, true);   // `&f`: the function itself, not a lambda

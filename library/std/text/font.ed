@@ -77,7 +77,6 @@ namespace std::text {
     }
 
     class font {
-    public:
         static std::result<font, font_error> parse(std::span<u8> data) {
             mut std::darray<u8> bytes = std::darray<u8>::with_capacity(data.length());
             for (u8 b : data) {
@@ -354,7 +353,6 @@ namespace std::text {
             return field;
         }
 
-    private:
         // Where the glyph's data is in `glyf`, and its length (0: no outline).
         (usize, usize) glyph_range(u16 glyph) {
             if (glyph >= this.glyphs) {
@@ -562,7 +560,7 @@ namespace std::text {
         }
         // The walk ends on the first point again: the contour is closed implicitly.
         if (out.points.length() > first_point + 1) {
-            _ = out.points.pop();
+            out.points.pop();
         }
         if (out.points.length() >= first_point + 3) {
             out.contour_ends.push(cast::truncate<u32>(out.points.length()));

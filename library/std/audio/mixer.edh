@@ -137,8 +137,7 @@ namespace std::audio {
 
     // The audio thread's side of a mixer: called with each block of a stream (the mixer's own,
     // with `open`; or one the program owns). It never waits and never allocates.
-    class mixer_renderer : unsafe std::sendable {
-    public:
+    class mixer_renderer {
         // Writes the mix into `samples` (interleaved, b.frames frames of b.channels samples).
         // Panics when the block's rate or channels aren't the mixer's.
         void render(std::span<mut f32> samples, block_info b) mut;
@@ -147,7 +146,6 @@ namespace std::audio {
     // The game thread's side of a mixer (see the top of this file). A voice with an emitter is in
     // the 3-D world (audio/spatial.edh): its sound is made mono, then placed.
     class mixer : unsafe std::sendable {
-    public:
         // A mixer and the renderer to call from an audio thread (or an offline stream). Panics
         // for options out of range (1 to 32 channels, 8 to 384 kHz, 1 to 4096 voices, 1 to 256
         // buses, blocks of 16 to 16384 frames).

@@ -1,0 +1,9 @@
+// feature 13: a raw address is std::raw::address_of(x); '&' only spells reference types.
+import std;
+void addresses() {
+    mut u32 value = 5;
+    std::raw_ptr<mut u32> p = std::raw::address_of(mut value);
+    std::raw_ptr<u32> q = std::raw::address_of(value);
+    std::raw_ptr<u32> old = &value;            //~ error[E2041]: '&' in an expression is not an address
+    std::raw_ptr<mut u32> older = mut &value;  //~ error[E2041]: 'mut &' in an expression is not an address
+}

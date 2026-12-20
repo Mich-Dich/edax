@@ -13,7 +13,6 @@ interface noisy : named {
 
 // An `open` class can be derived from; `abstract` methods must be overridden.
 open class animal : noisy {
-public:
     std::string given_name = std::string::from("");
     u32 legs = 4;
 
@@ -26,7 +25,6 @@ public:
 }
 
 class dog : animal {
-public:
     bool good = true;
     std::string kind() override { return std::string::from("dog"); }
     std::string sound() override { return std::string::from("woof"); }
@@ -39,7 +37,6 @@ public:
 }
 
 class bird : animal {
-public:
     std::string kind() override { return std::string::from("bird"); }
     std::string sound() override { return std::string::from("tweet"); }
 }

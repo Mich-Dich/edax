@@ -2,7 +2,6 @@
 
 namespace std::build::mode {
     open class debug : settings {
-    public:
         compile_time std::build::optimization optimization() override { return std::build::optimization::none; }
         compile_time std::build::debug_info debug_info() override { return std::build::debug_info::full; }
         compile_time std::build::overflow overflow() override { return std::build::overflow::panic; }
@@ -21,7 +20,6 @@ namespace std::build::mode {
     }
 
     open class release : settings {
-    public:
         compile_time std::build::optimization optimization() override { return std::build::optimization::speed; }
         compile_time std::build::debug_info debug_info() override { return std::build::debug_info::none; }
         compile_time std::build::overflow overflow() override { return std::build::overflow::panic; }
@@ -40,12 +38,10 @@ namespace std::build::mode {
     }
 
     open class development : debug {
-    public:
         compile_time std::build::optimization optimization() override { return std::build::optimization::basic; }
     }
 
     open class release_with_debug_info : release {
-    public:
         compile_time std::build::debug_info debug_info() override { return std::build::debug_info::full; }
     }
 }

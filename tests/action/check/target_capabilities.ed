@@ -17,7 +17,7 @@ u32 work() {
 }
 
 i32 main() {
-    _ = work();
+    work();
     std::thread::handle<u32> h = std::thread::spawn([]() { return 1u32; });
     std::result<std::file, std::io_error> f = std::file::open(std::filesystem::path::from("data.bin"));
     return 0;

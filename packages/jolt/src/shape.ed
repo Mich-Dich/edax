@@ -28,7 +28,7 @@ namespace jolt {
     private jolt::error last_error() {
 
         mut usize length = 0;
-        std::raw_ptr<u8> text = unsafe { jc::jc_last_error(mut &length) };
+        std::raw_ptr<u8> text = unsafe { jc::jc_last_error(std::raw::address_of(mut length)) };
         return jolt::error{ .message = std::string::from(unsafe { std::raw::str_from(text, length) }) };
     }
 
@@ -69,7 +69,6 @@ namespace jolt {
 
 
     class shape {
-    public:
 
         static std::result<jolt::shape, jolt::error> make(jolt::sphere desc) {
 
@@ -181,7 +180,7 @@ namespace jolt {
 
             mut jc::jc_vec3 low = default;
             mut jc::jc_vec3 high = default;
-            unsafe { jc::jc_shape_bounds(this.handle, mut &low, mut &high); }
+            unsafe { jc::jc_shape_bounds(this.handle, std::raw::address_of(mut low), std::raw::address_of(mut high)); }
             return std::math::aabb{ .min = jolt::vec_of(low), .max = jolt::vec_of(high) };
         }
 
@@ -200,7 +199,6 @@ namespace jolt {
             unsafe { jc::jc_shape_release(this.handle); }
         }
 
-    private:
 
         std::raw_ptr<mut jc::jc_shape>              handle;
     }

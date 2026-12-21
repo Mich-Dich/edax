@@ -91,8 +91,10 @@ error[E6004]: 1 run-time check is left in a '@std::no_checks_left' function
 | The mode's `optimization()` (see [Build Modes](../../build/build-modes.md)) | The build | `none`, `basic` (the `development` mode), `size`, `speed` |
 | `g.optimize_files(t, "math/**/*.ed", level)` (see [Build System](../../build/build-system.md)) | Files of a target | The math and the hot code at `speed` in a debug build, or one file at `none` to debug it in a release build |
 | The mode's `std_optimization()` (see [Build Modes](../../build/build-modes.md)) | The standard library | `speed` in every built-in mode: the library is fast in debug builds too |
+| `@std::optimize{ .level = ... };` after the imports of a `.ed` file | One file | Every function, method and lambda of the file at that level, in every program that compiles the file (a hot module says so itself, where it is written) |
 | `@std::optimize{ .level = ... }` | One function | The same for a single function |
 
+- **Which one wins:** a function's own `@std::optimize`, then its file's, then `g.optimize_files`, then the mode (`std_optimization()` for the standard library). A file annotation is only allowed in a `.ed` file (E3073 in a header), after the imports and before the first declaration (E2038).
 - Functions at `none` are compiled as written (no inlining into or out of them), whatever the rest of the build does.
 - Cross-module inlining needs nothing: a program is compiled as one unit, so a small function of another module inlines like a local one.
 
@@ -141,6 +143,16 @@ void integrate(std::span<mut f32> positions, std::span<f32> velocities, f32 dt) 
 ```edax
 @std::optimize{ .level = std::build::optimization::none }
 void resolve_contacts(mut physics::world& w) { ... }   // every local visible in the debugger
+```
+
+### A hot module that is always optimized
+```edax
+import std;
+import render::mesh;
+
+@std::optimize{ .level = std::build::optimization::speed };    // the whole file, in every build
+
+void skin_vertices(...) { ... }
 ```
 
 ### A playable debug build

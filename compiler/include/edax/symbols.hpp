@@ -336,6 +336,9 @@ struct Program {
     bool hot_reload_asked = false;
     // What build.ed passed to some files of that target: `std::build::setting_at<T>(where, name)`.
     std::vector<FileSetting>                       file_settings;
+    // `@std::optimize{ .level = ... };` written as a file annotation (spec 34): the level by the
+    // file's source id. It wins over file_settings and loses to a function's own @std::optimize.
+    std::map<FileId, std::string>                  file_optimize_levels;
     // The target's project folder and its build's generated files (`<build dir>/gen`): std::embed
     // finds a file the build generated (a compiled shader) at the path its source has in the project.
     std::string                                    project_root;

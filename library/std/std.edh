@@ -1902,7 +1902,10 @@ namespace std {
 
     // Overrides the build mode's optimization for one function (spec 34): `.level = none` to
     // debug one function in an optimized build, `.level = speed` for a hot function in a debug build.
-    annotation(std::meta::target::function)
+    // Written as a file annotation (`@std::optimize{ .level = speed };` after the imports of a .ed
+    // file) it sets the level of every function, method and lambda of that file; a function's own
+    // annotation still wins, and the file's wins over build.ed's g.optimize_files.
+    annotation(std::meta::target::function, std::meta::target::file)
     struct optimize {
         std::build::optimization level;
     }

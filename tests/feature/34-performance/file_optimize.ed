@@ -1,0 +1,29 @@
+// feature 34: @std::optimize as a file annotation sets the optimization of every function, method and lambda of the
+// file; a function's own @std::optimize still wins.
+import std;
+
+@std::optimize{ .level = std::build::optimization::speed };
+
+struct counter {
+    u64 total = 0;
+
+    void add(u64 x) mut { this.total += x * x; }
+}
+
+u64 squares(u64 n) {
+    mut counter c = counter{};
+    for (u64 i : 0..n) { c.add(i); }
+    return c.total;
+}
+
+// kept as written, to step through it in a debugger
+@std::optimize{ .level = std::build::optimization::none }
+u64 slow_path(u64 x) {
+    return x + 1;
+}
+
+void main() {
+    mut std::darray<u64> xs = std::darray<u64>::from([3, 1, 2]);
+    xs.sort_by([](u64& a, u64& b) { return a < b; });
+    std::println(f"{squares(10)} {slow_path(41)} {xs[0]}");
+}

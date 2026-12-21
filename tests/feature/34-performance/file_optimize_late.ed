@@ -1,0 +1,6 @@
+// feature 34: a file's @std::optimize stands after the imports, before the first declaration.
+import std;
+
+u64 one() { return 1; }
+
+@std::optimize{ .level = std::build::optimization::speed };  //~ error[E2038]

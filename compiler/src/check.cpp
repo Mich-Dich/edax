@@ -486,6 +486,14 @@ public:
     // on the function (for a template, on the template: every instance follows it).
     void read_codegen_annotations() {
         for (auto& [name, m] : program_.modules) {
+            if (m->source) {   // `@std::optimize{ ... };` on the file: every function of it (the backend reads it)
+                if (const AnnotationUse* u = sema::find_annotation(m->source->ast.annotations, "std::optimize")) {
+                    std::shared_ptr<const ct::Value> v = u->value_symbol ? ensure_constant(u->value_symbol) : nullptr;
+                    if (v && !v->elements.empty() && v->elements[0].symbol) {
+                        program_.file_optimize_levels[m->source->id] = v->elements[0].symbol->name;
+                    }
+                }
+            }
             for (Symbol* item : m->item_order) {
                 if (item->is_type()) check_layout(item);
             }

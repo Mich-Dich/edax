@@ -1,3 +1,15 @@
+# Edax changes (2026-12-21)
+
+Written straight into `~/workspace/edax`. Nothing was committed.
+
+- **`@std::optimize` as a file annotation** (`library/std/std.edh`, `check.cpp`, `llvm_backend.cpp`, `symbols.hpp`):
+  `@std::optimize{ .level = std::build::optimization::speed };` after the imports of a `.ed` file sets the level of
+  every function, method and lambda of the file. Order: the function's own annotation, the file's, `g.optimize_files`,
+  the mode. Docs: `performance.md` section 6, `build-modes.md`. Tests: `feature/34-performance/file_optimize*.ed`.
+- **The object cache in debug builds with optimized files** (`llvm_backend.cpp`): a mode that doesn't optimize goes
+  through the cache even when files or functions ask for `speed`; their units are optimized like the library's. Before,
+  one optimized file made the whole program one module: Gluttony's engine rebuilt an edit in 150 s instead of 59 s.
+
 # Edax changes (2026-12-20)
 
 Written straight into `~/workspace/edax`. Nothing was committed.

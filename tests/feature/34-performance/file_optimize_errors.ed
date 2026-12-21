@@ -1,0 +1,7 @@
+// feature 34: @std::optimize is written on functions and on files, not on types.
+import std;
+
+@std::optimize{ .level = std::build::optimization::speed }   //~ error[E3071]: can't be written on a type
+struct point {
+    f32 x = 0.0;
+}

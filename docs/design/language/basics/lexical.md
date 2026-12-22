@@ -111,7 +111,7 @@ std::static_str usage = "usage: edaxc run <file>\n"
   u32 x = match (code) { 0 => 1, _ => 2, };
   auto f = [](u32 x) { return x + 1; };
   ```
-- Braces are **mandatory** for `if`, `else`, `for`, `while`, `match` and every function body.
+- Braces are **mandatory** for `match`, every function body and an `if` used as a value. The body of `if`, `else`, `for` and `while` is a block or one statement; without braces the compiler checks its indentation (see [Control Flow](control-flow.md#bodies-without-braces)).
 
 ## Examples
 ```edax
@@ -130,6 +130,6 @@ void log(std::str message);    // header declaration: ';' ends it
 
 ## Rationale
 - **No `;` after types:** C needs it for `struct x {...} instance;`. Edax doesn't have that form, so the `;` only causes errors when it's forgotten.
-- **Mandatory braces:** this rules out goto-fail-style bugs where an unbraced second line looks like part of the `if`. It's also required for `if` to work as an expression (see [Control Flow](control-flow.md)).
+- **Braces where they say something:** a body of one statement can stand without them, and the goto-fail bug (a second line that looks like part of the `if`) is caught by the compiler checking the indentation there. `match`, function bodies and blocks used as values keep their braces: their value is the last expression of the block (see [Control Flow](control-flow.md)).
 - **Adjacent literals instead of `+` or `\` at the line end:** joining happens at compile time, so an f-string stays one non-allocating `std::format_args` and `+` keeps meaning arithmetic or a run-time concatenation. Coming from C and C++, nothing is new. One `f` for all pieces because a line break in the middle of a message shouldn't silently print `{x}` literally.
 - **Contextual keywords:** words like `open` and `implicit` are useful as names elsewhere (`std::file::open`), so they're reserved only where they mean something.

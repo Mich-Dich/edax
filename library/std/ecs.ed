@@ -2620,8 +2620,9 @@ namespace std::ecs {
                 mut std::darray<work_item> items = default;
                 for (u32 s : stage) {
                     unsafe {
-                        system_record& rec = this.systems[cast<usize>(s)];
-                        u32 q = rec.prepare(cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut this)), std::raw::address_of(rec.filter));
+                        std::raw_ptr<std::ecs::filter> filter = std::raw::address_of(this.systems[cast<usize>(s)].filter);
+                        std::raw_ptr<mut u8> world = cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut this));
+                        u32 q = this.systems[cast<usize>(s)].prepare(world, filter);
                         this.systems[cast<usize>(s)].query = q;
                     }
                     if (this.systems[cast<usize>(s)].sequential) {
@@ -2652,8 +2653,9 @@ namespace std::ecs {
                 // The systems have seen the events up to here; what their commands send now is new.
                 for (u32 s : stage) {
                     unsafe {
-                        mut system_record& rec = this.systems[cast<usize>(s)];
-                        rec.seen(cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut this)), cast::reinterpret<std::raw_ptr<mut u64>>(std::raw::address_of(mut rec.cursors[0])));
+                        std::raw_ptr<mut u64> cursors = cast::reinterpret<std::raw_ptr<mut u64>>(std::raw::address_of(mut this.systems[cast<usize>(s)].cursors[0]));
+                        std::raw_ptr<mut u8> world = cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut this));
+                        this.systems[cast<usize>(s)].seen(world, cursors);
                     }
                 }
                 for (u32 s : stage) {

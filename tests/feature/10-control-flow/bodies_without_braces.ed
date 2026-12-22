@@ -1,0 +1,69 @@
+// feature 10: without braces a body is one statement, and the indentation has to agree with the code.
+bool ready() { return true; }
+void work() {}
+
+void after_the_body(u32 value) {
+    if (value > 3)
+        work();
+        work();                              //~ error[E2042]: this statement is indented like the body of the 'if' above, but is not part of it
+    for (u32 number : 0..value)
+        work();
+        work();                              //~ error[E2042]
+    work();
+}
+
+void body_not_indented(u32 value) {
+    while (value > 3)
+    work();                                  //~ error[E2042]: the body of this 'while' is not indented
+}
+
+void else_of_another_if(u32 value) {
+    if (value > 3)
+        if (value > 5)
+            work();
+    else                                     //~ error[E2042]: this 'else' is not indented like its 'if'
+        work();
+}
+
+void else_on_one_line(u32 value) {
+    if (value > 3) if (value > 5) work(); else work();   //~ error[E2042]: this 'else' could belong to more than one 'if'
+    if (value > 3) work(); else work();
+}
+
+void else_through_a_loop(u32 value) {
+    if (value > 3)
+        for (u32 number : 0..value)
+            if (number > 5)
+                work();
+    else                                     //~ error[E2042]
+        work();
+}
+
+void declaration(u32 value) {
+    if (value > 3)
+        u32 other = value;                   //~ error[E2005]: a declaration as the body of 'if' needs braces
+}
+
+void nothing(u32 value) {
+    if (value > 3);                          //~ error[E2009]: empty statement
+}
+
+void call_else(u32 value) {
+    if (value > 3)
+        ready() else { work(); }             //~ error[E2005]: expected ';' after the call
+}
+
+void fine(u32 value) {
+    if (value > 3)
+        if (value > 5)
+            work();
+        else
+            work();
+    if (value > 3) {
+        work();
+    } else
+        work();
+    if (value > 3) work();
+    else work();
+    for (u32 number : 0..value) if (number > 5) work();
+}

@@ -194,7 +194,7 @@ private:
     // std::graphics comes with std::windowing, which uses it (std modules' own text doesn't count
     // as naming a module).
     static std::vector<std::string_view> on_demand_triggers(std::string_view name) {
-        if (name == "std::log") return {name, "std::ui::debug", "std::event"};   // std::event logs unclaimed requests
+        if (name == "std::log") return {name, "std::ui::debug", "std::event", "std::ecs::edit", "std::settings", "std::graph::editor"};   // std::event logs unclaimed requests
         // The Vulkan helpers make devices for windows, so naming Vulkan brings the windows too.
         if (name == "std::windowing" || name.starts_with("std::windowing::")) return {"std::windowing", "std::graphics::vulkan"};
         if (name == "std::graphics") return {"std::graphics", "std::windowing"};
@@ -215,30 +215,53 @@ private:
         if (name == "std::graphics::layout") return {"std::graphics::layout", "std::graphics::vulkan", "std::graphics::spirv", "std::graphics::shaders"};
         // std::ui and the modules it builds on; its OpenGL renderer only for programs that also
         // name OpenGL (see ui_opengl_named).
-        if (name == "std::ui" || name == "std::ui::opengl" || name == "std::ui::platform") return {"std::ui"};
+        if (name == "std::ui" || name == "std::ui::opengl" || name == "std::ui::platform") return {"std::ui", "std::settings", "std::graph::"};
         // The plots, the debug tools and docking are built on std::ui::immediate; the debug tools use plots and
         // std::log (log_view is a log sink).
-        if (name == "std::ui::immediate" || name == "std::ui::routing") return {"std::ui::immediate", "std::ui::plot", "std::ui::debug", "std::ui::dock", "std::ui::styled", "std::ui::profiler", "std::ui::audio"};
+        if (name == "std::ui::immediate" || name == "std::ui::routing") return {"std::ui::immediate", "std::ui::plot", "std::ui::debug", "std::ui::dock", "std::ui::styled", "std::ui::profiler", "std::ui::audio", "std::settings", "std::ui::files", "std::graph::editor"};
         if (name == "std::ui::plot") return {"std::ui::plot", "std::ui::debug"};
         if (name == "std::ui::debug") return {"std::ui::debug"};
         if (name == "std::ui::dock") return {"std::ui::dock"};
         // The technical look (settings, skin, widgets), for programs that name it.
-        if (name == "std::ui::styled") return {"std::ui::styled"};
+        if (name == "std::ui::styled") return {"std::ui::styled", "std::graph::editor"};
         // std::ui on the screen (a window that shows draw lists), for programs that name it, also
         // through `namespace ui = std::ui;`.
         if (name == "std::ui::display") return {"std::ui::display", "ui::display::"};
         // std::ui drawn with Vulkan, for programs that name it, also through `namespace ui = std::ui;`.
         if (name == "std::ui::vulkan") return {"std::ui::vulkan", "ui::vulkan::"};
         // The node editor, for programs that name it.
-        if (name == "std::ui::nodes") return {"std::ui::nodes"};
+        if (name == "std::ui::nodes") return {"std::ui::nodes", "std::graph::editor"};
         // The sound widgets (meters, waveforms), for programs that name them; they bring std::audio.
         if (name == "std::ui::audio") return {"std::ui::audio"};
         // std::geometry (mesh bounds and statistics) is built on std::math: naming it brings both.
-        if (name == "std::math") return {name, "std::ui", "std::geometry", "std::audio", "std::ui::audio"};
-        if (name == "std::image" || name == "std::text::font") return {name, "std::ui"};
+        if (name == "std::math") return {name, "std::ui", "std::geometry", "std::audio", "std::ui::audio", "std::settings", "std::graph::", "std::modeling"};
+        if (name == "std::image" || name == "std::text::font") return {name, "std::ui", "std::settings", "std::graph::"};
         if (name == "std::geometry") return {name};
         // Easing curves, noise and packed formats, for programs that name std::math (std::ui alone doesn't need them).
         if (name == "std::math::ease" || name == "std::math::noise" || name == "std::math::pack") return {"std::math"};
+        // Readers of small text formats (the scanner, values, blocks); the modules built on them bring it.
+        if (name == "std::text::scan") {
+            return {"std::text::scanner", "std::text::problem", "std::text::value", "std::text::block", "std::text::entry", "std::text::read_blocks",
+                    "std::text::write_blocks", "std::text::uncommented", "std::text::quoted", "std::text::unquoted", "std::text::words",
+                    "std::text::is_word", "std::text::is_number_start", "std::graph::"};
+        }
+        // Where each thread's pass goes (lanes of named parts), for programs that name it.
+        if (name == "std::timing") return {"std::timing"};
+        // Node graphs: documents, expressions, node libraries and runners. "std::graph::" with its colons: "std::graph"
+        // alone is how "std::graphics" starts.
+        // The modelling kernel (attribute geometry, operations, curves, booleans, distance fields), for programs that
+        // name it.
+        if (name.starts_with("std::modeling::")) return {"std::modeling"};
+        // The graph editor (canvas, details, members) is for tools with std::ui: it loads when it is named, and brings
+        // the node editor and the file picker.
+        if (name == "std::graph::editor") return {"std::graph::editor"};
+        if (name.starts_with("std::graph::") && !name.starts_with("std::graphics")) return {"std::graph::"};
+        // A field that picks a file of a folder, for programs that name it or the graph editor.
+        if (name == "std::ui::files") return {"std::ui::files", "std::graph::editor"};
+        // `key = value` settings files, for programs that name them.
+        if (name == "std::config") return {"std::config", "std::settings", "std::graph::editor"};
+        // Settings structs kept in a file and shown in settings windows, for programs that name them.
+        if (name == "std::settings") return {"std::settings", "std::graph::editor"};
         // Command-line arguments, for programs that name them.
         if (name == "std::args") return {"std::args"};
         // Collecting what std::trace recorded (lanes, statistics, Chrome's format), for programs that
@@ -247,9 +270,11 @@ private:
         // The profiler's views (timeline, statistics) on std::ui::immediate.
         if (name == "std::ui::profiler") return {name};
         // The entity component system, for programs that name it.
-        if (name == "std::ecs") return {"std::ecs"};
+        if (name == "std::ecs") return {"std::ecs", "std::graph::", "std::ui::files"};
+        // Undo and redo for a world, for programs that name it.
+        if (name == "std::ecs::edit") return {"std::ecs::edit"};
         // Values as bytes; std::ecs saves and loads entities with it.
-        if (name == "std::archive") return {"std::archive", "std::ecs", "std::asset"};
+        if (name == "std::archive") return {"std::archive", "std::ecs", "std::asset", "std::settings", "std::graph::", "std::ui::files"};
         // Assets as files (kinds, handlers, factories, the registry), for programs that name it.
         if (name == "std::asset") return {"std::asset"};
         // Events: the bus, inboxes and the router, for programs that name them.

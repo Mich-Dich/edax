@@ -1,0 +1,962 @@
+// The Edax standard library: module std::modeling::curves (see curves.edh).
+import std;
+
+// hot code: optimized in every build, debug included
+@std::optimize{ .level = std::build::optimization::speed };
+
+namespace std::modeling {
+    private compile_time f32 on_axis = 1.0e-5;                     // a revolved point this close to the axis is on it
+
+    // A corner of a polygon being made: its point and texture coordinates
+    private struct corner {
+        u32                                         point = 0;
+        std::math::vec2                             uv = default;
+    }
+
+    // A polygon through `corners` (corners on the same point as the one before left out) with their texture
+    // coordinates; none when fewer than three are left
+    private void corner_polygon(mut std::modeling::geometry& g, std::modeling::handle uv, std::span<std::modeling::corner> corners) {
+        mut std::darray<std::modeling::corner> kept = default;
+        for (std::modeling::corner& c : corners) {
+            if (!kept.is_empty() && kept[kept.length() - 1].point == c.point) { continue; }
+            kept.push(c);
+        }
+        while (kept.length() > 1 && kept[0].point == kept[kept.length() - 1].point) { kept.pop(); }
+        if (kept.length() < 3) { return; }
+        mut std::darray<u32> points = default;
+        for (std::modeling::corner& c : kept) { points.push(c.point); }
+        u32 p = g.add_polygon(points.as_span());
+        u32 first = g.first_vertex(p);
+        for (usize i : 0..kept.length()) { g.set_vec2(uv, first + cast::truncate<u32>(i), kept[i].uv); }
+    }
+
+    // Quads between rows of points: `rows[r][j]`, `us[j]` along a row (`us` has one more when rows are closed: the
+    // last corner of the closing quad), `vs[r]` across them (one more when `loop`)
+    private void stitch(mut std::modeling::geometry& g, std::modeling::handle uv, std::span<std::darray<u32>> rows, bool closed, bool loop,
+        std::span<f32> us, std::span<f32> vs) {
+        if (rows.length() < 2) { return; }
+        usize n = rows[0].length();
+        usize across = if (loop) { rows.length() } else { rows.length() - 1 };
+        usize along = if (closed) { n } else { n - 1 };
+        for (usize r : 0..across) {
+            usize r2 = (r + 1) % rows.length();
+            for (usize j : 0..along) {
+                usize j2 = (j + 1) % n;
+                std::array<std::modeling::corner, 4> quad = [
+                    std::modeling::corner{ .point = rows[r][j], .uv = std::math::vec2::make(us[j], vs[r]) },
+                    std::modeling::corner{ .point = rows[r][j2], .uv = std::math::vec2::make(us[j + 1], vs[r]) },
+                    std::modeling::corner{ .point = rows[r2][j2], .uv = std::math::vec2::make(us[j + 1], vs[r + 1]) },
+                    std::modeling::corner{ .point = rows[r2][j], .uv = std::math::vec2::make(us[j], vs[r + 1]) },
+                ];
+                std::modeling::corner_polygon(mut g, uv, quad.as_span());
+            }
+        }
+    }
+
+    // The volume `g`'s polygons enclose, with its sign (negative: they face inwards)
+    private f32 signed_volume(std::modeling::geometry& g) {
+        mut f32 v = 0.0;
+        for (u32 p : 0..g.primitive_count()) {
+            if (!g.is_closed(p)) { continue; }
+            u32 n = g.size_of(p);
+            std::math::vec3 a = g.positions[cast<usize>(g.point_of(p, 0))];
+            for (u32 i : 1..n - 1) {
+                std::math::vec3 b = g.positions[cast<usize>(g.point_of(p, i))];
+                std::math::vec3 c = g.positions[cast<usize>(g.point_of(p, i + 1))];
+                v += std::math::dot(a, std::math::cross(b, c)) / 6.0;
+            }
+        }
+        return v;
+    }
+
+    // A closed shape turned to face outwards
+    private void face_out(mut std::modeling::geometry& g) {
+        if (std::modeling::signed_volume(g) < 0.0) { std::modeling::reverse(mut g, ""); }
+    }
+
+    // The unit direction along `c` at point `i`
+    private std::math::vec3 tangent_at(std::modeling::curve& c, usize i) {
+        usize n = c.points.length();
+        if (n < 2) { return std::math::vec3::make(0.0, 0.0, 1.0); }
+        std::math::vec3 before = if (i > 0) { c.points[i - 1] } else if (c.closed) { c.points[n - 1] } else { c.points[i] };
+        std::math::vec3 after = if (i + 1 < n) { c.points[i + 1] } else if (c.closed) { c.points[0] } else { c.points[i] };
+        mut std::math::vec3 t = std::math::normalize_or_zero(after - before);
+        if (std::math::length(t) < 0.5) { t = std::math::normalize_or_zero(c.points[n - 1] - c.points[0]); }
+        if (std::math::length(t) < 0.5) { t = std::math::vec3::make(0.0, 0.0, 1.0); }
+        return t;
+    }
+
+    // `v` turned by `angle` (radians) around the unit `axis`
+    private std::math::vec3 turned(std::math::vec3 v, std::math::vec3 axis, f32 angle) {
+        f32 c = angle.cos();
+        f32 s = angle.sin();
+        return v * c + std::math::cross(axis, v) * s + axis * (std::math::dot(axis, v) * (1.0 - c));
+    }
+
+    // `up` made square to `t` (another axis when it runs along it)
+    private std::math::vec3 square_to(std::math::vec3 up, std::math::vec3 t) {
+        mut std::math::vec3 u = up - t * std::math::dot(up, t);
+        if (std::math::length(u) < 1.0e-4) {
+            std::math::vec3 other = if (t.y.abs() < 0.9) { std::math::vec3::make(0.0, 1.0, 0.0) } else { std::math::vec3::make(1.0, 0.0, 0.0) };
+            u = other - t * std::math::dot(other, t);
+        }
+        return std::math::normalize_or_zero(u);
+    }
+
+    // The distances along a profile as u from 0 to 1 (one more for a closed one: the way back to its start)
+    private std::darray<f32> profile_us(std::modeling::curve& profile) {
+        mut std::darray<f32> us = std::modeling::distances_of(profile);
+        f32 total = std::modeling::length_of(profile).max(1.0e-9);
+        for (mut f32& u : us.as_mut_span()) { u = u / total; }
+        if (profile.closed) { us.push(1.0); }
+        return us;
+    }
+
+    // How far along `c` each of its points is (from 0 at its first point)
+    private std::darray<f32> distances_along(std::modeling::curve& c) {
+        mut std::darray<f32> out = std::darray<f32>::with_capacity(c.points.length());
+        mut f32 run = 0.0;
+        for (usize i : 0..c.points.length()) {
+            if (i > 0) { run += std::math::length(c.points[i] - c.points[i - 1]); }
+            out.push(run);
+        }
+        return out;
+    }
+
+    // The point `at` metres along `c` (`along` its distances_along), clamped to its ends
+    private std::math::vec3 point_along(std::modeling::curve& c, std::span<f32> along, f32 at) {
+        usize n = c.points.length();
+        if (n == 0) { return std::math::vec3::make(0.0, 0.0, 0.0); }
+        if (n == 1 || at <= 0.0) { return c.points[0]; }
+        if (at >= along[n - 1]) { return c.points[n - 1]; }
+        mut usize i = 1;
+        while (i < n - 1 && along[i] < at) { i += 1; }
+        f32 span = (along[i] - along[i - 1]).max(1.0e-9);
+        f32 t = ((at - along[i - 1]) / span).clamp(0.0, 1.0);
+        return c.points[i - 1] + (c.points[i] - c.points[i - 1]) * t;
+    }
+
+    // Where segments a0-a1 and b0-b1 come closest: how far along each (0 to 1) and the distance squared
+    private (f32, f32, f32) segments_closest(std::math::vec3 a0, std::math::vec3 a1, std::math::vec3 b0, std::math::vec3 b1) {
+        std::math::vec3 d1 = a1 - a0;
+        std::math::vec3 d2 = b1 - b0;
+        std::math::vec3 r = a0 - b0;
+        f32 aa = std::math::dot(d1, d1);
+        f32 ee = std::math::dot(d2, d2);
+        f32 ff = std::math::dot(d2, r);
+        mut f32 s = 0.0;
+        mut f32 t = 0.0;
+        if (aa <= 1.0e-12 && ee <= 1.0e-12) {
+            s = 0.0;
+            t = 0.0;
+        } else if (aa <= 1.0e-12) {
+            t = (ff / ee).clamp(0.0, 1.0);
+        } else {
+            f32 cc = std::math::dot(d1, r);
+            if (ee <= 1.0e-12) {
+                s = (-cc / aa).clamp(0.0, 1.0);
+            } else {
+                f32 bb = std::math::dot(d1, d2);
+                f32 denominator = aa * ee - bb * bb;
+                s = if (denominator > 1.0e-12) { ((bb * ff - cc * ee) / denominator).clamp(0.0, 1.0) } else { 0.0 };
+                t = (bb * s + ff) / ee;
+                if (t < 0.0) {
+                    t = 0.0;
+                    s = (-cc / aa).clamp(0.0, 1.0);
+                } else if (t > 1.0) {
+                    t = 1.0;
+                    s = ((bb - cc) / aa).clamp(0.0, 1.0);
+                }
+            }
+        }
+        std::math::vec3 gap = (a0 + d1 * s) - (b0 + d2 * t);
+        return (s, t, std::math::dot(gap, gap));
+    }
+
+    // Where curves `a` and `b` come closest: how far along each (metres, by their distances_along) and how far apart
+    private (f32, f32, f32) curves_closest(std::modeling::curve& a, std::span<f32> along_a, std::modeling::curve& b, std::span<f32> along_b) {
+        mut f32 best = 3.0e38;
+        mut f32 at_a = 0.0;
+        mut f32 at_b = 0.0;
+        for (usize i : 1..a.points.length()) {
+            for (usize k : 1..b.points.length()) {
+                (f32 s, f32 t, f32 d2) = std::modeling::segments_closest(a.points[i - 1], a.points[i], b.points[k - 1], b.points[k]);
+                if (d2 < best) {
+                    best = d2;
+                    at_a = along_a[i - 1] + (along_a[i] - along_a[i - 1]) * s;
+                    at_b = along_b[k - 1] + (along_b[k] - along_b[k - 1]) * t;
+                }
+            }
+        }
+        return (at_a, at_b, best.sqrt());
+    }
+
+    // `count` + 1 points of `c` evenly from `from` to `to` metres along it (either way)
+    private std::darray<std::math::vec3> piece_of(std::modeling::curve& c, std::span<f32> along, f32 from, f32 to, u32 count) {
+        mut std::darray<std::math::vec3> out = std::darray<std::math::vec3>::with_capacity(cast<usize>(count) + 1);
+        for (u32 k : 0..(count + 1)) {
+            f32 t = cast::round<f32>(k) / cast::round<f32>(count);
+            out.push(std::modeling::point_along(c, along, from + (to - from) * t));
+        }
+        return out;
+    }
+
+    std::modeling::curve polyline(std::span<std::math::vec3> points, bool closed) {
+        mut std::modeling::curve c = std::modeling::curve{ .closed = closed };
+        for (std::math::vec3 p : points) { c.points.push(p); }
+        return c;
+    }
+
+    std::modeling::curve circle_curve(f32 radius, u32 segments) {
+        mut std::modeling::curve c = std::modeling::curve{ .closed = true };
+        u32 n = segments.max(3);
+        for (u32 i : 0..n) {
+            f32 a = std::math::tau * cast::round<f32>(i) / cast::round<f32>(n);
+            c.points.push(std::math::vec3::make(a.cos() * radius, a.sin() * radius, 0.0));
+        }
+        return c;
+    }
+
+    std::modeling::curve arc(f32 radius, f32 from, f32 to, u32 segments) {
+        mut std::modeling::curve c = std::modeling::curve{};
+        u32 n = segments.max(1);
+        for (u32 i : 0..n + 1) {
+            f32 degrees = from + (to - from) * cast::round<f32>(i) / cast::round<f32>(n);
+            f32 a = degrees * std::math::tau / 360.0;
+            c.points.push(std::math::vec3::make(a.cos() * radius, a.sin() * radius, 0.0));
+        }
+        return c;
+    }
+
+    std::modeling::curve rectangle(std::math::vec2 size, f32 corner) {
+        f32 hx = size.x * 0.5;
+        f32 hy = size.y * 0.5;
+        f32 k = corner.max(0.0).min(hx.min(hy) * 0.999);
+        mut std::modeling::curve c = std::modeling::curve{ .closed = true };
+        if (k <= 0.0) {
+            c.points.push(std::math::vec3::make(hx, -hy, 0.0));
+            c.points.push(std::math::vec3::make(hx, hy, 0.0));
+            c.points.push(std::math::vec3::make(-hx, hy, 0.0));
+            c.points.push(std::math::vec3::make(-hx, -hy, 0.0));
+            return c;
+        }
+        c.points.push(std::math::vec3::make(hx, -hy + k, 0.0));
+        c.points.push(std::math::vec3::make(hx, hy - k, 0.0));
+        c.points.push(std::math::vec3::make(hx - k, hy, 0.0));
+        c.points.push(std::math::vec3::make(-hx + k, hy, 0.0));
+        c.points.push(std::math::vec3::make(-hx, hy - k, 0.0));
+        c.points.push(std::math::vec3::make(-hx, -hy + k, 0.0));
+        c.points.push(std::math::vec3::make(-hx + k, -hy, 0.0));
+        c.points.push(std::math::vec3::make(hx - k, -hy, 0.0));
+        return c;
+    }
+
+    std::modeling::curve bezier(std::span<std::math::vec3> points, std::span<std::math::vec3> handles_in, std::span<std::math::vec3> handles_out,
+        u32 per_segment, bool closed) {
+        mut std::modeling::curve out = std::modeling::curve{ .closed = closed };
+        usize n = points.length();
+        if (n == 0) { return out; }
+        if (n == 1) {
+            out.points.push(points[0]);
+            return out;
+        }
+        std::math::vec3 zero = std::math::vec3::make(0.0, 0.0, 0.0);
+        usize segments = if (closed) { n } else { n - 1 };
+        u32 steps = per_segment.max(1);
+        for (usize s : 0..segments) {
+            usize e = (s + 1) % n;
+            std::math::vec3 a = points[s];
+            std::math::vec3 b = a + (if (s < handles_out.length()) { handles_out[s] } else { zero });
+            std::math::vec3 d = points[e];
+            std::math::vec3 c = d + (if (e < handles_in.length()) { handles_in[e] } else { zero });
+            // the segment's points without its end (the next segment starts there)
+            for (u32 k : 0..steps) {
+                f32 t = cast::round<f32>(k) / cast::round<f32>(steps);
+                f32 u = 1.0 - t;
+                out.points.push(a * (u * u * u) + b * (3.0 * u * u * t) + c * (3.0 * u * t * t) + d * (t * t * t));
+            }
+        }
+        if (!closed) { out.points.push(points[n - 1]); }
+        return out;
+    }
+
+    std::modeling::spline_point held_together(std::modeling::spline_point p, u8 leading) {
+        mut std::modeling::spline_point out = p;
+        std::math::vec3 lead = if (leading == 1) { p.handle_in } else { p.handle_out };
+        std::math::vec3 other = if (leading == 1) { p.handle_out } else { p.handle_in };
+        f32 lead_length = std::math::length(lead);
+        f32 other_length = std::math::length(other);
+        mut std::math::vec3 follows = other;
+        if (p.collinear && lead_length > 1.0e-6) {
+            // on the leading handle's line, the other way; its own length unless both are to be as long
+            f32 length = if (p.equal_magnitude) { lead_length } else { other_length };
+            follows = lead * (-length / lead_length);
+        } else if (p.equal_magnitude && other_length > 1.0e-6) {
+            follows = other * (lead_length / other_length);
+        }
+        if (leading == 1) { out.handle_out = follows; } else { out.handle_in = follows; }
+        return out;
+    }
+
+    std::darray<std::modeling::spline_point> flowing(std::span<std::modeling::spline_point> points, bool closed) {
+        usize n = points.length();
+        mut std::darray<std::modeling::spline_point> out = std::darray<std::modeling::spline_point>::with_capacity(n);
+        for (usize i : 0..n) {
+            std::modeling::spline_point p = points[i];
+            bool in_set = std::math::length(p.handle_in) > 1.0e-6;
+            bool out_set = std::math::length(p.handle_out) > 1.0e-6;
+            if (in_set && out_set) {
+                out.push(std::modeling::held_together(p, 2));
+                continue;
+            }
+            bool has_before = i > 0 || (closed && n > 1);
+            bool has_after = i + 1 < n || (closed && n > 1);
+            std::math::vec3 before = if (i > 0) { points[i - 1].point } else { points[n - 1].point };
+            std::math::vec3 after = if (i + 1 < n) { points[i + 1].point } else { points[0].point };
+            // toward each neighbour a third of the way (an end: away from the one it has)
+            std::math::vec3 to_before = if (has_before) { (before - p.point) * (1.0 / 3.0) } else if (has_after) { (p.point - after) * (1.0 / 3.0) }
+                else { std::math::vec3::make(0.0, 0.0, 0.0) };
+            std::math::vec3 to_after = if (has_after) { (after - p.point) * (1.0 / 3.0) } else if (has_before) { (p.point - before) * (1.0 / 3.0) }
+                else { std::math::vec3::make(0.0, 0.0, 0.0) };
+            f32 len_before = std::math::length(to_before);
+            f32 len_after = std::math::length(to_after);
+            // the way through the point: from the neighbour before to the one after
+            std::math::vec3 through = to_after - to_before;
+            f32 through_length = std::math::length(through);
+            std::math::vec3 way = if (through_length > 1.0e-9) { through * (1.0 / through_length) }
+                else if (len_after > 1.0e-9) { to_after * (1.0 / len_after) } else { std::math::vec3::make(1.0, 0.0, 0.0) };
+            mut std::modeling::spline_point made = p;
+            if (out_set) {
+                // the in handle follows the out handle: on its line (collinear) or toward its neighbour
+                f32 lead = std::math::length(p.handle_out);
+                if (p.collinear) {
+                    made.handle_in = p.handle_out * (-(if (p.equal_magnitude) { lead } else { len_before }) / lead);
+                } else {
+                    made.handle_in = if (p.equal_magnitude && len_before > 1.0e-9) { to_before * (lead / len_before) } else { to_before };
+                }
+            } else if (in_set) {
+                f32 lead = std::math::length(p.handle_in);
+                if (p.collinear) {
+                    made.handle_out = p.handle_in * (-(if (p.equal_magnitude) { lead } else { len_after }) / lead);
+                } else {
+                    made.handle_out = if (p.equal_magnitude && len_after > 1.0e-9) { to_after * (lead / len_after) } else { to_after };
+                }
+            } else {
+                f32 even = (len_before + len_after) * 0.5;
+                f32 in_length = if (p.equal_magnitude) { even } else { len_before };
+                f32 out_length = if (p.equal_magnitude) { even } else { len_after };
+                if (p.collinear) {
+                    made.handle_in = way * (-in_length);
+                    made.handle_out = way * out_length;
+                } else {
+                    made.handle_in = if (len_before > 1.0e-9) { to_before * (in_length / len_before) } else { to_before };
+                    made.handle_out = if (len_after > 1.0e-9) { to_after * (out_length / len_after) } else { to_after };
+                }
+            }
+            out.push(made);
+        }
+        return out;
+    }
+
+    std::modeling::curve spline_through(std::span<std::modeling::spline_point> points, u32 per_segment, bool closed) {
+        std::darray<std::modeling::spline_point> held_points = std::modeling::flowing(points, closed);
+        mut std::darray<std::math::vec3> places = std::darray<std::math::vec3>::with_capacity(points.length());
+        mut std::darray<std::math::vec3> ins = std::darray<std::math::vec3>::with_capacity(points.length());
+        mut std::darray<std::math::vec3> outs = std::darray<std::math::vec3>::with_capacity(points.length());
+        for (std::modeling::spline_point& held : held_points) {
+            places.push(held.point);
+            ins.push(held.handle_in);
+            outs.push(held.handle_out);
+        }
+        return std::modeling::bezier(places.as_span(), ins.as_span(), outs.as_span(), per_segment, closed);
+    }
+
+    std::modeling::curve spline(std::span<std::math::vec3> through, u32 per_segment, bool closed) {
+        mut std::modeling::curve c = std::modeling::curve{ .closed = closed };
+        usize n = through.length();
+        if (n < 3) {
+            for (std::math::vec3 p : through) { c.points.push(p); }
+            return c;
+        }
+        u32 steps = per_segment.max(1);
+        usize segments = if (closed) { n } else { n - 1 };
+        for (usize s : 0..segments) {
+            std::math::vec3 p1 = through[s];
+            std::math::vec3 p2 = through[(s + 1) % n];
+            // past the ends of an open one: the end mirrored
+            std::math::vec3 p0 = if (s > 0) { through[s - 1] } else if (closed) { through[n - 1] } else { p1 * 2.0 - p2 };
+            std::math::vec3 p3 = if (s + 2 < n) { through[s + 2] } else if (closed) { through[(s + 2) % n] } else { p2 * 2.0 - p1 };
+            for (u32 k : 0..steps) {
+                f32 t = cast::round<f32>(k) / cast::round<f32>(steps);
+                c.points.push(std::math::catmull_rom(p0, p1, p2, p3, t));
+            }
+        }
+        if (!closed) { c.points.push(through[n - 1]); }
+        return c;
+    }
+
+    std::modeling::curve curve_of(std::modeling::geometry& g, u32 p) {
+        mut std::modeling::curve c = std::modeling::curve{};
+        if (p >= g.primitive_count()) { return c; }
+        c.closed = g.is_closed(p);
+        for (u32 i : 0..g.size_of(p)) { c.points.push(g.positions[cast<usize>(g.point_of(p, i))]); }
+        return c;
+    }
+
+    std::modeling::geometry curve_geometry(std::modeling::curve& c) {
+        mut std::modeling::geometry g = std::modeling::geometry{};
+        mut std::darray<u32> run = default;
+        for (std::math::vec3 p : c.points) { run.push(g.add_point(p)); }
+        if (run.length() < 2) { return g; }
+        if (c.closed && run.length() >= 3) { g.add_polygon(run.as_span()); } else { g.add_polyline(run.as_span()); }
+        return g;
+    }
+
+    f32 length_of(std::modeling::curve& c) {
+        std::darray<f32> d = std::modeling::distances_of(c);
+        if (d.is_empty()) { return 0.0; }
+        mut f32 total = d[d.length() - 1];
+        if (c.closed && c.points.length() > 1) { total += std::math::length(c.points[0] - c.points[c.points.length() - 1]); }
+        return total;
+    }
+
+    std::darray<f32> distances_of(std::modeling::curve& c) {
+        mut std::darray<f32> out = default;
+        mut f32 total = 0.0;
+        for (usize i : 0..c.points.length()) {
+            if (i > 0) { total += std::math::length(c.points[i] - c.points[i - 1]); }
+            out.push(total);
+        }
+        return out;
+    }
+
+    std::math::vec3 point_at(std::modeling::curve& c, f32 t) {
+        usize n = c.points.length();
+        if (n == 0) { return std::math::vec3::make(0.0, 0.0, 0.0); }
+        if (n == 1) { return c.points[0]; }
+        f32 total = std::modeling::length_of(c);
+        mut f32 left = t.clamp(0.0, 1.0) * total;
+        usize pieces = if (c.closed) { n } else { n - 1 };
+        for (usize i : 0..pieces) {
+            std::math::vec3 a = c.points[i];
+            std::math::vec3 b = c.points[(i + 1) % n];
+            f32 l = std::math::length(b - a);
+            if (left <= l || i + 1 == pieces) {
+                f32 k = if (l > 1.0e-9) { (left / l).clamp(0.0, 1.0) } else { 0.0 };
+                return a + (b - a) * k;
+            }
+            left -= l;
+        }
+        return c.points[n - 1];
+    }
+
+    std::modeling::curve resample(std::modeling::curve& c, u32 count) {
+        mut std::modeling::curve out = std::modeling::curve{ .closed = c.closed };
+        u32 n = count.max(2);
+        for (u32 i : 0..n) {
+            // a closed one doesn't repeat its start at the end
+            f32 t = if (c.closed) { cast::round<f32>(i) / cast::round<f32>(n) } else { cast::round<f32>(i) / cast::round<f32>(n - 1) };
+            out.points.push(std::modeling::point_at(c, t));
+        }
+        return out;
+    }
+
+    std::modeling::curve extend(std::modeling::curve& c, f32 start, f32 end, std::math::vec3 start_toward, std::math::vec3 end_toward) {
+        usize n = c.points.length();
+        if (c.closed || n < 2) { return c.clone(); }
+        mut std::modeling::curve out = std::modeling::curve{ .closed = false };
+        if (start > 0.0) {
+            std::math::vec3 own = c.points[0] - c.points[1];
+            std::math::vec3 way = if (std::math::length(start_toward) > 1.0e-9) { start_toward } else { own };
+            if (std::math::length(way) > 1.0e-9) { out.points.push(c.points[0] + std::math::normalize(way) * start); }
+        }
+        for (std::math::vec3 p : c.points) { out.points.push(p); }
+        if (end > 0.0) {
+            std::math::vec3 own = c.points[n - 1] - c.points[n - 2];
+            std::math::vec3 way = if (std::math::length(end_toward) > 1.0e-9) { end_toward } else { own };
+            if (std::math::length(way) > 1.0e-9) { out.points.push(c.points[n - 1] + std::math::normalize(way) * end); }
+        }
+        return out;
+    }
+
+    std::modeling::curve resample_by_length(std::modeling::curve& c, f32 spacing) {
+        f32 total = std::modeling::length_of(c);
+        u32 pieces = cast::truncate<u32>((total / spacing.max(1.0e-4)).round().max(1.0));
+        u32 count = if (c.closed) { pieces.max(3) } else { pieces + 1 };
+        return std::modeling::resample(c, count);
+    }
+
+    std::modeling::curve transformed(std::modeling::curve& c, std::math::mat4x3 m) {
+        mut std::modeling::curve out = std::modeling::curve{ .closed = c.closed };
+        for (std::math::vec3 p : c.points) { out.points.push(std::math::transform_point(m, p)); }
+        return out;
+    }
+
+    std::darray<std::math::mat4x3> frames_along(std::modeling::curve& path, std::math::vec3 up) {
+        mut std::darray<std::math::mat4x3> out = default;
+        usize n = path.points.length();
+        if (n == 0) { return out; }
+        mut std::darray<std::math::vec3> tangents = default;
+        for (usize i : 0..n) { tangents.push(std::modeling::tangent_at(path, i)); }
+        mut std::darray<std::math::vec3> ups = default;
+        ups.push(std::modeling::square_to(up, tangents[0]));
+        // carried along: turned as little as the path turns
+        for (usize i : 1..n) {
+            std::math::vec3 a = tangents[i - 1];
+            std::math::vec3 b = tangents[i];
+            std::math::vec3 axis = std::math::cross(a, b);
+            f32 s = std::math::length(axis);
+            mut std::math::vec3 u = ups[i - 1];
+            if (s > 1.0e-6) {
+                f32 angle = s.min(1.0).asin();
+                f32 angle_full = if (std::math::dot(a, b) < 0.0) { std::math::tau * 0.5 - angle } else { angle };
+                u = std::modeling::turned(u, axis * (1.0 / s), angle_full);
+            }
+            ups.push(std::modeling::square_to(u, b));
+        }
+        // a closed path: the turn it is off by when it comes back, shared out along it
+        if (path.closed && n > 2) {
+            std::math::vec3 a = tangents[n - 1];
+            std::math::vec3 b = tangents[0];
+            std::math::vec3 axis = std::math::cross(a, b);
+            f32 s = std::math::length(axis);
+            mut std::math::vec3 back = ups[n - 1];
+            if (s > 1.0e-6) {
+                f32 angle = s.min(1.0).asin();
+                f32 angle_full = if (std::math::dot(a, b) < 0.0) { std::math::tau * 0.5 - angle } else { angle };
+                back = std::modeling::turned(back, axis * (1.0 / s), angle_full);
+            }
+            back = std::modeling::square_to(back, b);
+            f32 cosine = std::math::dot(back, ups[0]).clamp(-1.0, 1.0);
+            mut f32 off = cosine.acos();
+            if (std::math::dot(std::math::cross(back, ups[0]), b) < 0.0) { off = -off; }
+            for (usize i : 1..n) {
+                f32 share = off * cast::round<f32>(i) / cast::round<f32>(n);
+                ups[i] = std::modeling::square_to(std::modeling::turned(ups[i], tangents[i], share), tangents[i]);
+            }
+        }
+        for (usize i : 0..n) {
+            std::math::vec3 z = tangents[i];
+            std::math::vec3 y = ups[i];
+            std::math::vec3 x = std::math::cross(y, z);
+            out.push(std::math::mat4x3::from_columns(x, y, z, path.points[i]));
+        }
+        return out;
+    }
+
+    std::darray<f32> leans_toward(std::modeling::curve& path, std::math::vec3 up, std::span<std::math::vec3> normals) {
+        std::darray<std::math::mat4x3> frames = std::modeling::frames_along(path, up);
+        mut std::darray<f32> out = default;
+        for (usize i : 0..frames.length()) {
+            if (i >= normals.length()) {
+                out.push(0.0);
+                continue;
+            }
+            std::math::mat4x3 f = frames[i];
+            std::math::vec3 x = std::math::vec3::make(f.c0.x, f.c0.y, f.c0.z);
+            std::math::vec3 y = std::math::vec3::make(f.c1.x, f.c1.y, f.c1.z);
+            f32 across = std::math::dot(normals[i], x);
+            out.push(if (across.abs() < 1.0e-4) { 0.0 } else { (-std::math::dot(normals[i], y) / across).clamp(-4.0, 4.0) });
+        }
+        return out;
+    }
+
+    std::modeling::geometry section(std::modeling::geometry& g, std::math::vec3 origin, std::math::vec3 normal) {
+        mut std::modeling::geometry out = std::modeling::geometry{};
+        f32 long = std::math::length(normal);
+        if (long < 1.0e-9) { return out; }
+        std::math::vec3 n = normal / long;
+        // every crossed edge once (its two points, smaller first) with where it crosses and the normals around it
+        mut std::hash_map<u64, usize> crossing_of = default;
+        mut std::darray<std::math::vec3> at = default;
+        mut std::darray<std::math::vec3> normals = default;
+        // the segments, a crossing at each end, and the crossings' segments
+        mut std::darray<(usize, usize)> segments = default;
+        mut std::darray<std::darray<usize>> touching = default;
+        for (u32 p : 0..g.primitive_count()) {
+            if (!g.is_closed(p)) { continue; }
+            u32 size = g.size_of(p);
+            std::math::vec3 face = g.primitive_normal(p);
+            mut std::darray<usize> here = default;
+            mut std::darray<f32> placed = default;
+            std::math::vec3 run = std::math::cross(n, face);
+            for (u32 k : 0..size) {
+                u32 a = g.point_of(p, k);
+                u32 b = g.point_of(p, (k + 1) % size);
+                std::math::vec3 pa = g.positions[cast<usize>(a)];
+                std::math::vec3 pb = g.positions[cast<usize>(b)];
+                f32 da = std::math::dot(pa - origin, n);
+                f32 db = std::math::dot(pb - origin, n);
+                if ((da >= 0.0) == (db >= 0.0)) { continue; }
+                u64 key = if (a < b) { (cast<u64>(a) << 32) | cast<u64>(b) } else { (cast<u64>(b) << 32) | cast<u64>(a) };
+                usize c = match (crossing_of.get(key)) {
+                    std::some(x) => x,
+                    std::none => {
+                        f32 t = da / (da - db);
+                        at.push(pa + (pb - pa) * t);
+                        normals.push(std::math::vec3::make(0.0, 0.0, 0.0));
+                        touching.push(std::darray<usize>{});
+                        crossing_of.insert(key, at.length() - 1);
+                        at.length() - 1
+                    },
+                };
+                normals[c] = normals[c] + face;
+                here.push(c);
+                placed.push(std::math::dot(at[c], run));
+            }
+            // a polygon crosses the plane an even number of times: paired in order along the line it is cut on
+            mut std::darray<usize> order = default;
+            for (usize i : 0..here.length()) { order.push(i); }
+            for (usize i : 1..order.length()) {
+                mut usize j = i;
+                while (j > 0 && placed[order[j - 1]] > placed[order[j]]) {
+                    usize swap = order[j - 1];
+                    order[j - 1] = order[j];
+                    order[j] = swap;
+                    j = j - 1;
+                }
+            }
+            mut usize i = 0;
+            while (i + 1 < order.length()) {
+                usize c0 = here[order[i]];
+                usize c1 = here[order[i + 1]];
+                if (c0 != c1) {
+                    segments.push((c0, c1));
+                    touching[c0].push(segments.length() - 1);
+                    touching[c1].push(segments.length() - 1);
+                }
+                i = i + 2;
+            }
+        }
+
+        // the segments joined into curves: open ones from their ends first, then the loops
+        mut std::darray<bool> used = default;
+        for (usize k : 0..segments.length()) { used.push(false); }
+        mut std::darray<std::darray<usize>> chains = default;
+        mut std::darray<bool> loops = default;
+        for (usize pass : 0..2) {
+            for (usize start : 0..at.length()) {
+                if (pass == 0 && touching[start].length() != 1) { continue; }
+                mut std::darray<usize> chain = default;
+                mut usize now = start;
+                chain.push(now);
+                mut bool going = true;
+                while (going) {
+                    going = false;
+                    for (usize sid : touching[now]) {
+                        if (used[sid]) { continue; }
+                        used[sid] = true;
+                        (usize a, usize b) = segments[sid];
+                        now = if (a == now) { b } else { a };
+                        chain.push(now);
+                        going = true;
+                        break;
+                    }
+                }
+                if (chain.length() < 2) { continue; }
+                bool loop = chain.length() > 3 && chain[0] == chain[chain.length() - 1];
+                if (loop) { chain.pop(); }
+                chains.push(move chain);
+                loops.push(loop);
+            }
+        }
+
+        std::array<f32, 3> up_fallback = [0.0, 0.0, 0.0];
+        std::modeling::handle nh = out.add_attribute(std::modeling::owner::point, std::modeling::normal_name, 3, up_fallback.as_span());
+        for (usize k : 0..chains.length()) {
+            // its way round: cross(normal, direction) away from the side the surface faces
+            std::darray<usize> found = chains[k].clone();
+            mut f32 facing = 0.0;
+            for (usize i : 0..found.length() - 1) {
+                std::math::vec3 along = at[found[i + 1]] - at[found[i]];
+                facing = facing + std::math::dot(std::math::cross(n, along), normals[found[i]]);
+            }
+            mut std::darray<usize> chain = default;
+            for (usize i : 0..found.length()) { chain.push(if (facing > 0.0) { found[found.length() - 1 - i] } else { found[i] }); }
+            mut std::darray<u32> points = default;
+            for (usize c : chain) {
+                u32 point = out.add_point(at[c]);
+                f32 nl = std::math::length(normals[c]);
+                out.set_vec3(nh, point, if (nl > 1.0e-12) { normals[c] / nl } else { normals[c] });
+                points.push(point);
+            }
+            _ = if (loops[k]) { out.add_polygon(points.as_span()) } else { out.add_polyline(points.as_span()) };
+        }
+        return out;
+    }
+
+    std::modeling::curve h_beam(f32 height, f32 width, f32 flange, f32 web, bool turned) {
+        f32 h = height.max(1.0e-4);
+        f32 w = width.max(1.0e-4) * 0.5;
+        mut std::modeling::curve c = std::modeling::curve{ .closed = true };
+        if (turned) {
+            f32 f = flange.clamp(1.0e-5, w);
+            f32 t = web.clamp(1.0e-5, h) * 0.5;
+            f32 m = h * 0.5;
+            std::array<std::math::vec3, 12> corners = [
+                std::math::vec3::make(0.0, -w, 0.0), std::math::vec3::make(h, -w, 0.0), std::math::vec3::make(h, f - w, 0.0),
+                std::math::vec3::make(m + t, f - w, 0.0), std::math::vec3::make(m + t, w - f, 0.0), std::math::vec3::make(h, w - f, 0.0),
+                std::math::vec3::make(h, w, 0.0), std::math::vec3::make(0.0, w, 0.0), std::math::vec3::make(0.0, w - f, 0.0),
+                std::math::vec3::make(m - t, w - f, 0.0), std::math::vec3::make(m - t, f - w, 0.0), std::math::vec3::make(0.0, f - w, 0.0)];
+            for (std::math::vec3 p : corners) { c.points.push(p); }
+            return c;
+        }
+        f32 f = flange.clamp(1.0e-5, h * 0.5);
+        f32 t = web.clamp(1.0e-5, w * 2.0) * 0.5;
+        std::array<std::math::vec3, 12> corners = [
+            std::math::vec3::make(0.0, -w, 0.0), std::math::vec3::make(f, -w, 0.0), std::math::vec3::make(f, -t, 0.0),
+            std::math::vec3::make(h - f, -t, 0.0), std::math::vec3::make(h - f, -w, 0.0), std::math::vec3::make(h, -w, 0.0),
+            std::math::vec3::make(h, w, 0.0), std::math::vec3::make(h - f, w, 0.0), std::math::vec3::make(h - f, t, 0.0),
+            std::math::vec3::make(f, t, 0.0), std::math::vec3::make(f, w, 0.0), std::math::vec3::make(0.0, w, 0.0)];
+        for (std::math::vec3 p : corners) { c.points.push(p); }
+        return c;
+    }
+
+    std::modeling::geometry polygon(std::span<std::math::vec3> points) {
+        mut std::modeling::geometry g = std::modeling::geometry{};
+        mut std::darray<u32> ring = default;
+        for (std::math::vec3 p : points) { ring.push(g.add_point(p)); }
+        if (ring.length() >= 3) { g.add_polygon(ring.as_span()); }
+        return g;
+    }
+
+    std::modeling::geometry sweep(std::modeling::curve& profile, std::modeling::curve& path, std::modeling::sweep_settings settings) {
+        mut std::modeling::geometry g = std::modeling::geometry{};
+        if (profile.points.length() < 2 || path.points.length() < 2) { return g; }
+        std::array<f32, 2> zero = [0.0, 0.0];
+        std::modeling::handle uv = g.add_attribute(std::modeling::owner::vertex, std::modeling::uv_name, 2, zero.as_span());
+        std::darray<std::math::mat4x3> frames = std::modeling::frames_along(path, settings.up);
+        std::darray<f32> along = std::modeling::distances_of(path);
+        f32 total = std::modeling::length_of(path).max(1.0e-9);
+        mut std::darray<std::darray<u32>> rows = default;
+        mut std::darray<f32> vs = default;
+        for (usize i : 0..frames.length()) {
+            f32 t = along[i] / total;
+            f32 size = 1.0 + (settings.scale_end - 1.0) * t;
+            f32 twist = settings.twist * t * std::math::tau / 360.0;
+            std::math::mat4x3 f = frames[i];
+            std::math::vec3 x = std::math::vec3::make(f.c0.x, f.c0.y, f.c0.z);
+            std::math::vec3 y = std::math::vec3::make(f.c1.x, f.c1.y, f.c1.z);
+            mut std::darray<u32> ring = default;
+            f32 lean = if (i < settings.lean.length()) { settings.lean[i] } else { 0.0 };
+            for (std::math::vec3 p : profile.points) {
+                f32 py = (p.x * twist.sin() + p.y * twist.cos()) * size;
+                f32 px = (p.x * twist.cos() - p.y * twist.sin()) * size + lean * py;
+                ring.push(g.add_point(f.c3 + x * px + y * py));
+            }
+            rows.push(move ring);
+            vs.push(along[i] * settings.uv_scale);
+        }
+        if (path.closed) { vs.push(total * settings.uv_scale); }
+        std::darray<f32> us = std::modeling::profile_us(profile);
+        std::modeling::stitch(mut g, uv, rows.as_span(), profile.closed, path.closed, us.as_span(), vs.as_span());
+        if (settings.caps && profile.closed && !path.closed && profile.points.length() >= 3) {
+            usize last = rows.length() - 1;
+            std::math::mat4x3 f0 = frames[0];
+            std::math::mat4x3 f1 = frames[last];
+            u32 a = std::modeling::face(mut g, rows[0].as_span(), std::math::vec3::make(f0.c2.x, f0.c2.y, f0.c2.z) * -1.0);
+            u32 b = std::modeling::face(mut g, rows[last].as_span(), std::math::vec3::make(f1.c2.x, f1.c2.y, f1.c2.z));
+            // the caps' texture: the profile laid flat
+            std::array<u32, 2> caps = [a, b];
+            for (u32 cap : caps) {
+                for (u32 k : 0..g.size_of(cap)) {
+                    u32 point = g.point_of(cap, k);
+                    std::math::vec3 local = profile.points[cast<usize>(point % cast::truncate<u32>(profile.points.length()))];
+                    g.set_vec2(uv, g.first_vertex(cap) + k, std::math::vec2::make(local.x, local.y) * settings.uv_scale);
+                }
+            }
+        }
+        if (profile.closed && (settings.caps || path.closed)) { std::modeling::face_out(mut g); }
+        return g;
+    }
+
+    std::result<std::modeling::geometry, std::string> network_surface(std::span<std::modeling::curve> stringers, std::span<std::modeling::curve> ribs,
+        u32 along, u32 across, bool flip) {
+        usize m = stringers.length();
+        usize n = ribs.length();
+        if (m < 2 || n < 2) {
+            return std::error(std::format(f"a network needs two stringers and two ribs or more ({m} stringers, {n} ribs)"));
+        }
+        for (usize j : 0..m) { if (stringers[j].points.length() < 2) { return std::error(std::format(f"stringer {j + 1} has fewer than two points")); } }
+        for (usize i : 0..n) { if (ribs[i].points.length() < 2) { return std::error(std::format(f"rib {i + 1} has fewer than two points")); } }
+        u32 nu = along.max(1);
+        u32 nv = across.max(1);
+        mut std::darray<std::darray<f32>> s_along = default;
+        mut std::darray<std::darray<f32>> r_along = default;
+        mut std::darray<std::math::vec3> every = default;
+        for (std::modeling::curve& c : stringers) {
+            s_along.push(std::modeling::distances_along(c));
+            for (std::math::vec3 p : c.points) { every.push(p); }
+        }
+        for (std::modeling::curve& c : ribs) {
+            r_along.push(std::modeling::distances_along(c));
+            for (std::math::vec3 p : c.points) { every.push(p); }
+        }
+        std::math::aabb<f32> bounds = std::math::aabb<f32>::from_points(every.as_span());
+        // where stringer j and rib i meet: how far along each (index j * n + i)
+        f32 reach = (std::math::length(bounds.extents()) * 0.01).max(0.001);
+        mut std::darray<f32> on_stringer = std::darray<f32>::with_capacity(m * n);
+        mut std::darray<f32> on_rib = std::darray<f32>::with_capacity(m * n);
+        for (usize j : 0..m) {
+            for (usize i : 0..n) {
+                (f32 at_s, f32 at_r, f32 gap) = std::modeling::curves_closest(stringers[j], s_along[j].as_span(), ribs[i], r_along[i].as_span());
+                if (gap > reach) {
+                    return std::error(std::format(f"stringer {j + 1} and rib {i + 1} don't meet (they come {gap} m close at the nearest)"));
+                }
+                on_stringer.push(at_s);
+                on_rib.push(at_r);
+            }
+        }
+        // the points: a grid over the whole network, columns along the stringers, rows along the ribs
+        usize columns = (n - 1) * cast<usize>(nu) + 1;
+        usize rows = (m - 1) * cast<usize>(nv) + 1;
+        mut std::darray<std::math::vec3> grid = std::darray<std::math::vec3>::with_capacity(columns * rows);
+        for (usize k : 0..(columns * rows)) { grid.push(std::math::vec3::make(0.0, 0.0, 0.0)); }
+        for (usize j : 0..(m - 1)) {
+            for (usize i : 0..(n - 1)) {
+                // the four curves around the cell: stringers j and j + 1 from rib i to i + 1, ribs i and i + 1 from
+                // stringer j to j + 1
+                std::darray<std::math::vec3> c0 = std::modeling::piece_of(stringers[j], s_along[j].as_span(), on_stringer[j * n + i], on_stringer[j * n + i + 1], nu);
+                std::darray<std::math::vec3> c1 = std::modeling::piece_of(stringers[j + 1], s_along[j + 1].as_span(), on_stringer[(j + 1) * n + i], on_stringer[(j + 1) * n + i + 1], nu);
+                std::darray<std::math::vec3> d0 = std::modeling::piece_of(ribs[i], r_along[i].as_span(), on_rib[j * n + i], on_rib[(j + 1) * n + i], nv);
+                std::darray<std::math::vec3> d1 = std::modeling::piece_of(ribs[i + 1], r_along[i + 1].as_span(), on_rib[j * n + i + 1], on_rib[(j + 1) * n + i + 1], nv);
+                std::math::vec3 p00 = c0[0];
+                std::math::vec3 p10 = c0[cast<usize>(nu)];
+                std::math::vec3 p01 = c1[0];
+                std::math::vec3 p11 = c1[cast<usize>(nu)];
+                for (u32 b : 0..(nv + 1)) {
+                    f32 v = cast::round<f32>(b) / cast::round<f32>(nv);
+                    for (u32 a : 0..(nu + 1)) {
+                        f32 u = cast::round<f32>(a) / cast::round<f32>(nu);
+                        std::math::vec3 lofted = c0[cast<usize>(a)] * (1.0 - v) + c1[cast<usize>(a)] * v + d0[cast<usize>(b)] * (1.0 - u) + d1[cast<usize>(b)] * u;
+                        std::math::vec3 corners = p00 * ((1.0 - u) * (1.0 - v)) + p10 * (u * (1.0 - v)) + p01 * ((1.0 - u) * v) + p11 * (u * v);
+                        usize column = i * cast<usize>(nu) + cast<usize>(a);
+                        usize row = j * cast<usize>(nv) + cast<usize>(b);
+                        grid[row * columns + column] = lofted - corners;
+                    }
+                }
+            }
+        }
+        mut std::modeling::geometry g = std::modeling::geometry{};
+        std::array<f32, 2> zero = [0.0, 0.0];
+        std::modeling::handle uv = g.add_attribute(std::modeling::owner::vertex, std::modeling::uv_name, 2, zero.as_span());
+        for (std::math::vec3 p : grid) { g.add_point(p); }
+        for (usize row : 0..(rows - 1)) {
+            for (usize column : 0..(columns - 1)) {
+                u32 a = cast::truncate<u32>(row * columns + column);
+                u32 b = a + 1;
+                u32 c = cast::truncate<u32>((row + 1) * columns + column + 1);
+                u32 d = c - 1;
+                std::array<u32, 4> quad = if (flip) { [a, d, c, b] } else { [a, b, c, d] };
+                u32 p = g.add_polygon(quad.as_span());
+                u32 first = g.first_vertex(p);
+                for (u32 k : 0..4) {
+                    u32 at = quad[cast<usize>(k)];
+                    f32 cu = cast::round<f32>(at % cast::truncate<u32>(columns)) / cast::round<f32>(columns - 1);
+                    f32 rv = cast::round<f32>(at / cast::truncate<u32>(columns)) / cast::round<f32>(rows - 1);
+                    g.set_vec2(uv, first + k, std::math::vec2::make(cu, rv));
+                }
+            }
+        }
+        return std::ok(move g);
+    }
+
+    std::modeling::geometry loft(std::span<std::modeling::curve> sections, bool caps, bool loop, f32 uv_scale) {
+        mut std::modeling::geometry g = std::modeling::geometry{};
+        if (sections.length() < 2) { return g; }
+        std::array<f32, 2> zero = [0.0, 0.0];
+        std::modeling::handle uv = g.add_attribute(std::modeling::owner::vertex, std::modeling::uv_name, 2, zero.as_span());
+        mut usize most = 0;
+        for (std::modeling::curve& c : sections) { most = most.max(c.points.length()); }
+        if (most < 2) { return g; }
+        bool closed = sections[0].closed;
+        mut std::darray<std::darray<u32>> rows = default;
+        mut std::darray<f32> vs = default;
+        mut f32 v = 0.0;
+        mut std::math::vec3 last_center = default;
+        mut std::darray<std::math::vec3> centers = default;
+        for (usize s : 0..sections.length()) {
+            std::modeling::curve c = if (sections[s].points.length() == most) { sections[s].clone() }
+                else { std::modeling::resample(sections[s], cast::truncate<u32>(most)) };
+            mut std::math::vec3 center = std::math::vec3::make(0.0, 0.0, 0.0);
+            for (std::math::vec3 p : c.points) { center = center + p; }
+            center = center * (1.0 / cast::round<f32>(c.points.length()));
+            if (s > 0) { v += std::math::length(center - last_center) * uv_scale; }
+            last_center = center;
+            centers.push(center);
+            mut std::darray<u32> ring = default;
+            for (std::math::vec3 p : c.points) { ring.push(g.add_point(p)); }
+            rows.push(move ring);
+            vs.push(v);
+        }
+        if (loop) { vs.push(v + std::math::length(centers[0] - last_center) * uv_scale); }
+        std::darray<f32> us = std::modeling::profile_us(std::modeling::resample(sections[0], cast::truncate<u32>(most)));
+        std::modeling::stitch(mut g, uv, rows.as_span(), closed, loop, us.as_span(), vs.as_span());
+        if (caps && closed && !loop && most >= 3) {
+            usize last = rows.length() - 1;
+            std::modeling::face(mut g, rows[0].as_span(), centers[0] - centers[1]);
+            std::modeling::face(mut g, rows[last].as_span(), centers[last] - centers[last - 1]);
+        }
+        if (closed && (caps || loop)) { std::modeling::face_out(mut g); }
+        return g;
+    }
+
+    std::modeling::geometry revolve(std::modeling::curve& profile, f32 degrees, u32 segments, bool caps) {
+        mut std::modeling::geometry g = std::modeling::geometry{};
+        if (profile.points.length() < 2) { return g; }
+        std::array<f32, 2> zero = [0.0, 0.0];
+        std::modeling::handle uv = g.add_attribute(std::modeling::owner::vertex, std::modeling::uv_name, 2, zero.as_span());
+        u32 steps = segments.max(3);
+        bool full = degrees.abs() >= 359.99;
+        u32 ring_count = if (full) { steps } else { steps + 1 };
+        // the points on the axis, made once
+        mut std::darray<u32> axis_point = default;
+        for (std::math::vec3 p : profile.points) {
+            if (p.x.abs() < std::modeling::on_axis) { axis_point.push(g.add_point(std::math::vec3::make(0.0, p.y, 0.0))); }
+            else { axis_point.push(0xffffffff); }
+        }
+        mut std::darray<std::darray<u32>> rows = default;
+        mut std::darray<f32> vs = default;
+        for (u32 r : 0..ring_count) {
+            f32 a = degrees * std::math::tau / 360.0 * cast::round<f32>(r) / cast::round<f32>(steps);
+            mut std::darray<u32> ring = default;
+            for (usize j : 0..profile.points.length()) {
+                std::math::vec3 p = profile.points[j];
+                if (axis_point[j] != 0xffffffff) {
+                    ring.push(axis_point[j]);
+                } else {
+                    f32 d = p.x.abs();
+                    ring.push(g.add_point(std::math::vec3::make(a.cos() * d, p.y, a.sin() * d)));
+                }
+            }
+            rows.push(move ring);
+            vs.push(cast::round<f32>(r) / cast::round<f32>(steps));
+        }
+        if (full) { vs.push(1.0); }
+        std::darray<f32> us = std::modeling::profile_us(profile);
+        // the rows run around the axis: the profile's points are the rows' columns
+        std::modeling::stitch(mut g, uv, rows.as_span(), profile.closed, full, us.as_span(), vs.as_span());
+        if (caps && !full && profile.closed && profile.points.length() >= 3) {
+            usize last = rows.length() - 1;
+            f32 end = degrees * std::math::tau / 360.0;
+            std::modeling::face(mut g, rows[0].as_span(), std::math::vec3::make(0.0, 0.0, -1.0));
+            std::modeling::face(mut g, rows[last].as_span(), std::math::vec3::make(-end.sin(), 0.0, end.cos()));
+        }
+        // a closed shape (a full turn of a closed profile or one that starts and ends on the axis) faces out
+        bool ends_on_axis = axis_point[0] != 0xffffffff && axis_point[axis_point.length() - 1] != 0xffffffff;
+        if (full && (profile.closed || ends_on_axis)) { std::modeling::face_out(mut g); }
+        else if (caps && profile.closed) { std::modeling::face_out(mut g); }
+        return g;
+    }
+
+    std::modeling::geometry sphere(f32 radius, u32 segments, u32 rings) {
+        u32 n = rings.max(2);
+        mut std::modeling::curve outline = std::modeling::curve{};
+        for (u32 i : 0..n + 1) {
+            f32 a = std::math::tau * 0.5 * cast::round<f32>(i) / cast::round<f32>(n);
+            f32 x = if (i == 0 || i == n) { 0.0 } else { a.sin() * radius };
+            outline.points.push(std::math::vec3::make(x, -a.cos() * radius, 0.0));
+        }
+        return std::modeling::revolve(outline, 360.0, segments, false);
+    }
+}

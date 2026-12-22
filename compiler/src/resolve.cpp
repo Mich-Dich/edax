@@ -3445,7 +3445,9 @@ private:
         case ExprKind::cast: {
             auto& c = e.as<CastExpr>();
             resolve_type(*c.target);
-            resolve_expr(c.operand);
+            ExprFlags of_cast;
+            of_cast.allow_mut_marker = c.target->kind == TypeKind::reference && c.target->as<ReferenceType>().is_mut;   // `cast::dynamic<mut T&>(mut x)`
+            resolve_expr(c.operand, of_cast);
             return;
         }
         case ExprKind::bit: {

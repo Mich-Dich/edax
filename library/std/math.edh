@@ -1401,6 +1401,11 @@ namespace std::math {
         static color from_linear(vec4 linear);
         // Packed as the bytes r, g, b, a (r in the lowest byte): GL_RGBA + GL_UNSIGNED_BYTE.
         u32 packed();
+        // `#RRGGBBAA`: how settings and other text files write a colour.
+        std::string to_text();
+        // A colour read from `#RRGGBBAA` or `#RRGGBB` (opaque); the `#` may be left out, the digits
+        // may be small or capital. None when the text is something else.
+        static std::option<color> from_text(std::str text);
         bool operator==(color& other) = default;
     }
 

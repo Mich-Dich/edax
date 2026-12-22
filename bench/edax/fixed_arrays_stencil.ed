@@ -1,0 +1,47 @@
+// Fixed-size arrays of arrays (std::array<std::array<u8, 66>, 66>, no heap): Conway's life on a
+// 64x64 board with a dead border, 20000 generations between two boards held in one struct.
+import std;
+
+struct boards {
+    std::array<std::array<u8, 66>, 66> now = default;
+    std::array<std::array<u8, 66>, 66> next = default;
+}
+
+i32 main() {
+    mut boards b = boards{};
+    mut u32 seed = 1234;
+    for (usize r : 1..65) {
+        for (usize c : 1..65) {
+            seed = seed *% 1664525 +% 1013904223;
+            b.now[r][c] = if ((seed >> 8) % 100 < 35) { 1 } else { 0 };
+        }
+    }
+    mut u64 alive = 0;
+    for (u32 generation : 0..20000) {
+        for (usize r : 1..65) {
+            for (usize c : 1..65) {
+                u8 around = b.now[r - 1][c - 1] + b.now[r - 1][c] + b.now[r - 1][c + 1] + b.now[r][c - 1] + b.now[r][c + 1]
+                    + b.now[r + 1][c - 1] + b.now[r + 1][c] + b.now[r + 1][c + 1];
+                b.next[r][c] = if (around == 3 || (around == 2 && b.now[r][c] == 1)) { 1 } else { 0 };
+            }
+        }
+        for (usize r : 1..65) {
+            for (usize c : 1..65) {
+                b.now[r][c] = b.next[r][c];
+                alive += cast<u64>(b.next[r][c]);
+            }
+        }
+        if (generation % 500 == 499) {
+            seed = seed *% 1664525 +% 1013904223;
+            usize r = 1 + cast<usize>(seed >> 8) % 60;
+            usize c = 1 + cast<usize>(seed >> 14) % 60;
+            b.now[r][c + 1] = 1;
+            b.now[r + 1][c + 2] = 1;
+            b.now[r + 2][c] = 1;
+            b.now[r + 2][c + 1] = 1;
+            b.now[r + 2][c + 2] = 1;
+        }
+    }
+    std::println(f"{alive}");
+    return 0;
+}

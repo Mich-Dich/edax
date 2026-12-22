@@ -1,0 +1,94 @@
+// The Edax standard library: module std::graph::runtime (see runtime.edh).
+import std;
+
+// hot code: optimized in every build, debug included
+@std::optimize{ .level = std::build::optimization::speed };
+
+namespace std::graph {
+    struct budget {
+        template<type F>
+        bool spend(F where_now) mut {
+            if (over) { return false; }
+            used += 1;
+            if (used > limit) {
+                over = true;
+                where = where_now();
+                return false;
+            }
+            return true;
+        }
+    }
+
+    template<type V>
+    struct result_cache {
+        void begin() mut { run += 1; }
+
+        std::option<V> get(u64 key) mut {
+            if (!values.contains(key)) { return std::none; }
+            used.insert(key, run);
+            return match (values.get(key)) {
+                std::some(v) => std::some(v.clone()),
+                std::none => std::none,
+            };
+        }
+
+        bool contains(u64 key) { return values.contains(key); }
+
+        void put(u64 key, V value) mut {
+            if (!values.contains(key) && values.length() >= capacity) { return; }
+            used.insert(key, run);
+            values.insert(key, move value);
+        }
+
+        void sweep() mut {
+            mut std::darray<u64> old = default;
+            for (std::map_entry<u64, u64> e : used.entries()) { if (e.value != run) { old.push(e.key); } }
+            for (u64 k : old) {
+                values.remove(k);
+                used.remove(k);
+            }
+        }
+
+        usize length() { return values.length(); }
+    }
+
+    std::result<std::darray<std::darray<u32>>, u32> waves(u32 count, std::span<std::graph::edge> edges) {
+        mut std::darray<u32> waiting = default;              // inputs not yet run, per node
+        mut std::darray<u32> level = default;
+        for (u32 i : 0..count) {
+            waiting.push(0);
+            level.push(0);
+        }
+        for (std::graph::edge& e : edges) { waiting[cast<usize>(e.to)] += 1; }
+        mut std::darray<std::darray<u32>> out = default;
+        mut std::darray<u32> ready = default;
+        for (u32 i : 0..count) { if (waiting[cast<usize>(i)] == 0) { ready.push(i); } }
+        mut u32 done = 0;
+        while (!ready.is_empty()) {
+            mut std::darray<u32> next = default;
+            for (u32 n : ready) {
+                done += 1;
+                for (std::graph::edge& e : edges) {
+                    if (e.from != n) { continue; }
+                    waiting[cast<usize>(e.to)] -= 1;
+                    if (waiting[cast<usize>(e.to)] == 0) { next.push(e.to); }
+                }
+            }
+            out.push(move ready);
+            next.sort_by([](u32& a, u32& b) { return a < b; });
+            ready = move next;
+        }
+        if (done < count) {
+            for (u32 i : 0..count) { if (waiting[cast<usize>(i)] > 0) { return std::error(i); } }
+        }
+        return std::ok(move out);
+    }
+
+    u64 mix(u64 a, u64 b) {
+        return std::stable_hash::value(std::stable_hash::value(std::stable_hash::start, a), b);
+    }
+
+    u64 key_of_text(std::str text) {
+        return std::stable_hash::of_text(text);
+    }
+}

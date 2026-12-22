@@ -1,0 +1,101 @@
+// The Edax standard library: module std::graph::flow (graph.md).
+//
+// Runs a graph by its white step line, for every kind of graph whose nodes are run one at a time (scripts; quick runs of others in a tool): a run starts at an entry node (an event) and goes along the steps; a step node runs when the
+// line reaches it, after pulling the values linked into its inputs and settings. A data node is worked out every time
+// something pulls it; a step node's outputs are what it gave when it last ran (pulling one that hasn't run is an
+// error). A setting's text is a plain value or an expression (graph::expression) reading the graph's $parameters,
+// $variables and the node's inputs by their pins' names ($a, $value).
+//
+// The flow nodes every such graph has come from here (add_flow_nodes): value, formula, get_variable, set_variable,
+// branch, sequence, for and while. The others are the kind's: the runner calls `host.run_node(call)` for them, where
+// `call` holds the node's inputs and settings worked out, and the host fills in its outputs and the step output to go
+// on with:
+//
+//     struct my_host {
+//         std::result<void, std::string> run_node(mut std::graph::node_call& call) mut {
+//             if (call.kind.as_str() == "print") { std::println(call.setting("text").to_text()); }
+//             return std::ok();
+//         }
+//     }
+//
+// Loaded when a program names `std::graph::`.
+import std;
+
+namespace std::graph {
+    // How many node runs one run may make by default (a loop that never ends stops there)
+    compile_time u64 default_flow_limit = 100000;
+
+    // What a host's node gets and gives: its id and kind, its inputs (in pin order; `linked` says which came from a
+    // link: an input nothing is linked to gets its pin's zero) and settings worked out; it sets `outputs` (in pin order)
+    // and the step output `go` to go on with
+    struct node_call {
+        u64                                         node = 0;
+        std::string                                 kind = default;
+        std::darray<std::graph::value>              inputs = default;
+        std::darray<bool>                           linked = default;
+        std::darray<std::graph::setting>            written = default;      // the settings as written (texts)
+        std::darray<std::string>                    names = default;        // the settings worked out, in order
+        std::hash_map<std::string, std::graph::value> settings = default;
+        std::darray<std::graph::value>              outputs = default;
+        u32                                         go = 0;
+
+        // Setting `name` worked out (none when the node has no such setting)
+        std::option<std::graph::value> setting(std::str name);
+        // Setting `name` as a text: a text's own, a number's written out ("" when there is none)
+        std::string setting_text(std::str name);
+    }
+
+    // Where a run stopped: the node and why
+    struct flow_problem {
+        u64                                         node = 0;
+        std::string                                 message = default;
+    }
+
+    // What a graph keeps while it runs again and again (a script between passes): its parameters' and variables' values
+    // and what each step node gave when it last ran
+    struct flow_state {
+        std::hash_map<std::string, std::graph::value> parameters = default;
+        std::hash_map<std::string, std::graph::value> variables = default;
+        std::hash_map<u64, std::darray<std::graph::value>> outputs = default;
+        u64                                         limit = std::graph::default_flow_limit;
+        u64                                         runs = 0;               // node runs in the current run
+
+        // The state a run of `doc` starts from: every parameter and variable at the value written for it (`set`
+        // parameters in its place: an entity's own values)
+        static std::graph::flow_state start(std::graph::document& doc, std::span<std::graph::setting> set);
+    }
+
+    // Adds the flow nodes to `lib` (in the categories Flow, Values and Variables)
+    void add_flow_nodes(mut std::graph::library& lib);
+
+    // A variable node (get_variable, set_variable) of `doc` as it shows: titled with its variable's name, its pins and
+    // its value setting of that variable's type (a parameter's too). Any other node as `kind` is
+    std::graph::node_kind shape_variable_node(std::graph::document& doc, std::graph::node& n, std::graph::node_kind kind);
+
+    // Whether `kind` is one of the flow nodes (run by run_from itself)
+    bool is_flow_node(std::str kind);
+
+    // Runs flow node `call` (is_flow_node: value, formula, get_variable work out their output; set_variable sets; branch
+    // picks its way in `go`), as run_from does: what compiled graphs run node by node
+    std::result<void, std::graph::flow_problem> run_flow_node(mut std::graph::flow_state& state, mut std::graph::node_call& call);
+
+    // The entry nodes of `doc` of kind `kind` (an event's nodes: a graph may have several on_update)
+    std::darray<u64> entries_of(std::graph::document& doc, std::str kind);
+
+    // Runs `doc` from its entry node `entry` (which gives `given` as its outputs) with `state`'s values, `lib`'s kinds and
+    // `host` running the kind's own nodes, until the line ends
+    template<type H>
+    std::result<void, std::graph::flow_problem> run_from(std::graph::document& doc, std::graph::library& lib,
+        mut std::graph::flow_state& state, u64 entry, std::darray<std::graph::value> given, mut H& host);
+
+    // As run_from, from the entry's step output `out` (an entry with several ways on: an input action's started,
+    // triggered, ...)
+    template<type H>
+    std::result<void, std::graph::flow_problem> run_from_step(std::graph::document& doc, std::graph::library& lib,
+        mut std::graph::flow_state& state, u64 entry, u32 out, std::darray<std::graph::value> given, mut H& host);
+
+    // Works out output `output` of node `id` as a step would pull it (a data node is run for it)
+    template<type H>
+    std::result<std::graph::value, std::graph::flow_problem> pull_output(std::graph::document& doc, std::graph::library& lib,
+        mut std::graph::flow_state& state, u64 id, u32 output, mut H& host);
+}

@@ -1,0 +1,11 @@
+import std;
+
+namespace build {
+    compile_time void build(mut std::build::graph& g) {
+        std::build::target app = g.add_executable(std::build::edax_target{ .name = "app", .root = "app/main.ed", .modules = "." });
+        std::build::target first = g.add_plugin(std::build::edax_target{ .name = "first", .root = "plug/first.ed", .modules = "." });
+        std::build::target second = g.add_plugin(std::build::edax_target{ .name = "second", .root = "plug/second.ed", .modules = "." });
+        g.depends_on(app, first);
+        g.depends_on(app, second);
+    }
+}

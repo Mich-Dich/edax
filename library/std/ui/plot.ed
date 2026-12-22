@@ -1557,17 +1557,18 @@ namespace std::ui::plot {
         f32 bx = if (on_left) { cursor.x - 16.0 - width } else { cursor.x + 16.0 };
         f32 by = (cursor.y - height * 0.5).max(area.y).min(area.bottom() - height);
         std::ui::rect box = std::ui::rect{ .x = bx.round(), .y = by.round(), .width = width.round(), .height = height.round() };
-        g.list.shadow(box, t.radius.small, t.elevation(2), t.colors.shadow);
-        g.list.fill(box, t.colors.surface_raised, t.radius.small);
-        g.list.stroke(box, t.colors.border, t.radius.small, 1.0);
-        g.text(std::ui::vec2{ .x = box.x + pad, .y = box.y + pad * 0.5 }, head_text.as_str(), head);
+        mut std::ui::painter over = std::ui::painter{ .list = p.parent.ctx.layers[oi].list, .faces = p.parent.ctx.faces, .tokens = p.parent.ctx.look };
+        over.list.shadow(box, t.radius.small, t.elevation(2), t.colors.shadow);
+        over.list.fill(box, t.colors.surface_raised, t.radius.small);
+        over.list.stroke(box, t.colors.border, t.radius.small, 1.0);
+        over.text(std::ui::vec2{ .x = box.x + pad, .y = box.y + pad * 0.5 }, head_text.as_str(), head);
         for (usize k : 0..found) {
             entry en = entries[which[k]];
             f32 y = box.y + pad * 0.5 + row * cast<f32>(cast::truncate<u16>(k + 1));
-            g.list.fill(std::ui::rect{ .x = box.x + pad, .y = y + 4.0, .width = 8.0, .height = 8.0 }, en.color, 2.0);
+            over.list.fill(std::ui::rect{ .x = box.x + pad, .y = y + 4.0, .width = 8.0, .height = 8.0 }, en.color, 2.0);
             std::str name = names.slice(cast<usize>(en.name_from), cast<usize>(en.name_to));
             std::string text = std::format(f"{name}: {format_number(values[k], y_decimals)}");
-            g.text(std::ui::vec2{ .x = box.x + pad + 14.0, .y = y }, text.as_str(), s);
+            over.text(std::ui::vec2{ .x = box.x + pad + 14.0, .y = y }, text.as_str(), s);
         }
     }
 

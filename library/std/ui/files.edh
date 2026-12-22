@@ -1,0 +1,60 @@
+// The Edax standard library: module std::ui::files (ui/files.md).
+//
+// A field that picks a file out of a folder, for every tool with a folder of files to choose from (the assets of a
+// project, the samples of a synth, the levels of a mod): a field like a combo whose list opens with a search field on
+// top, over the files of the folder with the wanted extensions, which also takes a file dragged onto it from the
+// tool's file browser.
+//
+//     mut std::ui::files::folder_view view = std::ui::files::folder_view{ .root = project.join("content") };
+//     ...
+//     std::darray<std::ui::files::choice> offered = std::ui::files::choices(mut view, "png jpg");
+//     if (std::ui::files::pick(mut row, "Icon", mut icon_path, offered.as_span(), "None", mut view, "png jpg").changed) { ... }
+//
+// The tool's file browser says each frame what is dragged and where the cursor is (`dragged`, `cursor`) and what was
+// let go and where (`dropped`, `dropped_at`); the field under it takes the file and sets `taken`.
+//
+// Loaded when a program names `std::ui::files`.
+import std;
+
+namespace std::ui::files {
+    // The folder the fields pick from and what the tool's file browser gives them: the item dragged now and where the
+    // cursor is, the item let go this frame and where (a field under it takes it and clears it), and the text typed in
+    // the open field's search. A resource, so a tool can keep it in its world
+    @std::ecs::resource
+    struct folder_view {
+        std::filesystem::path                       root = default;
+        std::string                                 dragged = default;      // relative to root ("": none)
+        std::ui::vec2                               cursor = default;
+        std::string                                 dropped = default;      // relative to root ("": none)
+        std::ui::vec2                               dropped_at = default;
+        bool                                        taken = false;          // a field took `dropped`
+        std::string                                 search = default;
+        std::darray<std::string>                    files = default;        // read when a field's list opens
+        u64                                         files_for = 0;          // the extensions they were read for (a hash)
+    }
+
+    // One thing a picker offers: what is stored when it is picked (a path relative to the folder, or a name the
+    // program knows, such as "engine:sky") and what is shown ("": the value)
+    struct choice {
+        std::string                                 value = default;
+        std::string                                 label = default;
+    }
+
+    // Whether `path` ends with one of `extensions` (split by spaces: "png", "png jpg")
+    bool fits(std::str path, std::str extensions);
+
+    // The folder's files with one of `extensions` (relative to the root, sorted), read again when asked for other
+    // extensions than last time (the view keeps them)
+    std::darray<std::string> list(mut std::ui::files::folder_view& view, std::str extensions);
+
+    // The folder's files with one of `extensions` as choices of a picker
+    std::darray<std::ui::files::choice> choices(mut std::ui::files::folder_view& view, std::str extensions);
+
+    // The picker: `offered` are the choices, `none` the empty choice listed first ("None", "(any text)"; "": there is
+    // none), and `value` what is chosen (one not among the choices, a missing file, is listed as it is). A file dragged
+    // from the tool's file browser (`view`: an empty one takes no drops) shows a frame while it is over the field and
+    // is taken when it is let go there and one of `extensions` fits it; what is stored for a dropped file is the choice
+    // whose value or label is its path, else its path. `committed` and `changed` when it changed
+    std::ui::edit pick(mut std::ui::immediate::scope& s, std::str label, mut std::string& value, std::span<std::ui::files::choice> offered,
+        std::str none, mut std::ui::files::folder_view& view, std::str extensions);
+}

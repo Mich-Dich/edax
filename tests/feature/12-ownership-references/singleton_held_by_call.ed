@@ -1,0 +1,36 @@
+// feature 12: what a call itself holds of a singleton while it runs counts too: the object the method is
+// called on, a reference argument, and the container a loop walks.
+import std;
+
+interface part { void run() mut; }
+struct registry {
+    std::darray<std::unique_ptr<part>> parts = default;
+    std::option<std::unique_ptr<part>> active = std::none;
+    std::darray<u64>                   numbers = default;
+    u64                                runs = 0;
+}
+singleton registry state;
+
+struct clearing : part { void run() mut override { state.parts.clear(); state.runs += 1; } }
+
+void on_an_element() { state.parts[0]->run(); }        //~ error[E5022]: 'run' changes 'state.parts', which the call holds
+void in_a_loop() {
+    for (mut std::unique_ptr<part>& p : state.parts) {
+        p->run();                                      //~ error[E5022]: 'run' changes 'state.parts', which 'p' holds
+    }
+}
+void add_to(mut std::darray<u64>& list) { state.numbers.clear(); list.push(1); }
+void as_an_argument() { add_to(mut state.numbers); }   //~ error[E5022]: 'add_to' changes 'state.numbers', which the argument holds
+
+// Taken out while it runs, the object isn't part of the state meanwhile.
+void taken_out() {
+    match (std::take(mut state.active)) {
+        std::some(p) => {
+            mut std::unique_ptr<part> running = move p;
+            running->run();
+            state.active = std::some(move running);
+        },
+        std::none => {},
+    }
+}
+void another_field() { state.numbers.push(state.runs); }

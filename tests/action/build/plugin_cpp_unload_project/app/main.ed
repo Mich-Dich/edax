@@ -1,0 +1,19 @@
+import std;
+
+bool loaded() {
+    std::string maps = std::filesystem::read_text(std::filesystem::path::from("/proc/self/maps")).expect("maps");
+    return maps.as_str().contains("plug.so");
+}
+
+i32 main() {
+    std::filesystem::path path = std::filesystem::executable_dir() / "plug.so";
+    match (std::plugin_library::open(path)) {
+        std::ok(library) => {
+            std::plugin_library::function<i32()> number = library.function<i32()>("number").expect("number");
+            std::println(f"number {number()}, loaded {loaded()}");
+        },
+        std::error(e) => std::println(f"{e}"),
+    }
+    std::println(f"closed, loaded {loaded()}");
+    return 0;
+}

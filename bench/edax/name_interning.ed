@@ -1,0 +1,32 @@
+// Names to ids, as an engine does for assets and components: 50k path-like names interned into a
+// std::hash_map and a table of the names, then 3M lookups by name and back from the id to the text.
+import std;
+
+i32 main() {
+    mut std::darray<std::string> wanted = default;
+    for (u32 i : 0..50000) { wanted.push(std::format(f"content/models/harbour/crane_{i * 7919 % 100003}.mesh")); }
+    mut std::hash_map<std::string, u32> ids = default;
+    mut std::darray<std::string> names = default;
+    mut u32 x = 2463534242;
+    mut u64 sum = 0;
+    mut u64 letters = 0;
+    for (u32 i : 0..3000000) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        std::string& name = wanted[cast<usize>(x % 50000)];
+        mut u32 id = 0;
+        match (ids.get_mut(name)) {
+            std::some(known) => { id = known; },
+            std::none => {
+                id = cast::truncate<u32>(names.length());
+                ids.insert(name.clone(), id);
+                names.push(name.clone());
+            },
+        }
+        sum += cast<u64>(id);
+        letters += cast<u64>(names[cast<usize>(id)].length());
+    }
+    std::println(f"{names.length()} {sum} {letters}");
+    return 0;
+}

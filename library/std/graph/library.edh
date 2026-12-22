@@ -1,0 +1,237 @@
+// The Edax standard library: module std::graph::library (graph.md).
+//
+// What a kind of graph may hold: its node kinds (pins, settings, where it goes in the add menu), its types (their
+// colours, which link into which) and its rules (whether it has a step line, parameters, variables; which nodes start
+// a run). Every kind of graph (scripts, procedural meshes, materials) fills a library of its own; a graph editor (std::ui::graph)
+// and the checks below work from it alone, so a new kind of graph needs no editor or file code of its own.
+//
+// A node kind is a step node when it has a step input (it runs when the white line reaches it and goes on along one of
+// its step outputs) or a data node otherwise (worked out when a node after it pulls its outputs). An entry node (an
+// event: on_start, on_update) has no step input and starts a run along its first step output.
+//
+// Loaded when a program names `std::graph::`.
+import std;
+
+namespace std::graph {
+    // The type a pin has when it takes anything (its node works out what it got)
+    compile_time std::static_str any_type = "any";
+    // A place (an entity's transform): a map of "location", "rotation" (degrees around x, y and z, in
+    // std::math::quat::from_euler's order) and "scale", each a vec3<f32>; split into those three
+    compile_time std::static_str transform_type = "transform";
+
+    // A data pin: its name, type as written ("f32", "vec3<f32>", "entity", "any"), what it means; `many`: an input that
+    // takes any number of links
+    struct pin {
+        std::string                                 name = default;
+        std::string                                 value_type = std::string::from(std::graph::any_type);
+        std::string                                 tooltip = default;
+        bool                                        many = false;
+    }
+
+    // A setting of a node kind: its name, type, default (as written), what it means, the choices it is one of (none:
+    // anything its type takes), the extensions of the assets it names ("gpgraph gpmesh": a content path picked with
+    // the asset picker; "": not an asset), and for a number its bounds (min < max: a slider between them), how much it
+    // changes per pixel dragged (0: the editor's own) and its unit ("kg", "m/s")
+    struct setting_spec {
+        std::string                                 name = default;
+        std::string                                 value_type = std::string::from("f32");
+        std::string                                 text = default;
+        std::string                                 tooltip = default;
+        std::darray<std::string>                    choices = default;
+        std::string                                 assets = default;
+        f64                                         min = 0.0;
+        f64                                         max = 0.0;
+        f64                                         step = 0.0;
+        std::string                                 unit = default;
+        // kept by the node, not shown or linked in the editor (which variable a variable node is: chosen when it is made)
+        bool                                        hidden = false;
+    }
+
+    // On a field of a node's settings struct (settings_of): it names an asset of the content whose extension is one of
+    // `extensions` (split by spaces), picked with the asset picker
+    annotation(std::meta::target::field)
+    struct assets {
+        std::static_str                             extensions = "";
+    }
+
+    // On a field of a node's settings struct: it starts empty (the node does without it) in place of the field's value
+    annotation(std::meta::target::field)
+    struct optional { }
+
+    // On a list field of a component whose entries have a `name` and a `text` (std::graph::setting): it holds values for
+    // the parameters of the graph or recipe named by the component's text field `of`. Tools show each as its parameter's
+    // type wants; graph nodes that set the component take the parameters as settings of their names
+    annotation(std::meta::target::field)
+    struct parameter_values {
+        std::static_str                             of = "";
+    }
+
+    // A kind of node
+    struct node_kind {
+        std::string                                 name = default;         // as files write it: set_procedural_mesh
+        std::string                                 title = default;        // as the editor shows it: Set procedural mesh
+        std::string                                 category = default;     // the add menu's group
+        std::string                                 description = default;
+        bool                                        step_in = false;
+        std::darray<std::string>                    step_outs = default;    // a step node's ways on ("then", "true"/"false", "body"/"completed")
+        std::darray<std::graph::pin>                inputs = default;
+        std::darray<std::graph::pin>                outputs = default;
+        std::darray<std::graph::setting_spec>       settings = default;
+        bool                                        entry = false;          // starts runs (an event)
+        bool                                        unique = false;         // one in a graph at most
+        // settings beyond those listed are allowed (the node reads them by name: the parameters of the recipe a
+        // set_procedural_mesh names)
+        bool                                        open_settings = false;
+        // outputs beyond those listed may be linked from (what it gives comes from elsewhere: an include node gives
+        // what the graph it includes gives)
+        bool                                        open_outputs = false;
+        // a reroute: drawn as a dot, it passes on what comes into its one input (a value) or step input (the line)
+        bool                                        dot = false;
+        // drawn small (a data node), and with `mark` in its middle in place of a title ("+", "×": an operation)
+        bool                                        compact = false;
+        std::static_str                             mark = "";
+        u32                                         color = 0;              // the header's colour, 0xRRGGBB (0: its category's)
+
+        // Whether it is a data node (no step input, not an entry)
+        bool is_data();
+        // The setting called `name`
+        std::option<std::graph::setting_spec> setting_named(std::str wanted);
+    }
+
+    // A type of the library: its name and colour (0xRRGGBB), and whether its values are numbers (they link into each
+    // other's pins)
+    struct type_spec {
+        std::string                                 name = default;
+        u32                                         color = 0x9A9A9A;
+        bool                                        number = false;
+        // the pin's shape: 0 a circle, 1 a square, 2 a triangle, 3 a diamond (lists are squares, maps triangles anyway)
+        u8                                          shape = 0;
+    }
+
+    // The rules of a kind of graph
+    struct graph_rules {
+        std::string                                 kind = default;         // "script", "procmesh"
+        std::string                                 extension = default;    // "gscript"
+        std::string                                 block = default;        // the block of its own settings: "script"
+        bool                                        steps = true;           // it has a white step line
+        bool                                        parameters = true;
+        bool                                        variables = true;
+        std::darray<std::string>                    categories = default;   // the add menu's groups, in order
+        std::string                                 reroute = default;      // the dot kind put on a link (a double click on it; "": none)
+    }
+
+    // What check() found wrong with a graph: the node (0: the graph) and why
+    struct finding {
+        u64                                         node = 0;
+        std::string                                 message = default;
+    }
+
+    // An entry of the add menu that adds a node of `kind` with `settings` written (an operation that adds, a list step
+    // that gets), listed with the kind's category
+    struct preset {
+        std::string                                 kind = default;
+        std::string                                 label = default;
+        std::string                                 detail = default;
+        std::darray<std::graph::setting>            settings = default;
+    }
+
+    // A kind of graph's node kinds, types and rules
+    struct library {
+        std::graph::graph_rules                     rules = default;
+        std::darray<std::graph::node_kind>          kinds = default;
+        std::darray<std::graph::type_spec>          types = default;
+        std::hash_map<std::string, usize>           kind_at = default;
+        // add-menu entries of kinds with their settings written; a kind with presets is listed through them only
+        std::darray<std::graph::preset>             presets = default;
+        // the kind of graph's own rule for which types link into which, asked when they aren't the same and neither is
+        // "any" (none: a number into a number)
+        std::option<std::shared_ptr<std::function<bool(std::str, std::str)>>> fits = std::none;
+        // the kind of graph's pins for one node, for nodes whose pins follow their settings (a vector of the type it
+        // is set to, a variable node of its variable's type): from the document, the node and its kind as added
+        std::option<std::shared_ptr<std::function<std::graph::node_kind(std::graph::document&, std::graph::node&, std::graph::node_kind)>>> shape = std::none;
+        // the parts of a type a pin can be split into, by name and type, for types the default doesn't know (a vecN<T>
+        // has x, y, z, w of T)
+        std::option<std::shared_ptr<std::function<std::darray<std::graph::pin>(std::str)>>> parts = std::none;
+
+        // Adds a node kind (in place of one of its name)
+        void add(std::graph::node_kind kind) mut;
+        // Adds a type (in place of one of its name)
+        void add_type(std::graph::type_spec spec) mut;
+
+        // The kind called `name`
+        std::option<std::graph::node_kind&> find(std::str name);
+        // Node `id` of `doc` as it shows: its kind, through `shape` (none: the node or its kind isn't there)
+        std::option<std::graph::node_kind> kind_of(std::graph::document& doc, u64 id);
+        // The parts a value of `written` splits into (none: it doesn't)
+        std::darray<std::graph::pin> parts_of(std::str written);
+        // The colour of a type (its element's for "vec3<f32>", "darray<entity>": the text up to the first < of the
+        // innermost type)
+        u32 color_of(std::str written);
+        // Whether an output of type `from` links into a pin of type `to`: the same type, "any" either way, then the kind's
+        // own rule (`fits`), else a number into a number and anything into a string (as its text)
+        bool links_into(std::str from, std::str to);
+        // The kinds of `category`, by title
+        std::darray<std::graph::node_kind> in_category(std::str category);
+    }
+
+    // What's wrong with `doc` by `lib`'s rules: nodes of kinds it hasn't got, a second unique node, settings a kind
+    // hasn't got, links from or into pins that aren't there or don't fit, steps from step outputs that aren't there or
+    // into nodes without a step input, steps in a graph without a step line
+    std::darray<std::graph::finding> check(std::graph::document& doc, std::graph::library& lib);
+
+    // `m` as a transform value (transform_type)
+    std::graph::value transform_value(std::math::mat4x3 m);
+
+    // The place a transform value is; a part it hasn't got stays as it is in `kept` (a vector given: its location)
+    std::math::mat4x3 transform_from(std::graph::value& v, std::math::mat4x3 kept);
+
+    // Part `part` of `whole`: a vector's x, y, z or w, a map's value of that name (a transform's location); none when
+    // it hasn't got it
+    std::option<std::graph::value> part_of_value(std::graph::value& whole, std::str part);
+
+    // `whole` with part `part` (as part_of_value names them) set to `p`; a map gets the part when it hasn't got it
+    std::graph::value with_part_value(std::graph::value whole, std::str part, std::graph::value p);
+
+    // The number types every library has (bool, u8 … u64, i8 … i64, f32, f64), and string and "any"
+    void add_value_types(mut std::graph::library& lib);
+
+    // The settings of a node kind from the fields of the struct T, so the editor gives each the control its type wants:
+    // a field's name and type (f32, f64, the whole numbers, bool, string, vec2<f32> as std::math::vec2, vec3<f32> as
+    // std::math::vec3; an enum is a string of its alternatives' names), its value in T{} as the default, and from its
+    // annotations what it means (std::ui::tooltip), its bounds (std::ui::range), its step (std::ui::step), its unit
+    // (std::ui::unit), the assets it names (assets) and whether it starts empty (optional)
+    template<type T>
+    std::darray<std::graph::setting_spec> settings_of();
+
+    // The fields of the component type T a graph reads and writes, as settings with settings_of's rules, each with what
+    // a T made with its defaults has (a node that sets the component leaves a field it isn't given as it is). Taken: the numbers, bool, string,
+    // vec2, vec3, vec4, enums, an angle (std::math::radians, in degrees) and a rotation (std::math::quat, as degrees
+    // around x, y and z: vec3<f32>); left out: other types and @std::ui::hidden fields
+    template<type T>
+    std::darray<std::graph::setting_spec> component_fields_of();
+
+    // The values of `made`'s fields of component_fields_of, in that order
+    template<type T>
+    std::darray<std::graph::value> component_values_of(T& made);
+
+    // Puts `value` into `made`: the field `name` (one of component_fields_of), else the parameter `name` of its
+    // parameter_values field (as the value's text). The problem ("": none)
+    template<type T>
+    std::string put_component_value(mut T& made, std::str name, std::graph::value& value);
+
+    // The name of T's field its parameter_values are for ("": it has none)
+    template<type T>
+    std::static_str parameters_named_by();
+
+    // Sets the entry `name` of a parameter list (entries with a `name` and a `text`) to `text`, added when it isn't there
+    template<type E>
+    void put_parameter(mut std::darray<E>& list, std::str name, std::string text);
+
+    // The parameter values of `made` (its parameter_values field) as written: each a name and a text
+    template<type T>
+    std::darray<std::graph::setting> parameter_texts_of(T& made);
+
+    // Sets the parameter `name` of `made`'s parameter values to `text` as written ("": takes it out, the default counts)
+    template<type T>
+    void put_parameter_text(mut T& made, std::str name, std::str text);
+}

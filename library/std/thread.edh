@@ -137,6 +137,30 @@ namespace std::thread {
 
     // Tells the CPU the thread is busy-waiting (`pause` on x86, `yield` on ARM).
     void spin_hint();
+
+    // Work handed to another thread: it owns what it captures, so it can move there.
+    type job = std::function<void(), std::sendable>;
+
+    // A long-lived thread with a queue of its own: jobs posted to it run on it one after another, in
+    // the order they were posted. For work that blocks (file and network IO) or that must stay on one
+    // thread, so it never stalls a thread pool. Destroying it closes the queue: the thread finishes
+    // what is queued and is joined.
+    //
+    //     std::thread::worker files = std::thread::worker::start("files");
+    //     files.post([move path]() { save(path); });
+    class worker {
+        static std::thread::worker start(std::static_str name);
+
+        // Queues `work` for the thread. False when the thread no longer takes work.
+        bool post(std::thread::job work);
+
+        // An end of the queue for code that posts from elsewhere (another thread, a pool task).
+        std::channel_sender<std::thread::job> poster();
+
+        std::static_str name();
+
+        ~worker();
+    }
 }
 
 // Fibers (generators §3): code that runs on a stack of its own and can stop in the middle of

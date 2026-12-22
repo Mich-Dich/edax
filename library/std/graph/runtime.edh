@@ -1,0 +1,84 @@
+// The Edax standard library: module std::graph::runtime (graph.md).
+//
+// The parts of a graph runtime that don't care what flows through the graph, shared by the runtimes that work out a
+// whole graph at once (a mesh generator, a material compiler):
+//
+// - `waves`: the order to run nodes in, as waves of nodes whose inputs all come from earlier waves (a wave's nodes can
+//   run at the same time on worker threads), or the node on a cycle;
+// - keys: a node's result is known by a key made from what decides it (its kind, its settings as worked out, the keys
+//   of its inputs, the seed): `mix` and `key_of_text` make them, the same on every machine;
+// - `result_cache<V>`: results by key, kept while a run uses them, so a change runs only what depends on it;
+// - `budget`: counts the nodes a run executes (inside loops too) and says where it went over its limit;
+// - `node_report`: how long each node took and what went wrong there, for the editor.
+//
+// Loaded when a program names `std::graph::`.
+import std;
+
+namespace std::graph {
+    // How many node runs a graph may make by default (loops count every run)
+    compile_time u64 default_node_limit = 4000000;
+
+    // A link between two nodes by their index in a run's list: `to` reads what `from` gives
+    struct edge {
+        u32                                         from = 0;
+        u32                                         to = 0;
+    }
+
+    // What happened at a node in the last run: its time (seconds, its loop's runs added up), how often it ran, whether
+    // its result came from the cache, and the problem that stopped it ("" when none)
+    struct node_report {
+        u64                                         node = 0;               // the node's id in its graph
+        f64                                         seconds = 0.0;
+        u64                                         runs = 0;
+        bool                                        cached = false;
+        std::string                                 problem = default;
+    }
+
+    // The count of node runs against a limit, and where it went over
+    struct budget {
+        u64                                         limit = std::graph::default_node_limit;
+        u64                                         used = 0;
+        bool                                        over = false;
+        std::string                                 where = default;        // the node and iteration it stopped at
+
+        // Counts one run of the node `where_now` (a name and an iteration, worked out only when it goes over); false when
+        // the run is over the limit
+        template<type F>
+        bool spend(F where_now) mut;
+    }
+
+    // Results by key: what a run looked up or added is kept for the next run, the rest is dropped by `sweep`
+    template<type V>
+    struct result_cache {
+        std::hash_map<u64, V>                       values = default;
+        std::hash_map<u64, u64>                     used = default;         // the run each key was last used in
+        u64                                         run = 0;
+        usize                                       capacity = 65536;       // more keys than this aren't kept
+
+        // A new run begins
+        void begin() mut;
+
+        // A copy of the result of `key`, marked as used by this run
+        std::option<V> get(u64 key) mut;
+
+        bool contains(u64 key);
+
+        // Keeps `value` as the result of `key` (unless the cache is full)
+        void put(u64 key, V value) mut;
+
+        // Drops what this run didn't use
+        void sweep() mut;
+
+        usize length();
+    }
+
+    // The `count` nodes in waves: every node after the nodes its inputs come from, nodes of one wave independent of each
+    // other, in index order within a wave; the error is a node on a cycle
+    std::result<std::darray<std::darray<u32>>, u32> waves(u32 count, std::span<std::graph::edge> edges);
+
+    // Two keys made into one (order matters)
+    u64 mix(u64 a, u64 b);
+
+    // The key of a text (FNV-1a)
+    u64 key_of_text(std::str text);
+}

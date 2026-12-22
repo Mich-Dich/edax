@@ -186,6 +186,7 @@ A seeded stream of numbers (PCG32, 16 bytes, no heap): `mut m::random rng = m::r
 | `color::hex(0x4F7CFF)`, `hex_alpha(0x4F7CFF80)`, `rgb8`, `rgba8` | `with_alpha(a)`, `packed()` (bytes r, g, b, a with r lowest: `GL_RGBA` + `GL_UNSIGNED_BYTE`) |
 | `color::from_oklch(c, alpha)`, `white()`, `black()`, `transparent()` | `to_oklch()`, `mix(to, t)`, `lighter(amount)` |
 | `color::from_vec4(v)`, `color::from_linear(v)` | `to_vec4()`, `to_linear()` (linear light, for shaders), `luminance()` (WCAG 2), `contrast(other)` (1 to 21) |
+| `color::from_text("#4F7CFF80")` (also `#RRGGBB`, with or without `#`; none when it isn't a colour) | `to_text()` (`#RRGGBBAA`: how text files write a colour) |
 
 - **`oklch`** (`l`, `c`, `h` in degrees) is the cylindrical form of OKLab: equal steps of `l` look equal, which makes it the space themes derive their shades in.
 - `from_oklch` keeps lightness and hue of a colour outside sRGB and lowers its chroma until it fits, instead of clipping channels, which would change the hue.

@@ -15,33 +15,33 @@ error[E4233]: the exported function 'peek' reads 'state.sum', a singleton of the
    = note: through peek -> sum
 
 error[E4233]: 'handed::value' reads 'state.sum', a singleton of the plugin
-  --> tests/action/build/plugin_singleton_errors_project/bad/bad.ed:20:13
+  --> tests/action/build/plugin_singleton_errors_project/bad/bad.ed:19:13
    |
-20 |         u32 value() override { return state.sum; }
+19 |         u32 value() override { return state.sum; }
    |             ^^^^^ the program may run this at any time
    = note: 'handed' implements an interface of the program, so the program may call it while it holds no borrow of the plugin's entry object; keep the state in the entry object's class or pass it in
    = note: through value
 
 error[E4233]: 'plugin::total', which isn't 'mut', changes 'state.reads', a singleton of the plugin
-  --> tests/action/build/plugin_singleton_errors_project/bad/bad.ed:26:13
+  --> tests/action/build/plugin_singleton_errors_project/bad/bad.ed:24:13
    |
-26 |         u32 total() override {
+24 |         u32 total() override {
    |             ^^^^^ the program may run this at any time
    = note: 'store' is std::shareable, so the program may call this method from several threads at once; changing the plugin's state needs a 'mut' method
    = note: through total
 
 error[E4233]: this lambda, a 'std::function<u32()>' the program can get, reads 'state.sum', a singleton of the plugin
-  --> tests/action/build/plugin_singleton_errors_project/bad/bad.ed:33:57
+  --> tests/action/build/plugin_singleton_errors_project/bad/bad.ed:31:57
    |
-33 |         std::function<u32()> reader() override { return []() -> u32 { return bad::sum(); }; }
+31 |         std::function<u32()> reader() override { return []() -> u32 { return bad::sum(); }; }
    |                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the program may run this at any time
    = note: the program may call it at any time, without the plugin's entry object
    = note: through the lambda -> sum
 
 error[E4233]: 'plugin::first' reads 'state.scratch', a singleton of the plugin
-  --> tests/action/build/plugin_singleton_errors_project/bad/bad.ed:35:36
+  --> tests/action/build/plugin_singleton_errors_project/bad/bad.ed:33:36
    |
-35 |         std::unique_ptr<api::item> first() mut override {
+33 |         std::unique_ptr<api::item> first() mut override {
    |                                    ^^^^^ the program may run this at any time
    = note: the plugin's object may move to another thread, but 'std::raw_ptr<mut u32>' can't be handed over: 'std::raw_ptr<mut u32>' is a raw pointer: the compiler can't know who owns the memory or which thread may use it
    = note: through first
@@ -50,4 +50,4 @@ error[E4210]: the plugin imports the singleton 'registry' of a module outside th
   |
 6 |     singleton shared::table registry;
   |                             ^^^^^^^^ would be a second copy
-  = note: a plugin is a binary of its own: it would get its own copy, not the program's. Singletons of a plugin are declared in its own files; the program passes what a plugin needs through its interface
+  = note: a plugin is a binary of its own: a module compiled into it has its own state, not the program's. Put the module into a shared library that the program and the plugin link (g.add_shared_library, g.link), or declare the state in the plugin's own files

@@ -1,0 +1,6 @@
+import std;
+
+extern(std::build::language::c) i32 next_number();
+
+@std::plugin_export
+i32 number() { return unsafe { next_number() }; }

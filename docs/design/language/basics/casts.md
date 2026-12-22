@@ -11,7 +11,7 @@ There are no C-style casts (`(T)x`) and no constructor-style casts (`T(x)`). Eve
 | `cast::saturate<T>(x)` | Integer → integer, float → integer | Clamps to the range; NaN → 0 | Yes |
 | `cast::round<T>(x)` | Float → narrower float, wide integer → float | Rounds to nearest | Yes |
 | `cast::checked<T>(x)` | Any numeric → numeric | Returns `std::option<T>`: `none` if the value doesn't fit exactly | Yes |
-| `cast::dynamic<T>(x)` | Base/interface reference or pointer → derived | Returns `std::option<T>` | Yes |
+| `cast::dynamic<T>(x)` | Base/interface reference or pointer → derived; interface → another interface | Returns `std::option<T>` | Yes |
 | `std::bit_cast<T>(x)` | The same bits as another type of the same size; both must be *plain bits* (numbers, SIMD vectors, arrays and structs of them without padding, see [Memory Layout](../user-types/layout.md)) | - | Yes |
 | `cast::reinterpret<T>(x)` | Bit-level reinterpretation, integer ↔ `std::raw_ptr` | - | **`unsafe` only** |
 
@@ -28,6 +28,15 @@ i32 e     = cast::saturate<i32>(3.9);             // 3 (float → int: toward ze
 i32 g     = cast::truncate<i32>(3.9);             // 3 as well, with the CPU's one conversion instruction
 std::option<circle&> f = cast::dynamic<circle&>(some_shape);
 ```
+
+`cast::dynamic` asks the object at run time:
+```edax
+std::option<mut looper&> l = cast::dynamic<mut looper&>(mut some_module);   // does this module also implement looper?
+```
+- From an interface the target is a type that implements it, or **any other interface**: the object's own class decides, not the interface it was reached through. It works across binaries, so a program can load every plugin as one interface and ask each object for the others. Instances of an interface template are separate interfaces: `source<u32>` isn't `source<u64>`.
+- A cast to `mut T&` marks the value, as an argument is marked: `cast::dynamic<mut T&>(mut x)` (E4023 without it).
+- The result refers to the same object, so it borrows `x` for as long as it is used.
+- **Cost:** a walk over the object's list of interfaces (a few comparisons). A program that is one binary keeps only the interfaces that some cast asks for; plugins, shared libraries and programs that load them keep all.
 
 Upcasts (derived → base) are implicit (see [Built-in Types and Conversions](types.md)). Integer → `bool` is contextual only (see [Built-in Types and Conversions](types.md)); outside conditions, write `x != 0`.
 

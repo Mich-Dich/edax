@@ -1,0 +1,125 @@
+// A physics step as a game runs it: 4000 discs dropped as a pile into a box, 240 steps. Each step
+// finds the touching pairs through a grid of cell lists, then runs eight rounds of sequential
+// impulses over the contact list (reading and writing both bodies of each contact), pushes
+// overlapping discs apart and moves everything.
+import std;
+namespace m = std::math;
+
+struct contact {
+    u32 a = 0;
+    u32 b = 0;
+    f32 nx = 0.0;
+    f32 ny = 0.0;
+    f32 depth = 0.0;
+}
+
+i32 main() {
+    usize count = 4000;
+    usize columns = 96;
+    usize rows = 128;
+    mut std::darray<f32> px = default;
+    mut std::darray<f32> py = default;
+    mut std::darray<f32> vx = default;
+    mut std::darray<f32> vy = default;
+    mut u32 seed = 1701;
+    for (usize i : 0..count) {
+        seed = seed *% 1664525 +% 1013904223;
+        f32 jitter = cast::round<f32>(seed >> 8) / 16777216.0 * 0.2;
+        px.push(8.0 + cast::round<f32>(i % 80) * 0.95 + jitter);
+        py.push(1.0 + cast::round<f32>(i / 80) * 0.95);
+        vx.push(0.0);
+        vy.push(0.0);
+    }
+    mut std::darray<u32> cell_of = default;
+    cell_of.resize(count, 0);
+    mut std::darray<u32> order = default;
+    order.resize(count, 0);
+    mut std::darray<u32> start = default;
+    start.resize(columns * rows + 1, 0);
+    mut std::darray<contact> contacts = default;
+    mut u64 touched = 0;
+    f32 dt = 1.0 / 60.0;
+    for (u32 step : 0..240) {
+        for (usize i : 0..count) { vy[i] -= 9.81 * dt; }
+        for (usize c : 0..columns * rows + 1) { start[c] = 0; }
+        for (usize i : 0..count) {
+            mut usize cx = cast::truncate<usize>(px[i]);
+            mut usize cy = cast::truncate<usize>(py[i]);
+            if (cx >= columns) { cx = columns - 1; }
+            if (cy >= rows) { cy = rows - 1; }
+            cell_of[i] = cast::truncate<u32>(cy * columns + cx);
+            start[cy * columns + cx + 1] += 1;
+        }
+        for (usize c : 0..columns * rows) { start[c + 1] += start[c]; }
+        for (usize i : 0..count) {
+            usize c = cast<usize>(cell_of[i]);
+            order[cast<usize>(start[c])] = cast::truncate<u32>(i);
+            start[c] += 1;
+        }
+        mut usize back = columns * rows;
+        while (back > 0) {
+            start[back] = start[back - 1];
+            back -= 1;
+        }
+        start[0] = 0;
+        contacts.clear();
+        for (usize i : 0..count) {
+            usize home = cast<usize>(cell_of[i]);
+            usize hx = home % columns;
+            usize hy = home / columns;
+            for (usize oy : 0..3) {
+                for (usize ox : 0..3) {
+                    if (hx + ox < 1 || hy + oy < 1 || hx + ox > columns || hy + oy > rows) { continue; }
+                    usize cell = (hy + oy - 1) * columns + hx + ox - 1;
+                    for (u32 k : start[cell]..start[cell + 1]) {
+                        usize j = cast<usize>(order[cast<usize>(k)]);
+                        if (j <= i) { continue; }
+                        f32 dx = px[j] - px[i];
+                        f32 dy = py[j] - py[i];
+                        f32 d2 = dx * dx + dy * dy;
+                        if (d2 < 1.0 && d2 > 0.000001) {
+                            f32 d = m::sqrt(d2);
+                            contacts.push(contact{ .a = cast::truncate<u32>(i), .b = cast::truncate<u32>(j), .nx = dx / d, .ny = dy / d, .depth = 1.0 - d });
+                        }
+                    }
+                }
+            }
+        }
+        touched += cast<u64>(contacts.length());
+        for (u32 round : 0..8) {
+            for (contact c : contacts) {
+                usize a = cast<usize>(c.a);
+                usize b = cast<usize>(c.b);
+                f32 along = (vx[b] - vx[a]) * c.nx + (vy[b] - vy[a]) * c.ny;
+                if (along < 0.0) {
+                    f32 push = along * -0.6;
+                    vx[a] -= push * c.nx;
+                    vy[a] -= push * c.ny;
+                    vx[b] += push * c.nx;
+                    vy[b] += push * c.ny;
+                }
+            }
+        }
+        for (contact c : contacts) {
+            usize a = cast<usize>(c.a);
+            usize b = cast<usize>(c.b);
+            f32 apart = c.depth * 0.2;
+            px[a] -= c.nx * apart;
+            py[a] -= c.ny * apart;
+            px[b] += c.nx * apart;
+            py[b] += c.ny * apart;
+        }
+        for (usize i : 0..count) {
+            px[i] += vx[i] * dt;
+            py[i] += vy[i] * dt;
+            if (px[i] < 0.5) { px[i] = 0.5; if (vx[i] < 0.0) { vx[i] = vx[i] * -0.5; } }
+            if (px[i] > 95.5) { px[i] = 95.5; if (vx[i] > 0.0) { vx[i] = vx[i] * -0.5; } }
+            if (py[i] < 0.5) { py[i] = 0.5; if (vy[i] < 0.0) { vy[i] = vy[i] * -0.5; } }
+            if (py[i] > 127.5) { py[i] = 127.5; if (vy[i] > 0.0) { vy[i] = vy[i] * -0.5; } }
+        }
+    }
+    mut i64 sum = 0;
+    for (usize i : 0..count) { sum += cast::truncate<i64>(px[i] * 100.0) + cast::truncate<i64>(py[i] * 100.0); }
+    std::println(f"{touched} {sum}");
+    return 0;
+}

@@ -63,6 +63,17 @@ f32 sum = w.to_f32() + g.to_f32();             // accumulate in f32
 - `std::hash(value&) → u64` hashes any `std::hashable`. `std::hash_seed()` and `std::hash_combine(a, b)` help write `hash()`; `std::hash_bytes(p, n)` (unsafe) hashes raw bytes.
 - The hash is wyhash-style (64×64→128 multiply-fold, 8 bytes at a time), **seeded per process**: from the kernel's random bytes for the process (`AT_RANDOM`) where shared libraries and plugins exist, so every binary of the process (the program and each plugin, each with its own copy of std) hashes alike and can share a `hash_map`; elsewhere from an address randomized by the OS.
 
+### Hashes that stay the same: `std::stable_hash`
+`std::hash` changes with every start of the program (its seed), so its values are only good for tables in memory. `std::stable_hash` is FNV-1a (64 bit): the same in every run and on every machine, for keys kept in files, caches on disk and names sent to other programs.
+
+| Call | Result |
+|---|---|
+| `std::stable_hash::start` | What a hash starts from |
+| `step(h, v)` | `v` taken into `h` in one step: FNV-1a itself for a byte, one cheap step for a wider number |
+| `value(h, v)` | The eight bytes of `v`, the lowest first |
+| `text(h, t)`, `bytes(h, b)` | Every byte of a text or a span |
+| `of_text(t)` | `text(start, t)` |
+
 ### Ordering and sorting
 - `std::ordering` is the enum `less`, `equal`, `greater` returned by `operator<=>` (see [Operators](../../language/basics/operators.md)).
 - `std::sort_order::ascending` / `descending` choose the direction of `sort_by_key` (see [Sequences: `std::darray`, `std::array`, `std::span`, `std::bitset`](../containers/sequences.md)).

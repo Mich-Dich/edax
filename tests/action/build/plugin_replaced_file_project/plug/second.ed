@@ -1,0 +1,18 @@
+import std;
+import api::shape;
+
+struct second_shape : shape {
+    std::string text() override { return std::string::from("made by the second build"); }
+}
+
+struct counter { i32 made = 0; }
+private singleton counter state;
+
+@std::plugin_entry
+class second_maker : maker {
+    static second_maker make() { return second_maker{}; }
+    std::shared_ptr<shape> make_shape() mut override {
+        state.made += 1;
+        return std::shared_ptr<second_shape>::make(second_shape{});
+    }
+}

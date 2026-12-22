@@ -1,0 +1,94 @@
+// Skeletal animation for a crowd: 4000 characters with 64 bones, 30 frames. Per character two clips
+// are sampled between keyframes (positions lerped, rotations nlerped), blended by a weight, and the
+// local poses multiplied down the hierarchy into model space. The vector and quaternion maths is
+// written here, the same formulas as the C++ version.
+import std;
+namespace m = std::math;
+
+struct v3 { f32 x = 0.0; f32 y = 0.0; f32 z = 0.0; }
+struct q4 { f32 x = 0.0; f32 y = 0.0; f32 z = 0.0; f32 w = 1.0; }
+
+v3 cross(v3 a, v3 b) { return v3{ .x = a.y * b.z - a.z * b.y, .y = a.z * b.x - a.x * b.z, .z = a.x * b.y - a.y * b.x }; }
+
+v3 mix(v3 a, v3 b, f32 f) { return v3{ .x = a.x + (b.x - a.x) * f, .y = a.y + (b.y - a.y) * f, .z = a.z + (b.z - a.z) * f }; }
+
+q4 mul(q4 a, q4 b) {
+    return q4{ .x = a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, .y = a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+        .z = a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, .w = a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z };
+}
+
+v3 rotate(q4 q, v3 v) {
+    v3 u = v3{ .x = q.x, .y = q.y, .z = q.z };
+    v3 c = cross(u, v);
+    v3 t = v3{ .x = c.x * 2.0, .y = c.y * 2.0, .z = c.z * 2.0 };
+    v3 d = cross(u, t);
+    return v3{ .x = v.x + t.x * q.w + d.x, .y = v.y + t.y * q.w + d.y, .z = v.z + t.z * q.w + d.z };
+}
+
+q4 nlerp(q4 a, q4 b, f32 f) {
+    f32 dot = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+    f32 s = if (dot < 0.0) { 0.0 - f } else { f };
+    f32 k = 1.0 - f;
+    f32 x = a.x * k + b.x * s;
+    f32 y = a.y * k + b.y * s;
+    f32 z = a.z * k + b.z * s;
+    f32 w = a.w * k + b.w * s;
+    f32 inv = 1.0 / m::sqrt(x * x + y * y + z * z + w * w);
+    return q4{ .x = x * inv, .y = y * inv, .z = z * inv, .w = w * inv };
+}
+
+i32 main() {
+    usize bones = 64;
+    usize keys = 32;
+    mut std::darray<q4> rotation = default;
+    mut std::darray<v3> position = default;
+    mut u32 seed = 8086;
+    for (usize i : 0..2 * bones * keys) {
+        mut std::array<f32, 7> r = default;
+        for (usize k : 0..7) {
+            seed = seed *% 1664525 +% 1013904223;
+            r[k] = cast::round<f32>(seed >> 8) / 16777216.0;
+        }
+        rotation.push(nlerp(q4{}, q4{ .x = r[0] - 0.5, .y = r[1] - 0.5, .z = r[2] - 0.5, .w = r[3] + 0.5 }, 1.0));
+        position.push(v3{ .x = r[4] - 0.5, .y = r[5] * 0.5, .z = r[6] - 0.5 });
+    }
+    mut std::darray<q4> world_rotation = default;
+    world_rotation.resize(bones, q4{});
+    mut std::darray<v3> world_position = default;
+    world_position.resize(bones, v3{});
+    mut i64 sum = 0;
+    for (usize who : 0..4000) {
+        f32 weight = cast::round<f32>(who % 11) / 10.0;
+        for (usize frame : 0..30) {
+            usize first = who * 7 + frame * 5;
+            usize second = who * 3 + frame * 7;
+            usize ka = (first / 16) % (keys - 1);
+            usize kb = (second / 16) % (keys - 1);
+            f32 fa = cast::round<f32>(first % 16) / 16.0;
+            f32 fb = cast::round<f32>(second % 16) / 16.0;
+            for (usize b : 0..bones) {
+                usize a0 = b * keys + ka;
+                usize b0 = (bones + b) * keys + kb;
+                q4 ra = nlerp(rotation[a0], rotation[a0 + 1], fa);
+                q4 rb = nlerp(rotation[b0], rotation[b0 + 1], fb);
+                q4 local_rotation = nlerp(ra, rb, weight);
+                v3 local_position = mix(mix(position[a0], position[a0 + 1], fa), mix(position[b0], position[b0 + 1], fb), weight);
+                if (b == 0) {
+                    world_rotation[0] = local_rotation;
+                    world_position[0] = local_position;
+                } else {
+                    usize parent = (b - 1) / 2;
+                    q4 pr = world_rotation[parent];
+                    v3 moved = rotate(pr, local_position);
+                    v3 pp = world_position[parent];
+                    world_rotation[b] = mul(pr, local_rotation);
+                    world_position[b] = v3{ .x = pp.x + moved.x, .y = pp.y + moved.y, .z = pp.z + moved.z };
+                }
+            }
+            v3 tip = world_position[bones - 1];
+            sum += cast::truncate<i64>((tip.x + tip.y + tip.z) * 1000.0);
+        }
+    }
+    std::println(f"{sum}");
+    return 0;
+}

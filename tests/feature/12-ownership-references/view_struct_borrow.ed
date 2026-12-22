@@ -1,0 +1,37 @@
+// feature 12: a view struct keeps what the references given to it as it is made refer to: its fields, the payload of
+// an option, a tuple's elements. Its other fields (a string, a number) don't make the borrow longer.
+import std;
+
+struct engine { std::darray<u64> list = default; std::darray<u64> other = default; }
+singleton engine state;
+void clear() { state.list.clear(); }
+
+view struct context {
+    mut std::darray<u64>& list;
+    std::string           name = default;
+}
+void add(mut context& c) { c.list.push(1); }
+void add_and_clear(mut context& c) { state.list.clear(); c.list.push(1); }
+
+void of_a_singleton() {
+    mut context c = context{ .list = state.list };
+    state.other.push(1);                   // another field
+    clear();                               //~ error[E5022]: 'clear' changes 'state.list', which 'c' holds as 'mut'
+    c.list.push(1);
+    clear();                               // after the last use
+}
+void of_a_local(mut std::darray<u64> list) {
+    mut context c = context{ .list = list };
+    list.clear();                          //~ error[E5023]: 'list' is already borrowed mutably by 'c'
+    add(mut c);
+}
+void passed_on() {
+    mut context c = context{ .list = state.list };
+    add(mut c);
+    add_and_clear(mut c);                  //~ error[E5022]: changes 'state.list', which 'c' holds
+}
+void in_an_option(mut std::darray<u64> list) {
+    std::option<u64&> first = std::some(list[0]);
+    list.push(1);                          //~ error[E5022]: while 'first' borrows it
+    std::println(f"{first.is_some()}");
+}

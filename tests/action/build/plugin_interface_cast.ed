@@ -1,0 +1,3 @@
+// RUN: edaxc run --root=%S/plugin_interface_cast_project --out-dir=%t app
+// `cast::dynamic` from the interface a plugin was loaded as to another one that its object implements:
+// the plugin's tables say which. Also for objects the plugin hands out.

@@ -1,0 +1,1526 @@
+// The Edax standard library: module std::modeling::solid (see solid.edh).
+// The BSP booleans follow csg.js by Evan Wallace (MIT, modeling/licenses/LICENSE-csg-js.txt), written anew in Edax
+import std;
+
+// hot code: optimized in every build, debug included
+@std::optimize{ .level = std::build::optimization::speed };
+
+namespace std::modeling {
+    private compile_time f64 plane_epsilon = 1.0e-5;              // closer to a plane than this is on it
+    private compile_time u8 on_plane = 0;
+    private compile_time u8 in_front = 1;
+    private compile_time u8 behind = 2;
+    private compile_time u8 spanning = 3;
+
+    // A corner of a face: its position and texture coordinates, in f64 for the cuts
+    private struct cut_corner {
+        f64                                         x = 0.0;
+        f64                                         y = 0.0;
+        f64                                         z = 0.0;
+        f64                                         u = 0.0;
+        f64                                         v = 0.0;
+    }
+
+    // A plane: its normal and its distance from the origin along it
+    private struct cut_plane {
+        f64                                         nx = 0.0;
+        f64                                         ny = 0.0;
+        f64                                         nz = 0.0;
+        f64                                         w = 0.0;
+    }
+
+    // A convex face: its corners, its plane, what it looks like (an index into the looks) and the face of the input it
+    // is a piece of
+    private struct cut_face {
+        std::darray<std::modeling::cut_corner>      corners = default;
+        std::modeling::cut_plane                    plane = default;
+        u32                                         look = 0;
+        u32                                         origin = 0;
+    }
+
+    // A node of a BSP tree: its plane (once it has one), the faces on it, the nodes in front and behind (-1: none)
+    private struct bsp_node {
+        bool                                        planed = false;
+        std::modeling::cut_plane                    plane = default;
+        std::darray<std::modeling::cut_face>        faces = default;
+        i64                                         front = -1;
+        i64                                         back = -1;
+    }
+
+    // A BSP tree: its nodes, the first the root
+    private struct bsp_tree {
+        std::darray<std::modeling::bsp_node>        nodes = default;
+    }
+
+    // What a face looks like: its material slot and colour, and whether it is a collider piece (its shape, -1: not one,
+    // and cell)
+    private struct cut_look {
+        std::string                                 material = default;
+        bool                                        colored = false;
+        std::math::vec3                             color = default;
+        i32                                         collider_shape = -1;
+        i32                                         collider_cell = 0;
+        i32                                         collider_part = 0;
+    }
+
+    // A shape that cuts: its faces, open (a surface) or closed, its bounds
+    private struct cutter {
+        std::darray<std::modeling::cut_face>        faces = default;
+        bool                                        open = false;
+        std::math::aabb<f32>                        box = default;
+    }
+
+    // A grid of a surface's faces, to find the ones near a place
+    private struct face_grid {
+        f64                                         x0 = 0.0;
+        f64                                         y0 = 0.0;
+        f64                                         z0 = 0.0;
+        f64                                         cell = 1.0;
+        i64                                         nx = 1;
+        i64                                         ny = 1;
+        i64                                         nz = 1;
+        std::darray<std::darray<u32>>               cells = default;
+    }
+
+    // The plane through a face's corners (Newell's normal); none when they make no area
+    private std::option<std::modeling::cut_plane> plane_through(std::span<std::modeling::cut_corner> c) {
+        mut f64 nx = 0.0;
+        mut f64 ny = 0.0;
+        mut f64 nz = 0.0;
+        mut f64 cx = 0.0;
+        mut f64 cy = 0.0;
+        mut f64 cz = 0.0;
+        for (usize i : 0..c.length()) {
+            std::modeling::cut_corner& a = c[i];
+            std::modeling::cut_corner& b = c[(i + 1) % c.length()];
+            nx += (a.y - b.y) * (a.z + b.z);
+            ny += (a.z - b.z) * (a.x + b.x);
+            nz += (a.x - b.x) * (a.y + b.y);
+            cx += a.x;
+            cy += a.y;
+            cz += a.z;
+        }
+        f64 l = std::math::sqrt(nx * nx + ny * ny + nz * nz);
+        if (l < 1.0e-12) { return std::none; }
+        f64 n = cast::round<f64>(c.length());
+        return std::some(std::modeling::cut_plane{ .nx = nx / l, .ny = ny / l, .nz = nz / l, .w = (nx * cx + ny * cy + nz * cz) / (l * n) });
+    }
+
+    // The turn at corner `b` (from `a`, on to `c`) along the normal of `pl`: above 0 turns as the face winds
+    private f64 turn_at(std::modeling::cut_corner& a, std::modeling::cut_corner& b, std::modeling::cut_corner& c, std::modeling::cut_plane& pl) {
+        f64 ux = b.x - a.x;
+        f64 uy = b.y - a.y;
+        f64 uz = b.z - a.z;
+        f64 vx = c.x - b.x;
+        f64 vy = c.y - b.y;
+        f64 vz = c.z - b.z;
+        return (uy * vz - uz * vy) * pl.nx + (uz * vx - ux * vz) * pl.ny + (ux * vy - uy * vx) * pl.nz;
+    }
+
+    // Whether a flat face turns the same way at every corner
+    private bool is_convex(std::span<std::modeling::cut_corner> c, std::modeling::cut_plane& pl) {
+        usize n = c.length();
+        for (usize i : 0..n) {
+            if (std::modeling::turn_at(c[i], c[(i + 1) % n], c[(i + 2) % n], pl) < -1.0e-12) { return false; }
+        }
+        return true;
+    }
+
+    // A flat face cut into triangles by clipping ears: a corner that turns the face's way and whose triangle holds no
+    // other corner is cut off, until three are left (a face too twisted for that is fanned out from what is left)
+    private std::darray<std::darray<std::modeling::cut_corner>> ears_of(std::span<std::modeling::cut_corner> c, std::modeling::cut_plane& pl) {
+        mut std::darray<std::darray<std::modeling::cut_corner>> out = default;
+        mut std::darray<std::modeling::cut_corner> left = default;
+        for (std::modeling::cut_corner& k : c) { left.push(k); }
+        while (left.length() > 3) {
+            usize n = left.length();
+            mut std::option<usize> ear = std::none;
+            for (usize i : 0..n) {
+                std::modeling::cut_corner a = left[(i + n - 1) % n];
+                std::modeling::cut_corner b = left[i];
+                std::modeling::cut_corner d = left[(i + 1) % n];
+                if (std::modeling::turn_at(a, b, d, pl) <= 1.0e-14) { continue; }
+                mut bool holds = false;
+                for (usize j : 0..n) {
+                    if (j == i || j == (i + n - 1) % n || j == (i + 1) % n) { continue; }
+                    std::modeling::cut_corner q = left[j];
+                    // inside (or on the edge of) the triangle a b d: on the inner side of each of its edges
+                    if (std::modeling::turn_at(a, b, q, pl) >= 0.0 && std::modeling::turn_at(b, d, q, pl) >= 0.0
+                        && std::modeling::turn_at(d, a, q, pl) >= 0.0) { holds = true; }
+                }
+                if (!holds) {
+                    ear = std::some(i);
+                    break;
+                }
+            }
+            match (ear) {
+                std::some(i) => {
+                    mut std::darray<std::modeling::cut_corner> t = default;
+                    t.push(left[(i + n - 1) % n]);
+                    t.push(left[i]);
+                    t.push(left[(i + 1) % n]);
+                    out.push(move t);
+                    left.remove(i);
+                },
+                std::none => break,
+            }
+        }
+        for (usize k : 1..left.length() - 1) {
+            mut std::darray<std::modeling::cut_corner> t = default;
+            t.push(left[0]);
+            t.push(left[k]);
+            t.push(left[k + 1]);
+            out.push(move t);
+        }
+        return out;
+    }
+
+    // The faces of `g`'s closed primitives, their looks added to `looks`
+    // `only`: the primitives taken (empty: all of them)
+    private std::darray<std::modeling::cut_face> faces_of(std::modeling::geometry& g, std::span<bool> only, mut std::darray<std::modeling::cut_look>& looks,
+        mut std::darray<std::modeling::cut_face>& originals) {
+        std::modeling::handle vertex_uv = g.find(std::modeling::owner::vertex, std::modeling::uv_name);
+        std::modeling::handle point_uv = g.find(std::modeling::owner::point, std::modeling::uv_name);
+        std::modeling::handle material = g.find(std::modeling::owner::primitive, std::modeling::material_name);
+        std::modeling::handle color = g.find(std::modeling::owner::primitive, std::modeling::color_name);
+        std::modeling::handle shape = g.find(std::modeling::owner::primitive, std::modeling::collider_shape_name);
+        std::modeling::handle cell = g.find(std::modeling::owner::primitive, std::modeling::collider_cell_name);
+        std::modeling::handle part_of = g.find(std::modeling::owner::primitive, std::modeling::collider_part_name);
+        mut std::darray<std::modeling::cut_face> out = default;
+        for (u32 p : 0..g.primitive_count()) {
+            if (!g.is_closed(p) || g.size_of(p) < 3) { continue; }
+            if (only.length() > 0 && !only[cast<usize>(p)]) { continue; }
+            mut std::darray<std::modeling::cut_corner> corners = default;
+            for (u32 i : 0..g.size_of(p)) {
+                u32 v = g.first_vertex(p) + i;
+                u32 at = g.point_of(p, i);
+                std::math::vec3 pos = g.positions[cast<usize>(at)];
+                std::math::vec2 uv = if (vertex_uv.valid()) { g.get_vec2(vertex_uv, v) } else if (point_uv.valid()) { g.get_vec2(point_uv, at) }
+                    else { std::math::vec2::make(0.0, 0.0) };
+                corners.push(std::modeling::cut_corner{ .x = cast<f64>(pos.x), .y = cast<f64>(pos.y), .z = cast<f64>(pos.z),
+                    .u = cast<f64>(uv.x), .v = cast<f64>(uv.y) });
+            }
+            // a face that isn't flat becomes a fan of triangles (each flat)
+            mut std::darray<std::darray<std::modeling::cut_corner>> pieces = default;
+            mut bool flat = true;
+            match (std::modeling::plane_through(corners.as_span())) {
+                std::some(pl) => {
+                    for (std::modeling::cut_corner& c : corners) {
+                        if ((pl.nx * c.x + pl.ny * c.y + pl.nz * c.z - pl.w).abs() > std::modeling::plane_epsilon * 0.5) { flat = false; }
+                    }
+                },
+                std::none => { flat = false; },
+            }
+            if (flat) {
+                // a flat face that bends inwards somewhere is cut into triangles: the tree needs convex faces
+                match (std::modeling::plane_through(corners.as_span())) {
+                    std::some(pl) => {
+                        if (std::modeling::is_convex(corners.as_span(), pl)) { pieces.push(corners.clone()); }
+                        else { for (std::darray<std::modeling::cut_corner>& t : std::modeling::ears_of(corners.as_span(), pl)) { pieces.push(t.clone()); } }
+                    },
+                    std::none => {},
+                }
+            } else {
+                for (usize k : 1..corners.length() - 1) {
+                    mut std::darray<std::modeling::cut_corner> tri = default;
+                    tri.push(corners[0]);
+                    tri.push(corners[k]);
+                    tri.push(corners[k + 1]);
+                    pieces.push(move tri);
+                }
+            }
+            std::modeling::cut_look look = std::modeling::cut_look{
+                .material = if (material.valid()) { std::string::from(g.get_text(material, p)) } else { std::string{} },
+                .colored = color.valid(),
+                .color = if (color.valid()) { g.get_vec3(color, p) } else { std::math::vec3::make(1.0, 1.0, 1.0) },
+                .collider_shape = if (std::modeling::is_collider(g, p)) { if (shape.valid()) { g.get_i32(shape, p) } else { 1 } } else { -1 },
+                .collider_cell = if (cell.valid()) { g.get_i32(cell, p) } else { 0 },
+                .collider_part = if (part_of.valid()) { g.get_i32(part_of, p) } else { 0 },
+            };
+            mut u32 index = cast::truncate<u32>(looks.length());
+            for (usize k : 0..looks.length()) {
+                std::modeling::cut_look& l = looks[k];
+                if (l.material.as_str() == look.material.as_str() && l.colored == look.colored && l.color.x == look.color.x
+                    && l.color.y == look.color.y && l.color.z == look.color.z && l.collider_shape == look.collider_shape
+                    && l.collider_cell == look.collider_cell && l.collider_part == look.collider_part) { index = cast::truncate<u32>(k); }
+            }
+            if (cast<usize>(index) == looks.length()) { looks.push(move look); }
+            for (std::darray<std::modeling::cut_corner>& piece : pieces) {
+                match (std::modeling::plane_through(piece.as_span())) {
+                    std::some(plane) => {
+                        std::modeling::cut_face face = std::modeling::cut_face{ .corners = piece.clone(), .plane = plane, .look = index,
+                            .origin = cast::truncate<u32>(originals.length()) };
+                        originals.push(face.clone());
+                        out.push(move face);
+                    },
+                    std::none => {},
+                }
+            }
+        }
+        return out;
+    }
+
+    // The area of a flat face (Newell's method)
+    private f64 face_area(std::span<std::modeling::cut_corner> c) {
+        mut f64 nx = 0.0;
+        mut f64 ny = 0.0;
+        mut f64 nz = 0.0;
+        for (usize i : 0..c.length()) {
+            std::modeling::cut_corner& a = c[i];
+            std::modeling::cut_corner& b = c[(i + 1) % c.length()];
+            nx += (a.y - b.y) * (a.z + b.z);
+            ny += (a.z - b.z) * (a.x + b.x);
+            nz += (a.x - b.x) * (a.y + b.y);
+        }
+        return 0.5 * std::math::sqrt(nx * nx + ny * ny + nz * nz);
+    }
+
+    // The faces with every face of the input whose pieces all came through put back whole: the cuts made it in pieces
+    // by planes that only passed by (as the input faced, or turned when its pieces were)
+    private std::darray<std::modeling::cut_face> whole_again(std::span<std::modeling::cut_face> faces, std::span<std::modeling::cut_face> originals) {
+        mut std::darray<f64> kept = default;
+        mut std::darray<u32> pieces = default;
+        mut std::darray<bool> turned = default;
+        for (usize k : 0..originals.length()) {
+            kept.push(0.0);
+            pieces.push(0);
+            turned.push(false);
+        }
+        for (std::modeling::cut_face& f : faces) {
+            usize o = cast<usize>(f.origin);
+            kept[o] += std::modeling::face_area(f.corners.as_span());
+            pieces[o] += 1;
+            std::modeling::cut_plane& a = f.plane;
+            std::modeling::cut_plane& b = originals[o].plane;
+            turned[o] = a.nx * b.nx + a.ny * b.ny + a.nz * b.nz < 0.0;
+        }
+        mut std::darray<bool> whole = default;
+        for (usize k : 0..originals.length()) {
+            f64 area = std::modeling::face_area(originals[k].corners.as_span());
+            whole.push(pieces[k] > 1 && kept[k] >= area * (1.0 - 1.0e-6) && kept[k] <= area * (1.0 + 1.0e-6));
+        }
+        mut std::darray<std::modeling::cut_face> out = default;
+        mut std::darray<bool> placed = default;
+        for (usize k : 0..originals.length()) { placed.push(false); }
+        for (std::modeling::cut_face& f : faces) {
+            usize o = cast<usize>(f.origin);
+            if (!whole[o]) {
+                out.push(f.clone());
+                continue;
+            }
+            if (placed[o]) { continue; }
+            placed[o] = true;
+            mut std::modeling::cut_face back = originals[o].clone();
+            back.look = f.look;
+            if (turned[o]) { std::modeling::flip_face(mut back); }
+            out.push(move back);
+        }
+        return out;
+    }
+
+    // `face` turned to face the other way
+    private void flip_face(mut std::modeling::cut_face& face) {
+        mut std::darray<std::modeling::cut_corner> turned = default;
+        mut usize i = face.corners.length();
+        while (i > 0) {
+            i -= 1;
+            turned.push(face.corners[i]);
+        }
+        face.corners = move turned;
+        face.plane = std::modeling::cut_plane{ .nx = -face.plane.nx, .ny = -face.plane.ny, .nz = -face.plane.nz, .w = -face.plane.w };
+    }
+
+    // `face` sorted by `plane`: on it (into the list of the side it faces), in front, behind, or cut in two
+    private void split_face(std::modeling::cut_plane& plane, std::modeling::cut_face& face, mut std::darray<std::modeling::cut_face>& on_front,
+        mut std::darray<std::modeling::cut_face>& on_back, mut std::darray<std::modeling::cut_face>& front, mut std::darray<std::modeling::cut_face>& back) {
+        mut u8 all = 0;
+        mut std::darray<u8> kinds = default;
+        for (std::modeling::cut_corner& c : face.corners) {
+            f64 t = plane.nx * c.x + plane.ny * c.y + plane.nz * c.z - plane.w;
+            u8 kind = if (t < -std::modeling::plane_epsilon) { std::modeling::behind } else if (t > std::modeling::plane_epsilon) { std::modeling::in_front }
+                else { std::modeling::on_plane };
+            all = all | kind;
+            kinds.push(kind);
+        }
+        if (all == std::modeling::on_plane) {
+            f64 facing = plane.nx * face.plane.nx + plane.ny * face.plane.ny + plane.nz * face.plane.nz;
+            if (facing > 0.0) { on_front.push(face.clone()); } else { on_back.push(face.clone()); }
+            return;
+        }
+        if (all == std::modeling::in_front) {
+            front.push(face.clone());
+            return;
+        }
+        if (all == std::modeling::behind) {
+            back.push(face.clone());
+            return;
+        }
+        mut std::darray<std::modeling::cut_corner> f = default;
+        mut std::darray<std::modeling::cut_corner> b = default;
+        usize n = face.corners.length();
+        for (usize i : 0..n) {
+            usize j = (i + 1) % n;
+            u8 ti = kinds[i];
+            u8 tj = kinds[j];
+            std::modeling::cut_corner vi = face.corners[i];
+            std::modeling::cut_corner vj = face.corners[j];
+            if (ti != std::modeling::behind) { f.push(vi); }
+            if (ti != std::modeling::in_front) { b.push(vi); }
+            if ((ti | tj) == std::modeling::spanning) {
+                f64 di = plane.nx * vi.x + plane.ny * vi.y + plane.nz * vi.z;
+                f64 dj = plane.nx * vj.x + plane.ny * vj.y + plane.nz * vj.z;
+                f64 t = (plane.w - di) / (dj - di);
+                std::modeling::cut_corner m = std::modeling::cut_corner{
+                    .x = vi.x + (vj.x - vi.x) * t,
+                    .y = vi.y + (vj.y - vi.y) * t,
+                    .z = vi.z + (vj.z - vi.z) * t,
+                    .u = vi.u + (vj.u - vi.u) * t,
+                    .v = vi.v + (vj.v - vi.v) * t,
+                };
+                f.push(m);
+                b.push(m);
+            }
+        }
+        if (f.length() >= 3) { front.push(std::modeling::cut_face{ .corners = move f, .plane = face.plane, .look = face.look, .origin = face.origin }); }
+        if (b.length() >= 3) { back.push(std::modeling::cut_face{ .corners = move b, .plane = face.plane, .look = face.look, .origin = face.origin }); }
+    }
+
+    // A tree of `faces`
+    private std::modeling::bsp_tree tree_of(std::darray<std::modeling::cut_face> faces) {
+        mut std::modeling::bsp_tree t = std::modeling::bsp_tree{};
+        t.nodes.push(std::modeling::bsp_node{});
+        std::modeling::build_tree(mut t, 0, move faces);
+        return t;
+    }
+
+    // `faces` added to node `at` and the nodes under it (a list of work, not recursion: a convex shape makes a tree as
+    // deep as it has faces)
+    private void build_tree(mut std::modeling::bsp_tree& t, usize at, std::darray<std::modeling::cut_face> faces) {
+        mut std::darray<usize> todo_nodes = default;
+        mut std::darray<std::darray<std::modeling::cut_face>> todo_faces = default;
+        todo_nodes.push(at);
+        todo_faces.push(move faces);
+        while (!todo_nodes.is_empty()) {
+            usize node = todo_nodes.pop().expect("work");
+            std::darray<std::modeling::cut_face> list = todo_faces.pop().expect("work");
+            if (list.is_empty()) { continue; }
+            if (!t.nodes[node].planed) {
+                t.nodes[node].plane = list[0].plane;
+                t.nodes[node].planed = true;
+            }
+            std::modeling::cut_plane plane = t.nodes[node].plane;
+            mut std::darray<std::modeling::cut_face> on = default;
+            mut std::darray<std::modeling::cut_face> front = default;
+            mut std::darray<std::modeling::cut_face> back = default;
+            for (std::modeling::cut_face& f : list) {
+                mut std::darray<std::modeling::cut_face> on_back = default;
+                std::modeling::split_face(plane, f, mut on, mut on_back, mut front, mut back);
+                for (std::modeling::cut_face& o : on_back) { on.push(o.clone()); }
+            }
+            for (std::modeling::cut_face& o : on) { t.nodes[node].faces.push(o.clone()); }
+            if (!front.is_empty()) {
+                if (t.nodes[node].front < 0) {
+                    t.nodes[node].front = cast::saturate<i64>(t.nodes.length());
+                    t.nodes.push(std::modeling::bsp_node{});
+                }
+                todo_nodes.push(cast::truncate<usize>(t.nodes[node].front));
+                todo_faces.push(move front);
+            }
+            if (!back.is_empty()) {
+                if (t.nodes[node].back < 0) {
+                    t.nodes[node].back = cast::saturate<i64>(t.nodes.length());
+                    t.nodes.push(std::modeling::bsp_node{});
+                }
+                todo_nodes.push(cast::truncate<usize>(t.nodes[node].back));
+                todo_faces.push(move back);
+            }
+        }
+    }
+
+    // The tree turned inside out: solid where it was empty
+    private void invert_tree(mut std::modeling::bsp_tree& t) {
+        for (mut std::modeling::bsp_node& n : t.nodes.as_mut_span()) {
+            for (mut std::modeling::cut_face& f : n.faces.as_mut_span()) { std::modeling::flip_face(mut f); }
+            n.plane = std::modeling::cut_plane{ .nx = -n.plane.nx, .ny = -n.plane.ny, .nz = -n.plane.nz, .w = -n.plane.w };
+            i64 front = n.front;
+            n.front = n.back;
+            n.back = front;
+        }
+    }
+
+    // The parts of `faces` outside the solid of the tree under node `at`: down the front before the back, as a list of
+    // work
+    private std::darray<std::modeling::cut_face> clip_faces(std::modeling::bsp_tree& t, usize at, std::darray<std::modeling::cut_face>& faces) {
+        mut std::darray<std::modeling::cut_face> out = default;
+        mut std::darray<usize> todo_nodes = default;
+        mut std::darray<std::darray<std::modeling::cut_face>> todo_faces = default;
+        todo_nodes.push(at);
+        todo_faces.push(faces.clone());
+        while (!todo_nodes.is_empty()) {
+            usize node = todo_nodes.pop().expect("work");
+            std::darray<std::modeling::cut_face> list = todo_faces.pop().expect("work");
+            if (list.is_empty()) { continue; }
+            if (!t.nodes[node].planed) {
+                for (std::modeling::cut_face& f : list) { out.push(f.clone()); }
+                continue;
+            }
+            std::modeling::cut_plane plane = t.nodes[node].plane;
+            mut std::darray<std::modeling::cut_face> front = default;
+            mut std::darray<std::modeling::cut_face> back = default;
+            for (std::modeling::cut_face& f : list) {
+                mut std::darray<std::modeling::cut_face> on_front = default;
+                mut std::darray<std::modeling::cut_face> on_back = default;
+                std::modeling::split_face(plane, f, mut on_front, mut on_back, mut front, mut back);
+                for (std::modeling::cut_face& o : on_front) { front.push(o.clone()); }
+                for (std::modeling::cut_face& o : on_back) { back.push(o.clone()); }
+            }
+            // the back is done after the front (pushed first), what has no back node is inside: dropped
+            if (t.nodes[node].back >= 0) {
+                todo_nodes.push(cast::truncate<usize>(t.nodes[node].back));
+                todo_faces.push(move back);
+            }
+            if (t.nodes[node].front >= 0) {
+                todo_nodes.push(cast::truncate<usize>(t.nodes[node].front));
+                todo_faces.push(move front);
+            } else {
+                for (std::modeling::cut_face& f : front) { out.push(f.clone()); }
+            }
+        }
+        return out;
+    }
+
+    // Every face of `a` clipped by the solid of `b`
+    private void clip_tree(mut std::modeling::bsp_tree& a, std::modeling::bsp_tree& b) {
+        for (mut std::modeling::bsp_node& bsp : a.nodes.as_mut_span()) {
+            std::darray<std::modeling::cut_face> faces = std::take(mut bsp.faces);
+            bsp.faces = std::modeling::clip_faces(b, 0, faces);
+        }
+    }
+
+    // Every face of the tree, the root's first
+    private std::darray<std::modeling::cut_face> faces_in(std::modeling::bsp_tree& t) {
+        mut std::darray<std::modeling::cut_face> out = default;
+        for (std::modeling::bsp_node& n : t.nodes) { for (std::modeling::cut_face& f : n.faces) { out.push(f.clone()); } }
+        return out;
+    }
+
+    // The corners of all faces welded into one list of places (those within `eps` of each other are one), with a grid
+    // to find the places near a point
+    private struct weld_table {
+        std::darray<std::modeling::cut_corner>      places = default;
+        std::hash_map<u64, std::darray<u32>>        cells = default;
+        f64                                         cell = 1.0;
+        f64                                         eps = 1.0e-9;
+    }
+
+    // The key of grid cell (x, y, z)
+    private u64 cell_key(i64 x, i64 y, i64 z) {
+        return std::hash_combine(std::hash_combine(std::hash(x), std::hash(y)), std::hash(z));
+    }
+
+    // The cell of `v` along one axis
+    private i64 cell_of(f64 v, f64 cell) {
+        return cast::saturate<i64>(std::math::floor(v / cell));
+    }
+
+    // The place `c` is, added when no place is within eps
+    private u32 weld(mut std::modeling::weld_table& t, std::modeling::cut_corner& c) {
+        i64 cx = std::modeling::cell_of(c.x, t.cell);
+        i64 cy = std::modeling::cell_of(c.y, t.cell);
+        i64 cz = std::modeling::cell_of(c.z, t.cell);
+        for (i64 dx : -1..2) {
+            for (i64 dy : -1..2) {
+                for (i64 dz : -1..2) {
+                    match (t.cells.get(std::modeling::cell_key(cx + dx, cy + dy, cz + dz))) {
+                        std::some(list) => {
+                            for (u32 id : list) {
+                                std::modeling::cut_corner& q = t.places[cast<usize>(id)];
+                                if ((q.x - c.x).abs() <= t.eps && (q.y - c.y).abs() <= t.eps && (q.z - c.z).abs() <= t.eps) { return id; }
+                            }
+                        },
+                        std::none => {},
+                    }
+                }
+            }
+        }
+        u32 id = cast::truncate<u32>(t.places.length());
+        t.places.push(c.clone());
+        t.cells.get_or_insert(std::modeling::cell_key(cx, cy, cz), std::darray<u32>{}).push(id);
+        return id;
+    }
+
+    // A face as welded places, with each corner's texture coordinates
+    private struct welded_face {
+        std::darray<u32>                            ids = default;
+        std::darray<std::modeling::cut_corner>      corners = default;
+        std::modeling::cut_plane                    plane = default;
+        u32                                         look = 0;
+        u32                                         origin = 0;
+    }
+
+    // The places strictly inside the edge from place a to place b (within eps of it), in order from a: where a
+    // neighbouring face has a corner the edge must have one too
+    private std::darray<(f64, u32)> places_on_edge(std::modeling::weld_table& t, u32 a, u32 b) {
+        mut std::darray<(f64, u32)> out = default;
+        std::modeling::cut_corner& p = t.places[cast<usize>(a)];
+        std::modeling::cut_corner& q = t.places[cast<usize>(b)];
+        f64 dx = q.x - p.x;
+        f64 dy = q.y - p.y;
+        f64 dz = q.z - p.z;
+        f64 length2 = dx * dx + dy * dy + dz * dz;
+        if (length2 <= t.eps * t.eps) { return out; }
+        i64 x0 = std::modeling::cell_of(p.x.min(q.x) - t.eps, t.cell);
+        i64 x1 = std::modeling::cell_of(p.x.max(q.x) + t.eps, t.cell);
+        i64 y0 = std::modeling::cell_of(p.y.min(q.y) - t.eps, t.cell);
+        i64 y1 = std::modeling::cell_of(p.y.max(q.y) + t.eps, t.cell);
+        i64 z0 = std::modeling::cell_of(p.z.min(q.z) - t.eps, t.cell);
+        i64 z1 = std::modeling::cell_of(p.z.max(q.z) + t.eps, t.cell);
+        for (i64 cx : x0..(x1 + 1)) {
+            for (i64 cy : y0..(y1 + 1)) {
+                for (i64 cz : z0..(z1 + 1)) {
+                    match (t.cells.get(std::modeling::cell_key(cx, cy, cz))) {
+                        std::some(list) => {
+                            for (u32 id : list) {
+                                if (id == a || id == b) { continue; }
+                                std::modeling::cut_corner& c = t.places[cast<usize>(id)];
+                                f64 along = ((c.x - p.x) * dx + (c.y - p.y) * dy + (c.z - p.z) * dz) / length2;
+                                if (along <= 0.0 || along >= 1.0) { continue; }
+                                f64 ox = p.x + dx * along - c.x;
+                                f64 oy = p.y + dy * along - c.y;
+                                f64 oz = p.z + dz * along - c.z;
+                                if (ox * ox + oy * oy + oz * oz <= t.eps * t.eps) { out.push((along, id)); }
+                            }
+                        },
+                        std::none => {},
+                    }
+                }
+            }
+        }
+        out.sort_by([]((f64, u32)& l, (f64, u32)& r) { return l.0 < r.0; });
+        return out;
+    }
+
+    // The faces made watertight: corners welded, a corner added on every edge where a neighbour has one there
+    // (T-junctions closed, so edges are shared whole), and the pieces of one input face joined back into one polygon
+    // where they make a single outline (a face cut by a corner of the other shape becomes an L, not three pieces).
+    // Bevels and other operations that walk edges need it.
+    private std::darray<std::modeling::cut_face> sealed(std::span<std::modeling::cut_face> faces) {
+        mut std::math::aabb<f32> box = std::math::aabb<f32>::empty();
+        mut usize corners = 0;
+        for (std::modeling::cut_face& f : faces) {
+            for (std::modeling::cut_corner& c : f.corners) {
+                box = std::math::merge(box, std::math::vec3::make(cast::round<f32>(c.x), cast::round<f32>(c.y), cast::round<f32>(c.z)));
+                corners += 1;
+            }
+        }
+        if (corners == 0) { return std::darray<std::modeling::cut_face>{}; }
+        f64 size = cast<f64>(std::math::length(box.max - box.min)).max(1.0e-6);
+        // cells about as wide as the corners are apart on a surface this size (an edge looks only at its own cells)
+        f64 across = cast::round<f64>(corners).sqrt().clamp(32.0, 512.0);
+        mut std::modeling::weld_table t = std::modeling::weld_table{ .eps = size * 1.0e-6, .cell = size / across };
+        mut std::darray<std::modeling::welded_face> welded = default;
+        for (std::modeling::cut_face& f : faces) {
+            mut std::modeling::welded_face w = std::modeling::welded_face{ .plane = f.plane, .look = f.look, .origin = f.origin };
+            for (std::modeling::cut_corner& c : f.corners) {
+                u32 id = std::modeling::weld(mut t, c);
+                if (!w.ids.is_empty() && w.ids[w.ids.length() - 1] == id) { continue; }
+                w.ids.push(id);
+                w.corners.push(c.clone());
+            }
+            while (w.ids.length() > 1 && w.ids[0] == w.ids[w.ids.length() - 1]) {
+                w.ids.pop();
+                w.corners.pop();
+            }
+            if (w.ids.length() >= 3) { welded.push(move w); }
+        }
+        // corners on the edges where neighbours have them
+        for (mut std::modeling::welded_face& item : welded.as_mut_span()) {
+            std::modeling::welded_face& f = item;
+            mut std::darray<u32> ids = default;
+            mut std::darray<std::modeling::cut_corner> cs = default;
+            usize n = f.ids.length();
+            for (usize i : 0..n) {
+                u32 a = f.ids[i];
+                u32 b = f.ids[(i + 1) % n];
+                std::modeling::cut_corner& ca = f.corners[i];
+                std::modeling::cut_corner& cb = f.corners[(i + 1) % n];
+                ids.push(a);
+                cs.push(ca.clone());
+                for ((f64, u32) on : std::modeling::places_on_edge(t, a, b)) {
+                    std::modeling::cut_corner& place = t.places[cast<usize>(on.1)];
+                    ids.push(on.1);
+                    cs.push(std::modeling::cut_corner{ .x = place.x, .y = place.y, .z = place.z,
+                        .u = ca.u + (cb.u - ca.u) * on.0, .v = ca.v + (cb.v - ca.v) * on.0 });
+                }
+            }
+            item.ids = move ids;
+            item.corners = move cs;
+        }
+        // which input faces use each place (a corner others use must stay)
+        mut std::darray<u32> first_user = default;
+        mut std::darray<bool> shared = default;
+        for (usize i : 0..t.places.length()) {
+            first_user.push(0xffffffff);
+            shared.push(false);
+        }
+        for (std::modeling::welded_face& f : welded) {
+            for (u32 id : f.ids) {
+                usize at = cast<usize>(id);
+                if (first_user[at] == 0xffffffff) { first_user[at] = f.origin; }
+                else if (first_user[at] != f.origin) { shared[at] = true; }
+            }
+        }
+        // the pieces of each input face joined where their outline is one loop; in the order of the faces and from
+        // the smallest corner id, so the same cut gives the same faces in every run
+        mut std::tree_map<u32, std::darray<usize>> by_origin = default;
+        for (usize fi : 0..welded.length()) { by_origin.get_or_insert(welded[fi].origin, std::darray<usize>{}).push(fi); }
+        mut std::darray<bool> joined = default;
+        for (usize fi : 0..welded.length()) { joined.push(false); }
+        mut std::darray<std::modeling::cut_face> out = default;
+        for (std::map_entry<u32, std::darray<usize>> group : by_origin.entries()) {
+            if (group.value.length() < 2) { continue; }
+            // the directed edges of the pieces; an edge whose reverse is there too is inside the face
+            mut std::hash_map<u64, i32> edges = default;
+            mut std::hash_map<u32, std::modeling::cut_corner> corner_of = default;
+            for (usize fi : group.value) {
+                std::modeling::welded_face& f = welded[fi];
+                usize n = f.ids.length();
+                for (usize i : 0..n) {
+                    u64 key = (cast<u64>(f.ids[i]) << 32) | cast<u64>(f.ids[(i + 1) % n]);
+                    edges.insert(key, 1);
+                    corner_of.insert(f.ids[i], f.corners[i].clone());
+                }
+            }
+            mut std::tree_map<u32, u32> next = default;
+            mut bool simple = true;
+            mut usize outline = 0;
+            for (std::map_entry<u64, i32> e : edges.entries()) {
+                u32 a = cast::truncate<u32>(e.key >> 32);
+                u32 b = cast::truncate<u32>(e.key & 0xffffffff);
+                u64 back = (cast<u64>(b) << 32) | cast<u64>(a);
+                if (edges.contains(back)) { continue; }
+                if (next.contains(a)) { simple = false; }
+                next.insert(a, b);
+                outline += 1;
+            }
+            if (!simple || outline < 3) { continue; }
+            // one loop through every outline edge?
+            mut std::darray<u32> loop = default;
+            u32 start = match (next.first()) {
+                std::some(e) => e.key,
+                std::none => continue,
+            };
+            mut u32 at = start;
+            mut bool closed = false;
+            while (loop.length() <= outline) {
+                loop.push(at);
+                match (next.get(at)) {
+                    std::some(b) => { at = b; },
+                    std::none => break,
+                }
+                if (at == start) {
+                    closed = true;
+                    break;
+                }
+            }
+            if (!closed || loop.length() != outline) { continue; }
+            // corners the cuts made in the middle of a straight run, that no other face uses, go
+            std::modeling::cut_plane plane = welded[group.value[0]].plane;
+            mut std::darray<std::modeling::cut_corner> polygon = default;
+            usize m = loop.length();
+            for (usize i : 0..m) {
+                u32 id = loop[i];
+                if (!shared[cast<usize>(id)] && m > 3) {
+                    std::modeling::cut_corner& p = t.places[cast<usize>(loop[(i + m - 1) % m])];
+                    std::modeling::cut_corner& c = t.places[cast<usize>(id)];
+                    std::modeling::cut_corner& q = t.places[cast<usize>(loop[(i + 1) % m])];
+                    f64 ax = c.x - p.x;
+                    f64 ay = c.y - p.y;
+                    f64 az = c.z - p.z;
+                    f64 bx = q.x - c.x;
+                    f64 by = q.y - c.y;
+                    f64 bz = q.z - c.z;
+                    f64 cx = ay * bz - az * by;
+                    f64 cy = az * bx - ax * bz;
+                    f64 cz = ax * by - ay * bx;
+                    f64 bend = std::math::sqrt(cx * cx + cy * cy + cz * cz);
+                    f64 scale = std::math::sqrt(ax * ax + ay * ay + az * az) * std::math::sqrt(bx * bx + by * by + bz * bz);
+                    bool forward = ax * bx + ay * by + az * bz > 0.0;
+                    if (forward && bend <= scale * 1.0e-9) { continue; }
+                }
+                match (corner_of.get(id)) {
+                    std::some(c) => polygon.push(c.clone()),
+                    std::none => {},
+                }
+            }
+            if (polygon.length() < 3) { continue; }
+            for (usize fi : group.value) { joined[fi] = true; }
+            out.push(std::modeling::cut_face{ .corners = move polygon, .plane = plane, .look = welded[group.value[0]].look, .origin = group.key });
+        }
+        for (usize fi : 0..welded.length()) {
+            if (joined[fi]) { continue; }
+            std::modeling::welded_face& f = welded[fi];
+            out.push(std::modeling::cut_face{ .corners = f.corners.clone(), .plane = f.plane, .look = f.look, .origin = f.origin });
+        }
+        return out;
+    }
+
+    // The index of `look` in `looks` (added when it isn't there)
+    private u32 look_index(mut std::darray<std::modeling::cut_look>& looks, std::modeling::cut_look look) {
+        for (usize k : 0..looks.length()) {
+            std::modeling::cut_look& l = looks[k];
+            if (l.material.as_str() == look.material.as_str() && l.colored == look.colored && l.color.x == look.color.x
+                && l.color.y == look.color.y && l.color.z == look.color.z && l.collider_shape == look.collider_shape
+                && l.collider_cell == look.collider_cell && l.collider_part == look.collider_part) { return cast::truncate<u32>(k); }
+        }
+        looks.push(move look);
+        return cast::truncate<u32>(looks.length() - 1);
+    }
+
+    // The faces as geometry: a polygon each, uv, material and colour where the shapes had them, points fused
+    private std::modeling::geometry geometry_of(std::span<std::modeling::cut_face> faces, std::span<std::modeling::cut_look> looks, bool uv, bool materials,
+        bool colors) {
+        mut std::modeling::geometry g = std::modeling::geometry{};
+        std::array<f32, 2> zero2 = [0.0, 0.0];
+        std::array<f32, 3> white = [1.0, 1.0, 1.0];
+        std::modeling::handle uv_at = if (uv) { g.add_attribute(std::modeling::owner::vertex, std::modeling::uv_name, 2, zero2.as_span()) }
+            else { std::modeling::handle{} };
+        std::modeling::handle material_at = if (materials) { g.add_text_attribute(std::modeling::owner::primitive, std::modeling::material_name, "") }
+            else { std::modeling::handle{} };
+        std::modeling::handle color_at = if (colors) { g.add_attribute(std::modeling::owner::primitive, std::modeling::color_name, 3, white.as_span()) }
+            else { std::modeling::handle{} };
+        // collider pieces stay collider pieces
+        bool colliders = looks.any([](std::modeling::cut_look& l) { return l.collider_shape >= 0; });
+        mut u32 collider_group = 0;
+        mut std::modeling::handle shape_at = std::modeling::handle{};
+        mut std::modeling::handle cell_at = std::modeling::handle{};
+        mut std::modeling::handle part_at = std::modeling::handle{};
+        if (colliders) {
+            collider_group = g.add_group(std::modeling::owner::primitive, std::modeling::collider_group);
+            shape_at = g.add_integer_attribute(std::modeling::owner::primitive, std::modeling::collider_shape_name, 0);
+            cell_at = g.add_integer_attribute(std::modeling::owner::primitive, std::modeling::collider_cell_name, 0);
+            part_at = g.add_integer_attribute(std::modeling::owner::primitive, std::modeling::collider_part_name, 0);
+        }
+        mut std::math::aabb<f32> box = std::math::aabb<f32>::empty();
+        for (std::modeling::cut_face& f : faces) {
+            mut std::darray<u32> points = default;
+            for (std::modeling::cut_corner& c : f.corners) {
+                std::math::vec3 p = std::math::vec3::make(cast::round<f32>(c.x), cast::round<f32>(c.y), cast::round<f32>(c.z));
+                box = std::math::merge(box, p);
+                points.push(g.add_point(p));
+            }
+            u32 prim = g.add_polygon(points.as_span());
+            if (uv) {
+                for (usize i : 0..f.corners.length()) {
+                    g.set_vec2(uv_at, g.first_vertex(prim) + cast::truncate<u32>(i), std::math::vec2::make(cast::round<f32>(f.corners[i].u), cast::round<f32>(f.corners[i].v)));
+                }
+            }
+            std::modeling::cut_look& look = looks[cast<usize>(f.look)];
+            if (materials) { g.set_text(material_at, prim, look.material.as_str()); }
+            if (colors) { g.set_vec3(color_at, prim, look.color); }
+            if (colliders && look.collider_shape >= 0) {
+                g.set_in_group(collider_group, prim, true);
+                g.set_i32(shape_at, prim, look.collider_shape);
+                g.set_i32(cell_at, prim, look.collider_cell);
+                g.set_i32(part_at, prim, look.collider_part);
+            }
+        }
+        if (g.point_count() > 0) {
+            f32 size = std::math::length(box.max - box.min);
+            std::modeling::fuse(mut g, (size * 1.0e-6).max(1.0e-7));
+        }
+        return g;
+    }
+
+    // The faces of `fa` op `fb`, each a closed solid
+    private std::darray<std::modeling::cut_face> csg(std::darray<std::modeling::cut_face> fa, std::darray<std::modeling::cut_face> fb, std::modeling::boolean_op op) {
+        mut std::modeling::bsp_tree ta = std::modeling::tree_of(move fa);
+        mut std::modeling::bsp_tree tb = std::modeling::tree_of(move fb);
+        if (op == std::modeling::boolean_op::union) {
+            std::modeling::clip_tree(mut ta, tb);
+            std::modeling::clip_tree(mut tb, ta);
+            std::modeling::invert_tree(mut tb);
+            std::modeling::clip_tree(mut tb, ta);
+            std::modeling::invert_tree(mut tb);
+            std::modeling::build_tree(mut ta, 0, std::modeling::faces_in(tb));
+        } else if (op == std::modeling::boolean_op::difference) {
+            std::modeling::invert_tree(mut ta);
+            std::modeling::clip_tree(mut ta, tb);
+            std::modeling::clip_tree(mut tb, ta);
+            std::modeling::invert_tree(mut tb);
+            std::modeling::clip_tree(mut tb, ta);
+            std::modeling::invert_tree(mut tb);
+            std::modeling::build_tree(mut ta, 0, std::modeling::faces_in(tb));
+            std::modeling::invert_tree(mut ta);
+        } else {
+            std::modeling::invert_tree(mut ta);
+            std::modeling::clip_tree(mut tb, ta);
+            std::modeling::invert_tree(mut tb);
+            std::modeling::clip_tree(mut ta, tb);
+            std::modeling::clip_tree(mut tb, ta);
+            std::modeling::build_tree(mut ta, 0, std::modeling::faces_in(tb));
+            std::modeling::invert_tree(mut ta);
+        }
+        return std::modeling::faces_in(ta);
+    }
+
+    // The faces of a difference or an intersection kept only where they can be: a face from `b` (`from_b` by origin)
+    // inside `a`'s bounds, and for an intersection a face from `a` inside `b`'s; a face elsewhere is one the tree got
+    // wrong (a sliver of nearly flat faces), dropped
+    private std::darray<std::modeling::cut_face> within(std::darray<std::modeling::cut_face> faces, std::span<bool> from_b, std::math::aabb<f32> a_box,
+        std::math::aabb<f32> b_box, std::modeling::boolean_op op) {
+        f32 slack = (std::math::length(a_box.max - a_box.min) + std::math::length(b_box.max - b_box.min)) * 1.0e-4 + 1.0e-4;
+        mut std::darray<std::modeling::cut_face> out = default;
+        for (std::modeling::cut_face& f : faces) {
+            mut std::math::vec3 middle = std::math::vec3::make(0.0, 0.0, 0.0);
+            for (std::modeling::cut_corner& c : f.corners) { middle = middle + std::math::vec3::make(cast::round<f32>(c.x), cast::round<f32>(c.y), cast::round<f32>(c.z)); }
+            middle = middle * (1.0 / cast::round<f32>(f.corners.length().max(1)));
+            bool of_b = from_b[cast<usize>(f.origin)];
+            std::math::aabb<f32> must = if (of_b) { a_box } else { b_box };
+            bool checked = of_b || op == std::modeling::boolean_op::intersect;
+            bool inside = middle.x >= must.min.x - slack && middle.y >= must.min.y - slack && middle.z >= must.min.z - slack
+                && middle.x <= must.max.x + slack && middle.y <= must.max.y + slack && middle.z <= must.max.z + slack;
+            if (!checked || inside) { out.push(f.clone()); }
+        }
+        return out;
+    }
+
+    // The bounds of faces' corners
+    private std::math::aabb<f32> bounds_of_faces(std::span<std::modeling::cut_face> faces) {
+        mut std::math::aabb<f32> box = std::math::aabb<f32>::empty();
+        for (std::modeling::cut_face& f : faces) {
+            for (std::modeling::cut_corner& c : f.corners) { box = std::math::merge(box, std::math::vec3::make(cast::round<f32>(c.x), cast::round<f32>(c.y), cast::round<f32>(c.z))); }
+        }
+        return box;
+    }
+
+    // Which of `parts` parts of `g` are open (a polygon edge without a neighbour)
+    private std::darray<bool> open_parts(std::modeling::geometry& g, std::span<u32> part, u32 parts) {
+        mut std::darray<bool> open = default;
+        for (u32 k : 0..parts) { open.push(false); }
+        std::modeling::edges e = std::modeling::edges_of(g);
+        for (u32 v : 0..g.vertex_count()) {
+            u32 prim = e.primitive_of[cast<usize>(v)];
+            if (g.is_closed(prim) && e.twin[cast<usize>(v)] == 0xffffffff) { open[cast<usize>(part[cast<usize>(prim)])] = true; }
+        }
+        return open;
+    }
+
+    // The faces of `g` (the primitives `only` marks, all when empty) as cut faces, their originals marked as of `b` or not
+    private std::darray<std::modeling::cut_face> marked_faces(std::modeling::geometry& g, std::span<bool> only, bool of_b,
+        mut std::darray<std::modeling::cut_look>& looks, mut std::darray<std::modeling::cut_face>& originals, mut std::darray<bool>& from_b) {
+        std::darray<std::modeling::cut_face> out = std::modeling::faces_of(g, only, mut looks, mut originals);
+        while (from_b.length() < originals.length()) { from_b.push(of_b); }
+        return out;
+    }
+
+    // The cutters of `g`: each connected part
+    private std::darray<std::modeling::cutter> cutters_of(std::modeling::geometry& g, mut std::darray<std::modeling::cut_look>& looks,
+        mut std::darray<std::modeling::cut_face>& originals, mut std::darray<bool>& from_b) {
+        (std::darray<u32> part, u32 parts) = std::modeling::parts_of(g);
+        std::darray<bool> open = std::modeling::open_parts(g, part.as_span(), parts);
+        mut std::darray<std::modeling::cutter> out = default;
+        for (u32 k : 0..parts) {
+            mut std::darray<bool> only = default;
+            for (u32 q : part) { only.push(q == k); }
+            std::darray<std::modeling::cut_face> faces = std::modeling::marked_faces(g, only.as_span(), true, mut looks, mut originals, mut from_b);
+            if (faces.is_empty()) { continue; }
+            std::math::aabb<f32> box = std::modeling::bounds_of_faces(faces.as_span());
+            out.push(std::modeling::cutter{ .faces = move faces, .open = open[cast<usize>(k)], .box = box });
+        }
+        return out;
+    }
+
+    // The point of a convex face nearest `p` (x, y, z) and how far
+    private (f64, f64, f64, f64) nearest_on_face(std::modeling::cut_face& f, f64 px, f64 py, f64 pz) {
+        std::modeling::cut_plane pl = f.plane;
+        f64 d = pl.nx * px + pl.ny * py + pl.nz * pz - pl.w;
+        f64 qx = px - pl.nx * d;
+        f64 qy = py - pl.ny * d;
+        f64 qz = pz - pl.nz * d;
+        usize n = f.corners.length();
+        mut bool inside = true;
+        for (usize i : 0..n) {
+            std::modeling::cut_corner& a = f.corners[i];
+            std::modeling::cut_corner& b = f.corners[(i + 1) % n];
+            f64 ex = b.x - a.x;
+            f64 ey = b.y - a.y;
+            f64 ez = b.z - a.z;
+            f64 wx = qx - a.x;
+            f64 wy = qy - a.y;
+            f64 wz = qz - a.z;
+            f64 turn = (ey * wz - ez * wy) * pl.nx + (ez * wx - ex * wz) * pl.ny + (ex * wy - ey * wx) * pl.nz;
+            if (turn < 0.0) { inside = false; }
+        }
+        if (inside) { return (qx, qy, qz, d.abs()); }
+        mut f64 best = 1.0e300;
+        mut f64 bx = qx;
+        mut f64 by = qy;
+        mut f64 bz = qz;
+        for (usize i : 0..n) {
+            std::modeling::cut_corner& a = f.corners[i];
+            std::modeling::cut_corner& b = f.corners[(i + 1) % n];
+            f64 ex = b.x - a.x;
+            f64 ey = b.y - a.y;
+            f64 ez = b.z - a.z;
+            f64 ll = ex * ex + ey * ey + ez * ez;
+            f64 t = if (ll > 0.0) { (((px - a.x) * ex + (py - a.y) * ey + (pz - a.z) * ez) / ll).clamp(0.0, 1.0) } else { 0.0 };
+            f64 cx = a.x + ex * t;
+            f64 cy = a.y + ey * t;
+            f64 cz = a.z + ez * t;
+            f64 dd = (px - cx) * (px - cx) + (py - cy) * (py - cy) + (pz - cz) * (pz - cz);
+            if (dd < best) {
+                best = dd;
+                bx = cx;
+                by = cy;
+                bz = cz;
+            }
+        }
+        return (bx, by, bz, std::math::sqrt(best));
+    }
+
+    // The cell of a coordinate along one axis, clamped to the grid
+    private i64 grid_cell(f64 v, f64 start, f64 cell, i64 count) {
+        i64 c = cast::truncate<i64>(((v - start) / cell).floor());
+        return c.clamp(0, count - 1);
+    }
+
+    // The grid of `faces`
+    private std::modeling::face_grid grid_of(std::span<std::modeling::cut_face> faces) {
+        std::math::aabb<f32> box = std::modeling::bounds_of_faces(faces);
+        std::math::vec3 size = box.max - box.min;
+        f64 longest = cast<f64>(size.x.max(size.y).max(size.z)).max(1.0e-6);
+        f64 cell = longest / 24.0;
+        mut std::modeling::face_grid g = std::modeling::face_grid{ .x0 = cast<f64>(box.min.x), .y0 = cast<f64>(box.min.y), .z0 = cast<f64>(box.min.z), .cell = cell,
+            .nx = (cast::truncate<i64>((cast<f64>(size.x) / cell).ceil())).clamp(1, 64), .ny = (cast::truncate<i64>((cast<f64>(size.y) / cell).ceil())).clamp(1, 64),
+            .nz = (cast::truncate<i64>((cast<f64>(size.z) / cell).ceil())).clamp(1, 64) };
+        for (i64 k : 0..(g.nx * g.ny * g.nz)) { g.cells.push(default); }
+        for (usize fi : 0..faces.length()) {
+            mut f64 lx = 1.0e300;
+            mut f64 ly = 1.0e300;
+            mut f64 lz = 1.0e300;
+            mut f64 hx = -1.0e300;
+            mut f64 hy = -1.0e300;
+            mut f64 hz = -1.0e300;
+            for (std::modeling::cut_corner& c : faces[fi].corners) {
+                lx = lx.min(c.x);
+                ly = ly.min(c.y);
+                lz = lz.min(c.z);
+                hx = hx.max(c.x);
+                hy = hy.max(c.y);
+                hz = hz.max(c.z);
+            }
+            for (i64 cx : std::modeling::grid_cell(lx, g.x0, g.cell, g.nx)..(std::modeling::grid_cell(hx, g.x0, g.cell, g.nx) + 1)) {
+                for (i64 cy : std::modeling::grid_cell(ly, g.y0, g.cell, g.ny)..(std::modeling::grid_cell(hy, g.y0, g.cell, g.ny) + 1)) {
+                    for (i64 cz : std::modeling::grid_cell(lz, g.z0, g.cell, g.nz)..(std::modeling::grid_cell(hz, g.z0, g.cell, g.nz) + 1)) {
+                        g.cells[cast::truncate<usize>((cx * g.ny + cy) * g.nz + cz)].push(cast::truncate<u32>(fi));
+                    }
+                }
+            }
+        }
+        return g;
+    }
+
+    // Which side of the surface `faces` (gridded in `g`) the point is on: above 0 in front (the way its faces face), below
+    // behind, 0 on it; and the face that decided. The nearest face decides; where several are as near (an edge, a corner) the one the point lies
+    // most squarely in front of or behind
+    private (f64, usize) side_of(std::span<std::modeling::cut_face> faces, std::modeling::face_grid& g, f64 px, f64 py, f64 pz) {
+        i64 cx = std::modeling::grid_cell(px, g.x0, g.cell, g.nx);
+        i64 cy = std::modeling::grid_cell(py, g.y0, g.cell, g.ny);
+        i64 cz = std::modeling::grid_cell(pz, g.z0, g.cell, g.nz);
+        // how far the point is outside the grid (the rings are counted from the cell it is clamped to)
+        f64 ox = (g.x0 - px).max(px - (g.x0 + g.cell * cast::round<f64>(g.nx))).max(0.0);
+        f64 oy = (g.y0 - py).max(py - (g.y0 + g.cell * cast::round<f64>(g.ny))).max(0.0);
+        f64 oz = (g.z0 - pz).max(pz - (g.z0 + g.cell * cast::round<f64>(g.nz))).max(0.0);
+        f64 outside = std::math::sqrt(ox * ox + oy * oy + oz * oz);
+        mut f64 best = 1.0e300;
+        mut f64 side = 0.0;
+        mut f64 square = -1.0;
+        mut usize which = 0;
+        i64 most = g.nx.max(g.ny).max(g.nz);
+        for (i64 ring : 0..(most + 1)) {
+            for (i64 x : (cx - ring).max(0)..((cx + ring).min(g.nx - 1) + 1)) {
+                for (i64 y : (cy - ring).max(0)..((cy + ring).min(g.ny - 1) + 1)) {
+                    for (i64 z : (cz - ring).max(0)..((cz + ring).min(g.nz - 1) + 1)) {
+                        if ((x - cx).abs().max((y - cy).abs()).max((z - cz).abs()) != ring) { continue; }
+                        for (u32 fi : g.cells[cast::truncate<usize>((x * g.ny + y) * g.nz + z)]) {
+                            std::modeling::cut_face& f = faces[cast<usize>(fi)];
+                            (f64 qx, f64 qy, f64 qz, f64 d) = std::modeling::nearest_on_face(f, px, py, pz);
+                            f64 along = (px - qx) * f.plane.nx + (py - qy) * f.plane.ny + (pz - qz) * f.plane.nz;
+                            f64 how_square = if (d > 1.0e-12) { along.abs() / d } else { 1.0 };
+                            f64 tie = 1.0e-9 * (1.0 + best.min(1.0e9));
+                            if (d < best - tie || (d <= best + tie && how_square > square)) {
+                                if (d < best - tie) { best = d; } else { best = best.min(d); }
+                                side = along;
+                                square = how_square;
+                                which = cast<usize>(fi);
+                            }
+                        }
+                    }
+                }
+            }
+            // what lies in further rings is at least this far
+            if (best < 1.0e299 && best <= outside + g.cell * cast::round<f64>(ring)) { break; }
+        }
+        if (best < 1.0e-9) { return (0.0, which); }
+        return (side, which);
+    }
+
+    // Whether the corners of a face lie on both sides of a plane
+    private bool straddles(std::modeling::cut_plane& plane, std::span<std::modeling::cut_corner> corners) {
+        mut bool ahead = false;
+        mut bool back = false;
+        for (std::modeling::cut_corner& c : corners) {
+            f64 t = plane.nx * c.x + plane.ny * c.y + plane.nz * c.z - plane.w;
+            if (t > std::modeling::plane_epsilon) { ahead = true; }
+            if (t < -std::modeling::plane_epsilon) { back = true; }
+        }
+        return ahead && back;
+    }
+
+    // `faces` cut by the open surface `surface`: each split where the surface passes through it, the pieces behind it (the
+    // side its faces face away from) thrown away, or with `keep_behind` only those kept
+    private std::darray<std::modeling::cut_face> cut_by_surface(std::span<std::modeling::cut_face> faces, std::span<std::modeling::cut_face> surface, bool keep_behind) {
+        std::modeling::face_grid g = std::modeling::grid_of(surface);
+        mut std::darray<u32> stamp = default;
+        for (usize k : 0..surface.length()) { stamp.push(0); }
+        mut u32 round = 0;
+        mut std::darray<std::modeling::cut_face> out = default;
+        for (std::modeling::cut_face& f : faces) {
+            round += 1;
+            mut f64 lx = 1.0e300;
+            mut f64 ly = 1.0e300;
+            mut f64 lz = 1.0e300;
+            mut f64 hx = -1.0e300;
+            mut f64 hy = -1.0e300;
+            mut f64 hz = -1.0e300;
+            for (std::modeling::cut_corner& c : f.corners) {
+                lx = lx.min(c.x);
+                ly = ly.min(c.y);
+                lz = lz.min(c.z);
+                hx = hx.max(c.x);
+                hy = hy.max(c.y);
+                hz = hz.max(c.z);
+            }
+            // split by the planes of the surface's faces that pass through this one (and it through them)
+            mut std::darray<std::modeling::cut_face> pieces = default;
+            pieces.push(f.clone());
+            bool overlaps = lx <= g.x0 + g.cell * cast::round<f64>(g.nx) && hx >= g.x0 && ly <= g.y0 + g.cell * cast::round<f64>(g.ny) && hy >= g.y0
+                && lz <= g.z0 + g.cell * cast::round<f64>(g.nz) && hz >= g.z0;
+            if (overlaps) {
+                for (i64 cx : std::modeling::grid_cell(lx, g.x0, g.cell, g.nx)..(std::modeling::grid_cell(hx, g.x0, g.cell, g.nx) + 1)) {
+                    for (i64 cy : std::modeling::grid_cell(ly, g.y0, g.cell, g.ny)..(std::modeling::grid_cell(hy, g.y0, g.cell, g.ny) + 1)) {
+                        for (i64 cz : std::modeling::grid_cell(lz, g.z0, g.cell, g.nz)..(std::modeling::grid_cell(hz, g.z0, g.cell, g.nz) + 1)) {
+                            for (u32 si : g.cells[cast::truncate<usize>((cx * g.ny + cy) * g.nz + cz)]) {
+                                if (stamp[cast<usize>(si)] == round) { continue; }
+                                stamp[cast<usize>(si)] = round;
+                                std::modeling::cut_face& s = surface[cast<usize>(si)];
+                                if (!std::modeling::straddles(s.plane, f.corners.as_span()) || !std::modeling::straddles(f.plane, s.corners.as_span())) { continue; }
+                                mut std::darray<std::modeling::cut_face> next = default;
+                                for (std::modeling::cut_face& piece : pieces) {
+                                    mut std::darray<std::modeling::cut_face> on_front = default;
+                                    mut std::darray<std::modeling::cut_face> on_back = default;
+                                    mut std::darray<std::modeling::cut_face> front = default;
+                                    mut std::darray<std::modeling::cut_face> back = default;
+                                    std::modeling::split_face(s.plane, piece, mut on_front, mut on_back, mut front, mut back);
+                                    for (std::modeling::cut_face& o : on_front) { next.push(o.clone()); }
+                                    for (std::modeling::cut_face& o : on_back) { next.push(o.clone()); }
+                                    for (std::modeling::cut_face& o : front) { next.push(o.clone()); }
+                                    for (std::modeling::cut_face& o : back) { next.push(o.clone()); }
+                                }
+                                pieces = move next;
+                            }
+                        }
+                    }
+                }
+            }
+            // each piece goes by the face nearest its middle; one that face's plane still passes through (beyond where
+            // the surface ends, as if it went on) is split by it first
+            mut std::darray<(std::modeling::cut_face, u32)> todo = default;
+            for (std::modeling::cut_face& piece : pieces) { todo.push((piece.clone(), 0)); }
+            while (!todo.is_empty()) {
+                (std::modeling::cut_face piece, u32 depth) = todo.pop().expect("work");
+                mut f64 mx = 0.0;
+                mut f64 my = 0.0;
+                mut f64 mz = 0.0;
+                for (std::modeling::cut_corner& c : piece.corners) {
+                    mx += c.x;
+                    my += c.y;
+                    mz += c.z;
+                }
+                f64 n = cast::round<f64>(piece.corners.length().max(1));
+                (f64 side, usize which) = std::modeling::side_of(surface, g, mx / n, my / n, mz / n);
+                std::modeling::cut_plane plane = surface[which].plane;
+                if (depth < 4 && std::modeling::straddles(plane, piece.corners.as_span())) {
+                    mut std::darray<std::modeling::cut_face> on_front = default;
+                    mut std::darray<std::modeling::cut_face> on_back = default;
+                    mut std::darray<std::modeling::cut_face> front = default;
+                    mut std::darray<std::modeling::cut_face> back = default;
+                    std::modeling::split_face(plane, piece, mut on_front, mut on_back, mut front, mut back);
+                    for (std::modeling::cut_face& o : front) { todo.push((o.clone(), depth + 1)); }
+                    for (std::modeling::cut_face& o : back) { todo.push((o.clone(), depth + 1)); }
+                    for (std::modeling::cut_face& o : on_front) { todo.push((o.clone(), 4)); }
+                    for (std::modeling::cut_face& o : on_back) { todo.push((o.clone(), 4)); }
+                    continue;
+                }
+                bool behind = side < 0.0;
+                if (behind == keep_behind || side == 0.0) { out.push(piece.clone()); }
+            }
+        }
+        return out;
+    }
+
+    // `faces` (one part of the first shape, open or closed) op one cutter
+    private std::darray<std::modeling::cut_face> cut_once(std::darray<std::modeling::cut_face> faces, bool open, std::modeling::cutter& c,
+        std::modeling::boolean_op op, std::span<bool> from_b) {
+        if (c.open) { return std::modeling::cut_by_surface(faces.as_span(), c.faces.as_span(), op == std::modeling::boolean_op::intersect); }
+        if (open) {
+            // an open surface is only trimmed: kept where it is outside the cutter (difference) or inside it
+            mut std::modeling::bsp_tree tb = std::modeling::tree_of(c.faces.clone());
+            if (op == std::modeling::boolean_op::intersect) { std::modeling::invert_tree(mut tb); }
+            return std::modeling::clip_faces(tb, 0, faces);
+        }
+        std::math::aabb<f32> a_box = std::modeling::bounds_of_faces(faces.as_span());
+        std::darray<std::modeling::cut_face> made = std::modeling::csg(move faces, c.faces.clone(), op);
+        return std::modeling::within(move made, from_b, a_box, c.box, op);
+    }
+
+    // One part of the first shape op every cutter: a difference cuts them away one after another, an intersection keeps
+    // what is in any of them
+    private std::darray<std::modeling::cut_face> cut_part(std::darray<std::modeling::cut_face> faces, bool open, std::span<std::modeling::cutter> cutters,
+        std::modeling::boolean_op op, std::span<bool> from_b) {
+        if (op == std::modeling::boolean_op::difference) {
+            mut std::darray<std::modeling::cut_face> left = move faces;
+            for (std::modeling::cutter& c : cutters) {
+                if (left.is_empty()) { break; }
+                left = std::modeling::cut_once(move left, open, c, op, from_b);
+            }
+            return left;
+        }
+        mut std::darray<std::modeling::cut_face> kept = default;
+        for (std::modeling::cutter& c : cutters) {
+            for (std::modeling::cut_face& f : std::modeling::cut_once(faces.clone(), open, c, op, from_b)) { kept.push(f.clone()); }
+        }
+        return kept;
+    }
+
+    // The geometry of finished faces
+    private std::modeling::geometry finished(std::span<std::modeling::cut_face> cut, std::span<std::modeling::cut_face> originals,
+        std::span<std::modeling::cut_look> looks, std::modeling::geometry& a, std::modeling::geometry& b) {
+        std::darray<std::modeling::cut_face> whole = std::modeling::whole_again(cut, originals);
+        std::darray<std::modeling::cut_face> faces = std::modeling::sealed(whole.as_span());
+        bool uv = a.find_any(std::modeling::uv_name).valid() || b.find_any(std::modeling::uv_name).valid();
+        bool materials = a.find(std::modeling::owner::primitive, std::modeling::material_name).valid()
+            || b.find(std::modeling::owner::primitive, std::modeling::material_name).valid();
+        bool colors = a.find(std::modeling::owner::primitive, std::modeling::color_name).valid()
+            || b.find(std::modeling::owner::primitive, std::modeling::color_name).valid();
+        return std::modeling::geometry_of(faces.as_span(), looks, uv, materials, colors);
+    }
+
+    std::modeling::geometry boolean(std::modeling::geometry& a, std::modeling::geometry& b, std::modeling::boolean_op op) {
+        mut std::darray<std::modeling::cut_look> looks = default;
+        mut std::darray<std::modeling::cut_face> originals = default;
+        mut std::darray<bool> from_b = default;
+        std::darray<bool> all = default;
+        mut std::darray<std::modeling::cut_face> cut = default;
+        if (op == std::modeling::boolean_op::union) {
+            std::darray<std::modeling::cut_face> fb = std::modeling::marked_faces(b, all.as_span(), true, mut looks, mut originals, mut from_b);
+            std::darray<std::modeling::cut_face> fa = std::modeling::marked_faces(a, all.as_span(), false, mut looks, mut originals, mut from_b);
+            cut = std::modeling::csg(move fa, move fb, op);
+            return std::modeling::finished(cut.as_span(), originals.as_span(), looks.as_span(), a, b);
+        }
+        std::darray<std::modeling::cutter> cutters = std::modeling::cutters_of(b, mut looks, mut originals, mut from_b);
+        (std::darray<u32> part, u32 parts) = std::modeling::parts_of(a);
+        std::darray<bool> open = std::modeling::open_parts(a, part.as_span(), parts);
+        // the first's parts each on its own (a difference or an intersection of a part touches no other part)
+        for (u32 k : 0..parts) {
+            mut std::darray<bool> only = default;
+            for (u32 q : part) { only.push(q == k); }
+            std::darray<std::modeling::cut_face> fa = std::modeling::marked_faces(a, only.as_span(), false, mut looks, mut originals, mut from_b);
+            if (fa.is_empty()) { continue; }
+            // the faces b gives a collider part close it as more of the collider
+            i32 shape = looks[cast<usize>(fa[0].look)].collider_shape;
+            i32 cell = looks[cast<usize>(fa[0].look)].collider_cell;
+            i32 owner = looks[cast<usize>(fa[0].look)].collider_part;
+            for (std::modeling::cut_face& f : std::modeling::cut_part(move fa, open[cast<usize>(k)], cutters.as_span(), op, from_b.as_span())) {
+                mut std::modeling::cut_face kept = f.clone();
+                if (shape >= 0 && from_b[cast<usize>(f.origin)] && looks[cast<usize>(f.look)].collider_shape < 0) {
+                    mut std::modeling::cut_look as_collider = looks[cast<usize>(f.look)].clone();
+                    as_collider.collider_shape = shape;
+                    as_collider.collider_cell = cell;
+                    as_collider.collider_part = owner;
+                    kept.look = std::modeling::look_index(mut looks, move as_collider);
+                }
+                cut.push(move kept);
+            }
+        }
+        return std::modeling::finished(cut.as_span(), originals.as_span(), looks.as_span(), a, b);
+    }
+
+    // A polygon clipped to a box (Sutherland-Hodgman, plane by plane)
+    private std::darray<std::math::vec3> clipped_to(std::darray<std::math::vec3> polygon, std::math::aabb<f32> box) {
+        mut std::darray<std::math::vec3> poly = move polygon;
+        for (usize axis : 0..3) {
+            for (usize upper : 0..2) {
+                if (poly.is_empty()) { return poly; }
+                f32 limit = if (upper == 0) { box.min[axis] } else { box.max[axis] };
+                mut std::darray<std::math::vec3> next = default;
+                for (usize i : 0..poly.length()) {
+                    std::math::vec3 a = poly[i];
+                    std::math::vec3 b = poly[(i + 1) % poly.length()];
+                    f32 da = if (upper == 0) { a[axis] - limit } else { limit - a[axis] };
+                    f32 db = if (upper == 0) { b[axis] - limit } else { limit - b[axis] };
+                    if (da >= 0.0) { next.push(a); }
+                    if ((da >= 0.0) != (db >= 0.0)) { next.push(a + (b - a) * (da / (da - db))); }
+                }
+                poly = move next;
+            }
+        }
+        return poly;
+    }
+
+    // Whether `p` is inside the closed mesh of polygons `polygons` (how often a ray from it crosses them)
+    private bool inside_polygons(std::span<std::darray<std::math::vec3>> polygons, std::math::vec3 p) {
+        std::math::ray<f32> ray = std::math::ray<f32>::make(p, std::math::normalize(std::math::vec3::make(1.0, 0.000137, 0.000291)));
+        mut u32 crossings = 0;
+        for (std::darray<std::math::vec3>& poly : polygons) {
+            for (usize i : 1..(poly.length() - 1)) {
+                if (std::math::intersect_triangle(ray, poly[0], poly[i], poly[i + 1]).is_some()) { crossings += 1; }
+            }
+        }
+        return crossings % 2 == 1;
+    }
+
+    // Whether the edges `rim` (corner to corner) make one closed loop, each corner once
+    private bool rim_is_loop(std::span<(usize, usize)> rim) {
+        if (rim.length() < 3) { return false; }
+        for (usize i : 0..rim.length()) {
+            for (usize j : (i + 1)..rim.length()) {
+                if (rim[i].0 == rim[j].0) { return false; }
+            }
+        }
+        // from the first corner along the edges back to it, through every edge
+        mut usize at = rim[0].1;
+        mut usize walked = 1;
+        while (at != rim[0].0) {
+            mut bool found = false;
+            for ((usize e0, usize e1) : rim) {
+                if (e0 == at) { at = e1; found = true; break; }
+            }
+            if (!found || walked >= rim.length()) { return false; }
+            walked += 1;
+        }
+        return walked == rim.length();
+    }
+
+    std::modeling::geometry convex_hull(std::span<std::math::vec3> points) {
+        mut std::modeling::geometry out = std::modeling::geometry{};
+        usize n = points.length();
+        if (n < 4) { return out; }
+        mut std::darray<f64> px = default;
+        mut std::darray<f64> py = default;
+        mut std::darray<f64> pz = default;
+        for (std::math::vec3 p : points) {
+            px.push(cast<f64>(p.x));
+            py.push(cast<f64>(p.y));
+            pz.push(cast<f64>(p.z));
+        }
+        // the first tetrahedron: far apart points
+        mut usize i0 = 0;
+        for (usize i : 0..n) { if (px[i] < px[i0]) { i0 = i; } }
+        mut usize i1 = i0;
+        mut f64 far = -1.0;
+        for (usize i : 0..n) {
+            f64 d = (px[i] - px[i0]) * (px[i] - px[i0]) + (py[i] - py[i0]) * (py[i] - py[i0]) + (pz[i] - pz[i0]) * (pz[i] - pz[i0]);
+            if (d > far) { far = d; i1 = i; }
+        }
+        f64 scale = std::math::sqrt(far);
+        if (scale < 1.0e-9) { return out; }
+        // the points come as f32: closer to a face than their precision, they lie on it (a smaller step lets points on
+        // one plane see faces they lie on, and the hull grows faces without end)
+        f64 eps = scale * 1.0e-6;
+        f64 ux = px[i1] - px[i0];
+        f64 uy = py[i1] - py[i0];
+        f64 uz = pz[i1] - pz[i0];
+        mut usize i2 = i0;
+        far = -1.0;
+        for (usize i : 0..n) {
+            f64 wx = px[i] - px[i0];
+            f64 wy = py[i] - py[i0];
+            f64 wz = pz[i] - pz[i0];
+            f64 cx = uy * wz - uz * wy;
+            f64 cy = uz * wx - ux * wz;
+            f64 cz = ux * wy - uy * wx;
+            f64 d = cx * cx + cy * cy + cz * cz;
+            if (d > far) { far = d; i2 = i; }
+        }
+        if (std::math::sqrt(far) < eps * scale) { return out; }
+        f64 vx = px[i2] - px[i0];
+        f64 vy = py[i2] - py[i0];
+        f64 vz = pz[i2] - pz[i0];
+        f64 nx = uy * vz - uz * vy;
+        f64 ny = uz * vx - ux * vz;
+        f64 nz = ux * vy - uy * vx;
+        mut usize i3 = i0;
+        far = 0.0;
+        for (usize i : 0..n) {
+            f64 d = ((px[i] - px[i0]) * nx + (py[i] - py[i0]) * ny + (pz[i] - pz[i0]) * nz).abs();
+            if (d > far) { far = d; i3 = i; }
+        }
+        // flat: no volume to hold
+        if (far / std::math::sqrt(nx * nx + ny * ny + nz * nz) < scale * 1.0e-6) { return out; }
+        // faces as corner triples facing out (the middle of the tetrahedron is inside)
+        f64 mx = (px[i0] + px[i1] + px[i2] + px[i3]) * 0.25;
+        f64 my = (py[i0] + py[i1] + py[i2] + py[i3]) * 0.25;
+        f64 mz = (pz[i0] + pz[i1] + pz[i2] + pz[i3]) * 0.25;
+        mut std::darray<(usize, usize, usize)> faces = default;
+        std::array<(usize, usize, usize), 4> first = [(i0, i1, i2), (i0, i3, i1), (i1, i3, i2), (i2, i3, i0)];
+        for ((usize a, usize b, usize c) : first) {
+            f64 ax = px[b] - px[a];
+            f64 ay = py[b] - py[a];
+            f64 az = pz[b] - pz[a];
+            f64 bx = px[c] - px[a];
+            f64 by = py[c] - py[a];
+            f64 bz = pz[c] - pz[a];
+            f64 fx = ay * bz - az * by;
+            f64 fy = az * bx - ax * bz;
+            f64 fz = ax * by - ay * bx;
+            if (fx * (mx - px[a]) + fy * (my - py[a]) + fz * (mz - pz[a]) > 0.0) { faces.push((a, c, b)); } else { faces.push((a, b, c)); }
+        }
+        // every other point: the faces it sees go, new ones join it to their rim
+        for (usize p : 0..n) {
+            if (p == i0 || p == i1 || p == i2 || p == i3) { continue; }
+            mut std::darray<bool> sees = default;
+            mut bool any = false;
+            for ((usize a, usize b, usize c) : faces) {
+                f64 ax = px[b] - px[a];
+                f64 ay = py[b] - py[a];
+                f64 az = pz[b] - pz[a];
+                f64 bx = px[c] - px[a];
+                f64 by = py[c] - py[a];
+                f64 bz = pz[c] - pz[a];
+                f64 fx = ay * bz - az * by;
+                f64 fy = az * bx - ax * bz;
+                f64 fz = ax * by - ay * bx;
+                f64 l = std::math::sqrt(fx * fx + fy * fy + fz * fz).max(1.0e-300);
+                bool seen = (fx * (px[p] - px[a]) + fy * (py[p] - py[a]) + fz * (pz[p] - pz[a])) / l > eps;
+                sees.push(seen);
+                if (seen) { any = true; }
+            }
+            if (!any) { continue; }
+            // the rim: edges of seen faces whose other face isn't seen
+            mut std::darray<(usize, usize)> rim = default;
+            for (usize f : 0..faces.length()) {
+                if (!sees[f]) { continue; }
+                (usize a, usize b, usize c) = faces[f];
+                std::array<(usize, usize), 3> edges = [(a, b), (b, c), (c, a)];
+                for ((usize e0, usize e1) : edges) {
+                    mut bool shared = false;
+                    for (usize g : 0..faces.length()) {
+                        if (g == f || !sees[g]) { continue; }
+                        (usize ga, usize gb, usize gc) = faces[g];
+                        if ((ga == e1 && gb == e0) || (gb == e1 && gc == e0) || (gc == e1 && ga == e0)) { shared = true; }
+                    }
+                    if (!shared) { rim.push((e0, e1)); }
+                }
+            }
+            // seen faces that don't make one patch (rounding at its edge): the point counts as inside
+            if (!std::modeling::rim_is_loop(rim.as_span())) { continue; }
+            mut std::darray<(usize, usize, usize)> kept = default;
+            for (usize f : 0..faces.length()) { if (!sees[f]) { kept.push(faces[f]); } }
+            for ((usize e0, usize e1) : rim) { kept.push((e0, e1, p)); }
+            faces = move kept;
+        }
+        mut std::darray<u32> index_of = default;
+        for (usize i : 0..n) { index_of.push(0xffffffff); }
+        for ((usize a, usize b, usize c) : faces) {
+            std::array<usize, 3> corners = [a, b, c];
+            mut std::array<u32, 3> tri = [0, 0, 0];
+            for (usize k : 0..3) {
+                usize q = corners[k];
+                if (index_of[q] == 0xffffffff) { index_of[q] = out.add_point(points[q]); }
+                tri[k] = index_of[q];
+            }
+            out.add_polygon(tri.as_span());
+        }
+        return out;
+    }
+
+    std::modeling::geometry hull_cutters(std::modeling::geometry& b, std::math::aabb<f32> region) {
+        mut std::modeling::geometry out = std::modeling::geometry{};
+        (std::darray<u32> part, u32 parts) = std::modeling::parts_of(b);
+        std::darray<bool> open = std::modeling::open_parts(b, part.as_span(), parts);
+        for (u32 k : 0..parts) {
+            mut std::darray<std::darray<std::math::vec3>> polygons = default;
+            mut std::darray<std::math::vec3> points = default;
+            for (u32 prim : 0..b.primitive_count()) {
+                if (part[cast<usize>(prim)] != k || !b.is_closed(prim) || b.size_of(prim) < 3) { continue; }
+                mut std::darray<std::math::vec3> poly = default;
+                for (u32 i : 0..b.size_of(prim)) { poly.push(b.positions[cast<usize>(b.point_of(prim, i))]); }
+                for (std::math::vec3 q : std::modeling::clipped_to(poly.clone(), region)) { points.push(q); }
+                polygons.push(move poly);
+            }
+            if (points.is_empty()) { continue; }
+            // a closed part around the region's corners holds them too
+            if (!open[cast<usize>(k)]) {
+                for (usize c : 0..8) {
+                    std::math::vec3 corner = std::math::vec3::make(if (c & 1 == 0) { region.min.x } else { region.max.x },
+                        if (c & 2 == 0) { region.min.y } else { region.max.y }, if (c & 4 == 0) { region.min.z } else { region.max.z });
+                    if (std::modeling::inside_polygons(polygons.as_span(), corner)) { points.push(corner); }
+                }
+            }
+            out.append(std::modeling::convex_hull(points.as_span()));
+        }
+        return out;
+    }
+
+    std::modeling::geometry boolean_hulls(std::modeling::geometry& a, std::modeling::geometry& b, std::modeling::boolean_op op, f32 margin) {
+        mut std::darray<std::modeling::cut_look> looks = default;
+        mut std::darray<std::modeling::cut_face> originals = default;
+        mut std::darray<bool> from_b = default;
+        mut std::darray<std::modeling::cut_face> cut = default;
+        (std::darray<u32> part, u32 parts) = std::modeling::parts_of(a);
+        std::darray<bool> open = std::modeling::open_parts(a, part.as_span(), parts);
+        std::darray<bool> all = default;
+        for (u32 k : 0..parts) {
+            mut std::darray<bool> only = default;
+            for (u32 q : part) { only.push(q == k); }
+            std::darray<std::modeling::cut_face> fa = std::modeling::marked_faces(a, only.as_span(), false, mut looks, mut originals, mut from_b);
+            if (fa.is_empty()) { continue; }
+            std::math::aabb<f32> box = std::modeling::bounds_of_faces(fa.as_span());
+            std::math::vec3 grow = std::math::vec3::make(margin, margin, margin);
+            std::modeling::geometry hulls = std::modeling::hull_cutters(b, std::math::aabb<f32>{ .min = box.min - grow, .max = box.max + grow });
+            std::darray<std::modeling::cutter> cutters = std::modeling::cutters_of(hulls, mut looks, mut originals, mut from_b);
+            if (cutters.is_empty()) {
+                // nothing of b here: a difference keeps the part, an intersection drops it
+                if (op != std::modeling::boolean_op::intersect) { for (std::modeling::cut_face& f : fa) { cut.push(f.clone()); } }
+                continue;
+            }
+            for (std::modeling::cut_face& f : std::modeling::cut_part(move fa, open[cast<usize>(k)], cutters.as_span(), op, from_b.as_span())) { cut.push(f.clone()); }
+        }
+        return std::modeling::finished(cut.as_span(), originals.as_span(), looks.as_span(), a, b);
+    }
+
+    f64 volume_of(std::modeling::geometry& g) {
+        mut f64 sum = 0.0;
+        for (u32 p : 0..g.primitive_count()) {
+            if (!g.is_closed(p) || g.size_of(p) < 3) { continue; }
+            std::math::vec3 a = g.positions[cast<usize>(g.point_of(p, 0))];
+            for (u32 i : 1..g.size_of(p) - 1) {
+                std::math::vec3 b = g.positions[cast<usize>(g.point_of(p, i))];
+                std::math::vec3 c = g.positions[cast<usize>(g.point_of(p, i + 1))];
+                f64 ax = cast<f64>(a.x);
+                f64 ay = cast<f64>(a.y);
+                f64 az = cast<f64>(a.z);
+                f64 bx = cast<f64>(b.x);
+                f64 by = cast<f64>(b.y);
+                f64 bz = cast<f64>(b.z);
+                f64 cx = cast<f64>(c.x);
+                f64 cy = cast<f64>(c.y);
+                f64 cz = cast<f64>(c.z);
+                sum += ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx);
+            }
+        }
+        return sum / 6.0;
+    }
+}

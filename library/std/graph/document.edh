@@ -1,0 +1,195 @@
+// The Edax standard library: module std::graph::document (graph.md).
+//
+// A graph as its file has it, for every kind of graph a program has (scripts, procedural meshes, materials,
+// dialogues): nodes with their settings, the white step line between them, data links, comments, the graph's
+// parameters and local variables, and blocks of settings only one kind of graph reads (`procedural_graph { ... }`, `tiles { ... }`, `script { ... }`).
+// The document knows nothing of what the nodes do or what the types mean: a library (graph::library) says which kinds
+// of nodes there are and how their pins fit, a runner (graph::flow, or a kind's own) runs them. Types are kept as the
+// texts they are written as ("f32", "vec3<f32>", "geometry", "entity").
+//
+//     // A comment before the first block is kept as the header
+//     script {
+//         description = "Builds the boat";
+//     }
+//     parameter speed {
+//         type = f32;
+//         value = 4;
+//         min = 0;
+//         max = 20;
+//         tooltip = "How fast it goes";
+//     }
+//     variable built {
+//         type = bool;
+//         value = false;
+//     }
+//     node 1 on_start at (0, 0) {
+//     }
+//     node 2 set_procedural_mesh at (240, 0) called "the hull" {
+//         recipe = "boat/boat.gpgraph";
+//     }
+//     node 3 number at (0, 120) split (o0) {
+//         value = 2.5;
+//     }
+//     step 1 -> 2;                        // step output 0 of 1 to 2 (`step 4.1 -> 5`: step output 1)
+//     link 3 -> 2.0;                      // output 0 of 3 into input 0 of 2
+//     link 3.1 -> 2.length;               // output 1 of 3 into the setting `length` of 2
+//     link 3.0.y -> 2.size.x;             // a part of an output (by its name) into a part of a setting
+//     comment 4 at (-20, -60) size (780, 200) color #00000080 holds (1, 2) "The start";
+//
+// A node's line holds its id, kind, place (canvas units), label (`called "..."`) and the pins shown as their parts
+// (`split (o0, size)`: "o" and an output's index, or a setting's name); its block the settings written (each a plain
+// value or an expression, graph::expression). Settings not written keep their defaults.
+//
+// Loaded when a program names `std::graph::`.
+import std;
+
+namespace std::graph {
+    // A setting as written: its name and text (a plain value or an expression)
+    struct setting {
+        std::string                                 name = default;
+        std::string                                 text = default;
+    }
+
+    // A node: its id, kind (a library's name for it), label ("" shows the kind's title), place in the editor, the
+    // settings written and the pins shown as their parts
+    struct node {
+        u64                                         id = 0;
+        std::string                                 kind = default;
+        std::string                                 label = default;
+        std::math::vec2                             at = default;
+        std::darray<std::graph::setting>            settings = default;
+        std::darray<std::string>                    split = default;
+    }
+
+    // A data link: output `output` of node `from` (its part `part` when not empty: "y", "handle_in") into input `input` of
+    // node `to`, or into its setting `setting` (when not empty; "size.x": a part of it)
+    struct link {
+        u64                                         from = 0;
+        u32                                         output = 0;
+        std::string                                 part = default;
+        u64                                         to = 0;
+        u32                                         input = 0;
+        std::string                                 setting = default;
+    }
+
+    // A step of the white line: from step output `out` of node `from` to node `to`
+    struct step {
+        u64                                         from = 0;
+        u32                                         out = 0;
+        u64                                         to = 0;
+    }
+
+    // A box with a text drawn under the nodes; `holds` are the nodes it is fitted around
+    struct comment {
+        u64                                         id = 0;
+        std::math::vec2                             at = default;
+        std::math::vec2                             size = std::math::vec2::make(300.0, 200.0);
+        std::string                                 text = default;
+        std::math::color                            color = std::math::color{ .r = 0.0, .g = 0.0, .b = 0.0, .a = 0.5 };
+        std::darray<u64>                            holds = default;
+    }
+
+    // A parameter: set from outside (an entity's component, the Inspector, an include node), read as $name. Its type as
+    // written, its default as a plain text, a range, a tooltip and where its choices come from (an enum asset's
+    // path, or the choices themselves split by spaces)
+    struct parameter {
+        std::string                                 name = default;
+        std::string                                 value_type = std::string::from("f32");
+        std::string                                 text = default;
+        f32                                         min = 0.0;
+        f32                                         max = 0.0;
+        f32                                         step = 0.0;
+        std::string                                 tooltip = default;
+        std::string                                 choices = default;
+    }
+
+    // A local variable: set and read by the graph's nodes; every run (a script: every instance) starts from its value.
+    // `output`: what it holds when a run ends is one of the graph's results
+    struct variable {
+        std::string                                 name = default;
+        std::string                                 value_type = std::string::from("f32");
+        std::string                                 text = default;
+        bool                                        output = false;
+    }
+
+    // A block only one kind of graph reads (`tiles { size = 512; }`): its name and its settings in order
+    struct block {
+        std::string                                 name = default;
+        std::darray<std::graph::setting>            entries = default;
+
+        // The text of entry `key`
+        std::option<std::string> entry(std::str key);
+        // Writes entry `key` ("" takes it out)
+        void set_entry(std::str key, std::str text) mut;
+    }
+
+    // A whole graph
+    struct document {
+        std::string                                 header = default;       // the comment lines before the first block
+        std::darray<std::graph::block>              blocks = default;
+        std::darray<std::graph::parameter>          parameters = default;
+        std::darray<std::graph::variable>           variables = default;
+        std::darray<std::graph::node>               nodes = default;
+        std::darray<std::graph::link>               links = default;
+        std::darray<std::graph::step>               steps = default;
+        std::darray<std::graph::comment>            comments = default;
+        u64                                         next_id = 1;
+        // where each node was in `nodes` when index() last ran: index_of's first guess
+        std::hash_map<u64, usize>                   node_at = default;
+
+        // The block called `name`; entry `key` of it; writing an entry (the block made at the end when it isn't there; ""
+        // takes the entry out)
+        std::option<std::graph::block&> find_block(std::str name);
+        std::option<std::string> block_entry(std::str name, std::str key);
+        void set_block_entry(std::str name, std::str key, std::str text) mut;
+
+        // The index of node `id`, and the node
+        std::option<usize> index_of(u64 id);
+        std::option<std::graph::node&> find(u64 id);
+        // Remembers where every node is, so index_of finds them at once
+        void index() mut;
+
+        // Adds a node of `kind` at `at`; its id
+        u64 add_node(std::str kind, std::math::vec2 at) mut;
+        // Removes node `id` with its links and steps (and from the comments holding it)
+        void remove_node(u64 id) mut;
+
+        // The text of setting `name` of node `id` (none: not written), and writing it ("" takes it out)
+        std::option<std::string> setting(u64 id, std::str name);
+        void set_setting(u64 id, std::str name, std::str text) mut;
+
+        // Links output `output` of `from` into input `input` of `to`, in place of what is linked there unless `many`
+        // (an input taking any number); an error when the links would go round in a circle
+        std::result<void, std::string> connect(u64 from, u32 output, u64 to, u32 input, bool many) mut;
+        // Links output `output` of `from` into setting `name` of `to`, in place of what is linked there
+        std::result<void, std::string> connect_setting(u64 from, u32 output, u64 to, std::str name) mut;
+        // Removes the links into input `input` of `to`, or into its setting `name`
+        void disconnect(u64 to, u32 input) mut;
+        void disconnect_setting(u64 to, std::str name) mut;
+        // The links into input `input` of `to` (in their order), and the one into its setting `name`
+        std::darray<std::graph::link> links_into(u64 to, u32 input);
+        std::option<std::graph::link> setting_link(u64 to, std::str name);
+
+        // A step from step output `out` of `from` to `to`, in place of the one there (a step output goes one way; many
+        // may come into a node); an error when the line would go round in a circle
+        std::result<void, std::string> connect_step(u64 from, u32 out, u64 to) mut;
+        void disconnect_step(u64 from, u32 out) mut;
+        // Where step output `out` of `from` goes
+        std::option<u64> step_from(u64 from, u32 out);
+
+        // Adds a comment; its id
+        u64 add_comment(std::math::vec2 at, std::math::vec2 size, std::str text, std::math::color color) mut;
+        std::option<usize> comment_index(u64 id);
+
+        // The parameter, and the local variable, called `name`
+        std::option<std::graph::parameter&> parameter_named(std::str name);
+        std::option<std::graph::variable&> variable_named(std::str name);
+    }
+
+    // Reads a graph file (any kind: its blocks are kept by name), or says the line that doesn't read
+    std::result<std::graph::document, std::text::problem> read_document(std::str text);
+
+    // The file of `doc`: the header, its blocks, parameters, variables, nodes, steps, links and comments, in that order
+    // (read_document reads it back the same)
+    std::string write_document(std::graph::document& doc);
+}

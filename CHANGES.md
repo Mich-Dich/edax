@@ -1,3 +1,162 @@
+# Edax changes (2026-12-22)
+
+Written straight into `~/workspace/edax`. Nothing was committed. **Rebuild and install edaxc, then rebuild programs and
+plugins:** the layout of vtables and interface tables changed (plugins of an older edaxc are refused when loaded).
+
+- **A body of one statement needs no braces** (`parser.cpp`; `docs/design/language/basics/control-flow.md`, "Bodies without
+  braces"): `if`, `else`, `for`, `while` and the `else` after a call take a block or one statement, on the same line or
+  on the next. `match`, function bodies and an `if` used as a value keep their braces. What mandatory braces protected
+  against is now checked: without braces the indentation has to agree with the code (new **E2042**): the body is
+  indented, the statement after it is not, and an `else` is lined up with the `if` it belongs to. A declaration as the
+  body, a value without `;` and a call's own `else` inside an `if` without braces are E2005 (its text changed to "this
+  body needs braces"). Parser only: the body becomes a block of one statement, nothing after the parser changed.
+  Tests: `feature/10-control-flow/bodies_without_braces.ed`, `mandatory_braces.ed` (what still needs them),
+  `action/run/bodies_without_braces.ed`, `action/check/syntax_errors`, `unit/test_parser.cpp`.
+- **A view made for the call can be passed as `mut`** (`check.cpp`; `functions.md`): `run_hooks(mut make_context())`.
+  It was E4025 ("not a variable or field"). A view is made of references, so what the call changes is what the view
+  refers to; any other value without a name still is E4025, with a note that says why. The borrow checker treats the
+  unnamed view like a named one: a callee that changes what it holds another way is E5022 ("which the argument holds").
+  Tests: `feature/04-functions/call_site_mut_view.ed`, `feature/12-ownership-references/view_result_borrow.ed`,
+  `action/run/mut_view_argument.ed`.
+- **A program's root file may stand in the folder of a shared library it links** (`driver.cpp`;
+  `dynamic-libraries.md`): the root is the program's own module. Before, the program expected its own `main` in the
+  library and failed at link time (`undefined reference to ... main`). Test: `action/build/shared_library_root`.
+- **`tests/action/cli/explain_all.expected` was out of date** (E2041, E4234, E4235, W4232, W4151 were missing): written
+  again.
+- **Found and not fixed: a later argument can invalidate an earlier reference argument of the same call.**
+  `first(list[0], growing(mut list))` and the same with a singleton's field (`first(state.events[0], growing())`)
+  compile and read freed memory (valgrind: invalid read). `f(mut a, a)` is caught; what a call inside a later argument
+  changes is not. Closing it needs a decision first: `values.push(values.length())` must stay legal, so the borrow of an
+  earlier argument has to start at the call for some uses and at its evaluation for others (what Rust calls two-phase
+  borrows). A language change of its own.
+- **Holes in the borrow checker closed** (`ownership.cpp`). All of these compiled and read freed memory at run time:
+  - A binding of a `match` on a place didn't borrow it: `match (mut list[0]) { std::some(x) => { list.push(y); x += 1; } }`.
+  - References, views and `for` loops into fields of `this` weren't checked at all: `u64& x = a[0]; a.push(1); use(x);`.
+  - A reference made from another reference (or from a view) forgot what that one borrowed.
+  - `mut T& r = singleton.field;` counted as reading the field for the callers of the function, not as changing it.
+  - The result of `cast::dynamic` borrowed nothing.
+- **A method called on `this` borrows only the fields it changes** (`own_writes`), itself or through the methods it calls on
+  `this`: inferred, inside one type only. From outside, a `mut` method still borrows the whole object.
+- **False alarms gone:** an inner loop made the outer one borrow the whole object instead of its field; `x = f(r)` was an error
+  when `r` refers into `x` and isn't used after; a `std::str` search key counted as the source of a found object.
+- **A named reference whose last use is a value argument** no longer borrows during the call, as `v.push(v[0])` never did:
+  `match (counts.get(key)) { std::some(n) => { counts.insert(key, n + 1); }, ... }`. This morning's build refused it.
+- **A function's result may refer to several fields of a singleton** (`ownership.cpp`): a function that builds a view
+  struct out of several places (a context) may return it, and the caller's local holds each place. Before: E5012,
+  "nothing to borrow from". Made for Gluttony's `GLT::application::update_context()`.
+- **Three more holes in the singleton check closed, found on the way.** All compiled and read freed memory:
+  - what a function changed through a reference another function returned (`list().push(x)`) wasn't counted as its change,
+    so callers holding a reference into that field weren't stopped;
+  - the same for changes through a `mut T&` field of a view struct made from a singleton's fields;
+  - a reference or view into a part of what a function returned (`get().list[0]`, `get().name.as_str()`) borrowed nothing,
+    and a `std::str` field of a view struct taken from a singleton's string didn't either.
+- **`cast::dynamic` from an interface to another interface**, also for objects of plugins, and **to `mut T&`**
+  (`cast::dynamic<mut looper&>(mut m)`, which didn't parse before) (`parser.cpp`, `resolve.cpp`, `check.cpp`,
+  `llvm_backend.cpp`). 
+- **Three more holes, in the singleton check:** the object a method is called on, reference arguments and the container of a
+  loop weren't held during the call: `for (p : state.parts) { p->run(); }` compiled when `run` cleared `state.parts`.
+- **Plugins can use the program's state** (`check.cpp`, `ownership.cpp`, `driver.cpp`, `llvm_backend.cpp`, `std.ed`): a plugin
+  that links a shared Edax library uses its singletons (E4210 only for modules compiled into the plugin, now also for a `static`
+  that can change). What one binary holds while it calls another is inferred on both sides and compared when the plugin is
+  compiled, at the end of the build (**E4235**) and when it is loaded (`std::plugin_error::state_conflict`). Plugin format 5.
+- **Shared Edax libraries:** symbols are named after the library and the file, so a module imported under another name, or a
+  root file that is imported too, is the same module; the library has a SONAME instead of being recorded by its absolute path.
+- The tests of plugins and shared libraries use today's syntax again (`public:`, `private:` and `_ =` made them fail since
+  2026-12-20; many other action tests still have this).
+- **One more hole in the borrow checker closed:** a view made in place (`view struct` literal, `std::some(place)`, a tuple)
+  borrowed nothing, so what it referred to could be changed while it was used. std had five such places: `audio/formats.ed`,
+  `ui/immediate.ed`, `ui/plot.ed`.
+- **A function may return a `match` binding into a singleton** (`match (mut state.window) { std::some(w) => return w, ... }`),
+  and callers' borrows are checked as for any other reference.
+- **Shared Edax libraries, found by making Gluttony's core one:** functions with large structs by value were called with
+  another convention than they were compiled with (`lower_aggregates.cpp`); a constant that the library itself didn't use was
+  missing when a plugin did (constants are now each binary's own); a target of another project (`g.target_of`) landed in the
+  referring project's output folder (`driver.cpp`). When a plugin's file is there but can't be loaded, the system's reason
+  goes to stderr instead of only `not_found` (`std.ed`). Invalid IR names the function; `EDAX_DUMP_INVALID=<file>` writes it.
+- **Plugins with C++ code are really unloaded** (`llvm_backend.cpp`): they exported every symbol of their C++ libraries, and
+  g++'s unique ones kept the plugin and the shared libraries it links loaded until the program ended. The symbols stay
+  inside now (Gluttony's assimp_factory: 89589 exported symbols before, 11 now; 39 MB before, 26 MB now).
+- **`std::plugin<I>::close()`** (destroys the object, hands the library back), **`std::plugin_library::open_copy(path)`** (a
+  library of its own while the same file is loaded), and `open` loads a file that was replaced while its old build is
+  loaded, instead of returning the old build.
+- std: the colour picker (`ui/immediate.ed`) stores its state through the open popup's scope; `ecs.ed` makes the raw pointers
+  for its systems without holding a reference.
+- Docs: `ownership-and-references.md`, `casts.md`. Tests: `feature/12-ownership-references/{match_borrow,own_method_borrow,
+  dynamic_cast_borrow}.ed`, `feature/17-casts/dynamic_between_interfaces.ed`, `action/run/dynamic_interface_cast.ed`,
+  `action/build/plugin_interface_cast.ed`, `action/build/plugin_shared_state{,_errors,_refused}.ed`,
+  `feature/12-ownership-references/{singleton_held_by_call,view_struct_borrow,value_argument_borrow,view_result_borrow}.ed`, `action/build/{shared_library_values,
+  plugin_cpp_unload,plugin_replaced_file}.ed`.
+
+## Benchmarks for engine and game work (night)
+17 new benchmarks in `bench/edax` (13 with a C++ version in `bench/cpp`), 16 more planned in `bench/BACKLOG.md`, which
+also got a table of what an engine does in a frame and the benchmark that times it. Nothing in the compiler or std changed.
+
+- **Game and engine work:** `pathfinding_astar`, `boids_spatial_grid`, `rigid_body_solver`, `skeleton_pose_blend`,
+  `skinning_vertices`, `render_queue_sort`, `behavior_tree_tick`, `voxel_raycast_dda`, `network_snapshot_delta`,
+  `tilemap_caves_flood`, `worker_thread_jobs`.
+- **The library modules that came from Gluttony** (no C++ version): `text_scan_blocks`, `graph_expressions`,
+  `modeling_boolean`, `modeling_sdf_mesh`.
+- **Language:** `struct_by_value` (against C++ by value and by const reference), `fixed_arrays_stencil`.
+- **Second batch (ten more, nine with C++):** `terrain_erosion`, `flow_field_crowd`, `command_buffer_replay`,
+  `name_interning`, `sprite_batch_fill`, `light_clustering`, `narrowphase_sat`, `audio_bus_graph`, `closure_comparators`,
+  and `config_files` (std::config, no C++ version). Seven rows stay planned.
+
+## Sort and two benchmarks made faster (night)
+- **`darray::sort_by`, `span::sort_by` and the sorts built on them** (`library/std/std.ed`, `quick_sort`, `insertion_sort`,
+  new `order_three`): the pivot of a run over 128 elements is the median of three medians of three, the cutoff to
+  insertion sort is 16 (was 24), and an insertion no longer compares an element with its neighbour twice. Input that was
+  sorted by another key before split badly with a pivot from three samples and fell to the heap sort hundreds of times:
+  `closure_comparators` made 76.9M comparisons where `std::sort` makes 58.9M; now 55.8M.
+- `tests/action/run/std_ui_tables.expected`: the row clicked among equal values is another one (the sort is not
+  stable, and the table's sort has no tie-break).
+- **`bench/edax/skinning_vertices.ed`, `terrain_erosion.ed`**: what is indexed with a fixed offset from one base (a
+  bone's 12 matrix elements, a cell's neighbours in its row) is taken as a slice, so it is checked once: 1.44x to 0.94x
+  and 1.28x to 0.79x of C++ (cloud). Results unchanged.
+- **Seen, not changed:** a closure with checked arithmetic is not inlined into the sort (each check's panic path
+  counts for the inliner); and index checks with constant offsets from one base (`m[b]`, `m[b + 1]`, ... `m[b + 11]`)
+  stay 12 checks because each reports its own index. Checking the largest offset first would let LLVM drop the rest.
+
+## Generic code from Gluttony in the standard library (evening)
+New modules, each with a page under `docs/design/stdlib` and a test in `tests/action/run`. Rebuild edaxc: the library is
+part of it.
+
+- **`std::text::scan`** (`library/std/text/scan.edh/.ed`, `text/scan.md`, test `std_text_scan`): `scanner` (blanks,
+  comments, line counted; `take`, `expect`, `word`, `number`, `quoted`, `value`, `rest_of_block`), `problem`, `value`,
+  blocks (`read_blocks`, `write_blocks`: `word "label" { key = value; }`), and `uncommented`, `quoted`, `unquoted`, `words`.
+- **`std::config`** (`config.edh/.ed`, `io/config.md`, test `std_config`): `key = value` files that keep comments and
+  order; `get_as<T>`, a struct's fields as the lines (`read<T>`, `read_fields`, `write`), `value_in`, `value_of`,
+  `set_value`, `list`.
+- **`std::settings`** (`settings.edh/.ed`, `io/settings.md`, test `std_settings`): the registry of settings structs
+  (`@std::settings::page`, `add<T>`, `get<T>`, `version<T>`, `set`, `entries`, `draw`, `field_text`), kept in a
+  `std::config` file.
+- **`std::ecs::edit`** (`ecs/edit.edh/.ed`, `ecs/edit.md`, test `std_ecs_edit`): undo and redo for a world by watching
+  it; the `describer` resource names entities in step labels.
+- **`std::timing`** (`timing.edh/.ed`, `system/timing.md`): `lane_timer`, `lane`, `part`, `board`.
+- **`std::thread::worker`** and **`std::thread::job`** (`thread.edh/.ed`, `threads.md`, test `std_thread_worker`): a
+  thread with a queue of its own.
+- **`std::stable_hash`** (`std.edh/.ed`, `utilities.md`, test `std_stable_hash`): FNV-1a, the same in every run:
+  `start`, `step`, `value`, `text`, `bytes`, `of_text`.
+- **`std::math::color::to_text()` / `from_text()`**: `#RRGGBBAA` (`math.edh/.ed`, `math.md`).
+- **`std::graph`** (`library/std/graph/{expression,document,library,runtime,flow}.edh/.ed`, `graph/graph.md`, tests
+  `std_graph`, `std_graph_flow`): node graphs as a program's own language. The file format (`read_document`,
+  `write_document`), settings as values or expressions (`value`, `evaluate`), a library of node kinds with its checks
+  (`library`, `node_kind`, `settings_of<T>`, `check`), running by the step line (`flow_state`, `run_flow_node`) and a
+  whole graph at once (`waves`, `result_cache`, `budget`). Loads when a file names `std::graph::`.
+- **`std::graph::editor`** (`graph/editor.edh/.ed`, test `std_graph_editor`): the graph editor on `std::ui::nodes`:
+  `canvas_panel`, `details_panel`, `members_panel`, `canvas` (view, selection, undo, requests), `look` (the "Graphs"
+  settings page), `node_style`, `type_color`. Loads only when it is named.
+- **`std::ui::files`** (`ui/files.edh/.ed`, `ui/files.md`): a field that picks a file of a folder, with a search and
+  drops from the tool's file browser: `folder_view`, `choice`, `choices`, `list`, `fits`, `pick`.
+- **`std::modeling`** (`library/std/modeling/{geometry,ops,curves,solid,sdf}.edh/.ed`, `geometry/modeling.md`, test
+  `std_modeling`): the modelling kernel. Attribute geometry (points, vertices, primitives, detail; attributes and
+  groups), operations (`box`, `extrude`, `fuse`, `normals`, ...), curves (`spline`, `sweep`, `loft`, `revolve`), exact
+  booleans (after csg.js, MIT: `modeling/licenses/LICENSE-csg-js.txt`) and distance fields (`sdf_*`, `mesh_sdf`).
+- `compiler/CMakeLists.txt` and `modules.cpp`: the modules and what loads them.
+
+**Found, not fixed:** a value captured by `move` in a lambda and moved again into a lambda inside it is destroyed twice
+(`[move n]() { std::function<void()> inner = [move n]() { ... }; inner(); }` prints the destructor's line twice). The
+outer lambda can be called again, so moving out of its capture should probably be an error.
+
 # Edax changes (2026-12-21)
 
 Written straight into `~/workspace/edax`. Nothing was committed.

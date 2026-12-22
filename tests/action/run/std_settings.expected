@@ -1,0 +1,22 @@
+before registering: 2000.0 version 0
+from the file: 2000.0 false high #FF8000FF version 1
+entry [Renderer] note [How the world is drawn] window [game] fields 5
+  draw_distance: [Draw distance] slider 100.0..5000.0 whole false choices 0 tip [How far things are drawn]
+  shadows: [Shadows] toggle 0.0..0.0 whole false choices 0 tip []
+  detail: [Detail] choice 0.0..0.0 whole false choices 3 tip []
+  fog: [Fog] color 0.0..0.0 whole false choices 0 tip []
+  name: [Name] text 0.0..0.0 whole false choices 0 tip []
+entry [Tool settings] note [] window [] fields 1
+  grid: [Grid] number 0.0..0.0 whole true choices 0 tip []
+set: 800.0 version grew true
+by text: low #00FF0080 800.0, field 2 is [low]
+# kept by hand
+render_settings.shadows = false
+someone_else.value = 7
+render_settings.detail = low
+render_settings.draw_distance = 800.0
+render_settings.fog = #00FF0080
+render_settings.name = near
+tool_settings.grid = 8
+read again: 800.0 false low [near] #00FF0080
+forgotten: 1, left 0, defaults again: 2000.0

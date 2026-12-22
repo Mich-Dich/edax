@@ -1,0 +1,81 @@
+// RUN: edaxc run %s
+// std::text::scan: the scanner (blanks and comments skipped, lines counted, words, numbers, quoted texts, values,
+// the rest of a block), blocks read and written back, and the line functions.
+import std;
+
+std::result<void, std::text::problem> walk(std::str text) {
+    mut std::text::scanner s = std::text::scanner::over(text);
+    std::str kind = s.expect_word("a kind")?;
+    std::println(f"kind {kind} on line {s.line}");
+    s.expect('{', "'{'")?;
+    while (!s.take('}')) {
+        std::str key = s.expect_word("a setting's name")?;
+        s.expect('=', "'='")?;
+        std::text::value v = s.value()?;
+        s.expect(';', "';'")?;
+        match (v) {
+            std::text::value::number(n) => std::println(f"  {key}: the number {n}"),
+            std::text::value::tuple(items) => std::println(f"  {key}: a tuple of {items.length()}, last {items[items.length() - 1]}"),
+            std::text::value::word(w) => std::println(f"  {key}: the word {w.as_str()}"),
+            std::text::value::text(t) => std::println(f"  {key}: the text [{t.as_str()}]"),
+        }
+    }
+    s.expect_word("code")?;
+    s.expect('{', "'{'")?;
+    std::str code = s.rest_of_block('{', '}')?;
+    std::println(f"code [{code.trim()}], then at the end: {s.at_end()}, line {s.line}");
+    return std::ok();
+}
+
+i32 main() {
+    std::str text = "// a material\n\nmaterial {\n    blend = masked;   /* how it is\n   combined */\n    cutoff = 0.5;\n    tint = (1, 0.5, -2e1);\n    name = \"a \\\"quoted\\\" name\";\n}\ncode {\n    if (x) { y = \"}\"; } // }\n}\n";
+    match (walk(text)) {
+        std::ok(_) => {},
+        std::error(p) => std::println(f"problem: {p}"),
+    }
+    match (walk("material {\n    blend masked;\n}")) {
+        std::ok(_) => {},
+        std::error(p) => std::println(f"problem: {p}"),
+    }
+    match (walk("material {\n    name = \"no end;\n}")) {
+        std::ok(_) => {},
+        std::error(p) => std::println(f"problem: {p}"),
+    }
+    match (walk("material {\n}\ncode {\n  never { closed\n")) {
+        std::ok(_) => {},
+        std::error(p) => std::println(f"problem: {p}"),
+    }
+
+    // blocks
+    std::str file = "// Steer and drive\ninput_action \"Drive the boat\" {\n    value = axis2;\n    scale = (1,\n        0.5);\n    description = \"Steer; and drive\";\n}\nmap forward {\n    key = w;\n}\nempty {\n}\n";
+    match (std::text::read_blocks(file)) {
+        std::ok(blocks) => {
+            for (std::text::block& b : blocks) {
+                std::println(f"block {b.word.as_str()} [{b.label.as_str()}] on line {b.line}: {b.entries.length()} entries");
+                for (std::text::entry& e : b.entries) { std::println(f"  {e.key.as_str()} = {e.value.as_str()} (line {e.line})"); }
+            }
+            std::println(f"description: [{blocks[0].text_of("description", "none").as_str()}], missing: [{blocks[0].text_of("missing", "none").as_str()}], key: {blocks[1].find("key").value_or("")}");
+            std::string written = std::text::write_blocks(blocks.as_span());
+            std::print(written.as_str());
+            std::darray<std::text::block> again = std::text::read_blocks(written.as_str()).expect("what was written reads");
+            std::println(f"read again: {again.length()} blocks, label [{again[0].label.as_str()}], {again[0].entries.length()} entries");
+        },
+        std::error(p) => std::println(f"problem: {p}"),
+    }
+    std::array<std::str, 5> bad_texts = ["{ }", "thing", "thing { key }", "thing { key = 1 }", "thing { key = 1;"];
+    for (std::str bad : bad_texts) {
+        match (std::text::read_blocks(bad)) {
+            std::ok(blocks) => std::println(f"[{bad}] read as {blocks.length()} blocks"),
+            std::error(p) => std::println(f"[{bad}]: {p}"),
+        }
+    }
+
+    // lines
+    std::println(f"[{std::text::uncommented("step 1 -> 2;   // then")}] [{std::text::uncommented("text = \"a // b\"; // c")}]");
+    std::string q = std::text::quoted("say \"hi\"\\now\nnext");
+    std::println(f"{q.as_str()} -> [{std::text::unquoted(q.as_str()).as_str()}] plain: [{std::text::unquoted("  plain ").as_str()}]");
+    for (std::string& w : std::text::words("node 3 number at (0, 120) called \"the hull\" split (o0)")) { std::print(f"<{w.as_str()}> "); }
+    std::println("");
+    std::println(f"{std::text::is_word_start(95)} {std::text::is_word_start(48)} {std::text::is_word_byte(48)} {std::text::is_number_start(45)}");
+    return 0;
+}

@@ -1670,6 +1670,110 @@ using FrontEnds = std::counting_semaphore<4096>;
 // Compiles and links one Edax target of build.ed. Returns the executable's path, or empty.
 // With `front_ends`, the reading, checking and code generation hold one of them; the link
 // doesn't.
+// A library's name in the symbols of its modules: the same whichever project's build.ed the build starts from
+// (`core` in its own, `core:core` as a dependency).
+std::string library_name(const std::string& target) { return target.substr(target.rfind(':') + 1); }
+
+// What a binary holds and touches of the state in shared libraries (Program::EffectRow), kept next to its
+// stamp: a target that is up to date is compared too.
+std::filesystem::path effects_file_of(const std::filesystem::path& binary) {
+    return binary.parent_path() / ".edax" / "stamps" / (binary.filename().string() + ".effects");
+}
+
+void write_effect_rows(const std::filesystem::path& file, const sema::Program& program) {
+    std::error_code ec;
+    if (program.held_rows.empty() && program.touched_rows.empty()) {
+        std::filesystem::remove(file, ec);
+        return;
+    }
+    std::filesystem::create_directories(file.parent_path(), ec);
+    std::ofstream out(file);
+    auto write = [&](const std::vector<sema::Program::EffectRow>& rows, char kind) {
+        for (const sema::Program::EffectRow& r : rows) {
+            out << kind << '\t' << r.library << '\t' << r.call << '\t' << r.field << '\t' << (r.write ? 1 : 0) << '\t' << r.code << '\t' << r.where << '\n';
+        }
+    };
+    write(program.held_rows, 'h');
+    write(program.touched_rows, 't');
+}
+
+struct EffectRows {
+    std::vector<sema::Program::EffectRow> held, touched;
+};
+
+EffectRows read_effect_rows(const std::filesystem::path& file) {
+    EffectRows    out;
+    std::ifstream in(file);
+    for (std::string line; std::getline(in, line);) {
+        std::vector<std::string> parts(1);
+        for (char c : line) {
+            if (c == '\t') parts.emplace_back();
+            else parts.back() += c;
+        }
+        if (parts.size() != 7) continue;
+        (parts[0] == "h" ? out.held : out.touched).push_back({parts[1], parts[2], parts[3], parts[4] == "1", parts[5], {}, parts[6]});
+    }
+    return out;
+}
+
+// Binaries that run together: what one holds of a shared library's state while it calls out must not be
+// touched by the other's code that such a call runs. The loader checks the same again (std::plugin_library).
+bool check_shared_state(const ct::BuildGraph& graph, const std::map<std::size_t, std::string>& built, DriverStreams& s) {
+    std::map<std::size_t, EffectRows> rows;
+    for (const auto& [i, binary] : built) {
+        if (!binary.empty()) rows[i] = read_effect_rows(effects_file_of(binary));
+    }
+    auto reachable = [&](std::size_t from, bool plugins) {   // the shared libraries it links; for `plugins` also what it is built after
+        std::set<std::size_t>    seen;
+        std::vector<std::size_t> todo{from};
+        while (!todo.empty()) {
+            std::size_t i = todo.back();
+            todo.pop_back();
+            if (i >= graph.targets.size() || !seen.insert(i).second) continue;
+            const ct::BuildTarget& t = graph.targets[i];
+            todo.insert(todo.end(), t.links.begin(), t.links.end());
+            if (plugins) todo.insert(todo.end(), t.after.begin(), t.after.end());
+        }
+        return seen;
+    };
+    std::set<std::pair<std::size_t, std::size_t>> pairs;
+    for (const auto& [i, own] : rows) {
+        std::set<std::size_t> together = reachable(i, graph.targets[i].kind != ct::BuildTarget::Kind::plugin);
+        for (std::size_t a : together) {
+            for (std::size_t b : together) {
+                if (a != b && rows.contains(a) && rows.contains(b)) pairs.insert({a, b});
+            }
+        }
+    }
+    auto overlap = [](const std::string& a, const std::string& b) {   // `state` and `state.modules`, not `state.mod` and `state.modules`
+        const std::string& shorter = a.size() < b.size() ? a : b;
+        const std::string& longer  = a.size() < b.size() ? b : a;
+        return longer.starts_with(shorter) && (longer.size() == shorter.size() || longer[shorter.size()] == '.' || longer[shorter.size()] == '[');
+    };
+    bool                                          fine = true;
+    std::set<std::pair<std::string, std::string>> said;
+    for (auto [holder, toucher] : pairs) {
+        for (const sema::Program::EffectRow& h : rows[holder].held) {
+            for (const sema::Program::EffectRow& t : rows[toucher].touched) {
+                if (h.library != t.library || h.call != t.call || !(h.write || t.write)) continue;
+                if (!h.field.empty() && !overlap(h.field, t.field)) continue;
+                if (!said.insert({h.where + h.call, t.where + t.field}).second) continue;
+                fine = false;
+                if (g_report) {
+                    if (std::optional<std::size_t> item = g_report->find(graph.targets[toucher].name)) g_report->add_diagnostics(*item, 1, 0);
+                }
+                const std::string& in = graph.targets[toucher].name;
+                const std::string& by = graph.targets[holder].name;
+                s.err << std::format("error[E4235]: '{}' in '{}' {} '{}', which '{}' in '{}' {}\n --> {}\n  = note: {} here: {}\n  = note: the call is '{}'\n\n",
+                                     t.code, in, t.write ? "changes" : "reads", t.field, h.code, by,
+                                     h.field.empty() ? "may use on another thread meanwhile" : h.write ? "holds as 'mut' while calling it" : "borrows while calling it",
+                                     t.where, h.field.empty() ? "it runs on another thread" : "it is held", h.where, h.call);
+            }
+        }
+    }
+    return fine;
+}
+
 std::string build_edax_target(const Options& opts, const std::filesystem::path& root, const std::filesystem::path& out,
                               const ct::BuildTarget& t, const std::string& mode, const std::vector<std::string>& libraries,
                               const std::vector<std::string>& extra_roots, DriverStreams& s, bool& failed,
@@ -1848,20 +1952,43 @@ std::string build_edax_target(const Options& opts, const std::filesystem::path& 
         };
         auto under = [](const std::string& file, const std::string& dir) { return !dir.empty() && file.starts_with(dir + "/"); };
         std::string own_dir = shared_library ? fs::weakly_canonical(entry.parent_path(), ec).generic_string() : std::string();
+        auto in_library = [](sema::Module& m, const std::string& file, const std::string& dir, const std::string& library) {
+            std::string path = fs::path(file.substr(dir.size() + 1)).replace_extension().generic_string();
+            m.library        = library;
+            m.link_name      = library;
+            for (std::size_t at = 0; at <= path.size();) {
+                std::size_t end = std::min(path.find('/', at), path.size());
+                m.link_name += "::" + path.substr(at, end - at);
+                at = end + 1;
+            }
+        };
+        // A program's root can sit in the folder of a library it links (`src/entry_point.ed` next to
+        // `src/core.ed`): the root is the program's own module, the library never holds it.
+        std::string own_root = shared_library ? std::string() : fs::weakly_canonical(fs::absolute(entry, ec), ec).generic_string();
         for (const auto& [name, m] : program.modules) {
             if (name == "build" || name == "std" || name.starts_with("std::")) continue;
             std::string file = module_dir(*m);
+            if (!own_root.empty() && file == own_root) continue;
             if (shared_library && under(file, own_dir)) {
                 program.library_modules.insert(m.get());
+                in_library(*m, file, own_dir, library_name(t.name));
                 continue;
             }
-            for (const std::string& d : t.shared_library_dirs) {
-                if (under(file, d)) program.shared_modules.insert(m.get());
+            for (std::size_t k = 0; k < t.shared_library_dirs.size(); ++k) {
+                if (!under(file, t.shared_library_dirs[k])) continue;
+                program.shared_modules.insert(m.get());
+                in_library(*m, file, t.shared_library_dirs[k], t.shared_library_names[k]);
             }
         }
     }
     if (!diags.has_errors()) check_types(program, sources, diags);
     if (!diags.has_errors()) check_ownership(program, diags);
+    for (std::vector<sema::Program::EffectRow>* rows : {&program.held_rows, &program.touched_rows}) {
+        for (sema::Program::EffectRow& r : *rows) {
+            const SourceFile& f = sources.file(r.at.file);
+            r.where = std::format("{}:{}", f.path(), f.line_col(r.at.begin).line);
+        }
+    }
     if (item && !diags.has_errors()) {
         for (std::size_t k = 0; k < source_units; ++k) g_report->unit_done(*item, k);
     }
@@ -1905,11 +2032,13 @@ std::string build_edax_target(const Options& opts, const std::filesystem::path& 
     codegen.sanitize     = setting("sanitize").empty() ? "none" : setting("sanitize");
     if (codegen.sanitize != "none") linker += " -fsanitize=" + codegen.sanitize;
     codegen.shared       = plugin || shared_library;
+    if (shared_library) codegen.soname = exe.filename().string();
     if (hot) codegen.hot_image = image_path.string();
     set_profile_options(codegen, opts, exe, setting("profile_guided"), base);
     if (item) {
         codegen.progress = [&](std::size_t done, std::size_t total) { g_report->unit_progress(*item, unit_link, done, total); };
     }
+    write_effect_rows(effects_file_of(exe_path), program);
     // What the stamp lists, taken while the front end is still this target's.
     std::vector<std::string> inputs;
     for (std::size_t id = 0; id < sources.count(); ++id) {
@@ -2154,6 +2283,7 @@ std::string build_c_target(const Options& opts, const std::filesystem::path& roo
         fs::create_directories(library.parent_path(), ec);
         std::vector<std::string> link = compiler;
         link.push_back("-shared");
+        link.push_back("-Wl,-soname," + library.filename().string());   // what links it records this name, not the path
         link.push_back("-o");
         link.push_back(library.string());
         link.insert(link.end(), objects.begin(), objects.end());
@@ -3448,7 +3578,8 @@ ExitCode run_project(const Options& opts, DriverStreams& s) {
             for (std::size_t& a : t.after) a += offset;
             for (std::size_t& st : t.steps) st += step_offset;
             if (t.kind == ct::BuildTarget::Kind::foreign && t.dependency > 0) t.dependency += dependency_offset;
-            if (t.output_dir.empty()) t.output_dir = dep.graph.output_dir;   // the dependency's own layout,
+            // the dependency's own layout; a target it only refers to (g.target_of) keeps that of its own project
+            if (t.output_dir.empty() && t.kind != ct::BuildTarget::Kind::foreign) t.output_dir = dep.graph.output_dir;
             if (!t.output_dir.empty() && !fs::path(t.output_dir).is_absolute() && !t.output_dir.starts_with("{build}")) {
                 t.output_dir = (fs::weakly_canonical(dep_root, ec) / t.output_dir).string();   // relative to its own folder
             }
@@ -4195,6 +4326,7 @@ ExitCode run_project(const Options& opts, DriverStreams& s) {
                 fs::path dir = ((lib.base.empty() ? root : fs::path(lib.base)) / lib.root).parent_path();
                 std::error_code dir_ec;
                 with_modes.shared_library_dirs.push_back(fs::weakly_canonical(dir, dir_ec).generic_string());
+                with_modes.shared_library_names.push_back(library_name(lib.name));
             }
         }
         {
@@ -4287,6 +4419,7 @@ ExitCode run_project(const Options& opts, DriverStreams& s) {
         for (std::thread& th : threads) th.join();
     }
     for (std::vector<CompileCommand>& c : task_commands) commands.insert(commands.end(), c.begin(), c.end());
+    if (!any_failed && !opts.compile_commands && !check_shared_state(graph, programs, s)) any_failed = true;
 
     // `run` and `test`: the programs, in the order of the targets.
     for (std::size_t i : selected) {

@@ -1,0 +1,13 @@
+import std;
+import engine::state;
+namespace greedy {
+    void grow() { core::add_part(9); }
+
+    @std::plugin_entry
+    class plugin : core::module {
+        static greedy::plugin make() { return greedy::plugin{}; }
+        std::static_str name() override { return "greedy"; }
+        void tick() mut override { core::bump(); }
+        void rest() mut override { greedy::grow(); }
+    }
+}

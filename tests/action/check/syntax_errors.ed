@@ -4,7 +4,7 @@
 void f() {
     u32 a = 1
     u32 b = (2 + 3;
-    if (a == b) a = 1;
+    if (a == b) u32 c = 1;
 }
 
 struct s { u32 x = 0; };

@@ -164,7 +164,7 @@ Examples: [`functions.ed`](examples/functions.ed), [`err_functions.ed`](examples
 
 ## 4. Control flow
 
-- Braces are mandatory, even for one-line bodies. Assignment is a statement, so `if (x = 0)` can't be written by accident.
+- The body of `if`, `else`, `for` and `while` is a block or one statement (`if (count == 0) return;`). Without braces the compiler checks that the indentation agrees with the code, so a second indented line can't look like part of the body. Assignment is a statement, so `if (x = 0)` can't be written by accident.
 - Integers and raw pointers become `bool` **only in conditions**: `if (count)` and `if (flags & bit(2))` work, `bool b = count;` does not.
 - `for` is range-based only:
 

@@ -1,0 +1,26 @@
+import std;
+namespace core {
+    private struct registry {
+        u64                     count = 0;
+        std::string             title = default;
+        std::darray<core::part> parts = default;
+    }
+    private singleton registry state;
+
+    u64 bump() { state.count += 1; return state.count; }
+    void rename(std::str name) { state.title = std::string::from(name); }
+    std::string title() { return state.title.clone(); }
+    u64 parts() { return cast<u64>(state.parts.length()); }
+    void add_part(u64 id) { state.parts.push(core::part{ .id = id }); }
+
+    std::darray<core::part>& all_parts() { return state.parts; }
+
+    u64 tick_with_parts(mut core::module& m) {
+        mut u64 sum = 0;
+        for (core::part& p : state.parts) {
+            m.tick();
+            sum += p.id;
+        }
+        return sum;
+    }
+}

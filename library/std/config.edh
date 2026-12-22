@@ -1,0 +1,109 @@
+// The Edax standard library: module std::config (config.md). Settings files a person can read and edit: one
+// `key = value` per line.
+//
+//     # the window
+//     width = 1600
+//     title = My program
+//     vsync = true
+//
+// A line that starts with `#` or `//` is a comment; comments, empty lines and the order of everything are kept when a
+// file is changed and written back, so a file a program writes still looks like the one a person wrote. Keys and
+// values are trimmed; a value is everything after the first `=`.
+//
+//     mut std::config::file settings = std::config::file::load(path).value_or(std::config::file{});
+//     u32 width = settings.get_as<u32>("width", 1280);
+//     settings.set("width", "1920");
+//     settings.save(path)?;
+//
+// A struct's fields can be the lines (reflection): bools, numbers, texts, enums without payloads (by name) and
+// paths are read and written, other fields are left alone.
+//
+//     struct window_settings { u32 width = 1280; std::string title = default; bool vsync = false; }
+//     window_settings w = settings.read<window_settings>("");
+//     settings.write(w, "");
+//
+// Loaded when a program names `std::config`.
+import std;
+
+namespace std::config {
+    // One line of a file: a `key = value` (key not empty), or a comment or an empty line kept as written (`raw`)
+    struct line {
+        std::string                                 key = default;
+        std::string                                 value = default;
+        std::string                                 raw = default;
+    }
+
+    // Whether a field of type V is a line of a file (see the top)
+    template<type V>
+    compile_time bool kept();
+
+    // A value as a line writes it
+    template<type V>
+    std::string text_of(V& value);
+
+    // Sets `target` from what a line says; false (and `target` as it was) when the text doesn't read as a V
+    template<type V>
+    bool read_into(mut V& target, std::str text);
+
+    // A settings file
+    struct file {
+        std::darray<std::config::line>              lines = default;
+
+        static std::config::file parse(std::str text);
+
+        // None when the file can't be read (a missing file is not an error for settings: callers use defaults)
+        static std::option<std::config::file> load(std::filesystem::path& from);
+
+        // How many keys it has
+        usize count();
+
+        bool has(std::str key);
+
+        // The value of `key`, none when it isn't there
+        std::option<std::str> find(std::str key);
+
+        // The value of `key`, or `fallback`
+        std::string get(std::str key, std::str fallback);
+
+        // The value of `key` as a number, a bool or an enum, or `fallback` when it isn't there or doesn't read
+        template<type T>
+        T get_as(std::str key, T fallback);
+
+        // Replaces the value of `key` where its line is, or adds the key at the end
+        void set(std::str key, std::str value) mut;
+
+        // Takes the line of `key` out; false when there was none
+        bool remove(std::str key) mut;
+
+        // A T with its kept fields read from the keys `<prefix><field>`; a field whose key is missing keeps its
+        // default
+        template<type T>
+        T read(std::str prefix);
+
+        // The same into an existing value; returns what didn't read ("width: [wide] doesn't read as a u32")
+        template<type T>
+        std::darray<std::string> read_fields(mut T& into, std::str prefix);
+
+        // Sets the keys `<prefix><field>` from the kept fields of `value`
+        template<type T>
+        void write(T& value, std::str prefix) mut;
+
+        std::string to_text();
+
+        // Writes the file, making its folder first
+        std::result<void, std::io_error> save(std::filesystem::path& to);
+    }
+
+    // A value that lists things: its parts between `separator`s, trimmed, the empty ones left out
+    // (`a, b,,c` is a, b, c)
+    std::darray<std::string> list(std::str value, char separator);
+
+    // The value of `key` in the text of a settings file, without making a file of it
+    std::option<std::string> value_in(std::str text, std::str key);
+
+    // The value of `key` in the file at `at`: "" when the file or the key isn't there
+    std::string value_of(std::filesystem::path& at, std::str key);
+
+    // Sets `key = value` in the file at `at` (made when it isn't there), every other line left as it was
+    std::result<void, std::io_error> set_value(std::filesystem::path& at, std::str key, std::str value);
+}

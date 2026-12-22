@@ -1,0 +1,91 @@
+// check: error
+// feature 12: a function may return a view made of several places of a singleton (a context). The caller's local holds
+// each of them. What is changed through a returned reference, or through a `mut` part of a view, changes the place for
+// every caller.
+import std;
+
+struct engine { std::darray<i32> sessions = default; std::darray<i32> events = default; std::string project = default; u64 passes = 0; }
+singleton engine state;
+
+view struct context {
+    f32                     delta = 0.0;
+    mut std::darray<i32>&   sessions;
+    std::darray<i32>&       events;
+    std::str                project;
+}
+
+mut std::darray<i32>& sessions() { return state.sessions; }
+context pass_context(f32 delta) {
+    return context{ .delta = delta, .sessions = state.sessions, .events = state.events, .project = state.project.as_str() };
+}
+context by_name(f32 delta) {
+    context made = context{ .delta = delta, .sessions = sessions(), .events = state.events, .project = state.project.as_str() };
+    return made;
+}
+context forwarded() { return pass_context(1.0); }
+
+void run_hooks(mut context& ctx) { ctx.sessions.push(1); }
+void end_sessions() { state.sessions.clear(); }
+void post() { state.events.push(1); }
+void count() { state.passes += 1; }
+
+void holds_each_part() {
+    mut context ctx = pass_context(0.5);
+    count();                                // another field
+    end_sessions();                         //~ error[E5022]: 'end_sessions' changes 'state.sessions', which 'ctx' holds as 'mut'
+    post();                                 //~ error[E5022]: 'post' changes 'state.events', which 'ctx' borrows
+    run_hooks(mut ctx);
+}
+void hooks_then_end(mut context& ctx) { ctx.sessions.push(1); end_sessions(); }
+void view_made_for_the_call() {
+    run_hooks(mut pass_context(0.5));       // needs no name: what the call changes is what the view refers to
+    hooks_then_end(mut pass_context(0.5));  //~ error[E5022]: 'hooks_then_end' changes 'state.sessions', which the argument holds as 'mut'
+}
+void free_after_the_last_use() {
+    {
+        mut context ctx = by_name(0.5);
+        run_hooks(mut ctx);
+    }
+    end_sessions();
+    mut context again = forwarded();
+    state.project.clear();                  //~ error[E5022]: while 'again' borrows it
+    run_hooks(mut again);
+}
+usize look(context& ctx) { post(); return ctx.sessions.length(); }
+void given_directly() { usize n = look(pass_context(0.5)); }      //~ error[E5022]: 'look' changes 'state.events', which the argument borrows
+
+// what a caller holds is safe from changes made through a returned reference or a view's `mut` part
+void grow() { sessions().push(1); }
+void grow_through_view() { mut context ctx = pass_context(0.0); ctx.sessions.push(2); }
+void reads_only() { usize n = sessions().length(); }
+void callers() {
+    i32& first = state.sessions[0];
+    reads_only();
+    grow();                                 //~ error[E5022]: 'grow' changes 'state.sessions', which 'first' borrows
+    grow_through_view();                    //~ error[E5022]: 'grow_through_view' changes 'state.sessions', which 'first' borrows
+    std::println(f"{first}");
+}
+
+// a place reached through what a function returned is in the place it returned
+struct inner { std::darray<i32> list = default; std::string name = default; }
+struct outer { inner in = default; }
+singleton outer nested;
+mut inner& get() { return nested.in; }
+void clear_list() { nested.in.list.clear(); }
+void rename() { nested.in.name.clear(); }
+void through_accessor() {
+    i32& x = get().list[0];
+    rename();                               // another field
+    clear_list();                           //~ error[E5022]: 'clear_list' changes 'nested.in.list', which 'x' borrows
+    std::println(f"{x}");
+    std::str name = get().name.as_str();
+    clear_list();
+    rename();                               //~ error[E5022]: 'rename' changes 'nested.in.name', which 'name' borrows
+    std::println(name);
+}
+view struct named { std::str name; }
+void view_part() {
+    named n = named{ .name = nested.in.name.as_str() };
+    rename();                               //~ error[E5022]: 'rename' changes 'nested.in.name', which 'n' borrows
+    std::println(n.name);
+}

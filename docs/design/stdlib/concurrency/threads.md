@@ -89,6 +89,16 @@ std::thread::scoped_handle<f64> half = std::thread::spawn([left]() { return sum(
   `std::thread::platform_options` has one alternative per supported OS (`linux`, `windows`, `macos`) plus `none` (the default). Using an alternative for another platform than the target's is a compile error. Each options struct names exactly what that OS offers, with no portable approximation.
 - **Targets without threads:** on a target without the `threads` capability (see [Edax as a Build System](../../build/build-system.md)), `std::thread::spawn` is a compile error at the call. `std::atomic` still works.
 
+### A thread with a queue: `std::thread::worker`
+```edax
+std::thread::worker files = std::thread::worker::start("files");
+files.post([move path]() { save(path); });
+```
+- **`std::thread::job`** is work handed to another thread: `std::function<void(), std::sendable>`, it owns what it captures.
+- **A worker** is a long-lived thread with a queue of its own. Jobs posted to it run on it one after another, in the order they were posted. It is for work that blocks (file and network IO) or that must stay on one thread, so it never stalls a thread pool.
+- **`post(job)`** queues a job; false when the worker no longer takes work. **`poster()`** is an end of the queue for code elsewhere (another thread, a pool task).
+- **Destroying it** closes the queue: the thread finishes what is queued and is joined.
+
 ### The current thread
 | Call | Result |
 |---|---|

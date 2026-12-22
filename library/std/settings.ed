@@ -1,0 +1,300 @@
+// The Edax standard library: module std::settings (see settings.edh).
+import std;
+
+namespace std::settings {
+    // Whether fields of type V are kept in the file
+    private template<type V>
+    compile_time bool kept_in_text() {
+        if compile_time (std::is_integer<V>() || std::is_float<V>() || std::is_same<V, bool>() || std::is_same<V, std::string>()
+            || std::is_same<V, std::math::color>()) {
+            return true;
+        } else if compile_time (std::meta::is_enum<V>()) {
+            for (std::meta::alternative a : std::meta::alternatives<V>()) {
+                if (a.has_payload) { return false; }
+            }
+            return true;
+        } else {
+            return false;
+        }
+    }
+
+    // A value as the file writes it
+    private template<type V>
+    std::string text_of(V& value) {
+        if compile_time (std::is_same<V, bool>()) {
+            return std::string::from(if (value) { "true" } else { "false" });
+        } else if compile_time (std::is_same<V, std::string>()) {
+            return value.clone();
+        } else if compile_time (std::is_same<V, std::math::color>()) {
+            return value.to_text();
+        } else if compile_time (std::meta::is_enum<V>()) {
+            return std::string::from(std::meta::name_of(value));
+        } else {
+            return std::format(f"{value}");
+        }
+    }
+
+    // Reads `text` into `target` (left as it is when it doesn't read)
+    private template<type V>
+    void read_into(mut V& target, std::str text) {
+        if compile_time (std::is_same<V, bool>()) {
+            if (text == "true") { target = true; } else if (text == "false") { target = false; }
+        } else if compile_time (std::is_same<V, std::string>()) {
+            target = std::string::from(text);
+        } else if compile_time (std::is_same<V, std::math::color>()) {
+            match (std::math::color::from_text(text)) {
+                std::some(c) => { target = c; },
+                std::none => {},
+            }
+        } else if compile_time (std::meta::is_enum<V>()) {
+            match (std::meta::from_name<V>(text)) {
+                std::some(v) => { target = v; },
+                std::none => {},
+            }
+        } else {
+            match (text.parse<V>()) {
+                std::some(v) => { target = v; },
+                std::none => {},
+            }
+        }
+    }
+
+    // How a kept field of type V is edited, and what a settings window shows of it
+    private template<type V>
+    std::settings::field_about about_field(std::str name, std::option<std::ui::label> label, std::option<std::ui::tooltip> tip,
+        std::option<std::ui::group> group, std::option<std::ui::range> range) {
+        mut std::settings::field_about out = std::settings::field_about{ .name = std::string::from(name) };
+        out.label = match (label) {
+            std::some(l) => std::string::from(l.text),
+            std::none => std::ui::label_of(name),
+        };
+        out.tooltip = match (tip) {
+            std::some(t) => std::string::from(t.text),
+            std::none => std::string{},
+        };
+        out.group = match (group) {
+            std::some(g) => std::string::from(g.name),
+            std::none => std::string{},
+        };
+        if compile_time (std::is_same<V, bool>()) {
+            out.control = std::settings::field_control::toggle;
+        } else if compile_time (std::is_same<V, std::string>()) {
+            out.control = std::settings::field_control::text;
+        } else if compile_time (std::is_same<V, std::math::color>()) {
+            out.control = std::settings::field_control::color;
+        } else if compile_time (std::meta::is_enum<V>()) {
+            out.control = std::settings::field_control::choice;
+            for compile_time (std::meta::alternative a : std::meta::alternatives<V>()) { out.choices.push(std::string::from(a.name)); }
+        } else {
+            out.whole = std::is_integer<V>();
+            match (range) {
+                std::some(r) => {
+                    out.control = std::settings::field_control::slider;
+                    out.min = r.min;
+                    out.max = r.max;
+                },
+                std::none => { out.control = std::settings::field_control::number; },
+            }
+        }
+        return out;
+    }
+
+    // A type's name as a title: without its namespaces, '_' as spaces, a capital first ("render_settings" is
+    // "Render settings")
+    private std::string title_of(std::str type_name) {
+        mut usize from = 0;
+        for (usize i : 0..type_name.length()) {
+            if (type_name.byte(i) == 58) { from = i + 1; }          // after the last ':'
+        }
+        return std::ui::label_of(type_name.slice(from, type_name.length()));
+    }
+
+    template<type T>
+    void add(mut std::settings::registry& registry) {
+        std::settings::page about = std::meta::annotation<std::settings::page, T>().value_or(std::settings::page{});
+        T defaults = T{};
+        registry.insert(std::settings::entry{
+            .id = std::meta::type_id<T>(),
+            .type_name = std::type_name<T>(),
+            .title = if (about.title.is_empty()) { std::settings::title_of(std::type_name<T>()) } else { std::string::from(about.title) },
+            .note = std::string::from(about.note),
+            .window = about.window,
+            .value = std::archive::save(defaults),
+            .fields = {
+                mut std::darray<std::settings::field_about> found = default;
+                for compile_time (std::meta::field f : std::meta::fields<T>()) {
+                    compile_time type ft = f.type;
+                    if compile_time (std::settings::kept_in_text<ft>()) {
+                        found.push(std::settings::about_field<ft>(f.name, f.annotation<std::ui::label>(), f.annotation<std::ui::tooltip>(),
+                            f.annotation<std::ui::group>(), f.annotation<std::ui::range>()));
+                    }
+                }
+                move found
+            },
+            .draw = [](std::any_mut scope_at, std::any_mut entry_at) -> std::ui::edit {
+                mut std::ui::immediate::scope& s = scope_at.get<std::ui::immediate::scope>().expect("the scope");
+                mut std::settings::entry& e = entry_at.get<std::settings::entry>().expect("the settings entry");
+                mut T value = T{};
+                _ = std::archive::load(e.value.as_span(), mut value);
+                std::ui::edit done = s.inspect_fields(mut value);
+                if (done.changed) { e.value = std::archive::save(value); }
+                return done;
+            },
+            .to_text = [](std::any_ref entry_at) -> std::string {
+                std::settings::entry& e = entry_at.get<std::settings::entry>().expect("the settings entry");
+                mut T value = T{};
+                _ = std::archive::load(e.value.as_span(), mut value);
+                mut std::string out = default;
+                for compile_time (std::meta::field f : std::meta::fields<T>()) {
+                    compile_time type ft = f.type;
+                    if compile_time (std::settings::kept_in_text<ft>()) {
+                        std::string shown = std::settings::text_of<ft>(f.get(value));
+                        out.push_str(std::format(f"{std::type_name<T>()}.{f.name} = {shown.as_str()}\n").as_str());
+                    }
+                }
+                return out;
+            },
+            .from_text = [](std::any_mut entry_at, std::any_ref lines_at) -> void {
+                mut std::settings::entry& e = entry_at.get<std::settings::entry>().expect("the settings entry");
+                std::config::file& lines = lines_at.get<std::config::file>().expect("the file's lines");
+                mut T value = T{};
+                _ = std::archive::load(e.value.as_span(), mut value);
+                for compile_time (std::meta::field f : std::meta::fields<T>()) {
+                    compile_time type ft = f.type;
+                    if compile_time (std::settings::kept_in_text<ft>()) {
+                        std::string key = std::format(f"{std::type_name<T>()}.{f.name}");
+                        match (lines.find(key.as_str())) {
+                            std::some(text) => std::settings::read_into<ft>(mut f.get(mut value), text),
+                            std::none => {},
+                        }
+                    }
+                }
+                e.value = std::archive::save(value);
+            },
+        });
+    }
+
+    class registry {
+        static std::settings::registry make() { return std::settings::registry{}; }
+
+        void load(std::filesystem::path file) mut {
+            stored = std::config::file::load(file).value_or(std::config::file{});
+            path = std::some(move file);
+            for (mut std::settings::entry& e : list) {
+                (e.from_text)(std::any_mut::of(mut e), std::any_ref::of(stored));
+                e.version += 1;
+            }
+        }
+
+        std::result<void, std::string> save() mut {
+            std::filesystem::path file = match (path) {
+                std::some(p) => p.clone(),
+                std::none => return std::ok(),
+            };
+            // every registered value into its lines; what parts that don't run now keep there stays
+            for (std::settings::entry& e : list) {
+                std::string lines = (e.to_text)(std::any_ref::of(e));
+                for (std::str raw : lines.as_str().split('\n')) {
+                    match (raw.find("=")) {
+                        std::some(at) => stored.set(raw.slice(0, at).trim(), raw.slice(at + 1, raw.length()).trim()),
+                        std::none => {},
+                    }
+                }
+            }
+            match (stored.save(file)) {
+                std::ok(_) => return std::ok(),
+                std::error(e) => return std::error(std::format(f"{file.as_str()} can't be written ({e})")),
+            }
+        }
+
+        std::span<std::settings::entry> entries() { return list.as_span(); }
+
+        template<type T>
+        T get() {
+            mut T value = T{};
+            for (std::settings::entry& e : list) {
+                if (e.id == std::meta::type_id<T>()) { _ = std::archive::load(e.value.as_span(), mut value); }
+            }
+            return value;
+        }
+
+        template<type T>
+        u64 version() {
+            for (std::settings::entry& e : list) {
+                if (e.id == std::meta::type_id<T>()) { return e.version; }
+            }
+            return 0;
+        }
+
+        template<type T>
+        void set(T value) mut {
+            for (mut std::settings::entry& e : list) {
+                if (e.id != std::meta::type_id<T>()) { continue; }
+                e.value = std::archive::save(value);
+                e.version += 1;
+            }
+            _ = this.save();
+        }
+
+        std::ui::edit draw(usize i, mut std::ui::immediate::scope& s) mut {
+            if (i >= list.length()) { return std::ui::edit{}; }
+            std::ui::edit done = (list[i].draw)(std::any_mut::of(mut s), std::any_mut::of(mut list[i]));
+            if (done.changed) {
+                list[i].version += 1;
+                match (this.save()) {
+                    std::ok(_) => {},
+                    std::error(why) => std::log::warn(f"settings: {why.as_str()}"),
+                }
+            }
+            return done;
+        }
+
+        std::string field_text(usize i, usize field) {
+            if (i >= list.length() || field >= list[i].fields.length()) { return std::string{}; }
+            std::string lines = (list[i].to_text)(std::any_ref::of(list[i]));
+            std::string start = std::format(f"{list[i].type_name}.{list[i].fields[field].name.as_str()} = ");
+            for (std::str line : lines.as_str().split('\n')) {
+                if (line.starts_with(start.as_str())) { return std::string::from(line.slice(start.length(), line.length())); }
+            }
+            return std::string{};
+        }
+
+        void set_field_text(usize i, usize field, std::str text) mut {
+            if (i >= list.length() || field >= list[i].fields.length()) { return; }
+            mut std::config::file one = default;
+            one.set(std::format(f"{list[i].type_name}.{list[i].fields[field].name.as_str()}").as_str(), text);
+            (list[i].from_text)(std::any_mut::of(mut list[i]), std::any_ref::of(one));
+            list[i].version += 1;
+            match (this.save()) {
+                std::ok(_) => {},
+                std::error(why) => std::log::warn(f"settings: {why.as_str()}"),
+            }
+        }
+
+        void insert(std::settings::entry entry) mut {
+            mut std::settings::entry e = move entry;
+            (e.from_text)(std::any_mut::of(mut e), std::any_ref::of(stored));
+            for (mut std::settings::entry& known : list) {
+                if (known.id == e.id) {
+                    e.version = known.version + 1;
+                    known = move e;
+                    return;
+                }
+            }
+            list.push(move e);
+        }
+
+        template<type F>
+        usize forget_code(F owns) mut {
+            usize before = list.length();
+            list.retain([&owns](std::settings::entry& e) {
+                return !owns(unsafe { cast::reinterpret<std::raw_ptr<u8>>(e.draw) });
+            });
+            return before - list.length();
+        }
+
+        std::darray<std::settings::entry>  list = default;
+        std::config::file                           stored = default;       // the file's lines
+        std::option<std::filesystem::path>          path = std::none;
+    }
+}

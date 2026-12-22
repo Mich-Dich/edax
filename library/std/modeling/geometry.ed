@@ -1,0 +1,583 @@
+// The Edax standard library: module std::modeling::geometry (see geometry.edh).
+import std;
+
+// hot code: optimized in every build, debug included
+@std::optimize{ .level = std::build::optimization::speed };
+
+namespace std::modeling {
+    private compile_time u32 none = 0xffffffff;
+
+    // Adds one element's fallback to `a`
+    private void grow(mut std::modeling::attribute& a) {
+        if (a.kind == std::modeling::attribute_kind::number) {
+            for (u32 c : 0..a.width) { a.numbers.push(a.fallback[cast<usize>(c)]); }
+        } else {
+            a.integers.push(a.fallback_integer);
+        }
+    }
+
+    // How many elements `a` holds
+    private u32 elements_of(std::modeling::attribute& a) {
+        if (a.kind == std::modeling::attribute_kind::number) {
+            return cast::truncate<u32>(a.numbers.length() / cast<usize>(a.width.max(1)));
+        }
+        return cast::truncate<u32>(a.integers.length());
+    }
+
+    // Copies element `from` of `source` onto the end of `into` (same kind and width); texts by their text
+    private void push_from(mut std::modeling::attribute& into, std::modeling::attribute& source, u32 from) {
+        if (into.kind == std::modeling::attribute_kind::number) {
+            usize w = cast<usize>(into.width);
+            for (usize c : 0..w) { into.numbers.push(source.numbers[cast<usize>(from) * w + c]); }
+        } else if (into.kind == std::modeling::attribute_kind::integer) {
+            into.integers.push(source.integers[cast<usize>(from)]);
+        } else {
+            std::str t = source.texts[cast::truncate<usize>(source.integers[cast<usize>(from)])].as_str();
+            into.integers.push(std::modeling::text_index(mut into, t));
+        }
+    }
+
+    // The index of `t` in a text attribute's table (added when it isn't there)
+    private i32 text_index(mut std::modeling::attribute& a, std::str t) {
+        for (usize i : 0..a.texts.length()) {
+            if (a.texts[i].as_str() == t) { return cast::truncate<i32>(i); }
+        }
+        a.texts.push(std::string::from(t));
+        return cast::truncate<i32>(a.texts.length() - 1);
+    }
+
+    // Keeps the elements of `a` that `keep` (new index per old one, none: gone) says, in their new order
+    private void remap(mut std::modeling::attribute& a, std::span<u32> keep, u32 kept) {
+        if (a.kind == std::modeling::attribute_kind::number) {
+            usize w = cast<usize>(a.width);
+            mut std::darray<f32> out = std::darray<f32>::with_capacity(cast<usize>(kept) * w);
+            for (usize i : 0..cast<usize>(kept) * w) { out.push(0.0); }
+            for (usize old : 0..keep.length()) {
+                if (keep[old] == std::modeling::none) { continue; }
+                for (usize c : 0..w) { out[cast<usize>(keep[old]) * w + c] = a.numbers[old * w + c]; }
+            }
+            a.numbers = move out;
+        } else {
+            mut std::darray<i32> out = std::darray<i32>::with_capacity(cast<usize>(kept));
+            for (u32 i : 0..kept) { out.push(0); }
+            for (usize old : 0..keep.length()) {
+                if (keep[old] != std::modeling::none) { out[cast<usize>(keep[old])] = a.integers[old]; }
+            }
+            a.integers = move out;
+        }
+    }
+
+    // The same for a group's bits
+    private void remap_group(mut std::modeling::group& g, std::span<u32> keep, u32 kept) {
+        mut std::darray<u64> out = default;
+        for (u32 i : 0..(kept + 63) / 64) { out.push(0); }
+        for (usize old : 0..keep.length()) {
+            if (keep[old] == std::modeling::none) { continue; }
+            usize word = old / 64;
+            if (word >= g.bits.length() || ((g.bits[word] >> cast<u64>(old % 64)) & 1) == 0) { continue; }
+            u32 n = keep[old];
+            out[cast<usize>(n / 64)] = out[cast<usize>(n / 64)] | (cast<u64>(1) << cast<u64>(n % 64));
+        }
+        g.bits = move out;
+    }
+
+    // Makes `a`'s elements anew: element i is old element `from[i]`
+    private void gather(mut std::modeling::attribute& a, std::span<u32> from) {
+        if (a.kind == std::modeling::attribute_kind::number) {
+            usize w = cast<usize>(a.width);
+            mut std::darray<f32> out = std::darray<f32>::with_capacity(from.length() * w);
+            for (u32 old : from) {
+                for (usize c : 0..w) { out.push(a.numbers[cast<usize>(old) * w + c]); }
+            }
+            a.numbers = move out;
+        } else {
+            mut std::darray<i32> out = std::darray<i32>::with_capacity(from.length());
+            for (u32 old : from) { out.push(a.integers[cast<usize>(old)]); }
+            a.integers = move out;
+        }
+    }
+
+    // The same for a group's bits
+    private void gather_group(mut std::modeling::group& g, std::span<u32> from) {
+        mut std::darray<u64> out = default;
+        for (usize i : 0..(from.length() + 63) / 64) { out.push(0); }
+        for (usize i : 0..from.length()) {
+            usize old = cast<usize>(from[i]);
+            usize word = old / 64;
+            if (word < g.bits.length() && ((g.bits[word] >> cast<u64>(old % 64)) & 1) != 0) {
+                out[i / 64] = out[i / 64] | (cast<u64>(1) << cast<u64>(i % 64));
+            }
+        }
+        g.bits = move out;
+    }
+
+    std::modeling::edges edges_of(std::modeling::geometry& g) {
+        u32 vertices = g.vertex_count();
+        mut std::modeling::edges out = std::modeling::edges{};
+        out.primitive_of = std::darray<u32>::with_capacity(cast<usize>(vertices));
+        out.next = std::darray<u32>::with_capacity(cast<usize>(vertices));
+        out.twin = std::darray<u32>::with_capacity(cast<usize>(vertices));
+        for (u32 i : 0..vertices) {
+            out.primitive_of.push(0);
+            out.next.push(i);
+            out.twin.push(std::modeling::none);
+        }
+        for (u32 p : 0..g.primitive_count()) {
+            u32 first = g.first_vertex(p);
+            u32 n = g.size_of(p);
+            bool loop = g.is_closed(p);
+            for (u32 i : 0..n) {
+                out.primitive_of[cast<usize>(first + i)] = p;
+                if (i + 1 < n) { out.next[cast<usize>(first + i)] = first + i + 1; }
+                else if (loop) { out.next[cast<usize>(first + i)] = first; }
+            }
+        }
+        // the edge (a, b) of one half-edge is (b, a) of its twin
+        mut std::hash_map<u64, u32> seen = std::hash_map<u64, u32>::with_capacity(cast<usize>(vertices));
+        for (u32 v : 0..vertices) {
+            u32 w = out.next[cast<usize>(v)];
+            if (w == v) { continue; }
+            u64 a = cast<u64>(g.vertex_points[cast<usize>(v)]);
+            u64 b = cast<u64>(g.vertex_points[cast<usize>(w)]);
+            seen.insert((a << 32) | b, v);
+        }
+        for (u32 v : 0..vertices) {
+            u32 w = out.next[cast<usize>(v)];
+            if (w == v) { continue; }
+            u64 a = cast<u64>(g.vertex_points[cast<usize>(v)]);
+            u64 b = cast<u64>(g.vertex_points[cast<usize>(w)]);
+            match (seen.get((b << 32) | a)) {
+                std::some(other) => { out.twin[cast<usize>(v)] = other; },
+                std::none => {},
+            }
+        }
+        return out;
+    }
+
+    void point_uses(std::modeling::geometry& g, mut std::darray<u32>& start, mut std::darray<u32>& uses) {
+        u32 points = g.point_count();
+        start.clear();
+        for (u32 i : 0..points + 1) { start.push(0); }
+        for (u32 p : g.vertex_points.as_span()) { start[cast<usize>(p) + 1] += 1; }
+        for (u32 i : 0..points) { start[cast<usize>(i) + 1] += start[cast<usize>(i)]; }
+        uses.clear();
+        for (u32 v : 0..g.vertex_count()) { uses.push(0); }
+        mut std::darray<u32> filled = start.clone();
+        for (u32 v : 0..g.vertex_count()) {
+            usize p = cast<usize>(g.vertex_points[cast<usize>(v)]);
+            uses[cast<usize>(filled[p])] = v;
+            filled[p] += 1;
+        }
+    }
+
+    struct handle {
+        bool valid() { return index != std::modeling::none; }
+    }
+
+    struct geometry {
+        std::modeling::geometry clone() {
+            return std::modeling::geometry{
+                .positions = positions.clone(),
+                .vertex_points = vertex_points.clone(),
+                .starts = starts.clone(),
+                .closed = closed.clone(),
+                .attributes = attributes.clone(),
+                .groups = groups.clone(),
+            };
+        }
+
+        u32 point_count() { return cast::truncate<u32>(positions.length()); }
+        u32 vertex_count() { return cast::truncate<u32>(vertex_points.length()); }
+        u32 primitive_count() { return cast::truncate<u32>(starts.length()); }
+
+        u32 count_of(std::modeling::owner o) {
+            return match (o) {
+                std::modeling::owner::point => point_count(),
+                std::modeling::owner::vertex => vertex_count(),
+                std::modeling::owner::primitive => primitive_count(),
+                std::modeling::owner::detail => 1,
+            };
+        }
+
+        u32 add_point(std::math::vec3 at) mut {
+            positions.push(at);
+            for (mut std::modeling::attribute& a : attributes.as_mut_span()) {
+                if (a.owner == std::modeling::owner::point) { std::modeling::grow(mut a); }
+            }
+            return cast::truncate<u32>(positions.length() - 1);
+        }
+
+        u32 add_polygon(std::span<u32> points) mut {
+            starts.push(vertex_count());
+            closed.push(1);
+            for (u32 p : points) {
+                vertex_points.push(p);
+                for (mut std::modeling::attribute& a : attributes.as_mut_span()) {
+                    if (a.owner == std::modeling::owner::vertex) { std::modeling::grow(mut a); }
+                }
+            }
+            for (mut std::modeling::attribute& a : attributes.as_mut_span()) {
+                if (a.owner == std::modeling::owner::primitive) { std::modeling::grow(mut a); }
+            }
+            return primitive_count() - 1;
+        }
+
+        u32 add_polyline(std::span<u32> points) mut {
+            u32 p = add_polygon(points);
+            closed[cast<usize>(p)] = 0;
+            return p;
+        }
+
+        u32 first_vertex(u32 p) {
+            if (p >= primitive_count()) { return vertex_count(); }
+            return starts[cast<usize>(p)];
+        }
+
+        u32 size_of(u32 p) { return first_vertex(p + 1) - first_vertex(p); }
+        bool is_closed(u32 p) { return closed[cast<usize>(p)] != 0; }
+        u32 point_of(u32 p, u32 i) { return vertex_points[cast<usize>(first_vertex(p) + i)]; }
+
+        std::math::vec3 primitive_normal(u32 p) {
+            u32 n = size_of(p);
+            mut std::math::vec3 sum = std::math::vec3::zero();
+            for (u32 i : 0..n) {
+                std::math::vec3 a = positions[cast<usize>(point_of(p, i))];
+                std::math::vec3 b = positions[cast<usize>(point_of(p, (i + 1) % n))];
+                sum.x += (a.y - b.y) * (a.z + b.z);
+                sum.y += (a.z - b.z) * (a.x + b.x);
+                sum.z += (a.x - b.x) * (a.y + b.y);
+            }
+            f32 l = std::math::length(sum);
+            return if (l > 1.0e-12) { sum / l } else { std::math::vec3::zero() };
+        }
+
+        std::math::vec3 primitive_center(u32 p) {
+            u32 n = size_of(p);
+            mut std::math::vec3 sum = std::math::vec3::zero();
+            for (u32 i : 0..n) { sum = sum + positions[cast<usize>(point_of(p, i))]; }
+            return if (n > 0) { sum / cast::round<f32>(n) } else { sum };
+        }
+
+        f32 primitive_area(u32 p) {
+            u32 n = size_of(p);
+            if (n < 3) { return 0.0; }
+            mut std::math::vec3 sum = std::math::vec3::zero();
+            std::math::vec3 o = positions[cast<usize>(point_of(p, 0))];
+            for (u32 i : 1..n - 1) {
+                sum = sum + std::math::cross(positions[cast<usize>(point_of(p, i))] - o, positions[cast<usize>(point_of(p, i + 1))] - o);
+            }
+            return 0.5 * std::math::length(sum);
+        }
+
+        std::math::aabb<f32> bounds() { return std::math::aabb<f32>::from_points(positions.as_span()); }
+
+        std::modeling::handle add_attribute(std::modeling::owner o, std::str name, u32 width, std::span<f32> fallback) mut {
+            u32 w = width.clamp(1, 4);
+            std::modeling::handle there = find(o, name);
+            if (there.valid()) {
+                std::modeling::attribute& a = attributes[cast<usize>(there.index)];
+                if (a.kind == std::modeling::attribute_kind::number && a.width == w) { return there; }
+                remove_attribute(o, name);
+            }
+            mut std::modeling::attribute a = std::modeling::attribute{ .name = std::string::from(name), .owner = o,
+                .kind = std::modeling::attribute_kind::number, .width = w };
+            for (u32 c : 0..w) { a.fallback.push(if (cast<usize>(c) < fallback.length()) { fallback[cast<usize>(c)] } else { 0.0 }); }
+            for (u32 i : 0..count_of(o)) { std::modeling::grow(mut a); }
+            attributes.push(move a);
+            return std::modeling::handle{ .index = cast::truncate<u32>(attributes.length() - 1) };
+        }
+
+        std::modeling::handle add_integer_attribute(std::modeling::owner o, std::str name, i32 fallback) mut {
+            std::modeling::handle there = find(o, name);
+            if (there.valid()) {
+                if (attributes[cast<usize>(there.index)].kind == std::modeling::attribute_kind::integer) { return there; }
+                remove_attribute(o, name);
+            }
+            mut std::modeling::attribute a = std::modeling::attribute{ .name = std::string::from(name), .owner = o,
+                .kind = std::modeling::attribute_kind::integer, .fallback_integer = fallback };
+            for (u32 i : 0..count_of(o)) { std::modeling::grow(mut a); }
+            attributes.push(move a);
+            return std::modeling::handle{ .index = cast::truncate<u32>(attributes.length() - 1) };
+        }
+
+        std::modeling::handle add_text_attribute(std::modeling::owner o, std::str name, std::str fallback) mut {
+            std::modeling::handle there = find(o, name);
+            if (there.valid()) {
+                if (attributes[cast<usize>(there.index)].kind == std::modeling::attribute_kind::text) { return there; }
+                remove_attribute(o, name);
+            }
+            mut std::modeling::attribute a = std::modeling::attribute{ .name = std::string::from(name), .owner = o,
+                .kind = std::modeling::attribute_kind::text };
+            a.fallback_integer = std::modeling::text_index(mut a, fallback);
+            for (u32 i : 0..count_of(o)) { std::modeling::grow(mut a); }
+            attributes.push(move a);
+            return std::modeling::handle{ .index = cast::truncate<u32>(attributes.length() - 1) };
+        }
+
+        std::modeling::handle find(std::modeling::owner o, std::str name) {
+            for (usize i : 0..attributes.length()) {
+                if (attributes[i].owner == o && attributes[i].name.as_str() == name) {
+                    return std::modeling::handle{ .index = cast::truncate<u32>(i) };
+                }
+            }
+            return std::modeling::handle{};
+        }
+
+        std::modeling::handle find_any(std::str name) {
+            std::array<std::modeling::owner, 4> order = [std::modeling::owner::vertex, std::modeling::owner::point,
+                std::modeling::owner::primitive, std::modeling::owner::detail];
+            for (std::modeling::owner o : order) {
+                std::modeling::handle h = find(o, name);
+                if (h.valid()) { return h; }
+            }
+            return std::modeling::handle{};
+        }
+
+        void remove_attribute(std::modeling::owner o, std::str name) mut {
+            attributes.retain([o, name](std::modeling::attribute& a) { return !(a.owner == o && a.name.as_str() == name); });
+        }
+
+        f32 get_f32(std::modeling::handle h, u32 i) {
+            std::modeling::attribute& a = attributes[cast<usize>(h.index)];
+            return a.numbers[cast<usize>(i) * cast<usize>(a.width)];
+        }
+
+        std::math::vec2 get_vec2(std::modeling::handle h, u32 i) {
+            std::modeling::attribute& a = attributes[cast<usize>(h.index)];
+            usize at = cast<usize>(i) * cast<usize>(a.width);
+            return std::math::vec2::make(a.numbers[at], if (a.width > 1) { a.numbers[at + 1] } else { 0.0 });
+        }
+
+        std::math::vec3 get_vec3(std::modeling::handle h, u32 i) {
+            std::modeling::attribute& a = attributes[cast<usize>(h.index)];
+            usize at = cast<usize>(i) * cast<usize>(a.width);
+            return std::math::vec3::make(a.numbers[at], if (a.width > 1) { a.numbers[at + 1] } else { 0.0 },
+                if (a.width > 2) { a.numbers[at + 2] } else { 0.0 });
+        }
+
+        std::math::vec4 get_vec4(std::modeling::handle h, u32 i) {
+            std::modeling::attribute& a = attributes[cast<usize>(h.index)];
+            usize at = cast<usize>(i) * cast<usize>(a.width);
+            return std::math::vec4::make(a.numbers[at], if (a.width > 1) { a.numbers[at + 1] } else { 0.0 },
+                if (a.width > 2) { a.numbers[at + 2] } else { 0.0 }, if (a.width > 3) { a.numbers[at + 3] } else { 1.0 });
+        }
+
+        i32 get_i32(std::modeling::handle h, u32 i) { return attributes[cast<usize>(h.index)].integers[cast<usize>(i)]; }
+
+        std::str get_text(std::modeling::handle h, u32 i) {
+            std::modeling::attribute& a = attributes[cast<usize>(h.index)];
+            return a.texts[cast::truncate<usize>(a.integers[cast<usize>(i)])].as_str();
+        }
+
+        void set_f32(std::modeling::handle h, u32 i, f32 v) mut {
+            mut std::modeling::attribute& a = attributes[cast<usize>(h.index)];
+            a.numbers[cast<usize>(i) * cast<usize>(a.width)] = v;
+        }
+
+        void set_vec2(std::modeling::handle h, u32 i, std::math::vec2 v) mut {
+            mut std::modeling::attribute& a = attributes[cast<usize>(h.index)];
+            usize at = cast<usize>(i) * cast<usize>(a.width);
+            a.numbers[at] = v.x;
+            if (a.width > 1) { a.numbers[at + 1] = v.y; }
+        }
+
+        void set_vec3(std::modeling::handle h, u32 i, std::math::vec3 v) mut {
+            mut std::modeling::attribute& a = attributes[cast<usize>(h.index)];
+            usize at = cast<usize>(i) * cast<usize>(a.width);
+            a.numbers[at] = v.x;
+            if (a.width > 1) { a.numbers[at + 1] = v.y; }
+            if (a.width > 2) { a.numbers[at + 2] = v.z; }
+        }
+
+        void set_vec4(std::modeling::handle h, u32 i, std::math::vec4 v) mut {
+            mut std::modeling::attribute& a = attributes[cast<usize>(h.index)];
+            usize at = cast<usize>(i) * cast<usize>(a.width);
+            a.numbers[at] = v.x;
+            if (a.width > 1) { a.numbers[at + 1] = v.y; }
+            if (a.width > 2) { a.numbers[at + 2] = v.z; }
+            if (a.width > 3) { a.numbers[at + 3] = v.w; }
+        }
+
+        void set_i32(std::modeling::handle h, u32 i, i32 v) mut { attributes[cast<usize>(h.index)].integers[cast<usize>(i)] = v; }
+
+        void set_text(std::modeling::handle h, u32 i, std::str v) mut {
+            mut std::modeling::attribute& a = attributes[cast<usize>(h.index)];
+            a.integers[cast<usize>(i)] = std::modeling::text_index(mut a, v);
+        }
+
+        u32 add_group(std::modeling::owner o, std::str name) mut {
+            match (find_group(o, name)) {
+                std::some(g) => return g,
+                std::none => {},
+            }
+            mut std::modeling::group g = std::modeling::group{ .name = std::string::from(name), .owner = o };
+            for (u32 i : 0..(count_of(o) + 63) / 64) { g.bits.push(0); }
+            groups.push(move g);
+            return cast::truncate<u32>(groups.length() - 1);
+        }
+
+        std::option<u32> find_group(std::modeling::owner o, std::str name) {
+            for (usize i : 0..groups.length()) {
+                if (groups[i].owner == o && groups[i].name.as_str() == name) { return std::some(cast::truncate<u32>(i)); }
+            }
+            return std::none;
+        }
+
+        void set_in_group(u32 group, u32 i, bool in) mut {
+            mut std::modeling::group& g = groups[cast<usize>(group)];
+            usize word = cast<usize>(i / 64);
+            while (g.bits.length() <= word) { g.bits.push(0); }
+            u64 mask = cast<u64>(1) << cast<u64>(i % 64);
+            g.bits[word] = if (in) { g.bits[word] | mask } else { g.bits[word] & ~mask };
+        }
+
+        bool in_group(u32 group, u32 i) {
+            std::modeling::group& g = groups[cast<usize>(group)];
+            usize word = cast<usize>(i / 64);
+            return word < g.bits.length() && ((g.bits[word] >> cast<u64>(i % 64)) & 1) != 0;
+        }
+
+        bool selected(std::modeling::owner o, std::str name, u32 i) {
+            if (name.is_empty()) { return true; }
+            return match (find_group(o, name)) {
+                std::some(g) => in_group(g, i),
+                std::none => false,
+            };
+        }
+
+        void keep_primitives(std::span<bool> keep) mut {
+            mut std::darray<u32> vertex_from = default;
+            mut std::darray<u32> new_starts = default;
+            mut std::darray<u8> new_closed = default;
+            mut std::darray<u32> primitive_from = default;
+            for (u32 p : 0..primitive_count()) {
+                if (cast<usize>(p) >= keep.length() || !keep[cast<usize>(p)]) { continue; }
+                new_starts.push(cast::truncate<u32>(vertex_from.length()));
+                new_closed.push(closed[cast<usize>(p)]);
+                primitive_from.push(p);
+                for (u32 i : 0..size_of(p)) { vertex_from.push(first_vertex(p) + i); }
+            }
+            rebuild_primitives(vertex_from.as_span(), new_starts.as_span(), new_closed.as_span(), primitive_from.as_span());
+            remove_unused_points();
+        }
+
+        void rebuild_primitives(std::span<u32> vertex_from, std::span<u32> new_starts, std::span<u8> new_closed,
+            std::span<u32> primitive_from) mut {
+            mut std::darray<u32> new_vertex_points = std::darray<u32>::with_capacity(vertex_from.length());
+            for (u32 v : vertex_from) { new_vertex_points.push(vertex_points[cast<usize>(v)]); }
+            for (mut std::modeling::attribute& a : attributes.as_mut_span()) {
+                if (a.owner == std::modeling::owner::vertex) { std::modeling::gather(mut a, vertex_from); }
+                else if (a.owner == std::modeling::owner::primitive) { std::modeling::gather(mut a, primitive_from); }
+            }
+            for (mut std::modeling::group& g : groups.as_mut_span()) {
+                if (g.owner == std::modeling::owner::primitive) { std::modeling::gather_group(mut g, primitive_from); }
+            }
+            vertex_points = move new_vertex_points;
+            starts = std::darray<u32>::from(new_starts);
+            closed = std::darray<u8>::from(new_closed);
+        }
+
+        void remove_unused_points() mut {
+            mut std::darray<u32> point_map = default;
+            for (u32 i : 0..point_count()) { point_map.push(std::modeling::none); }
+            for (u32 p : vertex_points.as_span()) { point_map[cast<usize>(p)] = 0; }
+            mut u32 kept = 0;
+            for (mut u32& item : point_map.as_mut_span()) {
+                if (item != std::modeling::none) {
+                    item = kept;
+                    kept += 1;
+                }
+            }
+            if (kept == point_count()) { return; }
+            mut std::darray<std::math::vec3> new_positions = std::darray<std::math::vec3>::with_capacity(cast<usize>(kept));
+            for (usize i : 0..point_map.length()) {
+                if (point_map[i] != std::modeling::none) { new_positions.push(positions[i]); }
+            }
+            for (mut u32& p : vertex_points.as_mut_span()) { p = point_map[cast<usize>(p)]; }
+            for (mut std::modeling::attribute& a : attributes.as_mut_span()) {
+                if (a.owner == std::modeling::owner::point) { std::modeling::remap(mut a, point_map.as_span(), kept); }
+            }
+            for (mut std::modeling::group& g : groups.as_mut_span()) {
+                if (g.owner == std::modeling::owner::point) { std::modeling::remap_group(mut g, point_map.as_span(), kept); }
+            }
+            positions = move new_positions;
+        }
+
+        void append(std::modeling::geometry& other) mut {
+            u32 points_before = point_count();
+            u32 vertices_before = vertex_count();
+            u32 prims_before = primitive_count();
+            // attributes only the other one has: here with their fallback
+            for (std::modeling::attribute& theirs : other.attributes.as_span()) {
+                if (find(theirs.owner, theirs.name.as_str()).valid()) { continue; }
+                if (theirs.kind == std::modeling::attribute_kind::number) {
+                    add_attribute(theirs.owner, theirs.name.as_str(), theirs.width, theirs.fallback.as_span());
+                } else if (theirs.kind == std::modeling::attribute_kind::integer) {
+                    add_integer_attribute(theirs.owner, theirs.name.as_str(), theirs.fallback_integer);
+                } else {
+                    add_text_attribute(theirs.owner, theirs.name.as_str(), theirs.texts[cast::truncate<usize>(theirs.fallback_integer)].as_str());
+                }
+            }
+            for (std::math::vec3 p : other.positions.as_span()) { positions.push(p); }
+            for (u32 p : other.vertex_points.as_span()) { vertex_points.push(p + points_before); }
+            for (u32 s : other.starts.as_span()) { starts.push(s + vertices_before); }
+            for (u8 c : other.closed.as_span()) { closed.push(c); }
+            for (mut std::modeling::attribute& a : attributes.as_mut_span()) {
+                if (a.owner == std::modeling::owner::detail) { continue; }
+                u32 added = other.count_of(a.owner);
+                std::modeling::handle theirs = other.find(a.owner, a.name.as_str());
+                bool same = theirs.valid() && other.attributes[cast<usize>(theirs.index)].kind == a.kind
+                    && other.attributes[cast<usize>(theirs.index)].width == a.width;
+                for (u32 i : 0..added) {
+                    if (same) { std::modeling::push_from(mut a, other.attributes[cast<usize>(theirs.index)], i); }
+                    else { std::modeling::grow(mut a); }
+                }
+            }
+            for (std::modeling::group& theirs : other.groups.as_span()) {
+                u32 g = add_group(theirs.owner, theirs.name.as_str());
+                u32 offset = if (theirs.owner == std::modeling::owner::point) { points_before } else { prims_before };
+                for (u32 i : 0..other.count_of(theirs.owner)) {
+                    usize word = cast<usize>(i / 64);
+                    if (word < theirs.bits.length() && ((theirs.bits[word] >> cast<u64>(i % 64)) & 1) != 0) {
+                        set_in_group(g, offset + i, true);
+                    }
+                }
+            }
+        }
+
+        void copy_element(std::modeling::owner o, u32 from, u32 to) mut {
+            for (mut std::modeling::attribute& a : attributes.as_mut_span()) {
+                if (a.owner != o) { continue; }
+                if (a.kind == std::modeling::attribute_kind::number) {
+                    usize w = cast<usize>(a.width);
+                    for (usize c : 0..w) { a.numbers[cast<usize>(to) * w + c] = a.numbers[cast<usize>(from) * w + c]; }
+                } else {
+                    a.integers[cast<usize>(to)] = a.integers[cast<usize>(from)];
+                }
+            }
+        }
+
+        std::option<std::string> problem() {
+            if (closed.length() != starts.length()) { return std::some(std::string::from("primitives and their closed flags differ")); }
+            for (u32 p : 0..primitive_count()) {
+                if (first_vertex(p) > first_vertex(p + 1)) { return std::some(std::format(f"primitive {p} starts after the next one")); }
+            }
+            for (u32 v : vertex_points.as_span()) {
+                if (v >= point_count()) { return std::some(std::format(f"a vertex points at point {v} of {point_count()}")); }
+            }
+            for (std::modeling::attribute& a : attributes.as_span()) {
+                if (std::modeling::elements_of(a) != count_of(a.owner)) {
+                    return std::some(std::format(f"attribute {a.name.as_str()} has {std::modeling::elements_of(a)} elements for {count_of(a.owner)}"));
+                }
+            }
+            return std::none;
+        }
+    }
+
+    bool is_collider(std::modeling::geometry& g, u32 p) {
+        return match (g.find_group(std::modeling::owner::primitive, std::modeling::collider_group)) {
+            std::some(group) => g.in_group(group, p),
+            std::none => false,
+        };
+    }
+}

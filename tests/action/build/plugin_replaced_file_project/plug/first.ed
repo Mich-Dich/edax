@@ -1,0 +1,12 @@
+import std;
+import api::shape;
+
+struct first_shape : shape {
+    std::string text() override { return std::string::from("made by the first build"); }
+}
+
+@std::plugin_entry
+class first_maker : maker {
+    static first_maker make() { return first_maker{}; }
+    std::shared_ptr<shape> make_shape() mut override { return std::shared_ptr<first_shape>::make(first_shape{}); }
+}

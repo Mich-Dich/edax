@@ -1,0 +1,9 @@
+import std;
+namespace build {
+    compile_time void build(mut std::build::graph& g) {
+        // the program's root file stands next to the library's: `core/entry_point.ed` is the program's own module
+        std::build::target core = g.add_shared_library(std::build::edax_target{ .name = "core", .root = "core/core.ed" });
+        std::build::target app = g.add_executable(std::build::edax_target{ .name = "app", .root = "core/entry_point.ed" });
+        g.link(app, core);
+    }
+}

@@ -1,0 +1,3 @@
+// RUN: edaxc run --root=%S/shared_library_values_project --out-dir=%t app
+// Large structs by value, as arguments and results, between a program, a shared Edax library and a plugin: by direct
+// calls, methods and interfaces implemented on each side.

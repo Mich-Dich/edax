@@ -1,0 +1,59 @@
+// A renderer's command buffer: 20 frames in which 1M commands (an enum with payloads) are recorded
+// into one darray and then replayed against the state a graphics API would hold, skipping binds
+// that change nothing.
+import std;
+
+enum command : u8 {
+    set_pipeline(u32),
+    bind_material(u32),
+    set_scissor(u64),
+    push_constant(u32),
+    draw(u64),
+    clear_depth,
+}
+
+i32 main() {
+    mut std::darray<command> buffer = default;
+    mut u32 seed = 3141;
+    mut u64 triangles = 0;
+    mut u64 binds = 0;
+    mut u64 skipped = 0;
+    mut u64 check = 0;
+    for (u32 frame : 0..20) {
+        buffer.clear();
+        for (u32 i : 0..1000000) {
+            seed = seed *% 1664525 +% 1013904223;
+            u32 r = seed >> 8;
+            u32 pick = r % 16;
+            if (pick < 2) { buffer.push(command::set_pipeline((r >> 4) % 12)); }
+            else if (pick < 6) { buffer.push(command::bind_material((r >> 4) % 40)); }
+            else if (pick < 7) { buffer.push(command::set_scissor((cast<u64>(r) << 20) | cast<u64>(i))); }
+            else if (pick < 9) { buffer.push(command::push_constant(r >> 5)); }
+            else if (pick < 15) { buffer.push(command::draw((cast<u64>(r >> 4) << 32) | cast<u64>(r % 3000 + 3))); }
+            else { buffer.push(command::clear_depth); }
+        }
+        mut u32 pipeline = 0xffffffff;
+        mut u32 material = 0xffffffff;
+        mut u64 scissor = 0;
+        mut u32 constant = 0;
+        for (command& c : buffer) {
+            match (c) {
+                command::set_pipeline(p) => {
+                    if (p == pipeline) { skipped += 1; } else { pipeline = p; material = 0xffffffff; binds += 1; }
+                },
+                command::bind_material(m) => {
+                    if (m == material) { skipped += 1; } else { material = m; binds += 1; }
+                },
+                command::set_scissor(s) => { scissor = s; },
+                command::push_constant(v) => { constant = v; },
+                command::draw(d) => {
+                    triangles += (d & 0xffffffff) / 3;
+                    check = (check ^ (d >> 32) ^ scissor) *% 31 +% cast<u64>(pipeline ^ material ^ constant);
+                },
+                command::clear_depth => { check = check *% 3 +% 1; },
+            }
+        }
+    }
+    std::println(f"{triangles} {binds} {skipped} {check}");
+    return 0;
+}

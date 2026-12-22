@@ -1,0 +1,67 @@
+// RUN: edaxc run %s
+// std::graph: a graph's file read and written, expressions, the order of a run and its keys
+import std;
+
+compile_time std::str source = "// A small graph\nscript {\n    description = \"Builds the boat\";\n}\nparameter speed {\n    type = f32;\n    value = 4;\n    min = 0;\n    max = 20;\n    tooltip = \"How fast it goes\";\n}\nvariable built {\n    type = bool;\n    value = false;\n}\nnode 1 on_start at (0, 0) {\n}\nnode 2 set_procedural_mesh at (240, 0) called \"the hull\" {\n    recipe = \"boat/boat.gpgraph\";\n}\nnode 3 number at (0, 120) split (o0) {\n    value = 2.5;\n}\nstep 1 -> 2;\nlink 3 -> 2.0;\nlink 3.1 -> 2.length;\ncomment 4 at (-20, -60) size (780, 200) color #00000080 holds (1, 2) \"The start\";\n";
+
+std::option<std::graph::value> names(std::str name, bool detail) {
+
+    if (detail) { return std::none; }
+    if (name == "speed") { return std::some(std::graph::value::number(4.0)); }
+    if (name == "label") { return std::some(std::graph::value::of_text("oak")); }
+    return std::none;
+}
+
+void show(std::str text) {
+
+    match (std::graph::evaluate(text, names)) {
+        std::ok(v) => { std::println(f"{text} = {v.to_text().as_str()}"); },
+        std::error(why) => { std::println(f"{text}: {why.as_str()}"); },
+    }
+}
+
+i32 main() {
+
+    // A document from its text, and the same document from the text written again
+    std::graph::document doc = std::graph::read_document(source).expect("a graph");
+    std::println(f"{doc.nodes.length()} nodes, {doc.links.length()} links, {doc.steps.length()} steps, {doc.comments.length()} comments");
+    std::println(f"{doc.parameters.length()} parameters, {doc.variables.length()} variables");
+    std::println(f"node 2: {doc.find(2).expect("node 2").kind.as_str()}, recipe {doc.setting(2, "recipe").expect("a recipe").as_str()}");
+    std::println(f"description: {doc.block_entry("script", "description").expect("a description").as_str()}");
+    std::println(f"into node 2, input 0: {doc.links_into(2, 0).length()} link");
+
+    std::string written = std::graph::write_document(doc);
+    std::graph::document again = std::graph::read_document(written.as_str()).expect("the written graph");
+    std::string twice = std::graph::write_document(again);
+    std::println(f"written twice the same: {written.as_str() == twice.as_str()}");
+
+    match (std::graph::read_document("node one on_start at (0, 0) {\n}\n")) {
+        std::ok(broken) => { std::println("a broken file was read"); },
+        std::error(p) => { std::println(f"broken file: line {p.line}"); },
+    }
+
+    // Expressions
+    std::println(f"plain: {std::graph::is_expression("2.5")}, expression: {std::graph::is_expression("$speed * 2")}");
+    show("1 + 2 * 3");
+    show("$speed * 2");
+    show("$missing + 1");
+
+    // The order of a run: 0 and 1 feed 2, 2 feeds 3
+    std::array<std::graph::edge, 3> edges = [std::graph::edge{ .from = 0, .to = 2 }, std::graph::edge{ .from = 1, .to = 2 }, std::graph::edge{ .from = 2, .to = 3 }];
+    match (std::graph::waves(4, edges.as_span())) {
+        std::ok(order) => {
+            for (std::darray<u32>& wave : order) { std::println(f"wave of {wave.length()}, first {wave[0]}"); }
+        },
+        std::error(node) => { std::println(f"cycle at {node}"); },
+    }
+    std::array<std::graph::edge, 2> loop_edges = [std::graph::edge{ .from = 0, .to = 1 }, std::graph::edge{ .from = 1, .to = 0 }];
+    match (std::graph::waves(2, loop_edges.as_span())) {
+        std::ok(order) => { std::println("a cycle was ordered"); },
+        std::error(node) => { std::println("a cycle is refused"); },
+    }
+
+    // Keys
+    std::println(f"key of a text is its stable hash: {std::graph::key_of_text("oak") == std::stable_hash::of_text("oak")}");
+    std::println(f"mixing keeps the order: {std::graph::mix(1, 2) != std::graph::mix(2, 1)}");
+    return 0;
+}

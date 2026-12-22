@@ -1,0 +1,121 @@
+// The Edax standard library: module std::settings (settings.md).
+//
+// The settings of a program, kept in a file a person can read and shown in its settings windows: one registry for the
+// whole program. Each part of the program (a plugin, a subsystem) registers a struct of its settings; its fields are
+// shown and edited by reflection (std::ui's inspect_fields and its field annotations: @std::ui::range,
+// @std::ui::tooltip, ...), on the page and in the window it names, and the part reads them back whenever it wants:
+//
+//     @std::settings::page{ .title = "Renderer", .window = "game" }
+//     struct render_settings { @std::ui::unit{ .text = "m" } f32 draw_distance = 2000.0; bool shadows = true; }
+//
+//     std::settings::add<render_settings>(mut settings);                  // once, when the part starts
+//     render_settings now = settings.get<render_settings>();              // any time; version<T>() says if it changed
+//
+// The values are kept in one std::config file, a line per field (`<type>.<field> = <value>`): bool, numbers, enums
+// without payloads, strings and std::math::color (`#RRGGBBAA`) are kept, other fields keep their defaults.
+// Each kept field is described in `entry.fields` (label, tooltip, group, how it is edited) and read and set
+// as its text (field_text, set_field_text), so a tool can draw them as its own rows. Lines of types nobody
+// registered (a part that isn't running), comments and the order of the file stay as they are. A part's entries can
+// be dropped when its code is unloaded (forget_code).
+//
+// Loaded when a program names `std::settings`.
+import std;
+
+namespace std::settings {
+    // On a settings struct: its title and the settings window it shows in, by a name the program chooses ("game",
+    // "editor"; "": the program has one settings window)
+    annotation(std::meta::target::type)
+    struct page {
+        std::static_str                             title = "";             // "": the type's name, as a label
+        std::static_str                             note = "";              // a sentence about it
+        std::static_str                             window = "";
+    }
+
+    // How a kept field is edited
+    enum field_control : u8 {
+        toggle,                                     // bool
+        slider,                                     // a number with a @std::ui::range
+        number,                                     // a number without one
+        choice,                                     // an enum
+        text,                                       // a string
+        color,                                      // a std::math::color
+    }
+
+    // A kept field as a settings window shows it: its name in the file, its label (@std::ui::label or from the name), its
+    // tooltip and group, how it is edited, its range (sliders), whether it is a whole number and an enum's alternatives
+    // (their names in the file)
+    struct field_about {
+        std::string                                 name = default;
+        std::string                                 label = default;
+        std::string                                 tooltip = default;
+        std::string                                 group = default;
+        std::settings::field_control                control = std::settings::field_control::text;
+        f64                                         min = 0.0;
+        f64                                         max = 0.0;
+        bool                                        whole = false;
+        std::darray<std::string>                    choices = default;
+    }
+
+    // A registered settings struct, its value kept as std::archive bytes
+    struct entry {
+        u64                                         id = 0;                 // std::meta::type_id
+        std::static_str                             type_name = "";
+        std::string                                 title = default;
+        std::string                                 note = default;
+        std::static_str                             window = "";
+        std::darray<u8>                             value = default;
+        u64                                         version = 1;            // grows with every change
+        // draws the value (the std::ui::immediate::scope and the entry as std::any_mut) and writes it back when edited
+        std::fn_ptr<std::ui::edit(std::any_mut, std::any_mut)> draw;
+        // the kept fields, in order
+        std::darray<std::settings::field_about>     fields = default;
+        // the value's lines for the file
+        std::fn_ptr<std::string(std::any_ref)> to_text;
+        // reads the file's lines (a std::config::file, as std::any_ref) into the value
+        std::fn_ptr<void(std::any_mut, std::any_ref)> from_text;
+    }
+
+    // Every registered settings struct, in the order they came
+    class registry {
+        static std::settings::registry make();
+
+        // Reads the values kept in `file` (what is registered later takes its values from there) and saves there
+        void load(std::filesystem::path file) mut;
+
+        // Writes every value to the file `load` named; what went wrong otherwise
+        std::result<void, std::string> save() mut;
+
+        std::span<std::settings::entry> entries();
+
+        // The value of the settings struct T: its defaults until it is registered
+        template<type T>
+        T get();
+
+        // How often T changed (0: not registered): read it again when this grows
+        template<type T>
+        u64 version();
+
+        // Sets the value of T (registered) and saves it
+        template<type T>
+        void set(T value) mut;
+
+        // Draws entry `i` into `s` (a settings window); an edit is kept and saved at once
+        std::ui::edit draw(usize i, mut std::ui::immediate::scope& s) mut;
+        // The value of kept field `field` of entry `i` as the file writes it ("" when there is none)
+        std::string field_text(usize i, usize field);
+        // Sets kept field `field` of entry `i` from `text` (as the file writes it; left as it is when it doesn't read) and
+        // saves
+        void set_field_text(usize i, usize field, std::str text) mut;
+
+        // For add: puts `entry` in (replacing one of its type), its value from the file's lines when they are there
+        void insert(std::settings::entry entry) mut;
+
+        // Drops the entries whose code `owns` says belongs to an unloaded plugin; how many went
+        template<type F>
+        usize forget_code(F owns) mut;
+    }
+
+    // Registers the settings struct T (its @page says where it shows), with the code of the caller
+    template<type T>
+    void add(mut std::settings::registry& registry);
+}

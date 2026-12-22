@@ -16,13 +16,11 @@ namespace bad {
     u32 peek() { return bad::sum(); }
 
     class handed : api::item {
-    public:
         u32 value() override { return state.sum; }
     }
 
     @std::plugin_entry
     class plugin : api::store {
-    public:
         u32 total() override {
             state.reads += 1;
             return state.sum;

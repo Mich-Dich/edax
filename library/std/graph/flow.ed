@@ -1,0 +1,450 @@
+// The Edax standard library: module std::graph::flow (see flow.edh).
+import std;
+
+// hot code: optimized in every build, debug included
+@std::optimize{ .level = std::build::optimization::speed };
+
+namespace std::graph {
+    // How deep data nodes may pull each other (a file whose links go round in a circle stops there)
+    private compile_time u32 pull_depth = 256;
+
+    // The node call of node `id` (kind `kind`): its inputs pulled and its settings worked out
+    private template<type H>
+    std::result<std::graph::node_call, std::graph::flow_problem> call_of(std::graph::document& doc, std::graph::library& lib,
+        mut std::graph::flow_state& state, std::graph::node& n, std::graph::node_kind& kind, u32 depth, mut H& host) {
+        mut std::graph::node_call call = std::graph::node_call{ .node = n.id, .kind = n.kind.clone(), .written = n.settings.clone() };
+        // the inputs, by pin: an input taking many links gets a list of them
+        mut std::hash_map<std::string, std::graph::value> named = default;
+        for (usize i : 0..kind.inputs.length()) {
+            std::graph::pin& p = kind.inputs[i];
+            std::darray<std::graph::link> into = doc.links_into(n.id, cast::truncate<u32>(i));
+            mut std::darray<std::graph::value> got = default;
+            for (std::graph::link& l : into) {
+                std::graph::value v = std::graph::pull_link(doc, lib, mut state, l, depth + 1, mut host)?;
+                got.push(move v);
+            }
+            std::graph::value v = if (p.many) { std::graph::value::list(got.clone()) }
+                else if (got.is_empty()) { std::graph::value::number(0.0) } else { got[0].clone() };
+            call.linked.push(!got.is_empty());
+            named.insert(p.name.clone(), v.clone());
+            call.inputs.push(move v);
+        }
+        // the settings: the kind's (written or their defaults) and, for a kind open to any, the others written
+        mut std::darray<std::string> names = default;
+        for (std::graph::setting_spec& s : kind.settings) { names.push(s.name.clone()); }
+        if (kind.open_settings) {
+            for (std::graph::setting& s : n.settings) { if (!names.contains(s.name)) { names.push(s.name.clone()); } }
+            for (std::graph::link& l : doc.links) {
+                if (l.to == n.id && !l.setting.is_empty() && !l.setting.as_str().contains(".") && !names.contains(l.setting)) { names.push(l.setting.clone()); }
+            }
+        }
+        call.names = names.clone();
+        for (std::string& name : names) {
+            match (doc.setting_link(n.id, name.as_str())) {
+                std::some(l) => {
+                    std::graph::value v = std::graph::pull_link(doc, lib, mut state, l, depth + 1, mut host)?;
+                    call.settings.insert(name.clone(), std::graph::with_parts(doc, lib, mut state, n.id, name.as_str(), move v, depth, mut host)?);
+                    continue;
+                },
+                std::none => {},
+            }
+            mut std::string text = match (kind.setting_named(name.as_str())) {
+                std::some(spec) => spec.text.clone(),
+                std::none => std::string{},
+            };
+            for (std::graph::setting& s : n.settings) { if (s.name == name) { text = s.text.clone(); } }
+            bool is_text = match (kind.setting_named(name.as_str())) {
+                std::some(spec) => spec.value_type.as_str() == "string",
+                std::none => false,
+            };
+            std::graph::value v = if (std::graph::is_expression(text.as_str())) {
+                match (std::graph::evaluate(text.as_str(), [&state, &named](std::str key, bool detail) -> std::option<std::graph::value> {
+                    if (detail) { return std::none; }
+                    std::string k = std::string::from(key);
+                    match (named.get(k)) { std::some(v) => return std::some(v.clone()), std::none => {}, }
+                    match (state.variables.get(k)) { std::some(v) => return std::some(v.clone()), std::none => {}, }
+                    match (state.parameters.get(k)) { std::some(v) => return std::some(v.clone()), std::none => {}, }
+                    return std::none;
+                })) {
+                    std::ok(v) => move v,
+                    std::error(why) => return std::error(std::graph::flow_problem{ .node = n.id, .message = std::format(f"{name.as_str()} = {text.as_str()}: {why.as_str()}") }),
+                }
+            } else {
+                match (std::graph::read_plain(text.as_str())) {
+                    std::some(v) => if (is_text && !v.is_text()) { std::graph::value::of_text(text.as_str()) } else { move v },
+                    // a bare word is a text (a path, a name)
+                    std::none => std::graph::value::of_text(std::text::unquoted(text.as_str()).as_str()),
+                }
+            };
+            call.settings.insert(name.clone(), std::graph::with_parts(doc, lib, mut state, n.id, name.as_str(), move v, depth, mut host)?);
+        }
+        return std::ok(move call);
+    }
+
+    // `v` (setting `name` of node `id`) with the values linked into its parts ("size.x", "place.location") in their places
+    private template<type H>
+    std::result<std::graph::value, std::graph::flow_problem> with_parts(std::graph::document& doc, std::graph::library& lib,
+        mut std::graph::flow_state& state, u64 id, std::str name, std::graph::value v, u32 depth, mut H& host) {
+        mut std::graph::value out = move v;
+        for (std::graph::link& l : doc.links) {
+            if (l.to != id || !l.setting.as_str().starts_with(name) || l.setting.length() < name.length() + 2) { continue; }
+            if (l.setting.as_str().byte(name.length()) != 46) { continue; }
+            std::str p = l.setting.as_str().slice(name.length() + 1, l.setting.length());
+            if (p.contains(".")) { continue; }
+            std::graph::value part = std::graph::pull_link(doc, lib, mut state, l, depth + 1, mut host)?;
+            out = std::graph::with_part_value(move out, p, move part);
+        }
+        return std::ok(move out);
+    }
+
+    // The value link `l` brings: a data node's output worked out now, a step node's as it last gave it
+    private template<type H>
+    std::result<std::graph::value, std::graph::flow_problem> pull_link(std::graph::document& doc, std::graph::library& lib,
+        mut std::graph::flow_state& state, std::graph::link& l, u32 depth, mut H& host) {
+        std::graph::value whole = std::graph::pull_at(doc, lib, mut state, l.from, l.output, depth, mut host)?;
+        if (l.part.is_empty()) { return std::ok(move whole); }
+        // a part: a vector's by its letter, a map's (a transform's) by its name
+        std::str p = l.part.as_str();
+        match (std::graph::part_of_value(whole, p)) {
+            std::some(got) => return std::ok(move got),
+            std::none => {},
+        }
+        return std::error(std::graph::flow_problem{ .node = l.to, .message = std::format(f"the link from {l.from} takes part {p}, which its value hasn't got") });
+    }
+
+    private template<type H>
+    std::result<std::graph::value, std::graph::flow_problem> pull_at(std::graph::document& doc, std::graph::library& lib,
+        mut std::graph::flow_state& state, u64 id, u32 output, u32 depth, mut H& host) {
+        if (depth > std::graph::pull_depth) {
+            return std::error(std::graph::flow_problem{ .node = id, .message = std::string::from("the data links go round in a circle") });
+        }
+        std::graph::node n = match (doc.find(id)) {
+            std::some(found) => found.clone(),
+            std::none => return std::error(std::graph::flow_problem{ .node = id, .message = std::format(f"there is no node {id}") }),
+        };
+        std::graph::node_kind kind = match (lib.find(n.kind.as_str())) {
+            std::some(k) => k.clone(),
+            std::none => return std::error(std::graph::flow_problem{ .node = id, .message = std::format(f"there is no node kind {n.kind.as_str()}") }),
+        };
+        if (kind.dot) {
+            // a reroute: what comes into it
+            std::darray<std::graph::link> into = doc.links_into(id, 0);
+            if (into.is_empty()) { return std::error(std::graph::flow_problem{ .node = id, .message = std::string::from("nothing links into this reroute") }); }
+            return std::graph::pull_link(doc, lib, mut state, into[0], depth + 1, mut host);
+        }
+        if (!kind.is_data()) {
+            // a step node (or an event): what it gave when it last ran
+            match (state.outputs.get(id)) {
+                std::some(given) => {
+                    if (cast<usize>(output) < given.length()) { return std::ok(given[cast<usize>(output)].clone()); }
+                    return std::error(std::graph::flow_problem{ .node = id, .message = std::format(f"{n.kind.as_str()} {id} gave no output {output}") });
+                },
+                std::none => return std::error(std::graph::flow_problem{ .node = id,
+                    .message = std::format(f"{n.kind.as_str()} {id} hasn't run yet: a value from a step node comes after the line ran it") }),
+            }
+        }
+        state.runs += 1;
+        if (state.runs > state.limit) {
+            return std::error(std::graph::flow_problem{ .node = id, .message = std::format(f"more than {state.limit} node runs: a loop that doesn't end") });
+        }
+        mut std::graph::node_call call = std::graph::call_of(doc, lib, mut state, n, kind, depth, mut host)?;
+        if (std::graph::is_flow_node(n.kind.as_str())) {
+            std::graph::run_flow_data(mut state, mut call)?;
+        } else {
+            match (host.run_node(mut call)) {
+                std::ok(_) => {},
+                std::error(why) => return std::error(std::graph::flow_problem{ .node = id, .message = move why }),
+            }
+        }
+        if (cast<usize>(output) < call.outputs.length()) { return std::ok(call.outputs[cast<usize>(output)].clone()); }
+        return std::error(std::graph::flow_problem{ .node = id, .message = std::format(f"{n.kind.as_str()} {id} gave no output {output}") });
+    }
+
+    // Runs the line from `start` until it ends
+    private template<type H>
+    std::result<void, std::graph::flow_problem> run_line(std::graph::document& doc, std::graph::library& lib,
+        mut std::graph::flow_state& state, std::option<u64> start, mut H& host) {
+        mut std::option<u64> at = start;
+        while (at is std::some(id)) {
+            state.runs += 1;
+            if (state.runs > state.limit) {
+                return std::error(std::graph::flow_problem{ .node = id, .message = std::format(f"more than {state.limit} node runs: a loop that doesn't end") });
+            }
+            std::graph::node n = match (doc.find(id)) {
+                std::some(found) => found.clone(),
+                std::none => return std::error(std::graph::flow_problem{ .node = id, .message = std::format(f"a step goes to node {id}, which isn't there") }),
+            };
+            std::graph::node_kind kind = match (lib.find(n.kind.as_str())) {
+                std::some(k) => k.clone(),
+                std::none => return std::error(std::graph::flow_problem{ .node = id, .message = std::format(f"there is no node kind {n.kind.as_str()}") }),
+            };
+            // a reroute passes the line on
+            if (kind.dot) {
+                at = doc.step_from(id, 0);
+                continue;
+            }
+            mut std::graph::node_call call = std::graph::call_of(doc, lib, mut state, n, kind, 0, mut host)?;
+            std::str k = n.kind.as_str();
+            if (k == "for" || k == "while") {
+                // the body line again and again, then on along "completed"
+                mut u64 index = 0;
+                while (true) {
+                    if (k == "for") {
+                        f64 count = call.inputs[0].numbers[0];
+                        if (cast::round<f64>(index) >= count) { break; }
+                    } else {
+                        // the condition pulled again before every pass
+                        std::graph::node_call again = std::graph::call_of(doc, lib, mut state, n, kind, 0, mut host)?;
+                        if (!again.inputs[0].truth()) { break; }
+                    }
+                    mut std::darray<std::graph::value> gave = default;
+                    gave.push(std::graph::value::number(cast::round<f64>(index)));
+                    state.outputs.insert(id, move gave);
+                    std::graph::run_line(doc, lib, mut state, doc.step_from(id, 0), mut host)?;
+                    index += 1;
+                    if (state.runs > state.limit) { break; }
+                }
+                at = doc.step_from(id, 1);
+                continue;
+            }
+            if (k == "sequence") {
+                // each of its lines in turn
+                for (u32 out : 0..cast::truncate<u32>(kind.step_outs.length())) {
+                    std::graph::run_line(doc, lib, mut state, doc.step_from(id, out), mut host)?;
+                }
+                at = std::none;
+                continue;
+            }
+            if (std::graph::is_flow_node(k)) {
+                std::graph::run_flow_step(mut state, mut call)?;
+            } else {
+                match (host.run_node(mut call)) {
+                    std::ok(_) => {},
+                    std::error(why) => return std::error(std::graph::flow_problem{ .node = id, .message = move why }),
+                }
+            }
+            state.outputs.insert(id, call.outputs.clone());
+            at = doc.step_from(id, call.go);
+        }
+        return std::ok();
+    }
+
+    // The variable a variable node reads or sets: its setting `variable` (files of before: `name`)
+    private std::string variable_of(std::graph::node_call& call) {
+        std::string named = call.setting_text("variable");
+        return if (named.is_empty()) { call.setting_text("name") } else { named };
+    }
+
+    // A flow data node worked out: value, formula, get_variable
+    private std::result<void, std::graph::flow_problem> run_flow_data(mut std::graph::flow_state& state, mut std::graph::node_call& call) {
+        std::str k = call.kind.as_str();
+        if (k == "value") {
+            call.outputs.push(call.setting("value").value_or(std::graph::value::number(0.0)));
+        } else if (k == "formula") {
+            call.outputs.push(call.setting("formula").value_or(std::graph::value::number(0.0)));
+        } else if (k == "get_variable") {
+            std::string name = std::graph::variable_of(call);
+            match (state.variables.get(name)) {
+                std::some(v) => call.outputs.push(v.clone()),
+                std::none => match (state.parameters.get(name)) {
+                    std::some(v) => call.outputs.push(v.clone()),
+                    std::none => return std::error(std::graph::flow_problem{ .node = call.node, .message = std::format(f"there is no variable {name.as_str()}") }),
+                },
+            }
+        }
+        return std::ok();
+    }
+
+    // A flow step node run: set_variable, branch
+    private std::result<void, std::graph::flow_problem> run_flow_step(mut std::graph::flow_state& state, mut std::graph::node_call& call) {
+        std::str k = call.kind.as_str();
+        if (k == "set_variable") {
+            std::string name = std::graph::variable_of(call);
+            if (!state.variables.contains(name) && !state.parameters.contains(name)) {
+                return std::error(std::graph::flow_problem{ .node = call.node, .message = std::format(f"there is no variable {name.as_str()}") });
+            }
+            std::graph::value v = if (call.linked[0]) { call.inputs[0].clone() } else { call.setting("value").value_or(std::graph::value::number(0.0)) };
+            if (state.variables.contains(name)) { state.variables.insert(name.clone(), v.clone()); }
+            else { state.parameters.insert(name.clone(), v.clone()); }
+            call.outputs.push(move v);
+        } else if (k == "branch") {
+            call.go = if (call.inputs[0].truth()) { 0 } else { 1 };
+        }
+        return std::ok();
+    }
+
+    // A node kind of the flow nodes
+    private std::graph::node_kind flow_kind(std::str name, std::str title, std::str category, std::str description) {
+        return std::graph::node_kind{ .name = std::string::from(name), .title = std::string::from(title), .category = std::string::from(category),
+            .description = std::string::from(description) };
+    }
+
+    template<type H>
+    std::result<void, std::graph::flow_problem> run_from(std::graph::document& doc, std::graph::library& lib,
+        mut std::graph::flow_state& state, u64 entry, std::darray<std::graph::value> given, mut H& host) {
+        return std::graph::run_from_step(doc, lib, mut state, entry, 0, move given, mut host);
+    }
+
+    template<type H>
+    std::result<void, std::graph::flow_problem> run_from_step(std::graph::document& doc, std::graph::library& lib,
+        mut std::graph::flow_state& state, u64 entry, u32 out, std::darray<std::graph::value> given, mut H& host) {
+        state.runs = 0;
+        state.outputs.insert(entry, move given);
+        return std::graph::run_line(doc, lib, mut state, doc.step_from(entry, out), mut host);
+    }
+
+    template<type H>
+    std::result<std::graph::value, std::graph::flow_problem> pull_output(std::graph::document& doc, std::graph::library& lib,
+        mut std::graph::flow_state& state, u64 id, u32 output, mut H& host) {
+        return std::graph::pull_at(doc, lib, mut state, id, output, 0, mut host);
+    }
+
+    std::graph::node_kind shape_variable_node(std::graph::document& doc, std::graph::node& n, std::graph::node_kind kind) {
+        mut std::graph::node_kind out = move kind;
+        std::str k = n.kind.as_str();
+        if (k != "get_variable" && k != "set_variable") { return out; }
+        mut std::string name = default;
+        for (std::graph::setting& s : n.settings) {
+            if (s.name.as_str() == "variable" || (name.is_empty() && s.name.as_str() == "name")) { name = std::text::unquoted(s.text.as_str()); }
+        }
+        if (name.is_empty()) { return out; }
+        std::option<std::string> typed = match (doc.variable_named(name.as_str())) {
+            std::some(v) => std::some(v.value_type.clone()),
+            std::none => match (doc.parameter_named(name.as_str())) {
+                std::some(p) => std::some(p.value_type.clone()),
+                std::none => std::none,
+            },
+        };
+        out.title = if (k == "get_variable") { name.clone() } else { std::format(f"Set {name.as_str()}") };
+        match (typed) {
+            std::some(t) => {
+                for (mut std::graph::pin& p : out.inputs.as_mut_span()) { p.value_type = t.clone(); }
+                for (mut std::graph::pin& p : out.outputs.as_mut_span()) { p.value_type = t.clone(); }
+                for (mut std::graph::setting_spec& s : out.settings.as_mut_span()) { if (s.name.as_str() == "value") { s.value_type = t.clone(); } }
+            },
+            std::none => {},
+        }
+        return out;
+    }
+
+    void add_flow_nodes(mut std::graph::library& lib) {
+        std::graph::pin any_value = std::graph::pin{ .name = std::string::from("value") };
+
+        mut std::graph::node_kind value = std::graph::flow_kind("value", "Value", "Values", "A value written on the node (or worked out from an expression)");
+        value.settings.push(std::graph::setting_spec{ .name = std::string::from("value"), .value_type = std::string::from(std::graph::any_type),
+            .text = std::string::from("0"), .tooltip = std::string::from("A number, (x, y, z), \"a text\", true, [a list]; or an expression with $names") });
+        value.outputs.push(any_value.clone());
+        lib.add(move value);
+
+        mut std::graph::node_kind formula = std::graph::flow_kind("formula", "Formula", "Values", "An expression over its inputs $a to $d, the parameters and variables");
+        std::array<std::static_str, 4> letters = ["a", "b", "c", "d"];
+        for (std::static_str n : letters) { formula.inputs.push(std::graph::pin{ .name = std::string::from(n) }); }
+        formula.settings.push(std::graph::setting_spec{ .name = std::string::from("formula"), .value_type = std::string::from(std::graph::any_type),
+            .text = std::string::from("$a"), .tooltip = std::string::from("For example $a * 2 + $speed, max($a, $b), $a > 3") });
+        formula.outputs.push(std::graph::pin{ .name = std::string::from("result") });
+        lib.add(move formula);
+
+        // which variable: chosen in the add menu, not shown (shape_variable_node gives the node its variable's type and name)
+        std::graph::setting_spec which = std::graph::setting_spec{ .name = std::string::from("variable"), .value_type = std::string::from("string"),
+            .tooltip = std::string::from("The variable's name"), .hidden = true };
+        std::graph::setting_spec which_before = std::graph::setting_spec{ .name = std::string::from("name"), .value_type = std::string::from("string"),
+            .tooltip = std::string::from("The variable's name (files of before)"), .hidden = true };
+        mut std::graph::node_kind get = std::graph::flow_kind("get_variable", "Get variable", "Variables", "What a variable (or a parameter) holds now");
+        get.settings.push(which.clone());
+        get.settings.push(which_before.clone());
+        get.outputs.push(any_value.clone());
+        lib.add(move get);
+
+        mut std::graph::node_kind set = std::graph::flow_kind("set_variable", "Set variable", "Variables", "Puts a value into a variable");
+        set.step_in = true;
+        set.step_outs.push(std::string::from("then"));
+        set.inputs.push(any_value.clone());
+        set.settings.push(which.clone());
+        set.settings.push(which_before.clone());
+        set.settings.push(std::graph::setting_spec{ .name = std::string::from("value"), .value_type = std::string::from(std::graph::any_type),
+            .text = std::string::from("0"), .tooltip = std::string::from("What it gets when nothing is linked into the input") });
+        set.outputs.push(any_value.clone());
+        lib.add(move set);
+
+        mut std::graph::node_kind branch = std::graph::flow_kind("branch", "Branch", "Flow", "Goes on along true or false");
+        branch.step_in = true;
+        branch.step_outs.push(std::string::from("true"));
+        branch.step_outs.push(std::string::from("false"));
+        branch.inputs.push(std::graph::pin{ .name = std::string::from("condition"), .value_type = std::string::from("bool") });
+        lib.add(move branch);
+
+        mut std::graph::node_kind sequence = std::graph::flow_kind("sequence", "Sequence", "Flow", "Runs its lines one after the other");
+        sequence.step_in = true;
+        std::array<std::static_str, 4> lines = ["then 1", "then 2", "then 3", "then 4"];
+        for (std::static_str n : lines) { sequence.step_outs.push(std::string::from(n)); }
+        lib.add(move sequence);
+
+        mut std::graph::node_kind for_kind = std::graph::flow_kind("for", "For", "Flow", "Runs its body line `count` times, then goes on along completed");
+        for_kind.step_in = true;
+        for_kind.step_outs.push(std::string::from("body"));
+        for_kind.step_outs.push(std::string::from("completed"));
+        for_kind.inputs.push(std::graph::pin{ .name = std::string::from("count"), .value_type = std::string::from("u32") });
+        for_kind.outputs.push(std::graph::pin{ .name = std::string::from("index"), .value_type = std::string::from("u32") });
+        lib.add(move for_kind);
+
+        mut std::graph::node_kind while_kind = std::graph::flow_kind("while", "While", "Flow", "Runs its body line while the condition holds, then goes on along completed");
+        while_kind.step_in = true;
+        while_kind.step_outs.push(std::string::from("body"));
+        while_kind.step_outs.push(std::string::from("completed"));
+        while_kind.inputs.push(std::graph::pin{ .name = std::string::from("condition"), .value_type = std::string::from("bool") });
+        while_kind.outputs.push(std::graph::pin{ .name = std::string::from("index"), .value_type = std::string::from("u32") });
+        lib.add(move while_kind);
+    }
+
+    std::result<void, std::graph::flow_problem> run_flow_node(mut std::graph::flow_state& state, mut std::graph::node_call& call) {
+        std::str k = call.kind.as_str();
+        if (k == "value" || k == "formula" || k == "get_variable") { return std::graph::run_flow_data(mut state, mut call); }
+        return std::graph::run_flow_step(mut state, mut call);
+    }
+
+    bool is_flow_node(std::str kind) {
+        return kind == "value" || kind == "formula" || kind == "get_variable" || kind == "set_variable" || kind == "branch"
+            || kind == "sequence" || kind == "for" || kind == "while";
+    }
+
+    std::darray<u64> entries_of(std::graph::document& doc, std::str kind) {
+        mut std::darray<u64> out = default;
+        for (std::graph::node& n : doc.nodes) { if (n.kind.as_str() == kind) { out.push(n.id); } }
+        return out;
+    }
+
+    struct node_call {
+        std::option<std::graph::value> setting(std::str name) {
+            std::string key = std::string::from(name);
+            match (this.settings.get(key)) {
+                std::some(v) => return std::some(v.clone()),
+                std::none => return std::none,
+            }
+        }
+
+        std::string setting_text(std::str name) {
+            match (this.setting(name)) {
+                std::some(v) => return if (v.is_text()) { v.text.clone() } else { v.to_text() },
+                std::none => return std::string{},
+            }
+        }
+    }
+
+    struct flow_state {
+        static std::graph::flow_state start(std::graph::document& doc, std::span<std::graph::setting> set) {
+            mut std::graph::flow_state out = std::graph::flow_state{};
+            for (std::graph::parameter& p : doc.parameters) {
+                mut std::string text = p.text.clone();
+                for (std::graph::setting& s : set) { if (s.name == p.name) { text = s.text.clone(); } }
+                std::graph::value v = std::graph::read_plain(text.as_str()).value_or(std::graph::value::of_text(std::text::unquoted(text.as_str()).as_str()));
+                out.parameters.insert(p.name.clone(), move v);
+            }
+            for (std::graph::variable& v : doc.variables) {
+                std::graph::value start = if (v.text.is_empty()) { std::graph::value::number(0.0) }
+                    else { std::graph::read_plain(v.text.as_str()).value_or(std::graph::value::of_text(std::text::unquoted(v.text.as_str()).as_str())) };
+                out.variables.insert(v.name.clone(), move start);
+            }
+            return out;
+        }
+    }
+}

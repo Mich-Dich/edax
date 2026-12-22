@@ -7,13 +7,11 @@ namespace core {
     }
 
     class circle : shape {
-    public:
         static circle make(f64 r);
         f64 area() override;
     }
 
     class counter {
-    public:
         static counter make(std::str label);
         u32 bump() mut;
         std::str label();

@@ -263,9 +263,11 @@ namespace std::ui::immediate {
         // (scope.edit_next_field), and how the last text field ended (scope.text_done, scope.text_editing).
         std::string     next_hint = default;
         bool            edit_next = false;
-        // The next two-column menu item is the chosen one (scope.choose_next_item), and the box of an item to bring
-        // into view: the scroll area it is in scrolls to it when it ends.
+        // The next two-column menu item is the chosen one (scope.choose_next_item), the last item chosen so (brought
+        // into view once, when it became the chosen one, so the list can be scrolled away from it), and the box of an
+        // item to bring into view: the scroll area it is in scrolls to it when it ends.
         bool            choose_next = false;
+        u64             chosen_item = 0;
         std::option<std::ui::rect> reveal = std::none;
         bool            last_text_done = false;
         bool            last_text_editing = false;

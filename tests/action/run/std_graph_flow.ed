@@ -1,0 +1,121 @@
+// RUN: edaxc run %s
+// std::graph::flow: a graph run along its step line by a host with nodes of its own
+import std;
+
+// A host that knows two nodes of its own: `say` (a step node writing down its text) and `twice` (a data node)
+struct test_host {
+
+    std::darray<std::string>                        said = default;
+
+    std::result<void, std::string> run_node(mut std::graph::node_call& call) mut {
+
+        if (call.kind.as_str() == "say") {
+            this.said.push(call.setting_text("text"));
+            return std::ok();
+        }
+        if (call.kind.as_str() == "twice") {
+            call.outputs.push(std::graph::value::number(call.inputs[0].numbers[0] * 2.0));
+            return std::ok();
+        }
+        if (call.kind.as_str() == "on_start") { return std::ok(); }
+        return std::error(std::format(f"no node {call.kind.as_str()}"));
+    }
+}
+
+
+std::graph::library test_library() {
+
+    mut std::graph::library lib = std::graph::library{ .rules = std::graph::graph_rules{ .kind = std::string::from("test") } };
+    std::graph::add_value_types(mut lib);
+    std::graph::add_flow_nodes(mut lib);
+    lib.add(std::graph::node_kind{ .name = std::string::from("on_start"), .title = std::string::from("On start"), .category = std::string::from("Events"),
+        .step_outs = std::darray<std::string>::from([std::string::from("then")]), .entry = true, .unique = true });
+    mut std::graph::node_kind say = std::graph::node_kind{ .name = std::string::from("say"), .title = std::string::from("Say"), .step_in = true };
+    say.step_outs.push(std::string::from("then"));
+    say.settings.push(std::graph::setting_spec{ .name = std::string::from("text"), .value_type = std::string::from("string") });
+    lib.add(move say);
+    mut std::graph::node_kind twice = std::graph::node_kind{ .name = std::string::from("twice"), .title = std::string::from("Twice") };
+    twice.inputs.push(std::graph::pin{ .name = std::string::from("a"), .value_type = std::string::from("f32") });
+    twice.outputs.push(std::graph::pin{ .name = std::string::from("result"), .value_type = std::string::from("f32") });
+    lib.add(move twice);
+    return lib;
+}
+
+
+i32 main() {
+
+    // ---- the file: read, written back the same ----
+    std::str text = "// A test graph\nscript {\n    description = \"counts\";\n}\nparameter times {\n    type = u32;\n    value = 3;\n    min = 1;\n    max = 9;\n    tooltip = \"How often\";\n}\nvariable total {\n    type = f32;\n    value = 0;\n}\nnode 1 on_start at (0, 0) {\n}\nnode 2 for at (240, 0) called \"each time\" {\n}\nnode 3 set_variable at (480, 0) {\n    name = total;\n    value = $total + 1;\n}\nnode 4 say at (720, 0) {\n    text = \"total \" + $total;\n}\nnode 5 get_variable at (0, 160) split (o0) {\n    name = times;\n}\nnode 6 twice at (240, 160) {\n}\nnode 7 say at (480, 160) {\n}\nstep 1 -> 2;\nstep 2 -> 3;\nstep 2.1 -> 4;\nstep 4 -> 7;\nlink 5 -> 2.0;\nlink 6 -> 7.text;\nlink 5 -> 6.0;\ncomment 8 at (-20, -60) size (780, 200) color #00000080 holds (1, 2) \"The loop\";\n";
+    std::graph::document doc = std::graph::read_document(text).expect("the graph reads");
+    run_time check (doc.nodes.length() == 7 && doc.steps.length() == 4 && doc.links.length() == 3 && doc.comments.length() == 1) else "everything read";
+    run_time check (doc.next_id == 9 && doc.header.as_str() == "// A test graph\n") else "the next id and the header";
+    run_time check (doc.block_entry("script", "description").expect("there").as_str() == "\"counts\"") else "the kind's block";
+    run_time check (doc.parameters[0].value_type.as_str() == "u32" && doc.parameters[0].tooltip.as_str() == "How often") else "a parameter";
+    run_time check (std::graph::write_document(doc).as_str() == text) else "written back the same";
+
+    // ---- the library's checks ----
+    std::graph::library lib = test_library();
+    run_time check (std::graph::check(doc, lib).is_empty()) else "a good graph has no findings";
+    mut std::graph::document bad = doc.clone();
+    bad.add_node("on_start", std::math::vec2::make(0.0, 400.0));
+    bad.add_node("teleport", std::math::vec2::make(0.0, 500.0));
+    bad.steps.push(std::graph::step{ .from = 5, .out = 0, .to = 1 });
+    std::darray<std::graph::finding> found = std::graph::check(bad, lib);
+    run_time check (found.length() == 4) else f"a second start, an unknown kind, a step from a data node's missing output into an event ({found.length()})";
+    run_time check (lib.links_into("u32", "f32") && lib.links_into("any", "string") && !lib.links_into("string", "f32")) else "numbers link into numbers";
+
+    // ---- editing ----
+    mut std::graph::document edit = doc.clone();
+    run_time check (edit.connect(6, 0, 5, 0, false).is_error()) else "a link that goes round in a circle is refused";
+    run_time check (edit.connect_step(4, 0, 2).is_error()) else "so is a step line in a circle";
+    edit.remove_node(6);
+    run_time check (edit.links.length() == 1 && edit.find(6).is_none()) else "a node goes with its links";
+
+    std::darray<std::graph::setting> no_settings = default;
+
+    // ---- a run: three times round the loop, then the totals said ----
+    mut test_host host = test_host{};
+    mut std::graph::flow_state state = std::graph::flow_state::start(doc, no_settings.as_span());
+    match (std::graph::run_from(doc, lib, mut state, 1, std::darray<std::graph::value>{}, mut host)) {
+        std::ok(_) => {},
+        std::error(p) => {
+            std::println(f"run stopped at {p.node}: {p.message.as_str()}");
+            return 1;
+        },
+    }
+    run_time check (state.variables.get(std::string::from("total")).expect("there").numbers[0] == 3.0) else "the body ran 3 times";
+    run_time check (host.said.length() == 2 && host.said[0].as_str() == "total 3" && host.said[1].as_str() == "6") else "said after the loop, a data node's value";
+
+    // parameters set from outside (an entity's own values)
+    std::darray<std::graph::setting> own = std::darray<std::graph::setting>::from([std::graph::setting{ .name = std::string::from("times"), .text = std::string::from("5") }]);
+    mut std::graph::flow_state five = std::graph::flow_state::start(doc, own.as_span());
+    mut test_host other = test_host{};
+    std::graph::run_from(doc, lib, mut five, 1, std::darray<std::graph::value>{}, mut other).expect("runs");
+    run_time check (other.said[0].as_str() == "total 5") else "a parameter set from outside";
+
+    // a loop that doesn't end stops at the limit, at its node
+    mut std::graph::document forever = std::graph::read_document("node 1 on_start at (0, 0) {\n}\nnode 2 while at (0, 0) {\n}\nnode 3 value at (0, 0) {\n    value = true;\n}\nstep 1 -> 2;\nlink 3 -> 2.0;\n").expect("reads");
+    mut std::graph::flow_state endless = std::graph::flow_state::start(forever, no_settings.as_span());
+    endless.limit = 1000;
+    mut test_host quiet = test_host{};
+    match (std::graph::run_from(forever, lib, mut endless, 1, std::darray<std::graph::value>{}, mut quiet)) {
+        std::ok(_) => {
+            std::println("an endless loop ended");
+            return 1;
+        },
+        std::error(p) => { run_time check (p.message.as_str().contains("doesn't end")) else "it says why"; },
+    }
+
+    // a step node's value before it ran is an error
+    std::graph::document early = std::graph::read_document("node 1 on_start at (0, 0) {\n}\nnode 2 say at (0, 0) {\n}\nnode 3 say at (0, 0) {\n}\nstep 1 -> 2;\nlink 3 -> 2.text;\n").expect("reads");
+    mut std::graph::library with_output = lib.clone();
+    mut std::graph::node_kind say_out = with_output.find("say").expect("there").clone();
+    say_out.outputs.push(std::graph::pin{ .name = std::string::from("said"), .value_type = std::string::from("string") });
+    with_output.add(move say_out);
+    mut std::graph::flow_state early_state = std::graph::flow_state::start(early, no_settings.as_span());
+    mut test_host third = test_host{};
+    run_time check (std::graph::run_from(early, with_output, mut early_state, 1, std::darray<std::graph::value>{}, mut third).is_error()) else "a value from a step node that hasn't run";
+
+    std::println("std_graph_flow: everything passed");
+    return 0;
+}

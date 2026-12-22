@@ -1,0 +1,45 @@
+// Structs of 64 bytes passed and returned by value: three small functions (one of them recursive)
+// that take such structs and make new ones, called 10M times, with the results also stored into and
+// read back from a darray. Shows what copies the compiler leaves in.
+import std;
+
+struct big {
+    u64 a = 0;
+    u64 b = 0;
+    u64 c = 0;
+    u64 d = 0;
+    u64 e = 0;
+    u64 f = 0;
+    u64 g = 0;
+    u64 h = 0;
+}
+
+big mix(big x, big y) {
+    return big{ .a = x.a +% y.h, .b = x.b ^ y.g, .c = x.c *% 3 +% y.f, .d = x.d ^ (y.e >> 3), .e = x.e +% y.d, .f = x.f ^ y.c, .g = x.g +% (y.b << 1), .h = x.h ^ y.a };
+}
+
+big turn(big x) {
+    return big{ .a = x.h, .b = x.a +% 1, .c = x.b, .d = x.c ^ x.a, .e = x.d, .f = x.e +% x.b, .g = x.f, .h = x.g };
+}
+
+big descend(big x, u32 depth) {
+    if (depth == 0) { return turn(x); }
+    big below = descend(turn(x), depth - 1);
+    return mix(below, x);
+}
+
+i32 main() {
+    mut std::darray<big> ring = default;
+    ring.resize(1024, big{});
+    mut big acc = big{ .a = 1, .b = 2, .c = 3, .d = 4, .e = 5, .f = 6, .g = 7, .h = 8 };
+    for (u64 i : 0..10000000) {
+        acc = mix(descend(acc, 5), big{ .a = i, .e = i >> 2 });
+        usize slot = cast::truncate<usize>(i & 1023);
+        ring[slot] = acc;
+        acc = mix(acc, ring[cast::truncate<usize>((i *% 7) & 1023)]);
+    }
+    mut u64 sum = acc.a ^ acc.b ^ acc.c ^ acc.d ^ acc.e ^ acc.f ^ acc.g ^ acc.h;
+    for (big v : ring) { sum = sum +% v.a +% v.h; }
+    std::println(f"{sum}");
+    return 0;
+}

@@ -10,6 +10,6 @@ namespace build {
         g.output_dir(v1, "{build}/{mode}/plugins");
         g.output_dir(v2, "{build}/{mode}/plugins");
         g.output_dir(v3, "{build}/{mode}/plugins");
-        _ = g.add_executable(std::build::edax_target{ .name = "app", .root = "app/main.ed" });
+        g.add_executable(std::build::edax_target{ .name = "app", .root = "app/main.ed" });
     }
 }

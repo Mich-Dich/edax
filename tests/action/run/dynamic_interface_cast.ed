@@ -1,0 +1,43 @@
+// RUN: edaxc run %s
+// `cast::dynamic` between interfaces: an object is asked for another interface it implements, through
+// structs, classes with derived classes, instances of an interface template and std::unique_ptr.
+import std;
+interface module { std::static_str name(); }
+interface looper { u32 run(u32 n) mut; }
+interface painter { u32 paint(); }
+interface fancy : painter { u32 shine(); }
+template<type T>
+interface keyed { T key(); }
+struct plain : module, looper, keyed<u32> {
+    u32 count = 0;
+    std::static_str name() override { return "plain"; }
+    u32 run(u32 n) mut override { count += n; return count; }
+    u32 key() override { return 7; }
+}
+open class base : module { u32 v = 1; std::static_str name() override { return "base"; } virtual void f() mut {} ~base() {} }
+class derived : base, looper, fancy {
+    u32 run(u32 n) mut override { v += n; return v; }
+    u32 paint() override { return 5; } u32 shine() override { return 6; }
+    ~derived() {}
+}
+void show(mut module& m) {
+    bool is_painter = cast::dynamic<painter&>(m).is_some();
+    bool k32 = cast::dynamic<keyed<u32>&>(m).is_some();
+    bool k64 = cast::dynamic<keyed<u64>&>(m).is_some();
+    std::static_str n = m.name();
+    match (cast::dynamic<mut looper&>(mut m)) {
+        std::some(l) => { l.run(2); std::println(f"{n}: runs {l.run(3)}, paints {is_painter}, u32 {k32}, u64 {k64}"); },
+        std::none => std::println(f"{n}: doesn't run, paints {is_painter}, u32 {k32}, u64 {k64}"),
+    }
+}
+i32 main() {
+    mut plain p = plain{}; mut base b = base{}; mut derived d = derived{};
+    show(mut p); show(mut b); show(mut d);
+    mut std::darray<std::unique_ptr<module>> all = default;
+    all.push(std::unique_ptr<plain>::make(plain{}));
+    show(mut *all[0]);
+    fancy& f = d;
+    painter& up = f;
+    match (cast::dynamic<fancy&>(up)) { std::some(x) => std::println(f"{x.shine()}"), std::none => std::println("no"), }
+    return 0;
+}

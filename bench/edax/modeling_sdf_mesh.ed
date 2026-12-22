@@ -1,0 +1,25 @@
+// A distance field turned into a mesh (std::modeling): 24 spheres joined smoothly into one shape,
+// a box cut out of it, meshed with surface nets at a cell size of 0.08, as rocks and terrain pieces
+// are made.
+import std;
+namespace model = std::modeling;
+namespace m = std::math;
+
+i32 main() {
+    mut model::sdf shape = model::sdf_sphere(m::vec3::make(0.0, 0.0, 0.0), 1.0);
+    mut u32 seed = 606;
+    for (u32 i : 0..24) {
+        mut std::array<f32, 4> r = default;
+        for (usize k : 0..4) {
+            seed = seed *% 1664525 +% 1013904223;
+            r[k] = cast::round<f32>(seed >> 8) / 16777216.0;
+        }
+        model::sdf ball = model::sdf_sphere(m::vec3::make(r[0] * 4.0 - 2.0, r[1] * 2.0 - 1.0, r[2] * 4.0 - 2.0), 0.4 + r[3] * 0.6);
+        shape = model::sdf_combine(shape, ball, model::boolean_op::union, 0.3);
+    }
+    model::sdf cut = model::sdf_box(m::vec3::make(0.0, 1.2, 0.0), m::vec3::make(3.0, 0.5, 0.6), 0.05);
+    shape = model::sdf_combine(shape, cut, model::boolean_op::difference, 0.1);
+    model::geometry meshed = model::mesh_sdf(shape, 0.08);
+    std::println(f"{meshed.point_count()} {meshed.primitive_count()} {cast::truncate<i64>(model::volume_of(meshed) * 10.0)}");
+    return 0;
+}

@@ -39,8 +39,8 @@ target_include_directories(edax PUBLIC include)
 # filesystem.*. The first one is the core module.
 set(EDAX_STD_MODULES std filesystem env build build/mode build/shaders thread time trace trace/capture meta derive log parallel
     graphics windowing/core windowing/bindings windowing/x11 windowing
-    math math/ease math/noise math/pack geometry image text/font ui ui/opengl ui/immediate ui/platform ui/routing ui/plot ui/debug ui/dock ui/nodes ui/styled ui/display ui/profiler
-    args archive asset ecs event fsm process hot_reload audio/alsa audio/pipewire audio/samples audio/flac audio/vorbis audio/mp3 audio/formats audio audio/effects audio/synth audio/spatial audio/mixer ui/audio
+    text/scan config timing math math/ease math/noise math/pack geometry image text/font ui ui/opengl ui/immediate ui/platform ui/routing ui/plot ui/debug ui/dock ui/nodes ui/styled ui/display ui/profiler
+    args archive asset ecs ecs/edit settings graph/expression graph/document graph/library graph/runtime graph/flow graph/editor ui/files modeling/geometry modeling/ops modeling/curves modeling/solid modeling/sdf event fsm process hot_reload audio/alsa audio/pipewire audio/samples audio/flac audio/vorbis audio/mp3 audio/formats audio audio/effects audio/synth audio/spatial audio/mixer ui/audio
     graphics/vulkan/memory graphics/vulkan/device graphics/vulkan/resources graphics/vulkan/frames
     graphics/vulkan/descriptors graphics/vulkan/pipelines graphics/vulkan/raytracing graphics/graph graphics/graph/vulkan graphics/layout graphics/spirv graphics/shaders
     ui/vulkan)

@@ -1,0 +1,513 @@
+// The Edax standard library: module std::graph::document (see document.edh).
+import std;
+
+namespace std::graph {
+    // `text` without a ; at its end
+    private std::str unended(std::str text) {
+        std::str t = text.trim();
+        if (t.ends_with(";")) { return t.slice(0, t.length() - 1).trim(); }
+        return t;
+    }
+
+    // The (x, y) of a plain text
+    private std::option<std::math::vec2> pair_of(std::str text) {
+        match (std::graph::read_plain(text)) {
+            std::some(v) => return std::some(std::math::vec2::make(cast::round<f32>(v.numbers[0]), cast::round<f32>(v.numbers[1]))),
+            std::none => return std::none,
+        }
+    }
+
+    // The whole numbers of "(3, 4, 9)"
+    private std::option<std::darray<u64>> ids_of(std::str text) {
+        mut std::str inner = text.trim();
+        if (inner.starts_with("(")) { inner = inner.slice(1, inner.length()); }
+        if (inner.ends_with(")")) { inner = inner.slice(0, inner.length() - 1); }
+        mut std::darray<u64> out = default;
+        for (std::str part : inner.split(',')) {
+            if (part.trim().is_empty()) { continue; }
+            match (part.trim().parse<u64>()) {
+                std::some(n) => out.push(n),
+                std::none => return std::none,
+            }
+        }
+        return std::some(move out);
+    }
+
+    // A number of the file: the shortest text that reads back the same (canvas places rounded)
+    private std::string place_text(f32 v) {
+        return std::graph::number_text(cast<f64>(v).round());
+    }
+
+    // Whether the links of `doc` lead from `from` to `to` (following data links and steps)
+    private bool leads_to(std::graph::document& doc, u64 from, u64 to, bool steps) {
+        mut std::darray<u64> open = default;
+        mut std::darray<u64> seen = default;
+        open.push(from);
+        while (!open.is_empty()) {
+            u64 at = open.pop().expect("not empty");
+            if (at == to) { return true; }
+            if (seen.contains(at)) { continue; }
+            seen.push(at);
+            if (steps) {
+                for (std::graph::step& s : doc.steps) { if (s.from == at) { open.push(s.to); } }
+            } else {
+                for (std::graph::link& l : doc.links) { if (l.from == at) { open.push(l.to); } }
+            }
+        }
+        return false;
+    }
+
+    std::result<std::graph::document, std::text::problem> read_document(std::str text) {
+        mut std::graph::document out = std::graph::document{};
+        mut std::string block = default;            // what the open block is: "", "node", "parameter", "variable", "other"
+        mut usize current = 0;                      // its index in its list
+        mut bool any_block = false;
+        mut u32 line = 0;
+        mut u64 highest = 0;
+        for (std::str raw : text.split('\n')) {
+            line += 1;
+            std::str whole = raw.trim();
+            if (!any_block && (whole.is_empty() || whole.starts_with("//"))) {
+                out.header.push_str(raw);
+                out.header.push_str("\n");
+                continue;
+            }
+            std::str l = std::text::uncommented(raw).trim();
+            if (l.is_empty()) { continue; }
+            if (!block.is_empty()) {
+                if (l == "}") {
+                    block = std::string{};
+                    continue;
+                }
+                std::str entry = std::graph::unended(l);
+                usize at = match (entry.find("=")) {
+                    std::some(i) => i,
+                    std::none => return std::error(std::text::problem::at(line, std::format(f"expected name = value, found [{l}]").as_str())),
+                };
+                std::str key = entry.slice(0, at).trim();
+                std::str value = entry.slice(at + 1, entry.length()).trim();
+                if (block.as_str() == "node") {
+                    out.nodes[current].settings.push(std::graph::setting{ .name = std::string::from(key), .text = std::string::from(value) });
+                } else if (block.as_str() == "parameter") {
+                    mut std::graph::parameter& p = out.parameters[current];
+                    if (key == "type" || key == "kind") { p.value_type = std::string::from(value); }
+                    else if (key == "value") { p.text = std::string::from(value); }
+                    else if (key == "min") { p.min = value.parse<f32>().value_or(0.0); }
+                    else if (key == "max") { p.max = value.parse<f32>().value_or(0.0); }
+                    else if (key == "step") { p.step = value.parse<f32>().value_or(0.0); }
+                    else if (key == "tooltip") { p.tooltip = std::text::unquoted(value); }
+                    else if (key == "enum" || key == "choices") { p.choices = std::text::unquoted(value); }
+                    else { return std::error(std::text::problem::at(line, std::format(f"a parameter has no {key}").as_str())); }
+                } else if (block.as_str() == "variable") {
+                    mut std::graph::variable& v = out.variables[current];
+                    if (key == "type" || key == "kind") { v.value_type = std::string::from(value); }
+                    else if (key == "value") { v.text = std::string::from(value); }
+                    else if (key == "output") { v.output = value == "true"; }
+                    else { return std::error(std::text::problem::at(line, std::format(f"a variable has no {key}").as_str())); }
+                } else {
+                    out.blocks[current].entries.push(std::graph::setting{ .name = std::string::from(key), .text = std::string::from(value) });
+                }
+                continue;
+            }
+            any_block = true;
+            if (l.starts_with("step ")) {
+                std::str rest = std::graph::unended(l.slice(5, l.length()));
+                usize arrow = match (rest.find("->")) {
+                    std::some(i) => i,
+                    std::none => return std::error(std::text::problem::at(line, std::format(f"expected step a -> b, found [{l}]").as_str())),
+                };
+                std::str left = rest.slice(0, arrow).trim();
+                mut std::option<u64> from = left.parse<u64>();
+                mut u32 out_index = 0;
+                match (left.find(".")) {
+                    std::some(dot) => {
+                        from = left.slice(0, dot).parse<u64>();
+                        out_index = left.slice(dot + 1, left.length()).parse<u32>().value_or(9999);
+                    },
+                    std::none => {},
+                }
+                std::option<u64> to = rest.slice(arrow + 2, rest.length()).trim().parse<u64>();
+                if (from.is_none() || to.is_none() || out_index == 9999) {
+                    return std::error(std::text::problem::at(line, std::format(f"[{l}] doesn't read as a step").as_str()));
+                }
+                out.steps.push(std::graph::step{ .from = from.expect("read"), .out = out_index, .to = to.expect("read") });
+                continue;
+            }
+            if (l.starts_with("link ")) {
+                std::str rest = std::graph::unended(l.slice(5, l.length()));
+                usize arrow = match (rest.find("->")) {
+                    std::some(i) => i,
+                    std::none => return std::error(std::text::problem::at(line, std::format(f"expected link a -> b.input, found [{l}]").as_str())),
+                };
+                // from: "5", "5.1", "5.1.y"
+                std::str left = rest.slice(0, arrow).trim();
+                mut std::darray<std::str> from_parts = default;
+                for (std::str p : left.split('.')) { from_parts.push(p.trim()); }
+                std::str right = rest.slice(arrow + 2, rest.length()).trim();
+                usize dot = match (right.find(".")) {
+                    std::some(i) => i,
+                    std::none => return std::error(std::text::problem::at(line, std::format(f"expected link a -> b.input, found [{l}]").as_str())),
+                };
+                std::option<u64> from = from_parts[0].parse<u64>();
+                u32 output = if (from_parts.length() > 1) { from_parts[1].parse<u32>().value_or(9999) } else { 0 };
+                std::string part = if (from_parts.length() > 2) { std::string::from(from_parts[2]) } else { std::string{} };
+                std::option<u64> to = right.slice(0, dot).trim().parse<u64>();
+                std::str end = right.slice(dot + 1, right.length()).trim();
+                if (from.is_none() || to.is_none() || output == 9999 || end.is_empty() || from_parts.length() > 3) {
+                    return std::error(std::text::problem::at(line, std::format(f"[{l}] doesn't read as a link").as_str()));
+                }
+                match (end.parse<u32>()) {
+                    std::some(i) => out.links.push(std::graph::link{ .from = from.expect("read"), .output = output, .part = move part, .to = to.expect("read"), .input = i }),
+                    std::none => out.links.push(std::graph::link{ .from = from.expect("read"), .output = output, .part = move part, .to = to.expect("read"),
+                        .setting = std::string::from(end) }),
+                }
+                continue;
+            }
+            if (l.starts_with("comment ")) {
+                std::darray<std::string> words = std::text::words(std::graph::unended(l.slice(8, l.length())));
+                if (words.is_empty()) { return std::error(std::text::problem::at(line, "a comment without an id")); }
+                mut std::graph::comment c = std::graph::comment{};
+                c.id = match (words[0].as_str().parse<u64>()) {
+                    std::some(v) => v,
+                    std::none => return std::error(std::text::problem::at(line, "a comment's id is a whole number")),
+                };
+                mut usize w = 1;
+                while (w < words.length()) {
+                    std::str key = words[w].as_str();
+                    if (key.starts_with("\"")) {
+                        c.text = std::text::unquoted(key);
+                        w += 1;
+                        continue;
+                    }
+                    if (w + 1 >= words.length()) { return std::error(std::text::problem::at(line, std::format(f"comment: {key} without a value").as_str())); }
+                    std::str value = words[w + 1].as_str();
+                    if (key == "at" || key == "size") {
+                        std::math::vec2 xy = match (std::graph::pair_of(value)) {
+                            std::some(v) => v,
+                            std::none => return std::error(std::text::problem::at(line, std::format(f"{key} {value} isn't (x, y)").as_str())),
+                        };
+                        if (key == "at") { c.at = xy; } else { c.size = xy; }
+                    } else if (key == "holds") {
+                        c.holds = match (std::graph::ids_of(value)) {
+                            std::some(ids) => move ids,
+                            std::none => return std::error(std::text::problem::at(line, std::format(f"holds {value}: node ids are whole numbers").as_str())),
+                        };
+                    } else if (key == "color") {
+                        c.color = match (std::math::color::from_text(value)) {
+                            std::some(col) => col,
+                            std::none => return std::error(std::text::problem::at(line, std::format(f"color {value} isn't #RRGGBBAA").as_str())),
+                        };
+                    } else {
+                        return std::error(std::text::problem::at(line, std::format(f"[{key}] isn't known on a comment").as_str()));
+                    }
+                    w += 2;
+                }
+                if (c.id > highest) { highest = c.id; }
+                out.comments.push(move c);
+                continue;
+            }
+            if (!l.ends_with("{")) { return std::error(std::text::problem::at(line, std::format(f"expected a block, found [{l}]").as_str())); }
+            std::darray<std::string> words = std::text::words(l.slice(0, l.length() - 1).trim());
+            if (words.is_empty()) { return std::error(std::text::problem::at(line, "a block without a name")); }
+            std::str first = words[0].as_str();
+            if (first == "parameter" || first == "variable") {
+                if (words.length() != 2) { return std::error(std::text::problem::at(line, std::format(f"expected {first} <name> {{").as_str())); }
+                if (first == "parameter") {
+                    out.parameters.push(std::graph::parameter{ .name = words[1].clone() });
+                    current = out.parameters.length() - 1;
+                } else {
+                    out.variables.push(std::graph::variable{ .name = words[1].clone() });
+                    current = out.variables.length() - 1;
+                }
+                block = std::string::from(first);
+                continue;
+            }
+            if (first == "node") {
+                if (words.length() < 3) { return std::error(std::text::problem::at(line, "expected node <id> <kind> ... {")); }
+                u64 id = match (words[1].as_str().parse<u64>()) {
+                    std::some(v) => v,
+                    std::none => return std::error(std::text::problem::at(line, std::format(f"node {words[1].as_str()}: the id is a whole number").as_str())),
+                };
+                mut std::graph::node n = std::graph::node{ .id = id, .kind = words[2].clone() };
+                mut usize w = 3;
+                while (w + 1 < words.length()) {
+                    std::str key = words[w].as_str();
+                    std::str value = words[w + 1].as_str();
+                    if (key == "at") {
+                        n.at = match (std::graph::pair_of(value)) {
+                            std::some(v) => v,
+                            std::none => return std::error(std::text::problem::at(line, std::format(f"at {value} isn't (x, y)").as_str())),
+                        };
+                    } else if (key == "called") {
+                        n.label = std::text::unquoted(value);
+                    } else if (key == "split") {
+                        mut std::str inner = value.trim();
+                        if (inner.starts_with("(")) { inner = inner.slice(1, inner.length()); }
+                        if (inner.ends_with(")")) { inner = inner.slice(0, inner.length() - 1); }
+                        for (std::str one : inner.split(',')) { if (!one.trim().is_empty()) { n.split.push(std::string::from(one.trim())); } }
+                    } else {
+                        return std::error(std::text::problem::at(line, std::format(f"[{key}] isn't known on a node's line").as_str()));
+                    }
+                    w += 2;
+                }
+                if (out.index_of(id).is_some()) { return std::error(std::text::problem::at(line, std::format(f"a second node {id}").as_str())); }
+                if (id > highest) { highest = id; }
+                out.nodes.push(move n);
+                out.node_at.insert(id, out.nodes.length() - 1);
+                current = out.nodes.length() - 1;
+                block = std::string::from("node");
+                continue;
+            }
+            if (words.length() != 1) { return std::error(std::text::problem::at(line, std::format(f"expected {first} {{").as_str())); }
+            if (out.find_block(first).is_some()) { return std::error(std::text::problem::at(line, std::format(f"a second {first} block").as_str())); }
+            out.blocks.push(std::graph::block{ .name = std::string::from(first) });
+            current = out.blocks.length() - 1;
+            block = std::string::from("other");
+        }
+        if (!block.is_empty()) { return std::error(std::text::problem::at(line, "the last block has no }")); }
+        out.next_id = highest + 1;
+        out.index();
+        return std::ok(move out);
+    }
+
+    std::string write_document(std::graph::document& doc) {
+        mut std::string out = doc.header.clone();
+        for (std::graph::block& b : doc.blocks) {
+            out.push_str(std::format(f"{b.name.as_str()} {{\n").as_str());
+            for (std::graph::setting& e : b.entries) { out.push_str(std::format(f"    {e.name.as_str()} = {e.text.as_str()};\n").as_str()); }
+            out.push_str("}\n");
+        }
+        for (std::graph::parameter& p : doc.parameters) {
+            out.push_str(std::format(f"parameter {p.name.as_str()} {{\n    type = {p.value_type.as_str()};\n    value = {p.text.as_str()};\n").as_str());
+            if (p.min != p.max) {
+                out.push_str(std::format(f"    min = {std::graph::number_text(cast<f64>(p.min)).as_str()};\n    max = {std::graph::number_text(cast<f64>(p.max)).as_str()};\n").as_str());
+            }
+            if (p.step != 0.0) { out.push_str(std::format(f"    step = {std::graph::number_text(cast<f64>(p.step)).as_str()};\n").as_str()); }
+            if (!p.tooltip.is_empty()) { out.push_str(std::format(f"    tooltip = {std::text::quoted(p.tooltip.as_str()).as_str()};\n").as_str()); }
+            if (!p.choices.is_empty()) { out.push_str(std::format(f"    enum = {std::text::quoted(p.choices.as_str()).as_str()};\n").as_str()); }
+            out.push_str("}\n");
+        }
+        for (std::graph::variable& v : doc.variables) {
+            out.push_str(std::format(f"variable {v.name.as_str()} {{\n    type = {v.value_type.as_str()};\n").as_str());
+            if (!v.text.is_empty()) { out.push_str(std::format(f"    value = {v.text.as_str()};\n").as_str()); }
+            if (v.output) { out.push_str("    output = true;\n"); }
+            out.push_str("}\n");
+        }
+        for (std::graph::node& n : doc.nodes) {
+            out.push_str(std::format(f"node {n.id} {n.kind.as_str()} at ({std::graph::place_text(n.at.x).as_str()}, {std::graph::place_text(n.at.y).as_str()})").as_str());
+            if (!n.label.is_empty()) { out.push_str(std::format(f" called {std::text::quoted(n.label.as_str()).as_str()}").as_str()); }
+            if (!n.split.is_empty()) {
+                out.push_str(" split (");
+                for (usize k : 0..n.split.length()) {
+                    if (k > 0) { out.push_str(", "); }
+                    out.push_str(n.split[k].as_str());
+                }
+                out.push_str(")");
+            }
+            out.push_str(" {\n");
+            for (std::graph::setting& s : n.settings) { out.push_str(std::format(f"    {s.name.as_str()} = {s.text.as_str()};\n").as_str()); }
+            out.push_str("}\n");
+        }
+        for (std::graph::step& st : doc.steps) {
+            if (st.out == 0) { out.push_str(std::format(f"step {st.from} -> {st.to};\n").as_str()); }
+            else { out.push_str(std::format(f"step {st.from}.{st.out} -> {st.to};\n").as_str()); }
+        }
+        for (std::graph::link& l : doc.links) {
+            std::string from = if (!l.part.is_empty()) { std::format(f"{l.from}.{l.output}.{l.part.as_str()}") }
+                else if (l.output == 0) { std::format(f"{l.from}") } else { std::format(f"{l.from}.{l.output}") };
+            if (l.setting.is_empty()) { out.push_str(std::format(f"link {from.as_str()} -> {l.to}.{l.input};\n").as_str()); }
+            else { out.push_str(std::format(f"link {from.as_str()} -> {l.to}.{l.setting.as_str()};\n").as_str()); }
+        }
+        for (std::graph::comment& c : doc.comments) {
+            mut std::string held = default;
+            if (!c.holds.is_empty()) {
+                held.push_str(" holds (");
+                for (usize k : 0..c.holds.length()) {
+                    if (k > 0) { held.push_str(", "); }
+                    held.push_str(std::format(f"{c.holds[k]}").as_str());
+                }
+                held.push_str(")");
+            }
+            out.push_str(std::format(f"comment {c.id} at ({std::graph::place_text(c.at.x).as_str()}, {std::graph::place_text(c.at.y).as_str()}) size ({std::graph::place_text(c.size.x).as_str()}, {std::graph::place_text(c.size.y).as_str()}) color {c.color.to_text().as_str()}{held.as_str()} {std::text::quoted(c.text.as_str()).as_str()};\n").as_str());
+        }
+        return out;
+    }
+
+    struct block {
+        std::option<std::string> entry(std::str key) {
+            for (std::graph::setting& e : this.entries) { if (e.name.as_str() == key) { return std::some(e.text.clone()); } }
+            return std::none;
+        }
+
+        void set_entry(std::str key, std::str text) mut {
+            for (usize i : 0..this.entries.length()) {
+                if (this.entries[i].name.as_str() == key) {
+                    if (text.is_empty()) { this.entries.remove(i); }
+                    else { this.entries[i].text = std::string::from(text); }
+                    return;
+                }
+            }
+            if (!text.is_empty()) { this.entries.push(std::graph::setting{ .name = std::string::from(key), .text = std::string::from(text) }); }
+        }
+    }
+
+    struct document {
+        std::option<std::graph::block&> find_block(std::str name) {
+            for (std::graph::block& b : this.blocks) { if (b.name.as_str() == name) { return std::some(b); } }
+            return std::none;
+        }
+
+        std::option<std::string> block_entry(std::str name, std::str key) {
+            for (std::graph::block& b : this.blocks) { if (b.name.as_str() == name) { return b.entry(key); } }
+            return std::none;
+        }
+
+        void set_block_entry(std::str name, std::str key, std::str text) mut {
+            for (mut std::graph::block& b : this.blocks.as_mut_span()) {
+                if (b.name.as_str() == name) {
+                    b.set_entry(key, text);
+                    return;
+                }
+            }
+            if (text.is_empty()) { return; }
+            mut std::graph::block made = std::graph::block{ .name = std::string::from(name) };
+            made.set_entry(key, text);
+            this.blocks.push(move made);
+        }
+
+        std::option<usize> index_of(u64 id) {
+            match (this.node_at.get(id)) {
+                std::some(at) => { if (at < this.nodes.length() && this.nodes[at].id == id) { return std::some(at); } },
+                std::none => {},
+            }
+            for (usize i : 0..this.nodes.length()) { if (this.nodes[i].id == id) { return std::some(i); } }
+            return std::none;
+        }
+
+        std::option<std::graph::node&> find(u64 id) {
+            match (this.index_of(id)) {
+                std::some(i) => return std::some(this.nodes[i]),
+                std::none => return std::none,
+            }
+        }
+
+        void index() mut {
+            this.node_at = std::hash_map<u64, usize>{};
+            for (usize i : 0..this.nodes.length()) { this.node_at.insert(this.nodes[i].id, i); }
+        }
+
+        u64 add_node(std::str kind, std::math::vec2 at) mut {
+            u64 id = this.next_id;
+            this.next_id += 1;
+            this.nodes.push(std::graph::node{ .id = id, .kind = std::string::from(kind), .at = at });
+            this.node_at.insert(id, this.nodes.length() - 1);
+            return id;
+        }
+
+        void remove_node(u64 id) mut {
+            this.nodes.retain([id](std::graph::node& n) { return n.id != id; });
+            this.links.retain([id](std::graph::link& l) { return l.from != id && l.to != id; });
+            this.steps.retain([id](std::graph::step& s) { return s.from != id && s.to != id; });
+            for (mut std::graph::comment& c : this.comments.as_mut_span()) { c.holds.retain([id](u64 h) { return h != id; }); }
+            this.index();
+        }
+
+        std::option<std::string> setting(u64 id, std::str name) {
+            match (this.index_of(id)) {
+                std::some(i) => {
+                    for (std::graph::setting& s : this.nodes[i].settings) { if (s.name.as_str() == name) { return std::some(s.text.clone()); } }
+                },
+                std::none => {},
+            }
+            return std::none;
+        }
+
+        void set_setting(u64 id, std::str name, std::str text) mut {
+            usize i = match (this.index_of(id)) {
+                std::some(found) => found,
+                std::none => return,
+            };
+            mut std::graph::node& n = this.nodes[i];
+            for (usize k : 0..n.settings.length()) {
+                if (n.settings[k].name.as_str() == name) {
+                    if (text.is_empty()) { n.settings.remove(k); }
+                    else { n.settings[k].text = std::string::from(text); }
+                    return;
+                }
+            }
+            if (!text.is_empty()) { n.settings.push(std::graph::setting{ .name = std::string::from(name), .text = std::string::from(text) }); }
+        }
+
+        std::result<void, std::string> connect(u64 from, u32 output, u64 to, u32 input, bool many) mut {
+            if (from == to || std::graph::leads_to(this, to, from, false)) { return std::error(std::string::from("the links would go round in a circle")); }
+            if (!many) { this.disconnect(to, input); }
+            this.links.push(std::graph::link{ .from = from, .output = output, .to = to, .input = input });
+            return std::ok();
+        }
+
+        std::result<void, std::string> connect_setting(u64 from, u32 output, u64 to, std::str name) mut {
+            if (from == to || std::graph::leads_to(this, to, from, false)) { return std::error(std::string::from("the links would go round in a circle")); }
+            this.disconnect_setting(to, name);
+            this.links.push(std::graph::link{ .from = from, .output = output, .to = to, .setting = std::string::from(name) });
+            return std::ok();
+        }
+
+        void disconnect(u64 to, u32 input) mut {
+            this.links.retain([to, input](std::graph::link& l) { return !(l.to == to && l.setting.is_empty() && l.input == input); });
+        }
+
+        void disconnect_setting(u64 to, std::str name) mut {
+            std::string named = std::string::from(name);
+            this.links.retain([to, &named](std::graph::link& l) { return !(l.to == to && l.setting == named); });
+        }
+
+        std::darray<std::graph::link> links_into(u64 to, u32 input) {
+            mut std::darray<std::graph::link> out = default;
+            for (std::graph::link& l : this.links) { if (l.to == to && l.setting.is_empty() && l.input == input) { out.push(l.clone()); } }
+            return out;
+        }
+
+        std::option<std::graph::link> setting_link(u64 to, std::str name) {
+            for (std::graph::link& l : this.links) { if (l.to == to && l.setting.as_str() == name) { return std::some(l.clone()); } }
+            return std::none;
+        }
+
+        std::result<void, std::string> connect_step(u64 from, u32 out, u64 to) mut {
+            if (from == to || std::graph::leads_to(this, to, from, true)) { return std::error(std::string::from("the step line would go round in a circle")); }
+            this.disconnect_step(from, out);
+            this.steps.push(std::graph::step{ .from = from, .out = out, .to = to });
+            return std::ok();
+        }
+
+        void disconnect_step(u64 from, u32 out) mut {
+            this.steps.retain([from, out](std::graph::step& s) { return !(s.from == from && s.out == out); });
+        }
+
+        std::option<u64> step_from(u64 from, u32 out) {
+            for (std::graph::step& s : this.steps) { if (s.from == from && s.out == out) { return std::some(s.to); } }
+            return std::none;
+        }
+
+        u64 add_comment(std::math::vec2 at, std::math::vec2 size, std::str text, std::math::color color) mut {
+            u64 id = this.next_id;
+            this.next_id += 1;
+            this.comments.push(std::graph::comment{ .id = id, .at = at, .size = size, .text = std::string::from(text), .color = color });
+            return id;
+        }
+
+        std::option<usize> comment_index(u64 id) {
+            for (usize i : 0..this.comments.length()) { if (this.comments[i].id == id) { return std::some(i); } }
+            return std::none;
+        }
+
+        std::option<std::graph::parameter&> parameter_named(std::str name) {
+            for (std::graph::parameter& p : this.parameters) { if (p.name.as_str() == name) { return std::some(p); } }
+            return std::none;
+        }
+
+        std::option<std::graph::variable&> variable_named(std::str name) {
+            for (std::graph::variable& v : this.variables) { if (v.name.as_str() == name) { return std::some(v); } }
+            return std::none;
+        }
+    }
+}

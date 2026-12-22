@@ -1,0 +1,4 @@
+import std;
+
+interface shape { std::string text(); }
+interface maker { std::shared_ptr<shape> make_shape() mut; }

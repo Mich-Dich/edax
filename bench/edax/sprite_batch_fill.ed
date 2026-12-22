@@ -1,0 +1,74 @@
+// A 2D sprite batch: 200k sprites that move, 150 frames. Each frame every sprite is turned, scaled
+// and written as four vertices (position, texture coordinates, colour) into one vertex buffer.
+import std;
+namespace m = std::math;
+
+struct vertex {
+    f32 x = 0.0;
+    f32 y = 0.0;
+    f32 u = 0.0;
+    f32 v = 0.0;
+    u32 color = 0;
+}
+
+struct sprite {
+    f32 x = 0.0;
+    f32 y = 0.0;
+    f32 vx = 0.0;
+    f32 vy = 0.0;
+    f32 cos = 1.0;
+    f32 sin = 0.0;
+    f32 half_w = 0.0;
+    f32 half_h = 0.0;
+    u32 color = 0;
+    u32 frame = 0;
+}
+
+i32 main() {
+    usize count = 200000;
+    mut std::darray<sprite> sprites = default;
+    mut u32 seed = 4711;
+    for (usize i : 0..count) {
+        mut std::array<f32, 8> r = default;
+        for (usize k : 0..8) {
+            seed = seed *% 1664525 +% 1013904223;
+            r[k] = cast::round<f32>(seed >> 8) / 16777216.0;
+        }
+        f32 dx = r[4] - 0.5;
+        f32 dy = r[5] + 0.01;
+        f32 length = m::sqrt(dx * dx + dy * dy);
+        sprites.push(sprite{ .x = r[0] * 1920.0, .y = r[1] * 1080.0, .vx = r[2] * 4.0 - 2.0, .vy = r[3] * 4.0 - 2.0, .cos = dx / length, .sin = dy / length,
+            .half_w = 4.0 + r[6] * 28.0, .half_h = 4.0 + r[7] * 28.0, .color = seed, .frame = (seed >> 8) % 64 });
+    }
+    mut std::darray<vertex> vertices = default;
+    vertices.resize(count * 4, vertex{});
+    mut i64 sum = 0;
+    for (u32 frame : 0..150) {
+        for (usize i : 0..count) {
+            mut sprite s = sprites[i];
+            s.x += s.vx;
+            s.y += s.vy;
+            if (s.x < 0.0 || s.x > 1920.0) { s.vx = 0.0 - s.vx; }
+            if (s.y < 0.0 || s.y > 1080.0) { s.vy = 0.0 - s.vy; }
+            sprites[i] = s;
+            f32 ax = s.cos * s.half_w;
+            f32 ay = s.sin * s.half_w;
+            f32 bx = (0.0 - s.sin) * s.half_h;
+            f32 by = s.cos * s.half_h;
+            f32 u0 = cast::round<f32>(s.frame % 8) * 0.125;
+            f32 v0 = cast::round<f32>(s.frame / 8) * 0.125;
+            usize at = i * 4;
+            vertices[at] = vertex{ .x = s.x - ax - bx, .y = s.y - ay - by, .u = u0, .v = v0, .color = s.color };
+            vertices[at + 1] = vertex{ .x = s.x + ax - bx, .y = s.y + ay - by, .u = u0 + 0.125, .v = v0, .color = s.color };
+            vertices[at + 2] = vertex{ .x = s.x + ax + bx, .y = s.y + ay + by, .u = u0 + 0.125, .v = v0 + 0.125, .color = s.color };
+            vertices[at + 3] = vertex{ .x = s.x - ax + bx, .y = s.y - ay + by, .u = u0, .v = v0 + 0.125, .color = s.color };
+        }
+        mut usize k = 0;
+        while (k < vertices.length()) {
+            sum += cast::truncate<i64>((vertices[k].x + vertices[k].y + vertices[k].u) * 16.0);
+            k += 101;
+        }
+    }
+    std::println(f"{sum}");
+    return 0;
+}

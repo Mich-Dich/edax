@@ -1,0 +1,58 @@
+// RUN: edaxc run %s
+// std::config: `key = value` files (comments and order kept, values changed in place), typed values, a struct's
+// fields as the lines, and the one-line helpers on a file.
+import std;
+
+enum quality : u8 { low, medium, high }
+
+enum payload : u8 { none, some(u32) }
+
+struct window_settings {
+    u32             width = 1280;
+    f32             scale = 1.0;
+    bool            vsync = false;
+    std::string     title = default;
+    quality         detail = quality::medium;
+    payload         skipped = payload::none;
+    std::darray<u32> also_skipped = default;
+}
+
+i32 main() {
+    std::str text = "# the window\nwidth = 1600\n\ntitle = My program = the best\n// old\nvsync=true\nnot a line\n  detail = high  \nwidth = 1700\n";
+    mut std::config::file f = std::config::file::parse(text);
+    std::println(f"{f.count()} keys in {f.lines.length()} lines");
+    std::println(f"width [{f.get("width", "?").as_str()}] title [{f.get("title", "?").as_str()}] missing [{f.get("missing", "?").as_str()}] has vsync: {f.has("vsync")}");
+    std::println(f"as numbers: {f.get_as<u32>("width", 1)} {f.get_as<u32>("title", 7)} {f.get_as<f32>("scale", 2.5)} {f.get_as<bool>("vsync", false)} {f.get_as<quality>("detail", quality::low)}");
+
+    window_settings w = f.read<window_settings>("");
+    std::println(f"read: {w.width} {w.scale} {w.vsync} [{w.title.as_str()}] {w.detail}");
+    f.set("width", "wide");
+    f.set("detail", "ultra");
+    mut window_settings again = default;
+    for (std::string& p : f.read_fields<window_settings>(mut again, "")) { std::println(f"problem: {p.as_str()}"); }
+    std::println(f"kept defaults: {again.width} {again.detail}");
+
+    mut window_settings changed = window_settings{ .width = 1920, .scale = 1.5, .vsync = false, .title = std::string::from("Changed"), .detail = quality::low };
+    f.write(changed, "");
+    f.write(changed, "second.");
+    std::println(f"removed: {f.remove("second.title")} {f.remove("second.title")}");
+    std::print(f.to_text().as_str());
+    window_settings second = f.read<window_settings>("second.");
+    std::println(f"second: {second.width} {second.scale} [{second.title.as_str()}]");
+    std::println(f"kept: {std::config::kept<u32>()} {std::config::kept<quality>()} {std::config::kept<payload>()} {std::config::kept<std::darray<u32>>()}");
+
+    // files
+    std::filesystem::path at = std::filesystem::temp_dir() / "edax_std_config_test" / "settings.cfg";
+    _ = std::filesystem::remove_all(std::filesystem::temp_dir() / "edax_std_config_test");
+    std::println(f"no file: [{std::config::value_of(at, "name").as_str()}] {std::config::file::load(at).is_some()}");
+    std::config::set_value(at, "name", "storm keeper").expect("written");
+    std::config::set_value(at, "world", "sea.world").expect("written");
+    std::config::set_value(at, "name", "Storm Keeper").expect("written");
+    std::println(f"file: [{std::config::value_of(at, "name").as_str()}] [{std::config::value_of(at, "world").as_str()}]");
+    std::print(std::filesystem::read_text(at).expect("there").as_str());
+    std::println(f"in text: {std::config::value_in("a = 1\nb = two\n", "b").value_or(std::string::from("?")).as_str()} {std::config::value_in("a = 1", "c").is_some()}");
+    for (std::string& part : std::config::list(" a, b,,c ,", ',')) { std::print(f"<{part.as_str()}>"); }
+    std::println("");
+    _ = std::filesystem::remove_all(std::filesystem::temp_dir() / "edax_std_config_test");
+    return 0;
+}

@@ -1,0 +1,16 @@
+// A thread with a queue of its own (std::thread::worker, what an engine posts its render or file
+// work to): 2M small jobs posted from the main thread, each a closure holding a shared counter.
+import std;
+
+i32 main() {
+    std::shared_ptr<std::atomic<u64>> total = std::shared_ptr<std::atomic<u64>>::make(std::atomic<u64>::make(0));
+    {
+        std::thread::worker render = std::thread::worker::start("render");
+        for (u64 i : 0..2000000) {
+            std::shared_ptr<std::atomic<u64>> mine = total.clone();
+            render.post([move mine, i]() { mine->fetch_wrapping_add(i & 7, std::memory_order::relaxed); });
+        }
+    }
+    std::println(f"{total->load(std::memory_order::relaxed)}");
+    return 0;
+}

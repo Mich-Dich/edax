@@ -1,0 +1,11 @@
+import std;
+import core::api;
+namespace loop {
+    @std::plugin_entry
+    class plugin : api::module, api::looper {
+        static loop::plugin make() { return loop::plugin{}; }
+        std::static_str name() override { return "loop"; }
+        u64 run(u64 passes) mut override { ran += passes; return ran; }
+        u64 ran = 0;
+    }
+}

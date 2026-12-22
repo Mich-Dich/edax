@@ -357,7 +357,7 @@ std::vector<std::string> split_module(const std::string& name) {
 
 // The name parts that make a symbol unique: its module (a file) and its namespace (spec 30).
 std::vector<std::string> symbol_scope(const sema::Symbol* s) {
-    std::vector<std::string> out = split_module(s->module ? s->module->name : "");
+    std::vector<std::string> out = split_module(!s->module ? "" : s->module->link_name.empty() ? s->module->name : s->module->link_name);
     if (!s->ns.empty()) {
         for (std::string& part : split_module(s->ns)) out.push_back(std::move(part));
     }
@@ -743,6 +743,7 @@ private:
             }
         }
         if (program_.is_plugin) emit_plugin_entry();
+        emit_effect_lists();
         std::vector<llvm::Function*> test_fns;
         for (const Symbol* t : tests) test_fns.push_back(function_of(t));
         // Edax functions exported to C exist even when no Edax code calls them: C may (spec 13).
@@ -1097,15 +1098,89 @@ private:
             interfaces  = new llvm::GlobalVariable(*mod_, array, true, llvm::GlobalValue::InternalLinkage, llvm::ConstantArray::get(array, rows),
                                                    "edax.plugin.interfaces");
         }
-        auto* st = llvm::StructType::get(ctx_, {i64, i64, ptr_type(), ptr_type(), ptr_type(), ptr_type(), ptr_type()});
-        llvm::Constant* fields[] = {llvm::ConstantInt::get(i64, 0x5249465450474C33ull), llvm::ConstantInt::get(i64, cls ? program_.plugin_interface_hash : 0),
-                                    string_global(EDAX_VERSION_TEXT), create, layout, plugin_exports(), interfaces};
+        // Its rows about the state of the shared libraries it links: { list, node } per library, then a null row
+        auto*                        link = llvm::StructType::get(ctx_, {ptr_type(), ptr_type()});
+        std::vector<llvm::Constant*> links;
+        for (const std::string& library : linked_libraries()) links.push_back(llvm::ConstantStruct::get(link, {effect_list(library), effect_node(library)}));
+        links.push_back(llvm::Constant::getNullValue(link));
+        auto* links_type = llvm::ArrayType::get(link, links.size());
+        auto* shared     = new llvm::GlobalVariable(*mod_, links_type, true, llvm::GlobalValue::InternalLinkage, llvm::ConstantArray::get(links_type, links),
+                                                    "edax.plugin.shared_state");
+        auto* st = llvm::StructType::get(ctx_, {i64, i64, ptr_type(), ptr_type(), ptr_type(), ptr_type(), ptr_type(), ptr_type()});
+        llvm::Constant* fields[] = {llvm::ConstantInt::get(i64, 0x5249465450474C35ull), llvm::ConstantInt::get(i64, cls ? program_.plugin_interface_hash : 0),
+                                    string_global(EDAX_VERSION_TEXT), create, layout, plugin_exports(), interfaces, shared};
         auto* descriptor = new llvm::GlobalVariable(*mod_, st, true, llvm::GlobalValue::InternalLinkage, llvm::ConstantStruct::get(st, fields),
                                                     "edax.plugin.descriptor");
         auto* entry = llvm::Function::Create(llvm::FunctionType::get(ptr_type(), {}, false), llvm::Function::ExternalLinkage,
                                              "edax_plugin_entry", mod_.get());
         llvm::IRBuilder<> b(llvm::BasicBlock::Create(ctx_, "entry", entry));
         b.CreateRet(descriptor);
+    }
+
+    // --- state shared by several binaries (sema::Program::EffectRow) --------------------------------
+    // Each shared library has one list `edax_effects_<name>`, { first node, lock }, of the binaries that use
+    // its singletons. A node is { next, binary's name, held rows, touched rows }, a row { call, field, where,
+    // write }; a null call ends the rows, a null field in a held row says "on another thread". The library
+    // starts the list with its own node, a program adds its own before `main`, std::plugin_library a plugin's.
+
+    std::set<std::string> linked_libraries() const {
+        std::set<std::string> out;
+        for (const Module* m : program_.shared_modules) out.insert(m->library);
+        return out;
+    }
+
+    llvm::StructType* effect_list_type() { return llvm::StructType::get(ctx_, {ptr_type(), llvm::Type::getInt64Ty(ctx_)}); }
+
+    // Another binary's list.
+    llvm::GlobalVariable* effect_list(const std::string& library) {
+        std::string name = "edax_effects_" + mangle_parts({library});
+        if (llvm::GlobalVariable* known = mod_->getNamedGlobal(name)) return known;
+        return new llvm::GlobalVariable(*mod_, effect_list_type(), false, llvm::GlobalValue::ExternalLinkage, nullptr, name);
+    }
+
+    llvm::Constant* effect_rows(const std::vector<sema::Program::EffectRow>& rows, const std::string& library) {
+        auto*                        i64 = llvm::Type::getInt64Ty(ctx_);
+        auto*                        row = llvm::StructType::get(ctx_, {ptr_type(), ptr_type(), ptr_type(), i64});
+        std::vector<llvm::Constant*> out;
+        for (const sema::Program::EffectRow& r : rows) {
+            if (r.library != library) continue;
+            llvm::Constant* field = r.field.empty() ? llvm::cast<llvm::Constant>(llvm::ConstantPointerNull::get(llvm::PointerType::get(ctx_, 0))) : string_global(r.field);
+            out.push_back(llvm::ConstantStruct::get(row, {string_global(r.call), field, string_global(r.code + " (" + r.where + ")"), llvm::ConstantInt::get(i64, r.write ? 1 : 0)}));
+        }
+        out.push_back(llvm::Constant::getNullValue(row));
+        auto* type = llvm::ArrayType::get(row, out.size());
+        return new llvm::GlobalVariable(*mod_, type, true, llvm::GlobalValue::PrivateLinkage, llvm::ConstantArray::get(type, out), "edax.effect_rows");
+    }
+
+    llvm::GlobalVariable* effect_node(const std::string& library) {
+        std::string     name  = "edax.effects." + library;
+        if (llvm::GlobalVariable* known = mod_->getNamedGlobal(name)) return known;
+        auto*           type  = llvm::StructType::get(ctx_, {ptr_type(), ptr_type(), ptr_type(), ptr_type()});
+        llvm::Constant* none  = llvm::ConstantPointerNull::get(llvm::PointerType::get(ctx_, 0));
+        llvm::Constant* parts[] = {none, string_global(program_.build_target), effect_rows(program_.held_rows, library), effect_rows(program_.touched_rows, library)};
+        return new llvm::GlobalVariable(*mod_, type, false, llvm::GlobalValue::InternalLinkage, llvm::ConstantStruct::get(type, parts), name);
+    }
+
+    // A shared library's own list, and a program's nodes in those of the libraries it links.
+    void emit_effect_lists() {
+        if (program_.is_shared_library && !program_.library_modules.empty()) {
+            const std::string& own  = (*program_.library_modules.begin())->library;
+            auto*              list = effect_list(own);
+            list->setInitializer(llvm::ConstantStruct::get(effect_list_type(), {effect_node(own), llvm::ConstantInt::get(llvm::Type::getInt64Ty(ctx_), 0)}));
+            list->setVisibility(llvm::GlobalValue::DefaultVisibility);
+        }
+        if (program_.is_plugin || program_.shared_modules.empty()) return;
+        auto* fn = llvm::Function::Create(llvm::FunctionType::get(llvm::Type::getVoidTy(ctx_), {}, false), llvm::Function::InternalLinkage,
+                                          "edax.effects.join", mod_.get());
+        llvm::IRBuilder<> b(llvm::BasicBlock::Create(ctx_, "entry", fn));
+        for (const std::string& library : linked_libraries()) {   // before `main`, no plugin is loaded yet
+            llvm::GlobalVariable* list = effect_list(library);
+            llvm::GlobalVariable* node = effect_node(library);
+            b.CreateStore(b.CreateLoad(ptr_type(), list), node);
+            b.CreateStore(node, list);
+        }
+        b.CreateRetVoid();
+        llvm::appendToGlobalCtors(*mod_, fn, 65535);
     }
 
     // The export table of a plugin: { name, type hash, kind (0 constant, 1 function), address }
@@ -1410,6 +1485,7 @@ private:
         if (!f->body) unsupported(s->span, "functions without a body");
         if (from_shared_library(s)) {   // compiled in a shared Edax library the program links
             auto* fn = llvm::Function::Create(function_type(s), llvm::Function::ExternalLinkage, function_name(s), mod_.get());
+            if (!f->is_extern) fn->addFnAttr("edax-shared");   // large structs by address, as in the library (lower_aggregates)
             fn->addFnAttr(llvm::Attribute::NoUnwind);
             fns_[s] = fn;
             return fn;
@@ -1455,6 +1531,7 @@ private:
         queue_.push_back(s);
         if (f->is_extern) export_function(s, *f, fn);   // a Edax function that C can call
         if (exported_by_library(s)) {   // the shared Edax library being built: programs call it
+            if (!f->is_extern) fn->addFnAttr("edax-shared");
             fn->setLinkage(llvm::GlobalValue::ExternalLinkage);
             fn->setVisibility(llvm::GlobalValue::DefaultVisibility);
             fn->setDSOLocal(false);
@@ -6068,7 +6145,7 @@ private:
     // interface reference is a fat pointer { object, table }: the table lists the implementations
     // of the interface's methods for the object's type (spec 07: the object's layout is unchanged).
 
-    static constexpr unsigned vtable_header = 2;   // parent vtable, drop
+    static constexpr unsigned vtable_header = 3;   // parent vtable, drop, interfaces (interface_list)
 
     static bool has_vtable(const Symbol* s) {
         for (; s; s = s->base_class()) {
@@ -6175,6 +6252,7 @@ private:
         const Symbol* base = s->base_class();
         entries.push_back(base ? vtable_of(base) : llvm::ConstantPointerNull::get(llvm::PointerType::get(ctx_, 0)));
         entries.push_back(drop_function(tc_.user(s)));
+        entries.push_back(interface_list(s));
         for (const Symbol* slot : slots) entries.push_back(function_constant(implementation(s, slot)));
         g->setInitializer(llvm::ConstantArray::get(array_type, entries));
         return g;
@@ -6266,8 +6344,66 @@ private:
         return -1;
     }
 
-    // An interface table: { drop, type id, methods..., tables of the extended interfaces... }.
-    static constexpr unsigned itable_header = 2;
+    // An interface table: { drop, type id, interfaces, methods..., tables of the extended interfaces... }.
+    static constexpr unsigned itable_header = 3;
+
+    std::map<const Symbol*, llvm::Constant*> interface_lists_;
+
+    // The interfaces an object of type `s` can be used through, for cast::dynamic to an interface:
+    // { hash, table } each, then a row with hash 0. In a program that is one binary only the interfaces
+    // that some cast asks for; otherwise all, since a cast in another binary may ask.
+    llvm::Constant* interface_list(const Symbol* s) {
+        if (auto it = interface_lists_.find(s); it != interface_lists_.end()) return it->second;
+        list_types();
+        llvm::Constant* null_ptr = llvm::ConstantPointerNull::get(llvm::PointerType::get(ctx_, 0));
+        if (!open_world_ && program_.cast_interfaces.empty()) return interface_lists_[s] = null_ptr;
+        std::vector<const Symbol*> offered;
+        std::function<void(const Symbol*)> add = [&](const Symbol* t) {
+            for (const Symbol* b : t->bases) {
+                if (!b) continue;
+                if (b->kind == SymbolKind::interface && (open_world_ || program_.cast_interfaces.contains(b)) &&
+                    std::find(offered.begin(), offered.end(), b) == offered.end()) {
+                    offered.push_back(b);
+                }
+                add(b);
+            }
+        };
+        add(s);
+        std::erase_if(offered, [&](const Symbol* i) {   // an abstract class: no object is one, only its derived classes'
+            for (const Symbol* m : interface_methods(i)) {
+                const Symbol* impl = implementation(s, m);
+                if (!impl || (impl->function() && impl->function()->is_abstract)) return true;
+            }
+            return false;
+        });
+        auto*                        i64   = llvm::Type::getInt64Ty(ctx_);
+        auto*                        row   = llvm::StructType::get(ctx_, {i64, ptr_type()});
+        auto*                        array = llvm::ArrayType::get(row, offered.size() + 1);
+        auto* g = new llvm::GlobalVariable(*mod_, array, true, llvm::GlobalValue::InternalLinkage, nullptr, "rl_" + mangle_parts(type_parts(s)));
+        interface_lists_[s] = g;   // before the rows: their tables point back here
+        std::vector<llvm::Constant*> rows;
+        for (const Symbol* i : offered) {
+            rows.push_back(llvm::ConstantStruct::get(row, {llvm::ConstantInt::get(i64, interface_key(i)), itable_of(s, i)}));
+        }
+        rows.push_back(llvm::ConstantStruct::get(row, {llvm::ConstantInt::get(i64, 0), null_ptr}));
+        g->setInitializer(llvm::ConstantArray::get(array, rows));
+        return g;
+    }
+
+    std::vector<std::string> type_parts(const Symbol* s) {
+        std::vector<std::string> parts = symbol_scope(s);
+        parts.push_back(s->name);
+        if (s->template_of) parts.push_back(instance_tag(s));
+        return parts;
+    }
+
+    // What says that two binaries mean the same interface: its name, its template arguments and its methods.
+    std::uint64_t interface_key(const Symbol* i) {
+        std::string text = std::to_string(ct::interface_hash(i));
+        for (const types::Type* a : i->template_args) text += "," + type_key(a);
+        std::uint64_t key = fnv1a(text);
+        return key ? key : 1;
+    }
 
     std::map<const Symbol*, llvm::GlobalVariable*> type_ids_;
 
@@ -6336,7 +6472,12 @@ private:
         auto* table = new llvm::GlobalVariable(*mod_, array_type, true, llvm::GlobalValue::InternalLinkage, nullptr,
                                                g.resume->getName() + "." + iface->name + ".table");
         generator_itables_[key] = table;
-        std::vector<llvm::Constant*> entries{drop_function(t), llvm::ConstantPointerNull::get(llvm::PointerType::get(ctx_, 0)), thunk};
+        // A cast to another interface finds nothing: an empty list
+        auto* i64   = llvm::Type::getInt64Ty(ctx_);
+        auto* row   = llvm::StructType::get(ctx_, {i64, ptr_type()});
+        auto* empty = new llvm::GlobalVariable(*mod_, row, true, llvm::GlobalValue::InternalLinkage, llvm::Constant::getNullValue(row),
+                                               table->getName() + ".interfaces");
+        std::vector<llvm::Constant*> entries{drop_function(t), llvm::ConstantPointerNull::get(llvm::PointerType::get(ctx_, 0)), empty, thunk};
         table->setInitializer(llvm::ConstantArray::get(array_type, entries));
         return table;
     }
@@ -6360,6 +6501,8 @@ private:
         // The type, for cast::dynamic: null when the object has a vtable (that says its class).
         entries.push_back(has_vtable(s) ? static_cast<llvm::Constant*>(llvm::ConstantPointerNull::get(llvm::PointerType::get(ctx_, 0)))
                                         : type_id(s));
+        // Null too when the object has a vtable: its own class may implement more than `s`
+        entries.push_back(has_vtable(s) ? llvm::ConstantPointerNull::get(llvm::PointerType::get(ctx_, 0)) : interface_list(s));
         for (const Symbol* m : ms) {
             const Symbol* impl = implementation(s, m);
             if (!impl) unsupported(s->span, std::format("'{}' without an implementation of '{}'", s->name, m->name));
@@ -8297,6 +8440,7 @@ private:
     // looking for the target class's vtable (spec 07, 17).
     llvm::Value* dynamic_cast_value(CastExpr& c, const types::Type* target, const types::Type* option) {
         llvm::Value*      object = object_address(*c.operand);
+        if (target->symbol->kind == SymbolKind::interface) return interface_cast_value(object, target->symbol, option);
         llvm::BasicBlock* test  = llvm::BasicBlock::Create(ctx_, "dynamic.test", cur_fn_);
         llvm::BasicBlock* up    = llvm::BasicBlock::Create(ctx_, "dynamic.up", cur_fn_);
         llvm::BasicBlock* found = llvm::BasicBlock::Create(ctx_, "dynamic.found", cur_fn_);
@@ -8341,6 +8485,39 @@ private:
         phi->addIncoming(yes, found_end);
         phi->addIncoming(no, none_end);
         return phi;
+    }
+
+    // `cast::dynamic<other_interface&>(object)`: looks `target` up in the object's list of interfaces.
+    llvm::Value* interface_cast_value(llvm::Value* fat, const Symbol* target, const types::Type* option) {
+        auto*             i64    = llvm::Type::getInt64Ty(ctx_);
+        auto*             row    = llvm::StructType::get(ctx_, {i64, ptr_type()});
+        llvm::Value*      object = b_.CreateExtractValue(fat, 0);
+        llvm::Value*      table  = b_.CreateExtractValue(fat, 1);
+        llvm::Value*      list   = b_.CreateLoad(ptr_type(), b_.CreateConstGEP1_32(ptr_type(), table, 2));
+        llvm::BasicBlock* start  = b_.GetInsertBlock();
+        llvm::BasicBlock* own    = llvm::BasicBlock::Create(ctx_, "interface.vtable", cur_fn_);
+        llvm::BasicBlock* test   = llvm::BasicBlock::Create(ctx_, "interface.test", cur_fn_);
+        llvm::BasicBlock* next   = llvm::BasicBlock::Create(ctx_, "interface.next", cur_fn_);
+        llvm::BasicBlock* done   = llvm::BasicBlock::Create(ctx_, "interface.done", cur_fn_);
+        b_.CreateCondBr(b_.CreateIsNull(list), own, test);
+        b_.SetInsertPoint(own);   // the object's class says it, in its vtable
+        llvm::Value* vtable    = b_.CreateLoad(ptr_type(), object);
+        llvm::Value* from_type = b_.CreateLoad(ptr_type(), b_.CreateConstGEP1_32(ptr_type(), vtable, 2));
+        b_.CreateBr(test);
+        b_.SetInsertPoint(test);
+        llvm::PHINode* at = b_.CreatePHI(ptr_type(), 3);
+        at->addIncoming(list, start);
+        at->addIncoming(from_type, own);
+        llvm::Value* key   = b_.CreateLoad(i64, b_.CreateStructGEP(row, at, 0));
+        llvm::Value* found = b_.CreateICmpEQ(key, llvm::ConstantInt::get(i64, interface_key(target)));
+        llvm::Value* end   = b_.CreateICmpEQ(key, llvm::ConstantInt::get(i64, 0));
+        b_.CreateCondBr(b_.CreateOr(found, end), done, next);
+        b_.SetInsertPoint(next);
+        at->addIncoming(b_.CreateConstGEP1_32(row, at, 1), next);
+        b_.CreateBr(test);
+        b_.SetInsertPoint(done);
+        llvm::Value* as_target = b_.CreateInsertValue(fat, b_.CreateLoad(ptr_type(), b_.CreateStructGEP(row, at, 1)), 1);
+        return option_of(option, as_target, found);
     }
 
     // `some(value)` when `present`, else `none`, of the option type `option`.
@@ -8399,7 +8576,9 @@ private:
             gv->setThreadLocalMode(own_tls_model());
         }
         globals_[g] = gv;
-        if (from_shared_library(g) || exported_by_library(g)) {   // one copy, in the shared library
+        // One copy, in the shared library. A compile_time constant can't change: each binary has its own (the library
+        // only stores those it uses itself)
+        if (v.storage != Storage::compile_time && (from_shared_library(g) || exported_by_library(g))) {
             share_global(gv, g);
             if (v.storage == Storage::thread_local_) {
                 gv->setThreadLocalMode(from_shared_library(g) ? llvm::GlobalValue::InitialExecTLSModel
@@ -12382,7 +12561,16 @@ bool build_module(std::unique_ptr<llvm::Module> mod, const std::string& out_path
     std::string bad;
     llvm::raw_string_ostream verify_out(bad);
     if (llvm::verifyModule(*mod, &verify_out)) {
-        error = "internal error: the generated LLVM IR is invalid\n" + verify_out.str();
+        std::string where;   // the first function it is about
+        for (const llvm::Function& f : *mod) {
+            if (where.empty() && llvm::verifyFunction(f)) where = f.getName().str();
+        }
+        if (const char* dump = std::getenv("EDAX_DUMP_INVALID")) {
+            std::error_code      dump_error;
+            llvm::raw_fd_ostream dump_out(dump, dump_error);
+            if (const llvm::Function* f = mod->getFunction(where); f && !dump_error) f->print(dump_out);
+        }
+        error = "internal error: the generated LLVM IR is invalid" + (where.empty() ? "" : " in '" + where + "'") + "\n" + verify_out.str();
         return false;
     }
     std::string triple_name = target_triple();
@@ -12521,7 +12709,10 @@ bool build_module(std::unique_ptr<llvm::Module> mod, const std::string& out_path
     // so that a running program never sees a half-written file (and keeps the old file mapped).
     std::filesystem::path image(codegen.hot_image);
     std::string           written = hot ? codegen.hot_image + ".part" : out_path;
-    std::string command = linker + (codegen.shared || hot ? " -shared" : "") + " -o '" + written + "'";
+    std::string command = linker + (codegen.shared || hot ? " -shared" : "") + (codegen.soname.empty() ? "" : " '-Wl,-soname," + codegen.soname + "'") + " -o '" + written + "'";
+    // The symbols of a plugin's C and C++ libraries stay inside it. Exported, C++'s unique ones (static members of
+    // templates) would keep the plugin, and every shared library it links, loaded after it is closed.
+    if (codegen.shared && !hot && codegen.soname.empty()) command += " -Wl,--exclude-libs,ALL";
     if (hot) command += " -Wl,-soname," + image.filename().string();
     for (const std::string& object : objects) command += " '" + object + "'";
     for (const std::string& input : extra_inputs) command += " '" + input + "'";

@@ -1,0 +1,630 @@
+// The Edax standard library: module std::graph::library (see library.edh).
+import std;
+
+namespace std::graph {
+    // Whether every field of T is a value component_fields_of takes, a parameter value list, an entity or a place
+    private template<type T>
+    compile_time bool plain_component() {
+        mut bool plain = true;
+        for compile_time (std::meta::field f : std::meta::fields<T>()) {
+            compile_time type ft = f.type;
+            if compile_time (f.has<std::graph::parameter_values>() || std::is_same<ft, bool>() || std::is_float<ft>() || std::is_integer<ft>()
+                || std::is_same<ft, std::string>() || std::is_same<ft, std::math::vec2>() || std::is_same<ft, std::math::vec3>()
+                || std::is_same<ft, std::math::vec4>() || std::is_same<ft, std::math::quat>() || std::is_same<ft, std::math::radians>()
+                || std::meta::is_enum<ft>() || std::is_same<ft, std::ecs::entity>() || std::is_same<ft, std::math::mat4x3>()) {
+            } else {
+                plain = false;
+            }
+        }
+        return plain;
+    }
+
+    // A parameter list's entries as settings
+    private template<type E>
+    std::darray<std::graph::setting> texts_of_list(std::darray<E>& list) {
+        mut std::darray<std::graph::setting> out = default;
+        for (E& entry : list) { out.push(std::graph::setting{ .name = entry.name.clone(), .text = entry.text.clone() }); }
+        return out;
+    }
+
+    // Takes the entry `name` out of a parameter list
+    private template<type E>
+    void drop_parameter(mut std::darray<E>& list, std::str name) {
+        mut usize i = 0;
+        while (i < list.length()) {
+            if (list[i].name.as_str() == name) { list.remove(i); } else { i += 1; }
+        }
+    }
+
+    // The element a type is made of: "vec3<f32>" f32, "darray<entity>" entity, "hash_map<string, u32>" u32, "f32" f32
+    private std::string element_of(std::str written) {
+        mut std::string t = std::string::from(written.trim());
+        while (true) {
+            std::string now = t.clone();
+            std::str here = now.as_str();
+            match (here.find("<")) {
+                std::some(open) => {
+                    mut std::str inner = here.slice(open + 1, here.length());
+                    if (inner.ends_with(">")) { inner = inner.slice(0, inner.length() - 1); }
+                    // a map's item comes after its key
+                    match (inner.find(",")) {
+                        std::some(comma) => {
+                            if (here.starts_with("hash_map") || here.starts_with("tree_map")) { inner = inner.slice(comma + 1, inner.length()); }
+                            else { inner = inner.slice(0, comma); }
+                        },
+                        std::none => {},
+                    }
+                    t = std::string::from(inner.trim());
+                },
+                std::none => return t,
+            }
+        }
+        return t;
+    }
+
+    // A node's name in findings: its label, else its kind and id
+    private std::string named(std::graph::node& n) {
+        if (!n.label.is_empty()) { return n.label.clone(); }
+        return std::format(f"{n.kind.as_str()} {n.id}");
+    }
+
+    template<type T>
+    std::darray<std::graph::setting_spec> settings_of() {
+        T made = T{};
+        mut std::darray<std::graph::setting_spec> out = default;
+        for compile_time (std::meta::field f : std::meta::fields<T>()) {
+            compile_time type ft = f.type;
+            mut std::graph::setting_spec spec = std::graph::setting_spec{ .name = std::string::from(f.name) };
+            if compile_time (std::is_same<ft, bool>()) {
+                spec.value_type = std::string::from("bool");
+                spec.text = std::string::from(if (f.get(made)) { "true" } else { "false" });
+            } else if compile_time (std::is_float<ft>()) {
+                spec.value_type = std::string::from(std::type_name<ft>());
+                spec.text = std::graph::number_text(cast<f64>(f.get(made)));
+            } else if compile_time (std::is_integer<ft>()) {
+                spec.value_type = std::string::from(std::type_name<ft>());
+                spec.text = std::format(f"{f.get(made)}");
+            } else if compile_time (std::is_same<ft, std::string>()) {
+                spec.value_type = std::string::from("string");
+                spec.text = f.get(made).clone();
+            } else if compile_time (std::is_same<ft, std::math::vec2>()) {
+                spec.value_type = std::string::from("vec2<f32>");
+                std::math::vec2 v = f.get(made);
+                spec.text = std::format(f"({std::graph::number_text(cast<f64>(v.x)).as_str()}, {std::graph::number_text(cast<f64>(v.y)).as_str()})");
+            } else if compile_time (std::is_same<ft, std::math::vec3>()) {
+                spec.value_type = std::string::from("vec3<f32>");
+                std::math::vec3 v = f.get(made);
+                spec.text = std::format(f"({std::graph::number_text(cast<f64>(v.x)).as_str()}, {std::graph::number_text(cast<f64>(v.y)).as_str()}, {std::graph::number_text(cast<f64>(v.z)).as_str()})");
+            } else if compile_time (std::meta::is_enum<ft>()) {
+                spec.value_type = std::string::from("string");
+                for compile_time (std::meta::alternative a : std::meta::alternatives<ft>()) {
+                    spec.choices.push(std::string::from(a.name));
+                    if (f.get(made) == a.make()) { spec.text = std::string::from(a.name); }
+                }
+            } else {
+                spec.value_type = std::string::from(std::graph::any_type);
+            }
+            if compile_time (f.has<std::ui::tooltip>()) { spec.tooltip = std::string::from(f.annotation<std::ui::tooltip>().expect("has").text); }
+            if compile_time (f.has<std::ui::range>()) {
+                std::ui::range bounds = f.annotation<std::ui::range>().expect("has");
+                spec.min = bounds.min;
+                spec.max = bounds.max;
+            }
+            if compile_time (f.has<std::ui::step>()) { spec.step = f.annotation<std::ui::step>().expect("has").value; }
+            if compile_time (f.has<std::ui::unit>()) { spec.unit = std::string::from(f.annotation<std::ui::unit>().expect("has").text); }
+            if compile_time (f.has<std::graph::assets>()) { spec.assets = std::string::from(f.annotation<std::graph::assets>().expect("has").extensions); }
+            if compile_time (f.has<std::graph::optional>()) { spec.text = std::string{}; }
+            out.push(move spec);
+        }
+        return out;
+    }
+
+    template<type T>
+    std::darray<std::graph::setting_spec> component_fields_of() {
+        mut std::darray<std::graph::setting_spec> out = default;
+        for compile_time (std::meta::field f : std::meta::fields<T>()) {
+            compile_time type ft = f.type;
+            mut std::graph::setting_spec spec = std::graph::setting_spec{ .name = std::string::from(f.name) };
+            mut bool taken = true;
+            if compile_time (f.has<std::ui::hidden>()) {
+                taken = false;
+            } else if compile_time (std::is_same<ft, bool>()) {
+                spec.value_type = std::string::from("bool");
+            } else if compile_time (std::is_same<ft, std::math::radians>()) {
+                spec.value_type = std::string::from("f32");
+                spec.unit = std::string::from("°");
+            } else if compile_time (std::is_float<ft>() || std::is_integer<ft>()) {
+                spec.value_type = std::string::from(std::type_name<ft>());
+            } else if compile_time (std::is_same<ft, std::string>()) {
+                spec.value_type = std::string::from("string");
+            } else if compile_time (std::is_same<ft, std::math::vec2>()) {
+                spec.value_type = std::string::from("vec2<f32>");
+            } else if compile_time (std::is_same<ft, std::math::vec3>()) {
+                spec.value_type = std::string::from("vec3<f32>");
+            } else if compile_time (std::is_same<ft, std::math::vec4>()) {
+                spec.value_type = std::string::from("vec4<f32>");
+            } else if compile_time (std::is_same<ft, std::math::quat>()) {
+                spec.value_type = std::string::from("vec3<f32>");
+                spec.unit = std::string::from("°");
+            } else if compile_time (std::is_same<ft, std::math::mat4x3>()) {
+                spec.value_type = std::string::from(std::graph::transform_type);
+            } else if compile_time (std::meta::is_enum<ft>()) {
+                spec.value_type = std::string::from("string");
+                for compile_time (std::meta::alternative a : std::meta::alternatives<ft>()) { spec.choices.push(std::string::from(a.name)); }
+            } else {
+                taken = false;
+            }
+            if (taken) {
+                if compile_time (f.has<std::ui::tooltip>()) { spec.tooltip = std::string::from(f.annotation<std::ui::tooltip>().expect("has").text); }
+                if compile_time (f.has<std::ui::range>()) {
+                    std::ui::range bounds = f.annotation<std::ui::range>().expect("has");
+                    spec.min = bounds.min;
+                    spec.max = bounds.max;
+                }
+                if compile_time (f.has<std::ui::step>()) { spec.step = f.annotation<std::ui::step>().expect("has").value; }
+                if compile_time (f.has<std::ui::unit>()) { spec.unit = std::string::from(f.annotation<std::ui::unit>().expect("has").text); }
+                if compile_time (f.has<std::graph::assets>()) { spec.assets = std::string::from(f.annotation<std::graph::assets>().expect("has").extensions); }
+                out.push(move spec);
+            }
+        }
+        // what a T made with its defaults has (shown where nothing is given), for a T of plain values only (a T{} of
+        // another, a geometry's shared data, isn't one to make)
+        if compile_time (std::graph::plain_component<T>()) {
+            std::darray<std::graph::value> defaults = std::graph::component_values_of<T>(T{});
+            for (usize k : 0..out.length().min(defaults.length())) {
+                out[k].text = if (out[k].value_type.as_str() == "bool") { std::string::from(if (defaults[k].truth()) { "true" } else { "false" }) }
+                    else { defaults[k].to_text() };
+            }
+        }
+        return out;
+    }
+
+    template<type T>
+    std::darray<std::graph::value> component_values_of(T& made) {
+        mut std::darray<std::graph::value> out = default;
+        for compile_time (std::meta::field f : std::meta::fields<T>()) {
+            compile_time type ft = f.type;
+            if compile_time (f.has<std::ui::hidden>()) {
+            } else if compile_time (std::is_same<ft, bool>()) {
+                out.push(std::graph::value::number(if (f.get(made)) { 1.0 } else { 0.0 }));
+            } else if compile_time (std::is_same<ft, std::math::radians>()) {
+                out.push(std::graph::value::number(cast<f64>(cast<f32>(f.get(made))) * 57.29577951308232));
+            } else if compile_time (std::is_float<ft>() || std::is_integer<ft>()) {
+                out.push(std::graph::value::number(cast::round<f64>(f.get(made))));
+            } else if compile_time (std::is_same<ft, std::string>()) {
+                out.push(std::graph::value::of_text(f.get(made).as_str()));
+            } else if compile_time (std::is_same<ft, std::math::vec2>()) {
+                std::math::vec2 v = f.get(made);
+                std::array<f64, 2> parts = [cast<f64>(v.x), cast<f64>(v.y)];
+                out.push(std::graph::value::vector(parts.as_span()));
+            } else if compile_time (std::is_same<ft, std::math::vec3>()) {
+                std::math::vec3 v = f.get(made);
+                std::array<f64, 3> parts = [cast<f64>(v.x), cast<f64>(v.y), cast<f64>(v.z)];
+                out.push(std::graph::value::vector(parts.as_span()));
+            } else if compile_time (std::is_same<ft, std::math::vec4>()) {
+                std::math::vec4 v = f.get(made);
+                std::array<f64, 4> parts = [cast<f64>(v.x), cast<f64>(v.y), cast<f64>(v.z), cast<f64>(v.w)];
+                out.push(std::graph::value::vector(parts.as_span()));
+            } else if compile_time (std::is_same<ft, std::math::quat>()) {
+                std::math::euler_angles e = f.get(made).to_euler();
+                std::array<f64, 3> parts = [cast<f64>(cast<f32>(e.pitch)) * 57.29577951308232, cast<f64>(cast<f32>(e.yaw)) * 57.29577951308232,
+                    cast<f64>(cast<f32>(e.roll)) * 57.29577951308232];
+                out.push(std::graph::value::vector(parts.as_span()));
+            } else if compile_time (std::is_same<ft, std::math::mat4x3>()) {
+                out.push(std::graph::transform_value(f.get(made)));
+            } else if compile_time (std::meta::is_enum<ft>()) {
+                mut std::static_str named = "";
+                for compile_time (std::meta::alternative a : std::meta::alternatives<ft>()) {
+                    if (f.get(made) == a.make()) { named = a.name; }
+                }
+                out.push(std::graph::value::of_text(named));
+            }
+        }
+        return out;
+    }
+
+    template<type T>
+    std::string put_component_value(mut T& made, std::str name, std::graph::value& value) {
+        mut bool found = false;
+        mut std::string problem = default;
+        for compile_time (std::meta::field f : std::meta::fields<T>()) {
+            compile_time type ft = f.type;
+            if (!found && f.name == name) {
+                found = true;
+                if compile_time (f.has<std::ui::hidden>()) {
+                    problem = std::format(f"{name} isn't one a graph sets");
+                } else if compile_time (std::is_same<ft, bool>()) {
+                    f.get(mut made) = value.truth();
+                } else if compile_time (std::is_same<ft, std::math::radians>()) {
+                    f.get(mut made) = std::math::deg(cast::round<f32>(value.numbers[0]));
+                } else if compile_time (std::is_float<ft>()) {
+                    f.get(mut made) = cast::round<ft>(value.numbers[0]);
+                } else if compile_time (std::is_integer<ft>()) {
+                    f.get(mut made) = cast::saturate<ft>(std::math::round(value.numbers[0]));
+                } else if compile_time (std::is_same<ft, std::string>()) {
+                    f.get(mut made) = if (value.is_text()) { value.text.clone() } else { value.to_text() };
+                } else if compile_time (std::is_same<ft, std::math::vec2>()) {
+                    f.get(mut made) = std::math::vec2::make(cast::round<f32>(value.numbers[0]), cast::round<f32>(value.numbers[1]));
+                } else if compile_time (std::is_same<ft, std::math::vec3>()) {
+                    f.get(mut made) = std::math::vec3::make(cast::round<f32>(value.numbers[0]), cast::round<f32>(value.numbers[1]),
+                        cast::round<f32>(value.numbers[2]));
+                } else if compile_time (std::is_same<ft, std::math::vec4>()) {
+                    f.get(mut made) = std::math::vec4::make(cast::round<f32>(value.numbers[0]), cast::round<f32>(value.numbers[1]),
+                        cast::round<f32>(value.numbers[2]), cast::round<f32>(value.numbers[3]));
+                } else if compile_time (std::is_same<ft, std::math::quat>()) {
+                    f.get(mut made) = std::math::quat::from_euler(std::math::deg(cast::round<f32>(value.numbers[0])),
+                        std::math::deg(cast::round<f32>(value.numbers[1])), std::math::deg(cast::round<f32>(value.numbers[2])));
+                } else if compile_time (std::is_same<ft, std::math::mat4x3>()) {
+                    f.get(mut made) = std::graph::transform_from(value, f.get(made));
+                } else if compile_time (std::meta::is_enum<ft>()) {
+                    match (std::meta::from_name<ft>(value.text.as_str())) {
+                        std::some(v) => { f.get(mut made) = v; },
+                        std::none => { problem = std::format(f"{name} = {value.text.as_str()}: not one of its choices"); },
+                    }
+                } else {
+                    problem = std::format(f"{name} isn't one a graph sets");
+                }
+            }
+        }
+        if (found) { return problem; }
+        // a parameter of what the component's parameter values are for
+        for compile_time (std::meta::field f : std::meta::fields<T>()) {
+            if compile_time (f.has<std::graph::parameter_values>()) {
+                if (!found) {
+                    found = true;
+                    std::graph::put_parameter(mut f.get(mut made), name, value.to_text());
+                }
+            }
+        }
+        if (found) { return std::string{}; }
+        return std::format(f"it has no {name}");
+    }
+
+    template<type T>
+    std::static_str parameters_named_by() {
+        mut std::static_str out = "";
+        for compile_time (std::meta::field f : std::meta::fields<T>()) {
+            if compile_time (f.has<std::graph::parameter_values>()) { out = f.annotation<std::graph::parameter_values>().expect("has").of; }
+        }
+        return out;
+    }
+
+    template<type E>
+    void put_parameter(mut std::darray<E>& list, std::str name, std::string text) {
+        for (mut E& entry : list.as_mut_span()) {
+            if (entry.name.as_str() == name) {
+                entry.text = move text;
+                return;
+            }
+        }
+        list.push(E{ .name = std::string::from(name), .text = move text });
+    }
+
+    template<type T>
+    std::darray<std::graph::setting> parameter_texts_of(T& made) {
+        mut std::darray<std::graph::setting> out = default;
+        for compile_time (std::meta::field f : std::meta::fields<T>()) {
+            if compile_time (f.has<std::graph::parameter_values>()) {
+                out = std::graph::texts_of_list(f.get(made));
+            }
+        }
+        return out;
+    }
+
+    template<type T>
+    void put_parameter_text(mut T& made, std::str name, std::str text) {
+        for compile_time (std::meta::field f : std::meta::fields<T>()) {
+            if compile_time (f.has<std::graph::parameter_values>()) {
+                if (text.is_empty()) { std::graph::drop_parameter(mut f.get(mut made), name); }
+                else { std::graph::put_parameter(mut f.get(mut made), name, std::string::from(text)); }
+            }
+        }
+    }
+
+    std::graph::value transform_value(std::math::mat4x3 m) {
+        std::math::vec3 size = std::math::vec3::make(std::math::length(m.c0), std::math::length(m.c1), std::math::length(m.c2));
+        std::math::vec3 x = if (size.x > 1e-6) { m.c0 * (1.0 / size.x) } else { std::math::vec3::make(1.0, 0.0, 0.0) };
+        std::math::vec3 y = if (size.y > 1e-6) { m.c1 * (1.0 / size.y) } else { std::math::vec3::make(0.0, 1.0, 0.0) };
+        std::math::vec3 z = if (size.z > 1e-6) { m.c2 * (1.0 / size.z) } else { std::math::vec3::make(0.0, 0.0, 1.0) };
+        std::math::euler_angles e = std::math::normalize(std::math::quat::from_mat3(std::math::mat3::from_columns(x, y, z))).to_euler();
+        std::array<f64, 3> at = [cast<f64>(m.c3.x), cast<f64>(m.c3.y), cast<f64>(m.c3.z)];
+        std::array<f64, 3> turned = [cast<f64>(cast<f32>(e.pitch)) * 57.29577951308232, cast<f64>(cast<f32>(e.yaw)) * 57.29577951308232,
+            cast<f64>(cast<f32>(e.roll)) * 57.29577951308232];
+        std::array<f64, 3> scaled = [cast<f64>(size.x), cast<f64>(size.y), cast<f64>(size.z)];
+        mut std::darray<std::graph::value> keys = default;
+        keys.push(std::graph::value::of_text("location"));
+        keys.push(std::graph::value::of_text("rotation"));
+        keys.push(std::graph::value::of_text("scale"));
+        mut std::darray<std::graph::value> items = default;
+        items.push(std::graph::value::vector(at.as_span()));
+        items.push(std::graph::value::vector(turned.as_span()));
+        items.push(std::graph::value::vector(scaled.as_span()));
+        return std::graph::value::map(move keys, move items);
+    }
+
+    std::math::mat4x3 transform_from(std::graph::value& v, std::math::mat4x3 kept) {
+        // a plain vector: where it is
+        if (v.holds == std::graph::value_holds::one) {
+            if (v.width < 2) { return kept; }
+            return std::math::mat4x3::from_columns(kept.c0, kept.c1, kept.c2,
+                std::math::vec3::make(cast::round<f32>(v.numbers[0]), cast::round<f32>(v.numbers[1]), cast::round<f32>(v.numbers[2])));
+        }
+        std::graph::value was = std::graph::transform_value(kept);
+        std::array<std::static_str, 3> named = ["location", "rotation", "scale"];
+        mut std::array<std::math::vec3, 3> parts = default;
+        for (usize i : 0..3) {
+            std::graph::value p = match (std::graph::part_of_value(v, named[i])) {
+                std::some(given) => move given,
+                std::none => std::graph::part_of_value(was, named[i]).expect("made with it"),
+            };
+            parts[i] = std::math::vec3::make(cast::round<f32>(p.numbers[0]), cast::round<f32>(p.numbers[1]), cast::round<f32>(p.numbers[2]));
+        }
+        std::math::quat turn = std::math::quat::from_euler(std::math::deg(parts[1].x), std::math::deg(parts[1].y), std::math::deg(parts[1].z));
+        return std::math::mat4x3::trs(parts[0], turn, parts[2]);
+    }
+
+    std::option<std::graph::value> part_of_value(std::graph::value& whole, std::str part) {
+        if (whole.holds == std::graph::value_holds::map) {
+            for (usize i : 0..whole.keys.length().min(whole.items.length())) {
+                if (whole.keys[i].is_text() && whole.keys[i].text.as_str() == part) { return std::some(whole.items[i].clone()); }
+            }
+            return std::none;
+        }
+        usize at = if (part == "x") { 0 } else if (part == "y") { 1 } else if (part == "z") { 2 } else if (part == "w") { 3 } else { 99 };
+        if (at < cast<usize>(whole.width)) { return std::some(std::graph::value::number(whole.numbers[at])); }
+        return std::none;
+    }
+
+    std::graph::value with_part_value(std::graph::value whole, std::str part, std::graph::value p) {
+        mut std::graph::value out = move whole;
+        usize at = if (part == "x") { 0 } else if (part == "y") { 1 } else if (part == "z") { 2 } else if (part == "w") { 3 } else { 99 };
+        if (at <= 3 && out.holds == std::graph::value_holds::one) {
+            out.numbers[at] = p.numbers[0];
+            if (out.width < cast::truncate<u32>(at + 1)) { out.width = cast::truncate<u32>(at + 1); }
+            return out;
+        }
+        // a named part: a map's value (a plain value becomes a map)
+        if (out.holds != std::graph::value_holds::map) { out = std::graph::value::map(std::darray<std::graph::value>{}, std::darray<std::graph::value>{}); }
+        for (usize i : 0..out.keys.length().min(out.items.length())) {
+            if (out.keys[i].is_text() && out.keys[i].text.as_str() == part) {
+                out.items[i] = move p;
+                return out;
+            }
+        }
+        out.keys.push(std::graph::value::of_text(part));
+        out.items.push(move p);
+        return out;
+    }
+
+    void add_value_types(mut std::graph::library& lib) {
+        lib.add_type(std::graph::type_spec{ .name = std::string::from("bool"), .color = 0xC0504D });
+        std::array<std::static_str, 8> whole = ["u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64"];
+        for (std::static_str w : whole) { lib.add_type(std::graph::type_spec{ .name = std::string::from(w), .color = 0x4FB0A5, .number = true }); }
+        lib.add_type(std::graph::type_spec{ .name = std::string::from("f32"), .color = 0x8BC34A, .number = true });
+        lib.add_type(std::graph::type_spec{ .name = std::string::from("f64"), .color = 0x6E9B3A, .number = true });
+        lib.add_type(std::graph::type_spec{ .name = std::string::from("string"), .color = 0xE07BB0 });
+        lib.add_type(std::graph::type_spec{ .name = std::string::from(std::graph::any_type), .color = 0x9A9A9A });
+    }
+
+    std::darray<std::graph::finding> check(std::graph::document& doc, std::graph::library& lib) {
+        mut std::darray<std::graph::finding> out = default;
+        mut std::darray<std::string> unique_seen = default;
+        for (std::graph::node& n : doc.nodes) {
+            match (lib.kind_of(doc, n.id)) {
+                std::some(k) => {
+                    if (k.unique) {
+                        if (unique_seen.contains(n.kind)) {
+                            out.push(std::graph::finding{ .node = n.id, .message = std::format(f"a graph has one {k.title.as_str()} at most") });
+                        }
+                        unique_seen.push(n.kind.clone());
+                    }
+                    if (!k.open_settings) {
+                        for (std::graph::setting& s : n.settings) {
+                            if (k.setting_named(s.name.as_str()).is_none()) {
+                                out.push(std::graph::finding{ .node = n.id, .message = std::format(f"{std::graph::named(n).as_str()} has no setting {s.name.as_str()}") });
+                            }
+                        }
+                    }
+                },
+                std::none => out.push(std::graph::finding{ .node = n.id, .message = std::format(f"there is no node kind {n.kind.as_str()} in {lib.rules.kind.as_str()} graphs") }),
+            }
+        }
+        for (std::graph::link& l : doc.links) {
+            std::option<std::graph::node&> from = doc.find(l.from);
+            std::option<std::graph::node&> to = doc.find(l.to);
+            if (from.is_none() || to.is_none()) {
+                out.push(std::graph::finding{ .node = l.to, .message = std::format(f"a link from {l.from} to {l.to}: a node isn't there") });
+                continue;
+            }
+            std::option<std::graph::node_kind> fk = lib.kind_of(doc, l.from);
+            std::option<std::graph::node_kind> tk = lib.kind_of(doc, l.to);
+            if (fk.is_none() || tk.is_none()) { continue; }
+            std::graph::node_kind a = (move fk).expect("known");
+            std::graph::node_kind b = (move tk).expect("known");
+            if (cast<usize>(l.output) >= a.outputs.length() && a.open_outputs) { continue; }
+            // a reroute passes on whatever comes in
+            if (a.dot || b.dot) { continue; }
+            if (cast<usize>(l.output) >= a.outputs.length()) {
+                out.push(std::graph::finding{ .node = l.from, .message = std::format(f"{std::graph::named(from.expect("there")).as_str()} has no output {l.output}") });
+                continue;
+            }
+            mut std::string from_type = a.outputs[cast<usize>(l.output)].value_type.clone();
+            // a part of the output: its part's type
+            if (!l.part.is_empty()) {
+                std::darray<std::graph::pin> parts = lib.parts_of(from_type.as_str());
+                match (parts.position([&l](std::graph::pin& p) { return p.name == l.part; })) {
+                    std::some(at) => { from_type = parts[at].value_type.clone(); },
+                    std::none => {
+                        if (from_type.as_str() != std::graph::any_type) {
+                            out.push(std::graph::finding{ .node = l.to, .message = std::format(f"a {from_type.as_str()} has no part {l.part.as_str()}") });
+                            continue;
+                        }
+                        from_type = std::string::from(std::graph::any_type);
+                    },
+                }
+            }
+            if (l.setting.is_empty()) {
+                if (cast<usize>(l.input) >= b.inputs.length()) {
+                    out.push(std::graph::finding{ .node = l.to, .message = std::format(f"{std::graph::named(to.expect("there")).as_str()} has no input {l.input}") });
+                    continue;
+                }
+                std::graph::pin& p = b.inputs[cast<usize>(l.input)];
+                if (!lib.links_into(from_type.as_str(), p.value_type.as_str())) {
+                    out.push(std::graph::finding{ .node = l.to,
+                        .message = std::format(f"{from_type.as_str()} doesn't go into {p.name.as_str()} ({p.value_type.as_str()}) of {std::graph::named(to.expect("there")).as_str()}") });
+                }
+            } else {
+                std::str field = match (l.setting.as_str().find(".")) {
+                    std::some(dot) => l.setting.as_str().slice(0, dot),
+                    std::none => l.setting.as_str(),
+                };
+                match (b.setting_named(field)) {
+                    std::some(s) => {
+                        // a value into a whole setting: its type fits (into a part of it, as the part says)
+                        if (field.length() == l.setting.length() && !lib.links_into(from_type.as_str(), s.value_type.as_str())) {
+                            out.push(std::graph::finding{ .node = l.to,
+                                .message = std::format(f"{from_type.as_str()} doesn't go into {field} ({s.value_type.as_str()}) of {std::graph::named(to.expect("there")).as_str()}") });
+                        }
+                    },
+                    std::none => {
+                        if (!b.open_settings) {
+                            out.push(std::graph::finding{ .node = l.to, .message = std::format(f"{std::graph::named(to.expect("there")).as_str()} has no setting {field}") });
+                        }
+                    },
+                }
+            }
+        }
+        for (std::graph::step& s : doc.steps) {
+            if (!lib.rules.steps) {
+                out.push(std::graph::finding{ .node = s.from, .message = std::format(f"{lib.rules.kind.as_str()} graphs have no step line") });
+                break;
+            }
+            std::option<std::graph::node&> from = doc.find(s.from);
+            std::option<std::graph::node&> to = doc.find(s.to);
+            if (from.is_none() || to.is_none()) {
+                out.push(std::graph::finding{ .node = s.from, .message = std::format(f"a step from {s.from} to {s.to}: a node isn't there") });
+                continue;
+            }
+            match (lib.kind_of(doc, s.from)) {
+                std::some(k) => {
+                    if (cast<usize>(s.out) >= k.step_outs.length()) {
+                        out.push(std::graph::finding{ .node = s.from, .message = std::format(f"{std::graph::named(from.expect("there")).as_str()} has no step output {s.out}") });
+                    }
+                },
+                std::none => {},
+            }
+            match (lib.kind_of(doc, s.to)) {
+                std::some(k) => {
+                    if (!k.step_in) {
+                        out.push(std::graph::finding{ .node = s.to, .message = std::format(f"{std::graph::named(to.expect("there")).as_str()} has no step input") });
+                    }
+                },
+                std::none => {},
+            }
+        }
+        return out;
+    }
+
+    struct node_kind {
+        bool is_data() {
+            return !this.step_in && !this.entry;
+        }
+
+        std::option<std::graph::setting_spec> setting_named(std::str wanted) {
+            for (std::graph::setting_spec& s : this.settings) { if (s.name.as_str() == wanted) { return std::some(s.clone()); } }
+            return std::none;
+        }
+    }
+
+    struct library {
+        void add(std::graph::node_kind kind) mut {
+            match (this.kind_at.get(kind.name)) {
+                std::some(at) => { this.kinds[at] = move kind; },
+                std::none => {
+                    this.kind_at.insert(kind.name.clone(), this.kinds.length());
+                    this.kinds.push(move kind);
+                },
+            }
+        }
+
+        void add_type(std::graph::type_spec spec) mut {
+            for (usize i : 0..this.types.length()) {
+                if (this.types[i].name == spec.name) {
+                    this.types[i] = move spec;
+                    return;
+                }
+            }
+            this.types.push(move spec);
+        }
+
+        std::option<std::graph::node_kind&> find(std::str name) {
+            std::string key = std::string::from(name);
+            match (this.kind_at.get(key)) {
+                std::some(at) => return std::some(this.kinds[at]),
+                std::none => return std::none,
+            }
+        }
+
+        u32 color_of(std::str written) {
+            std::string element = std::graph::element_of(written);
+            for (std::graph::type_spec& t : this.types) { if (t.name == element) { return t.color; } }
+            return 0x9A9A9A;
+        }
+
+        bool links_into(std::str from, std::str to) {
+            if (from == to || from == std::graph::any_type || to == std::graph::any_type) { return true; }
+            match (this.fits) {
+                std::some(rule) => return (*rule)(from, to),
+                std::none => {},
+            }
+            mut bool from_number = false;
+            mut bool to_number = false;
+            for (std::graph::type_spec& t : this.types) {
+                if (t.name.as_str() == from) { from_number = t.number; }
+                if (t.name.as_str() == to) { to_number = t.number; }
+            }
+            return (from_number && to_number) || to == "string";
+        }
+
+        std::option<std::graph::node_kind> kind_of(std::graph::document& doc, u64 id) {
+            match (doc.find(id)) {
+                std::some(n) => match (this.find(n.kind.as_str())) {
+                    std::some(k) => match (this.shape) {
+                        std::some(shaped) => return std::some((*shaped)(doc, n, k.clone())),
+                        std::none => return std::some(k.clone()),
+                    },
+                    std::none => return std::none,
+                },
+                std::none => return std::none,
+            }
+        }
+
+        std::darray<std::graph::pin> parts_of(std::str written) {
+            mut std::darray<std::graph::pin> out = default;
+            match (this.parts) {
+                std::some(rule) => {
+                    out = (*rule)(written);
+                    if (!out.is_empty()) { return out; }
+                },
+                std::none => {},
+            }
+            if (written == std::graph::transform_type) {
+                std::array<std::static_str, 3> named = ["location", "rotation", "scale"];
+                for (std::static_str n : named) { out.push(std::graph::pin{ .name = std::string::from(n), .value_type = std::string::from("vec3<f32>") }); }
+                return out;
+            }
+            usize width = if (written.starts_with("vec2<")) { 2 } else if (written.starts_with("vec3<")) { 3 } else if (written.starts_with("vec4<")) { 4 } else { 0 };
+            if (width == 0 || !written.ends_with(">")) { return out; }
+            std::str element = written.slice(5, written.length() - 1);
+            std::array<std::static_str, 4> letters = ["x", "y", "z", "w"];
+            for (usize i : 0..width) { out.push(std::graph::pin{ .name = std::string::from(letters[i]), .value_type = std::string::from(element) }); }
+            return out;
+        }
+
+        std::darray<std::graph::node_kind> in_category(std::str category) {
+            mut std::darray<std::graph::node_kind> out = default;
+            for (std::graph::node_kind& k : this.kinds) { if (k.category.as_str() == category) { out.push(k.clone()); } }
+            return out;
+        }
+    }
+}

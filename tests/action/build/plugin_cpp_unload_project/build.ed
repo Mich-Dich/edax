@@ -1,0 +1,13 @@
+import std;
+
+namespace build {
+    compile_time void build(mut std::build::graph& g) {
+        std::build::target counter = g.add_c_library(std::build::c_target{ .name = "counter",
+            .language = std::build::language::cpp, .standard = std::build::cpp_standard::cpp17 });
+        g.add_sources(counter, g.glob("cpp/*.cpp"));
+        std::build::target plug = g.add_plugin(std::build::edax_target{ .name = "plug", .root = "plug/plug.ed" });
+        g.link(plug, counter);
+        std::build::target app = g.add_executable(std::build::edax_target{ .name = "app", .root = "app/main.ed" });
+        g.depends_on(app, plug);
+    }
+}

@@ -1,0 +1,26 @@
+// check: error
+// Value arguments are copied before a call starts: a reference whose last use is in them doesn't borrow during the call.
+import std;
+
+struct box {
+    std::darray<i32> v = default;
+    void grow(i32 by) mut { v.push(by); }
+    void grow_from(i32& by) mut { v.push(by); v.push(by); }
+    void grow_last() mut { i32& c = v[0]; this.grow(c + 1); }
+    void read_after() mut { i32& c = v[0]; this.grow(c); std::println(f"{c}"); }   //~ error[E5022]: 'grow' changes 'this.v'
+}
+struct counts { std::darray<i32> v = default; }
+singleton counts state;
+void add(i32 n) { state.v.push(n); }
+
+void count(mut std::hash_map<u64, i32>& uses, u64 key) {
+    match (uses.get(key)) {
+        std::some(c) => { uses.insert(key, c + 1); },
+        std::none => { uses.insert(key, 1); },
+    }
+}
+void named(mut std::darray<i32>& v) { i32& c = v[0]; v.push(c); }
+void used_twice(mut std::darray<i32>& v) { i32& c = v[0]; v.push(c); v.push(c); }   //~ error[E5022]: while 'c' refers to it
+void by_reference(mut box& b) { i32& c = b.v[0]; b.grow_from(c); }                  //~ error[E5022]: while 'c' refers to it
+void shared() { i32& c = state.v[0]; add(c + 1); }
+void shared_after() { i32& c = state.v[0]; add(c); std::println(f"{c}"); }          //~ error[E5022]: 'add' changes 'state.v'

@@ -1,0 +1,15 @@
+exit: 0
+--- stdout
+loop
+  runs: 5
+  makes nothing
+sound
+  doesn't run
+  part 3 shines 9
+--- stderr
+edaxc run: debug, 3 targets
+ ✓ build.ed       3 targets <t>
+ ✓ loop           6 units, 621 B <t>  %t/debug/loop.so
+ ✓ sound          6 units, 754 B <t>  %t/debug/sound.so
+ ✓ app            6 units, 1.34 KiB <t>  %t/debug/app
+built 3 targets in <t> (0 up to date): 0 errors, 0 warnings   details: %t/debug/.edax/logs/build.log

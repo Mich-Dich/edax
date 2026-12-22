@@ -1,0 +1,118 @@
+// The Edax standard library: module std::timing (see timing.edh).
+import std;
+
+namespace std::timing {
+    // A part being measured: its index in the parts, when it was entered (or last counted, ns) and what the parts
+    // entered inside it took since (ns)
+    private struct open_part {
+        usize                                       index = 0;
+        u64                                         since = 0;
+        u64                                         inner = 0;
+    }
+
+    f32 working_ms(std::timing::lane& l) {
+        mut f32 sum = 0.0;
+        for (std::timing::part& p : l.parts) { if (!p.waiting) { sum += p.ms; } }
+        return sum;
+    }
+
+    f32 waiting_ms(std::timing::lane& l) {
+        mut f32 sum = 0.0;
+        for (std::timing::part& p : l.parts) { if (p.waiting) { sum += p.ms; } }
+        return sum;
+    }
+
+    class lane_timer {
+        static std::timing::lane_timer make(std::str lane) {
+            return std::timing::lane_timer{ .name = std::string::from(lane), .started = std::time::instant::now().nanos };
+        }
+
+        void enter(std::str part) mut { open_one(part, false); }
+
+        void enter_wait(std::str part) mut { open_one(part, true); }
+
+        void leave() mut {
+            if (open.is_empty()) { return; }
+            std::timing::open_part done = open.pop().expect("there is one");
+            u64 now = std::time::instant::now().nanos;
+            u64 took = now - done.since.min(now);
+            u64 own = took - done.inner.min(took);
+            parts[done.index].ms += cast::round<f32>(own) / 1000000.0;
+            if (!open.is_empty()) {
+                usize last = open.length() - 1;
+                open[last].inner += took;
+            }
+        }
+
+        std::timing::lane finish() mut {
+            u64 now = std::time::instant::now().nanos;
+            // the parts still open count up to now, then go on from now
+            for (usize k : 0..open.length()) {
+                usize i = open.length() - 1 - k;
+                u64 took = now - open[i].since.min(now);
+                u64 own = took - open[i].inner.min(took);
+                parts[open[i].index].ms += cast::round<f32>(own) / 1000000.0;
+                open[i].since = now;
+                open[i].inner = 0;
+            }
+            passes += 1;
+            std::timing::lane out = std::timing::lane{
+                .name = name.clone(),
+                .parts = parts.clone(),
+                .ms = cast::round<f32>(now - started.min(now)) / 1000000.0,
+                .passes = passes,
+            };
+            // the next pass: the parts still open keep their places, the others go
+            mut std::darray<std::timing::part> kept = default;
+            for (mut std::timing::open_part& o : open) {
+                kept.push(std::timing::part{ .name = parts[o.index].name.clone(), .waiting = parts[o.index].waiting });
+                o.index = kept.length() - 1;
+            }
+            parts = move kept;
+            started = now;
+            return out;
+        }
+
+        // Enters the part `part` (a wait or work), the one of the pass with that name when it came before
+        void open_one(std::str part, bool waiting) mut {
+            mut usize index = parts.length();
+            for (usize i : 0..parts.length()) {
+                if (parts[i].name.as_str() == part && parts[i].waiting == waiting) { index = i; }
+            }
+            if (index == parts.length()) { parts.push(std::timing::part{ .name = std::string::from(part), .waiting = waiting }); }
+            open.push(std::timing::open_part{ .index = index, .since = std::time::instant::now().nanos });
+        }
+
+        std::string                                 name = default;
+        std::darray<std::timing::part>              parts = default;        // the pass's, in the order they came
+        std::darray<std::timing::open_part>         open = default;         // the parts entered and not left, innermost last
+        u64                                         started = 0;            // when the pass started (ns)
+        u64                                         passes = 0;
+    }
+
+    class board {
+        static std::shared_ptr<std::timing::board> make() {
+            return std::shared_ptr<std::timing::board>::make(std::timing::board{
+                .newest = std::mutex<std::darray<std::timing::lane>>::make(std::darray<std::timing::lane>{})
+            });
+        }
+
+        void publish(std::timing::lane l) {
+            mut std::mutex_guard<std::darray<std::timing::lane>> held = newest.lock();
+            for (mut std::timing::lane& was : *held) {
+                if (was.name == l.name) {
+                    was = move l;
+                    return;
+                }
+            }
+            (*held).push(move l);
+        }
+
+        std::darray<std::timing::lane> lanes() {
+            std::mutex_guard<std::darray<std::timing::lane>> held = newest.lock();
+            return (*held).clone();
+        }
+
+        std::mutex<std::darray<std::timing::lane>>  newest;
+    }
+}

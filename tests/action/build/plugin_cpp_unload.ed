@@ -1,0 +1,2 @@
+// RUN: edaxc run --root=%S/plugin_cpp_unload_project --out-dir=%t app
+// A plugin with C++ code in it is unloaded when it is closed: the symbols of its C++ libraries stay inside it.

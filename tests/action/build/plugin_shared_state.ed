@@ -1,0 +1,3 @@
+// RUN: edaxc run --root=%S/plugin_shared_state_project --out-dir=%t app
+// The singletons of a shared Edax library: the program and its plugins, which import the library's modules
+// under another name (`engine::`), use the one state. The plugin that isn't there is only a missing file.

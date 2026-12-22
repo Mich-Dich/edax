@@ -2122,6 +2122,7 @@ private:
     BlockPtr parse_block_contents(Span start, Span open, bool is_unsafe = false) {
         auto block = std::make_unique<BlockExpr>(start);
         block->is_unsafe = is_unsafe;
+        int outer_then_bodies = std::exchange(open_then_bodies_, 0);   // braces: an 'else' in here cannot reach an 'if' outside
         while (!at(TokenKind::r_brace) && !at(TokenKind::eof)) {
             std::size_t before = pos_;
             try {
@@ -2133,19 +2134,83 @@ private:
                 advance();
             }
         }
+        open_then_bodies_ = outer_then_bodies;
         expect_close(TokenKind::r_brace, open);
         block->span = from(start);
         return block;
     }
 
-    // The body of if/else/while/for: braces are mandatory (spec 01, 10).
-    BlockPtr parse_body(std::string_view construct) {
-        if (!at(TokenKind::l_brace)) {
-            fail(DiagCode::E2005, cur().span,
-                 std::format("expected '{{' after '{}': braces are required", construct),
-                 "add '{ ... }' around the body");
+    // Where the line of `at` starts, and the spaces and tabs in front of its first token.
+    struct LineStart {
+        std::size_t      offset = 0;
+        std::string_view indentation;
+        bool             first_token = false;   // `at` is the first token of its line
+        bool             known       = false;   // false for text that is not in this file (generated code)
+    };
+    LineStart line_start_of(Span at) const {
+        std::string_view text = file_.text();
+        LineStart        line;
+        if (at.file != id_ || at.begin > text.size()) return line;
+        std::size_t newline = at.begin == 0 ? std::string_view::npos : text.rfind('\n', at.begin - 1);
+        line.offset         = newline == std::string_view::npos ? 0 : newline + 1;
+        std::size_t code    = line.offset;
+        while (code < at.begin && (text[code] == ' ' || text[code] == '\t')) ++code;
+        line.indentation = text.substr(line.offset, code - line.offset);
+        line.first_token = code == at.begin;
+        line.known       = true;
+        return line;
+    }
+
+    // The body of if/else/while/for: a block, or one statement without braces (spec 01, 10).
+    // Without braces the indentation has to agree with the code: the body is indented when it starts
+    // a line, and the statement after it is not. `keyword` is the `if`, `else`, `for` or `while`.
+    BlockPtr parse_body(std::string_view construct, Span keyword, bool braces_required = false) {
+        if (at(TokenKind::l_brace)) return parse_block();
+        if (braces_required) {
+            fail(DiagCode::E2005, cur().span, std::format("expected '{{' after '{}': an 'if' used as a value needs braces", construct),
+                 "add '{ ... }' around the branch");
         }
-        return parse_block();
+        if (at(TokenKind::r_brace) || at(TokenKind::eof)) {
+            fail(DiagCode::E2005, cur().span, std::format("expected a statement or '{{' after '{}'", construct), "the body is missing");
+        }
+        Span      start       = cur().span;
+        LineStart header_line = line_start_of(keyword);
+        LineStart body_line   = line_start_of(start);
+        auto      block       = std::make_unique<BlockExpr>(start);
+        bool      is_then     = construct == "if";
+        if (is_then) ++open_then_bodies_;
+        parse_statement(*block);
+        if (is_then) --open_then_bodies_;
+        block->span = from(start);
+        if (block->tail) {   // one statement, never the value of a block
+            if (!is_block_like(*block->tail)) {
+                report(DiagCode::E2005, block->tail->span, std::format("the body of '{}' without braces is a statement: it ends with ';'", construct),
+                       "a value needs '{ ... }'");
+            }
+            Span tail_span = block->tail->span;
+            block->statements.push_back(std::make_unique<ExprStmt>(tail_span, std::move(block->tail)));
+        }
+        for (const StmtPtr& statement : block->statements) {
+            if (statement->kind != StmtKind::variable && statement->kind != StmtKind::destructure) continue;
+            if (statement->span.begin < start.begin) continue;   // made by the parser, not written here
+            report(DiagCode::E2005, statement->span, std::format("a declaration as the body of '{}' needs braces", construct),
+                   "this name would end with its own statement")
+                .notes.push_back(Note{"write '{ ... }' around the body", std::nullopt});
+            break;
+        }
+        if (!header_line.known || !body_line.known) return block;
+        if (body_line.first_token && body_line.offset != header_line.offset && body_line.indentation.size() <= header_line.indentation.size()) {
+            report(DiagCode::E2042, start, std::format("the body of this '{}' is not indented", construct), "this statement is the body")
+                .notes.push_back(Note{std::format("without braces, indent the body deeper than its '{}'", construct), keyword});
+        }
+        LineStart next_line = line_start_of(cur().span);
+        if (next_line.known && next_line.first_token && !at(TokenKind::r_brace) && !at(TokenKind::kw_else) && !at(TokenKind::eof) &&
+            next_line.indentation.size() > header_line.indentation.size()) {
+            report(DiagCode::E2042, cur().span, std::format("this statement is indented like the body of the '{}' above, but is not part of it", construct),
+                   "runs after it, every time")
+                .notes.push_back(Note{std::format("without braces the body of '{}' is one statement; use '{{ ... }}' for more", construct), keyword});
+        }
+        return block;
     }
 
     // A declaration is a type followed by a name or `operator`.
@@ -2335,16 +2400,23 @@ private:
         }
         if (at(TokenKind::kw_else) && expr->kind == ExprKind::call) {
             // `f(...) else { ... }` (spec 10): the block runs when the call returns false.
-            advance();
+            if (open_then_bodies_ > 0) {
+                fail(DiagCode::E2005, cur().span, "expected ';' after the call: inside an 'if' without braces this 'else' would belong to the call",
+                     "write ';' before it, or '{ ... }' around the body of the 'if'");
+            }
+            Span else_keyword = advance().span;
             auto node            = std::make_unique<IfExpr>(start);
             node->from_call_else = true;
             Span call_span       = expr->span;
             node->condition      = std::make_unique<UnaryExpr>(call_span, UnaryOp::logical_not, std::move(expr));
-            node->then_block     = parse_body("else");
+            node->then_block     = parse_body("else", else_keyword);
             node->span           = from(start);
             block.statements.push_back(std::make_unique<ExprStmt>(from(start), std::move(node)));
             reject_semicolon_after_brace("'else' block");
             return;
+        }
+        if (at(TokenKind::kw_else) && open_then_bodies_ > 0) {
+            fail(DiagCode::E2005, prev_span_, "the body of 'if' without braces is a statement: it ends with ';'", "a value needs '{ ... }'");
         }
         if (at(TokenKind::kw_else)) {
             fail(DiagCode::E2039, cur().span, "'else' without 'if': only a call may be followed by 'else { ... }'",
@@ -2625,7 +2697,7 @@ private:
         Span        start = advance().span;
         auto        loop  = std::make_unique<WhileExpr>(start);
         IsCondition c     = parse_condition_with_is("while");
-        loop->body        = parse_body("while");
+        loop->body        = parse_body("while", start);
         if (c.pattern) {   // `while (v is p) { body }`: `while (true) { match (v) { p => { body }, _ => { break; } } }`
             auto stop = std::make_unique<BlockExpr>(start);
             stop->statements.push_back(std::make_unique<ExprStmt>(start, std::make_unique<SimpleExpr>(ExprKind::break_, start)));
@@ -2685,7 +2757,7 @@ private:
             loop->iterable = parse_expr();
             expect_close(TokenKind::r_paren, open);
         }
-        loop->body = parse_body("for");
+        loop->body = parse_body("for", start);
         if (names) {   // the body starts by naming the element's parts
             Path element;
             element.span = names->span;
@@ -3381,34 +3453,49 @@ private:
         return lit;
     }
 
-    ExprPtr parse_if(bool as_value) {
+    // `else` after a body without braces: where it stands has to say which `if` it belongs to.
+    // `chain` is the first `if` of an `if ... else if ...` chain, `reachable` says that an `if`
+    // further out, whose own body has no braces either, could take the same `else`.
+    void check_else_place(Span if_keyword, Span chain, bool reachable) {
+        LineStart if_line    = line_start_of(if_keyword);
+        LineStart chain_line = line_start_of(chain);
+        LineStart else_line  = line_start_of(cur().span);
+        if (!if_line.known || !chain_line.known || !else_line.known) return;
+        if (reachable && (!else_line.first_token || !chain_line.first_token)) {
+            report(DiagCode::E2042, cur().span, "this 'else' could belong to more than one 'if'", "belongs to the nearest 'if'")
+                .notes.push_back(Note{"start the 'if' and its 'else' on lines of their own with the same indentation, or use '{ ... }'", if_keyword});
+            return;
+        }
+        if (else_line.first_token && else_line.indentation != if_line.indentation) {
+            report(DiagCode::E2042, cur().span, "this 'else' is not indented like its 'if'", "belongs to the nearest 'if'")
+                .notes.push_back(Note{"this is the 'if' it belongs to", if_keyword});
+        }
+    }
+
+    ExprPtr parse_if(bool as_value, std::optional<Span> chain = std::nullopt) {
         Span start = advance().span;
         auto node  = std::make_unique<IfExpr>(start);
+        bool reachable = open_then_bodies_ > 0;
+        Span first     = chain.value_or(start);
         node->is_compile_time = accept(TokenKind::kw_compile_time);
         IsCondition cond      = parse_condition_with_is("if");
-        node->then_block      = parse_body("if");
+        bool then_braces      = at(TokenKind::l_brace);
+        node->then_block      = parse_body("if", start, as_value);
+        ExprPtr else_branch;
+        if (at(TokenKind::kw_else)) {
+            if (!then_braces) check_else_place(start, first, reachable);
+            Span else_keyword = advance().span;
+            else_branch = at(TokenKind::kw_if) ? parse_if(as_value, first) : ExprPtr(parse_body("else", else_keyword, as_value));
+        } else if (as_value) {
+            report(DiagCode::E2020, start, "'if' used as a value needs an 'else' branch", "this 'if' has no 'else'");
+        }
         if (cond.pattern) {   // `if (v is p)` (spec 34)
             if (node->is_compile_time) report(DiagCode::E2001, start, "'if compile_time' takes a condition, not 'is' with a pattern", "'is'");
-            ExprPtr else_branch;
-            if (accept(TokenKind::kw_else)) {
-                else_branch = at(TokenKind::kw_if) ? parse_if(as_value) : ExprPtr(parse_body("else"));
-            } else if (as_value) {
-                report(DiagCode::E2020, start, "'if' used as a value needs an 'else' branch", "this 'if' has no 'else'");
-            }
             return if_is(start, std::move(cond), std::move(node->then_block), std::move(else_branch));
         }
-        node->condition = std::move(cond.plain);
-        if (accept(TokenKind::kw_else)) {
-            if (at(TokenKind::kw_if)) {
-                node->else_branch = parse_if(as_value);
-            } else {
-                node->else_branch = parse_body("else");
-            }
-        } else if (as_value) {
-            report(DiagCode::E2020, start, "'if' used as a value needs an 'else' branch",
-                   "this 'if' has no 'else'");
-        }
-        node->span = from(start);
+        node->condition   = std::move(cond.plain);
+        node->else_branch = std::move(else_branch);
+        node->span        = from(start);
         return node;
     }
 
@@ -3480,7 +3567,10 @@ private:
             node->variant = expect_identifier("a cast kind after 'cast::'");
         }
         expect(TokenKind::less, "after 'cast'");
-        node->target = parse_type({});
+        bool mut_reference = accept(TokenKind::kw_mut);   // `cast::dynamic<mut circle&>(mut s)`
+        node->target       = parse_type({});
+        if (node->target->kind == TypeKind::reference) node->target->as<ReferenceType>().is_mut = mut_reference;
+        else if (mut_reference) report(DiagCode::E2003, node->target->span, "'mut' in a cast type needs a reference: 'cast::dynamic<mut T&>(mut x)'", "not a reference");
         expect_template_close();
         Span open = expect(TokenKind::l_paren, "after the cast type").span;
         node->operand = parse_expr();
@@ -3682,6 +3772,7 @@ private:
         return node;
     }
 
+    int                      open_then_bodies_ = 0;   // bodies of an `if`, written without braces, that are being read
     const SourceFile&        file_;
     FileId                   id_;
     DiagnosticEngine&        diags_;

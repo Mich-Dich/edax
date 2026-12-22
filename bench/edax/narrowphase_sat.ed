@@ -1,0 +1,64 @@
+// The narrow phase of 2D collision detection: 20M pairs out of 4096 turned boxes tested with the
+// separating axis test (both boxes projected onto the four axes), keeping the smallest overlap as
+// the depth of the contact.
+import std;
+namespace m = std::math;
+
+struct box {
+    f32 x = 0.0;
+    f32 y = 0.0;
+    f32 ax = 1.0;
+    f32 ay = 0.0;
+    f32 hw = 0.0;
+    f32 hh = 0.0;
+}
+
+f32 absolute(f32 v) {
+    return if (v < 0.0) { 0.0 - v } else { v };
+}
+
+// How far `a` and `b` overlap along the axis (nx, ny); negative when they are apart
+f32 overlap(box a, box b, f32 nx, f32 ny) {
+    f32 ra = absolute(a.ax * nx + a.ay * ny) * a.hw + absolute(a.ax * ny - a.ay * nx) * a.hh;
+    f32 rb = absolute(b.ax * nx + b.ay * ny) * b.hw + absolute(b.ax * ny - b.ay * nx) * b.hh;
+    f32 between = absolute((b.x - a.x) * nx + (b.y - a.y) * ny);
+    return ra + rb - between;
+}
+
+i32 main() {
+    mut std::darray<box> boxes = default;
+    mut u32 seed = 1492;
+    for (u32 i : 0..4096) {
+        mut std::array<f32, 6> r = default;
+        for (usize k : 0..6) {
+            seed = seed *% 1664525 +% 1013904223;
+            r[k] = cast::round<f32>(seed >> 8) / 16777216.0;
+        }
+        f32 dx = r[2] - 0.5;
+        f32 dy = r[3] + 0.01;
+        f32 length = m::sqrt(dx * dx + dy * dy);
+        boxes.push(box{ .x = r[0] * 40.0, .y = r[1] * 40.0, .ax = dx / length, .ay = dy / length, .hw = 0.5 + r[4] * 2.0, .hh = 0.5 + r[5] * 2.0 });
+    }
+    mut u64 touching = 0;
+    mut i64 depth = 0;
+    for (u32 pair : 0..20000000) {
+        seed = seed *% 1664525 +% 1013904223;
+        box a = boxes[cast<usize>((seed >> 8) & 4095)];
+        box b = boxes[cast<usize>((seed >> 20) & 4095)];
+        mut f32 least = overlap(a, b, a.ax, a.ay);
+        if (least <= 0.0) { continue; }
+        f32 second = overlap(a, b, 0.0 - a.ay, a.ax);
+        if (second <= 0.0) { continue; }
+        if (second < least) { least = second; }
+        f32 third = overlap(a, b, b.ax, b.ay);
+        if (third <= 0.0) { continue; }
+        if (third < least) { least = third; }
+        f32 fourth = overlap(a, b, 0.0 - b.ay, b.ax);
+        if (fourth <= 0.0) { continue; }
+        if (fourth < least) { least = fourth; }
+        touching += 1;
+        depth += cast::truncate<i64>(least * 1000.0);
+    }
+    std::println(f"{touching} {depth}");
+    return 0;
+}

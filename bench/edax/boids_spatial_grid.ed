@@ -1,0 +1,125 @@
+// Flocking: 20k boids on a 256x256 field, 30 steps. Each step sorts the boids into a grid of 8x8
+// cells (a counting sort into cell lists), then every boid looks through the nine cells around it
+// for neighbours within 8 units and steers by cohesion, alignment and separation.
+import std;
+namespace m = std::math;
+
+i32 main() {
+    usize count = 20000;
+    usize columns = 32;
+    mut std::darray<f32> px = default;
+    mut std::darray<f32> py = default;
+    mut std::darray<f32> vx = default;
+    mut std::darray<f32> vy = default;
+    mut u32 seed = 777;
+    for (usize i : 0..count) {
+        mut std::array<f32, 4> r = default;
+        for (usize k : 0..4) {
+            seed = seed *% 1664525 +% 1013904223;
+            r[k] = cast::round<f32>(seed >> 8) / 16777216.0;
+        }
+        px.push(r[0] * 255.9);
+        py.push(r[1] * 255.9);
+        vx.push(r[2] * 2.0 - 1.0);
+        vy.push(r[3] * 2.0 - 1.0);
+    }
+    mut std::darray<f32> nvx = default;
+    nvx.resize(count, 0.0);
+    mut std::darray<f32> nvy = default;
+    nvy.resize(count, 0.0);
+    mut std::darray<u32> cell_of = default;
+    cell_of.resize(count, 0);
+    mut std::darray<u32> order = default;
+    order.resize(count, 0);
+    mut std::darray<u32> start = default;
+    start.resize(columns * columns + 1, 0);
+    mut u64 seen = 0;
+    for (u32 step : 0..30) {
+        for (usize c : 0..columns * columns + 1) { start[c] = 0; }
+        for (usize i : 0..count) {
+            mut usize cx = cast::truncate<usize>(px[i] / 8.0);
+            mut usize cy = cast::truncate<usize>(py[i] / 8.0);
+            if (cx >= columns) { cx = columns - 1; }
+            if (cy >= columns) { cy = columns - 1; }
+            cell_of[i] = cast::truncate<u32>(cy * columns + cx);
+            start[cy * columns + cx + 1] += 1;
+        }
+        for (usize c : 0..columns * columns) { start[c + 1] += start[c]; }
+        for (usize i : 0..count) {
+            usize c = cast<usize>(cell_of[i]);
+            order[cast<usize>(start[c])] = cast::truncate<u32>(i);
+            start[c] += 1;
+        }
+        mut usize c = columns * columns;
+        while (c > 0) {
+            start[c] = start[c - 1];
+            c -= 1;
+        }
+        start[0] = 0;
+        for (usize i : 0..count) {
+            usize home = cast<usize>(cell_of[i]);
+            usize hx = home % columns;
+            usize hy = home / columns;
+            mut f32 mx = 0.0;
+            mut f32 my = 0.0;
+            mut f32 ax = 0.0;
+            mut f32 ay = 0.0;
+            mut f32 sx = 0.0;
+            mut f32 sy = 0.0;
+            mut u32 near = 0;
+            for (usize oy : 0..3) {
+                for (usize ox : 0..3) {
+                    usize cell = ((hy + oy + columns - 1) % columns) * columns + (hx + ox + columns - 1) % columns;
+                    for (u32 k : start[cell]..start[cell + 1]) {
+                        usize j = cast<usize>(order[cast<usize>(k)]);
+                        if (j == i) { continue; }
+                        f32 dx = px[j] - px[i];
+                        f32 dy = py[j] - py[i];
+                        f32 d2 = dx * dx + dy * dy;
+                        if (d2 < 64.0) {
+                            near += 1;
+                            mx += px[j];
+                            my += py[j];
+                            ax += vx[j];
+                            ay += vy[j];
+                            if (d2 < 4.0) {
+                                sx -= dx;
+                                sy -= dy;
+                            }
+                        }
+                    }
+                }
+            }
+            mut f32 wx = vx[i];
+            mut f32 wy = vy[i];
+            if (near > 0) {
+                f32 inv = 1.0 / cast::round<f32>(near);
+                wx += (mx * inv - px[i]) * 0.01 + (ax * inv - vx[i]) * 0.05 + sx * 0.05;
+                wy += (my * inv - py[i]) * 0.01 + (ay * inv - vy[i]) * 0.05 + sy * 0.05;
+            }
+            f32 speed2 = wx * wx + wy * wy;
+            if (speed2 > 4.0) {
+                f32 k = 2.0 / m::sqrt(speed2);
+                wx *= k;
+                wy *= k;
+            }
+            nvx[i] = wx;
+            nvy[i] = wy;
+            seen += cast<u64>(near);
+        }
+        for (usize i : 0..count) {
+            vx[i] = nvx[i];
+            vy[i] = nvy[i];
+            px[i] += vx[i];
+            py[i] += vy[i];
+            if (px[i] < 0.0) { px[i] += 256.0; }
+            if (px[i] >= 256.0) { px[i] -= 256.0; }
+            if (py[i] < 0.0) { py[i] += 256.0; }
+            if (py[i] >= 256.0) { py[i] -= 256.0; }
+        }
+    }
+    mut i64 sum = 0;
+    for (usize i : 0..count) { sum += cast::truncate<i64>(px[i] * 16.0) + cast::truncate<i64>(py[i] * 16.0); }
+    std::println(f"{seen} {sum}");
+    return 0;
+}

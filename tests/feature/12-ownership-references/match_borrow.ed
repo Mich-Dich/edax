@@ -1,0 +1,113 @@
+// feature 12: a binding of a match on a place borrows that place until its last use, as a named
+// reference does: in locals, reference parameters and singletons, and when a method hands it out.
+import std;
+
+struct slot { u64 value = 0; std::string name = default; }
+struct registry { std::darray<std::option<slot>> slots = default; u64 changes = 0; }
+singleton registry state;
+
+void grow() { state.slots.push(std::none); }
+void count() { state.changes += 1; }
+
+void in_a_singleton() {
+    match (mut state.slots[0]) {
+        std::some(s) => {
+            count();                       // another field: free
+            grow();                        //~ error[E5022]: 'grow' changes 'state.slots', which 's' holds as 'mut'
+            s.value += 1;
+            grow();                        // after the last use of `s`: free
+        },
+        std::none => grow(),
+    }
+}
+
+void in_a_local(mut std::darray<std::option<slot>> list) {
+    match (list[0]) {
+        std::some(s) => {
+            list.push(std::none);          //~ error[E5022]: while 's' refers to it
+            std::println(s.name.as_str());
+        },
+        std::none => list.push(std::none),
+    }
+}
+
+void a_copied_value(mut std::darray<std::option<u64>> list) {
+    match (list[0]) {
+        std::some(n) => { list.push(std::some(n)); std::println(f"{n}"); },   // `n` is a copy
+        std::none => {},
+    }
+}
+
+void handed_out(mut std::hash_map<u64, slot>& map) {
+    match (map.get(1)) {
+        std::some(s) => {
+            map.insert(2, slot{});         //~ error[E5022]: while 's' borrows it
+            std::println(s.name.as_str());
+        },
+        std::none => { map.insert(1, slot{}); },
+    }
+}
+
+void through_another_reference(mut std::darray<slot>& list) {
+    slot& first = list[0];
+    std::string& name = first.name;
+    list.push(slot{});                     //~ error[E5022]: while 'name' refers to it
+    std::println(name.as_str());
+}
+
+void assigned_from_itself(mut registry& r) {
+    match (r.slots[0]) {
+        std::some(s) => { r.slots[0] = std::some(slot{ .value = s.value + 1 }); },   // read before the place changes
+        std::none => {},
+    }
+}
+
+// What a function changes through a `mut` reference it makes counts too.
+void grow_through_a_reference() { mut std::darray<std::option<slot>>& l = state.slots; l.push(std::none); }
+void reads_meanwhile() {
+    std::option<slot>& first = state.slots[0];
+    grow_through_a_reference();            //~ error[E5022]: changes 'state.slots'
+    std::println(f"{first.is_some()}");
+}
+
+// A search text can't be where a reference to an object comes from; it can be where a text comes from.
+struct table {
+    std::darray<slot> rows = default;
+    std::option<slot&> find(std::str name) {
+        for (usize i : 0..rows.length()) { if (rows[i].name.as_str() == name) { return std::some(rows[i]); } }
+        return std::none;
+    }
+    std::option<std::str> text(std::str name) { return std::none; }
+}
+struct request { std::string key = default; u64 value = 0; }
+void search(mut request& q, table& t) {
+    match (t.find(q.key.as_str())) {
+        std::some(row) => { q.key.clear(); q.value = row.value; },
+        std::none => {},
+    }
+    match (t.text(q.key.as_str())) {
+        std::some(x) => { q.key.clear(); std::println(x); },      //~ error[E5022]: while 'x' borrows it
+        std::none => {},
+    }
+}
+
+// A function may return a reference into what a singleton's option holds; the caller borrows that field.
+struct engine { std::option<slot> window = std::none; u64 passes = 0; }
+singleton engine running;
+mut slot& window() {
+    match (mut running.window) {
+        std::some(w) => return w,
+        std::none => std::panic("no window"),
+    }
+}
+void close() { running.window = std::none; }
+void pass() { running.passes += 1; }
+void use_window() {
+    mut slot& w = window();
+    pass();
+    w.value += 1;
+    close();                               // after the last use
+    mut slot& again = window();
+    close();                               //~ error[E5022]: 'close' changes 'running.window', which 'again' holds
+    again.value += 1;
+}

@@ -2,7 +2,6 @@ import std;
 
 namespace tally {
     private class farewell {
-    public:
         ~farewell() { std::println("tally: the singleton is destroyed when the plugin is unloaded"); }
     }
 

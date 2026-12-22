@@ -1,0 +1,67 @@
+// RUN: edaxc run %s
+// std::settings: settings structs registered, read back and changed (versions grow), kept in a std::config file
+// (unknown lines and comments stay), fields described for a settings window, entries of unloaded code forgotten.
+import std;
+
+enum quality : u8 { low, medium, high }
+
+@std::settings::page{ .title = "Renderer", .note = "How the world is drawn", .window = "game" }
+struct render_settings {
+    @std::ui::range{ .min = 100.0, .max = 5000.0 }
+    @std::ui::tooltip{ .text = "How far things are drawn" }
+    f32             draw_distance = 2000.0;
+    bool            shadows = true;
+    quality         detail = quality::medium;
+    std::math::color fog = std::math::color{ .r = 1.0, .g = 0.5, .b = 0.0, .a = 1.0 };
+    std::string     name = default;
+    std::darray<u32> not_kept = default;
+}
+
+struct tool_settings {
+    u32             grid = 8;
+}
+
+i32 main() {
+    std::filesystem::path folder = std::filesystem::temp_dir() / "edax_std_settings_test";
+    _ = std::filesystem::remove_all(folder.clone());
+    _ = std::filesystem::create_directories(folder.clone());
+    std::filesystem::path file = folder.clone() / "settings.cfg";
+    _ = std::filesystem::write_text(file, "# kept by hand\nrender_settings.shadows = false\nsomeone_else.value = 7\nrender_settings.detail = high\n");
+
+    mut std::settings::registry settings = std::settings::registry::make();
+    std::println(f"before registering: {settings.get<render_settings>().draw_distance} version {settings.version<render_settings>()}");
+    settings.load(file.clone());
+    std::settings::add<render_settings>(mut settings);
+    std::settings::add<tool_settings>(mut settings);
+    render_settings now = settings.get<render_settings>();
+    std::println(f"from the file: {now.draw_distance} {now.shadows} {now.detail} {now.fog.to_text().as_str()} version {settings.version<render_settings>()}");
+    for (std::settings::entry& e : settings.entries()) {
+        std::println(f"entry [{e.title.as_str()}] note [{e.note.as_str()}] window [{e.window}] fields {e.fields.length()}");
+        for (std::settings::field_about& f : e.fields) {
+            std::println(f"  {f.name.as_str()}: [{f.label.as_str()}] {f.control} {f.min}..{f.max} whole {f.whole} choices {f.choices.length()} tip [{f.tooltip.as_str()}]");
+        }
+    }
+    mut render_settings changed = settings.get<render_settings>();
+    changed.draw_distance = 800.0;
+    changed.name = std::string::from("near");
+    u64 before = settings.version<render_settings>();
+    settings.set(move changed);
+    std::println(f"set: {settings.get<render_settings>().draw_distance} version grew {settings.version<render_settings>() > before}");
+    settings.set_field_text(0, 2, "low");
+    settings.set_field_text(0, 3, "#00FF0080");
+    settings.set_field_text(0, 0, "not a number");
+    render_settings after = settings.get<render_settings>();
+    std::println(f"by text: {after.detail} {after.fog.to_text().as_str()} {after.draw_distance}, field 2 is [{settings.field_text(0, 2).as_str()}]");
+    std::print(std::filesystem::read_text(file).expect("saved").as_str());
+
+    // another registry reads what this one saved
+    mut std::settings::registry again = std::settings::registry::make();
+    again.load(file.clone());
+    std::settings::add<render_settings>(mut again);
+    render_settings read = again.get<render_settings>();
+    std::println(f"read again: {read.draw_distance} {read.shadows} {read.detail} [{read.name.as_str()}] {read.fog.to_text().as_str()}");
+    usize gone = again.forget_code([](std::raw_ptr<u8> code) { return true; });
+    std::println(f"forgotten: {gone}, left {again.entries().length()}, defaults again: {again.get<render_settings>().draw_distance}");
+    _ = std::filesystem::remove_all(folder);
+    return 0;
+}

@@ -1,0 +1,82 @@
+// Crowd movement with a flow field: on a 512x512 grid with walls, four goals one after the other.
+// For each goal a breadth-first search gives every cell its distance, every cell gets the direction
+// of its nearest neighbour, and 50k agents follow the directions for 200 steps.
+import std;
+
+i32 main() {
+    usize side = 512;
+    mut std::darray<u8> wall = default;
+    wall.resize(side * side, 1);
+    mut u32 seed = 9001;
+    for (usize r : 1..side - 1) {
+        for (usize c : 1..side - 1) {
+            seed = seed *% 1664525 +% 1013904223;
+            wall[r * side + c] = if ((seed >> 8) % 100 < 20) { 1 } else { 0 };
+        }
+    }
+    mut std::darray<u32> distance = default;
+    distance.resize(side * side, 0);
+    mut std::darray<u8> direction = default;
+    direction.resize(side * side, 4);
+    mut std::darray<u32> queue = default;
+    mut std::darray<u32> agents = default;
+    mut u64 arrived = 0;
+    mut u64 walked = 0;
+    mut u64 reached = 0;
+    for (u32 round : 0..4) {
+        mut usize goal = 0;
+        while (true) {
+            seed = seed *% 1664525 +% 1013904223;
+            goal = cast<usize>(seed >> 8) % (side * side);
+            if (wall[goal] == 0) { break; }
+        }
+        for (usize i : 0..side * side) { distance[i] = 0xffffffff; }
+        queue.clear();
+        queue.push(cast::truncate<u32>(goal));
+        distance[goal] = 0;
+        mut usize head = 0;
+        while (head < queue.length()) {
+            usize at = cast<usize>(queue[head]);
+            head += 1;
+            u32 next = distance[at] + 1;
+            if (wall[at - side] == 0 && distance[at - side] == 0xffffffff) { distance[at - side] = next; queue.push(cast::truncate<u32>(at - side)); }
+            if (wall[at + side] == 0 && distance[at + side] == 0xffffffff) { distance[at + side] = next; queue.push(cast::truncate<u32>(at + side)); }
+            if (wall[at - 1] == 0 && distance[at - 1] == 0xffffffff) { distance[at - 1] = next; queue.push(cast::truncate<u32>(at - 1)); }
+            if (wall[at + 1] == 0 && distance[at + 1] == 0xffffffff) { distance[at + 1] = next; queue.push(cast::truncate<u32>(at + 1)); }
+        }
+        reached += cast<u64>(queue.length());
+        for (usize r : 1..side - 1) {
+            for (usize c : 1..side - 1) {
+                usize at = r * side + c;
+                mut u32 best = distance[at];
+                mut u8 way = 4;
+                if (distance[at - side] < best) { best = distance[at - side]; way = 0; }
+                if (distance[at + side] < best) { best = distance[at + side]; way = 1; }
+                if (distance[at - 1] < best) { best = distance[at - 1]; way = 2; }
+                if (distance[at + 1] < best) { best = distance[at + 1]; way = 3; }
+                direction[at] = way;
+            }
+        }
+        agents.clear();
+        while (agents.length() < 50000) {
+            seed = seed *% 1664525 +% 1013904223;
+            usize at = cast<usize>(seed >> 8) % (side * side);
+            if (wall[at] == 0) { agents.push(cast::truncate<u32>(at)); }
+        }
+        for (u32 step : 0..200) {
+            for (usize a : 0..agents.length()) {
+                usize at = cast<usize>(agents[a]);
+                u8 way = direction[at];
+                if (way == 4) { continue; }
+                usize to = if (way == 0) { at - side } else if (way == 1) { at + side } else if (way == 2) { at - 1 } else { at + 1 };
+                agents[a] = cast::truncate<u32>(to);
+                walked += 1;
+            }
+        }
+        for (u32 at : agents) {
+            if (cast<usize>(at) == goal) { arrived += 1; }
+        }
+    }
+    std::println(f"{reached} {walked} {arrived}");
+    return 0;
+}

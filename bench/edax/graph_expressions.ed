@@ -1,0 +1,29 @@
+// The expressions of node graphs (std::graph): eight expressions with numbers, vectors, names and
+// functions read once and worked out 300k times each with changing values behind the names, as a
+// graph's settings are every time it runs.
+import std;
+
+i32 main() {
+    std::array<std::str, 8> texts = ["$speed * 2 + 1", "min($speed, $limit) / 3", "($speed + $limit) * ($speed - $limit)", "abs($limit - 40) + floor($speed / 7)",
+        "$speed > $limit", "max($speed * 0.5, 3) + $limit * 0.25", "($speed, $limit, 1) * 2", "$speed % 5 + $limit % 3"];
+    mut std::darray<std::graph::expression> read = default;
+    for (std::str t : texts) { read.push(std::graph::read_expression(t)); }
+    mut f64 sum = 0.0;
+    mut u64 failed = 0;
+    for (u32 i : 0..300000) {
+        f64 speed = cast<f64>(i % 97);
+        f64 limit = cast<f64>(i % 53) + 1.0;
+        for (std::graph::expression& e : read) {
+            match (std::graph::evaluate_read(e, [speed, limit](std::str name, bool detail) -> std::option<std::graph::value> {
+                if (name == "speed") { return std::some(std::graph::value::number(speed)); }
+                if (name == "limit") { return std::some(std::graph::value::number(limit)); }
+                return std::none;
+            })) {
+                std::ok(v) => { sum += v.numbers[0]; },
+                std::error(why) => { failed += 1; },
+            }
+        }
+    }
+    std::println(f"{cast::truncate<i64>(sum)} {failed}");
+    return 0;
+}

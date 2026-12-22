@@ -1,0 +1,2 @@
+// RUN: edaxc run --root=%S/plugin_shared_state_project --out-dir=%t -Dbad=true -Dtogether=false app
+// The same plugin, not built for this program: std::plugin refuses to load it (state_conflict).

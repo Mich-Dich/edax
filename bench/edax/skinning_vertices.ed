@@ -1,0 +1,81 @@
+// Matrix palette skinning on the CPU: 300k vertices in separate x, y and z arrays, each bound to
+// four of 128 bones with weights; 40 frames in which the palette (3x4 matrices as 12 floats)
+// changes and every vertex is transformed by its four bones and blended. A vertex's four bones and
+// weights and each bone's matrix are taken as slices, so their indexes are checked once per slice.
+import std;
+
+i32 main() {
+    usize count = 300000;
+    usize bones = 128;
+    mut std::darray<f32> px = default;
+    mut std::darray<f32> py = default;
+    mut std::darray<f32> pz = default;
+    mut std::darray<u8> bone = default;
+    mut std::darray<f32> weight = default;
+    mut u32 seed = 2468;
+    for (usize i : 0..count) {
+        mut std::array<f32, 7> r = default;
+        for (usize k : 0..7) {
+            seed = seed *% 1664525 +% 1013904223;
+            r[k] = cast::round<f32>(seed >> 8) / 16777216.0;
+        }
+        px.push(r[0] * 2.0 - 1.0);
+        py.push(r[1] * 2.0 - 1.0);
+        pz.push(r[2] * 2.0 - 1.0);
+        f32 total = r[3] + r[4] + r[5] + r[6] + 0.01;
+        for (usize k : 0..4) {
+            seed = seed *% 1664525 +% 1013904223;
+            bone.push(cast::truncate<u8>((seed >> 8) % 128));
+            weight.push((r[3 + k] + 0.0025) / total);
+        }
+    }
+    mut std::darray<f32> base = default;
+    for (usize i : 0..bones * 12) {
+        seed = seed *% 1664525 +% 1013904223;
+        base.push(cast::round<f32>(seed >> 8) / 16777216.0 * 2.0 - 1.0);
+    }
+    mut std::darray<f32> palette = default;
+    palette.resize(bones * 12, 0.0);
+    mut std::darray<f32> ox = default;
+    ox.resize(count, 0.0);
+    mut std::darray<f32> oy = default;
+    oy.resize(count, 0.0);
+    mut std::darray<f32> oz = default;
+    oz.resize(count, 0.0);
+    mut i64 sum = 0;
+    for (u32 frame : 0..40) {
+        f32 t = cast::round<f32>(frame) * 0.001;
+        for (usize i : 0..bones * 12) { palette[i] = base[i] + t * base[(i * 7) % (bones * 12)]; }
+        std::span<f32> matrices = palette.as_span();
+        std::span<u8> bones_of = bone.as_span();
+        std::span<f32> weights_of = weight.as_span();
+        for (usize i : 0..count) {
+            f32 x = px[i];
+            f32 y = py[i];
+            f32 z = pz[i];
+            mut f32 rx = 0.0;
+            mut f32 ry = 0.0;
+            mut f32 rz = 0.0;
+            std::span<u8> bound = bones_of.slice(i * 4, i * 4 + 4);
+            std::span<f32> weights = weights_of.slice(i * 4, i * 4 + 4);
+            for (usize k : 0..4) {
+                usize b = cast<usize>(bound[k]) * 12;
+                std::span<f32> matrix = matrices.slice(b, b + 12);
+                f32 w = weights[k];
+                rx += w * (matrix[0] * x + matrix[1] * y + matrix[2] * z + matrix[3]);
+                ry += w * (matrix[4] * x + matrix[5] * y + matrix[6] * z + matrix[7]);
+                rz += w * (matrix[8] * x + matrix[9] * y + matrix[10] * z + matrix[11]);
+            }
+            ox[i] = rx;
+            oy[i] = ry;
+            oz[i] = rz;
+        }
+        mut usize i = 0;
+        while (i < count) {
+            sum += cast::truncate<i64>((ox[i] + oy[i] + oz[i]) * 64.0);
+            i += 61;
+        }
+    }
+    std::println(f"{sum}");
+    return 0;
+}

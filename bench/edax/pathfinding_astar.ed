@@ -1,0 +1,77 @@
+// A* on a 512x512 grid with 28 % walls: 300 paths between random free cells, four neighbours,
+// the Manhattan distance as the estimate, the open list a std::priority_queue of (f, cell) keys.
+// Cells are marked per query, so nothing is cleared between paths.
+import std;
+
+u64 distance(usize a, usize b, usize side) {
+    usize ar = a / side;
+    usize ac = a % side;
+    usize br = b / side;
+    usize bc = b % side;
+    usize dr = if (ar > br) { ar - br } else { br - ar };
+    usize dc = if (ac > bc) { ac - bc } else { bc - ac };
+    return cast<u64>(dr + dc);
+}
+
+i32 main() {
+    usize side = 512;
+    mut std::darray<u8> wall = default;
+    wall.resize(side * side, 0);
+    mut u32 seed = 2024;
+    for (usize i : 0..side * side) {
+        seed = seed *% 1664525 +% 1013904223;
+        if ((seed >> 8) % 100 < 28) { wall[i] = 1; }
+    }
+    mut std::darray<u32> cost = default;
+    cost.resize(side * side, 0);
+    mut std::darray<u32> stamp = default;
+    stamp.resize(side * side, 0);
+    mut u64 total = 0;
+    mut u64 found = 0;
+    mut u64 expanded = 0;
+    for (u32 query : 1..301) {
+        mut usize from = 0;
+        while (true) {
+            seed = seed *% 1664525 +% 1013904223;
+            from = cast<usize>(seed >> 8) % (side * side);
+            if (wall[from] == 0) { break; }
+        }
+        mut usize to = 0;
+        while (true) {
+            seed = seed *% 1664525 +% 1013904223;
+            to = cast<usize>(seed >> 8) % (side * side);
+            if (wall[to] == 0) { break; }
+        }
+        mut std::priority_queue<u64> open = default;
+        cost[from] = 0;
+        stamp[from] = query;
+        open.push((distance(from, to, side) << 32) | cast<u64>(from));
+        while (!open.is_empty()) {
+            u64 top = open.pop().expect("not empty");
+            usize at = cast::truncate<usize>(top & 0xffffffff);
+            u64 here = cast<u64>(cost[at]);
+            if ((top >> 32) > here + distance(at, to, side)) { continue; }
+            expanded += 1;
+            if (at == to) {
+                total += here;
+                found += 1;
+                break;
+            }
+            usize r = at / side;
+            usize c = at % side;
+            for (u32 k : 0..4) {
+                if ((k == 0 && r == 0) || (k == 1 && r + 1 == side) || (k == 2 && c == 0) || (k == 3 && c + 1 == side)) { continue; }
+                usize next = if (k == 0) { at - side } else if (k == 1) { at + side } else if (k == 2) { at - 1 } else { at + 1 };
+                if (wall[next] != 0) { continue; }
+                u32 step = cost[at] + 1;
+                if (stamp[next] != query || step < cost[next]) {
+                    stamp[next] = query;
+                    cost[next] = step;
+                    open.push(((cast<u64>(step) + distance(next, to, side)) << 32) | cast<u64>(next));
+                }
+            }
+        }
+    }
+    std::println(f"{total} {found} {expanded}");
+    return 0;
+}

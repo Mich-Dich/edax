@@ -1,0 +1,24 @@
+import std;
+namespace core {
+    // Bigger than what goes in registers: passed and returned by address.
+    struct record { std::string name = default; std::array<u64, 40> numbers = default; std::darray<u64> more = default; }
+
+    // Only the program uses it
+    compile_time std::array<u64, 4> weights = [2, 3, 5, 7];
+
+    interface keeper {
+        void keep(core::record r) mut;
+        core::record give(u64 n) mut;
+    }
+
+    class store : core::keeper {
+        void keep(core::record r) mut override;
+        core::record give(u64 n) mut override;
+        u64 count();
+    }
+
+    core::record make_record(std::str name, u64 first);
+    u64 sum(core::record r);
+    core::record through(mut core::keeper& k, core::record r);   // calls back into who made `k`
+    std::unique_ptr<core::keeper> make_store();
+}

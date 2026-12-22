@@ -784,6 +784,9 @@ namespace std {
         // `std::plugin<I>::create`: the plugin has singletons, which belong to one object, and
         // this loaded library made one already (open the plugin once).
         already_created,
+        // The plugin touches state of a shared library that code which is loaded already holds while it
+        // calls the plugin, or the other way round; a line on stderr says which. Building them together finds it (E4235).
+        state_conflict,
     }
 
     // Marks the class a plugin provides (`g.add_plugin`): it implements the plugin's interface
@@ -809,6 +812,10 @@ namespace std {
         // Opens the plugin at `path`, resolved through the calling file's mount table
         // (std::filesystem); it must end up at a file on disk. Needs a target with dynamic libraries.
         static std::result<plugin_library, plugin_error> open(std::filesystem::path& path, implicit compile_time std::call_site where);
+
+        // Opens a copy of the plugin at `path` (in the folder for temporary files, removed again at once): a
+        // library of its own, with its own singletons, also while the same file is loaded already.
+        static std::result<plugin_library, plugin_error> open_copy(std::filesystem::path& path, implicit compile_time std::call_site where);
 
         // The constant the plugin exports as `name`, which must be of type T (its name and shape,
         // `std::meta::layout_hash<T>()`): a reference into the library. T must be a type a plugin
@@ -858,6 +865,10 @@ namespace std {
 
         // Like `reload(path)`, with a build opened already: its exports can be read first.
         std::result<void, plugin_error> reload(std::plugin_library library) mut;
+
+        // Destroys the object and hands the library back, still loaded: for a program that lets other
+        // objects the plugin made live on, and unloads the library (destroys it) after the last one.
+        std::plugin_library close() move;
 
         // The plugin's object, through its interface: a reference into the plugin.
         I& operator*();
@@ -2049,6 +2060,34 @@ namespace std {
 }
 
 // --- SIMD: blocks over a range (the vector types are built into the compiler) --------------------
+// Hashes that are the same in every run and on every machine (FNV-1a, 64 bit): for keys kept in files, caches on disk
+// and names sent to other programs. std::hash is faster and spreads better, but its values change with every start of
+// the program (its seed), so they are only good for tables in memory.
+//
+//     mut u64 key = std::stable_hash::start;
+//     key = std::stable_hash::text(key, name);
+//     key = std::stable_hash::value(key, version);
+namespace std::stable_hash {
+    // What a hash starts from.
+    compile_time u64 start = 0xcbf29ce484222325;
+
+    // One step: `v` taken into `h`. With a byte this is FNV-1a itself; with a wider number it is one cheap step for
+    // the whole number (good enough for counts and indices, weaker than `value` for numbers that differ in high bits).
+    u64 step(u64 h, u64 v);
+
+    // The eight bytes of `v` taken into `h`, the lowest first.
+    u64 value(u64 h, u64 v);
+
+    // Every byte of `t` taken into `h`.
+    u64 text(u64 h, std::str t);
+
+    // Every byte of `b` taken into `h`.
+    u64 bytes(u64 h, std::span<u8> b);
+
+    // The hash of a text alone: `text(start, t)`.
+    u64 of_text(std::str t);
+}
+
 namespace std::simd {
     // Compiles the function once per CPU level and picks the best one for the running CPU at
     // the first call (one indirect call per call afterwards). `std::simd::native_lanes` and

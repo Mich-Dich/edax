@@ -1,0 +1,70 @@
+// Ray casts through a 128x128x128 voxel world (4 % solid): 1.5M rays from random places in random
+// directions, each walked cell by cell (the DDA of Amanatides and Woo) until it meets a solid voxel,
+// leaves the world or has gone 200 cells. What a voxel game does for picking, bullets and light.
+import std;
+
+i32 main() {
+    usize side = 128;
+    mut std::darray<u8> solid = default;
+    solid.resize(side * side * side, 0);
+    mut u32 seed = 7;
+    for (usize i : 0..side * side * side) {
+        seed = seed *% 1664525 +% 1013904223;
+        if ((seed >> 8) % 100 < 4) { solid[i] = 1; }
+    }
+    mut u64 hits = 0;
+    mut u64 steps = 0;
+    mut u64 check = 0;
+    for (u32 ray : 0..1500000) {
+        mut std::array<f32, 6> r = default;
+        for (usize k : 0..6) {
+            seed = seed *% 1664525 +% 1013904223;
+            r[k] = cast::round<f32>(seed >> 8) / 16777216.0;
+        }
+        f32 ox = r[0] * 126.0 + 1.0;
+        f32 oy = r[1] * 126.0 + 1.0;
+        f32 oz = r[2] * 126.0 + 1.0;
+        mut f32 dx = r[3] * 2.0 - 1.0;
+        mut f32 dy = r[4] * 2.0 - 1.0;
+        mut f32 dz = r[5] * 2.0 - 1.0;
+        if (dx > -0.001 && dx < 0.001) { dx = 0.001; }
+        if (dy > -0.001 && dy < 0.001) { dy = 0.001; }
+        if (dz > -0.001 && dz < 0.001) { dz = 0.001; }
+        mut i32 x = cast::truncate<i32>(ox);
+        mut i32 y = cast::truncate<i32>(oy);
+        mut i32 z = cast::truncate<i32>(oz);
+        i32 sx = if (dx > 0.0) { 1 } else { -1 };
+        i32 sy = if (dy > 0.0) { 1 } else { -1 };
+        i32 sz = if (dz > 0.0) { 1 } else { -1 };
+        f32 tdx = if (dx > 0.0) { 1.0 / dx } else { 1.0 / (0.0 - dx) };
+        f32 tdy = if (dy > 0.0) { 1.0 / dy } else { 1.0 / (0.0 - dy) };
+        f32 tdz = if (dz > 0.0) { 1.0 / dz } else { 1.0 / (0.0 - dz) };
+        mut f32 tx = if (dx > 0.0) { (cast::round<f32>(x + 1) - ox) * tdx } else { (ox - cast::round<f32>(x)) * tdx };
+        mut f32 ty = if (dy > 0.0) { (cast::round<f32>(y + 1) - oy) * tdy } else { (oy - cast::round<f32>(y)) * tdy };
+        mut f32 tz = if (dz > 0.0) { (cast::round<f32>(z + 1) - oz) * tdz } else { (oz - cast::round<f32>(z)) * tdz };
+        mut u32 n = 0;
+        while (n < 200) {
+            if (tx < ty && tx < tz) {
+                x += sx;
+                tx += tdx;
+            } else if (ty < tz) {
+                y += sy;
+                ty += tdy;
+            } else {
+                z += sz;
+                tz += tdz;
+            }
+            if (x < 0 || y < 0 || z < 0 || x >= 128 || y >= 128 || z >= 128) { break; }
+            n += 1;
+            usize at = (cast::truncate<usize>(z) * side + cast::truncate<usize>(y)) * side + cast::truncate<usize>(x);
+            if (solid[at] != 0) {
+                hits += 1;
+                check += cast<u64>(at);
+                break;
+            }
+        }
+        steps += cast<u64>(n);
+    }
+    std::println(f"{hits} {steps} {check}");
+    return 0;
+}

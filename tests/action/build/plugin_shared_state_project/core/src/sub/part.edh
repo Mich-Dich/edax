@@ -1,0 +1,2 @@
+import std;
+namespace core { struct part { u64 id = 0; } }

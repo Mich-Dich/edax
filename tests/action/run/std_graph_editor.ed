@@ -1,0 +1,79 @@
+// RUN: edaxc run %s
+// std::graph::editor without a window: the canvas, Details and Members of a graph drawn for a few frames, undo and
+// redo of an edit, copy and paste of nodes, a node's title; std::ui::files: which files fit a field
+import std;
+namespace ui = std::ui;
+namespace im = std::ui::immediate;
+namespace editor = std::graph::editor;
+
+std::graph::library test_library() {
+
+    mut std::graph::library lib = std::graph::library{ .rules = std::graph::graph_rules{ .kind = std::string::from("test") } };
+    std::graph::add_value_types(mut lib);
+    std::graph::add_flow_nodes(mut lib);
+    lib.add(std::graph::node_kind{ .name = std::string::from("on_start"), .title = std::string::from("On start"), .category = std::string::from("Events"),
+        .step_outs = std::darray<std::string>::from([std::string::from("then")]), .entry = true, .unique = true });
+    mut std::graph::node_kind say = std::graph::node_kind{ .name = std::string::from("say"), .title = std::string::from("Say"), .step_in = true };
+    say.step_outs.push(std::string::from("then"));
+    say.settings.push(std::graph::setting_spec{ .name = std::string::from("text"), .value_type = std::string::from("string") });
+    lib.add(move say);
+    return lib;
+}
+
+bool frame_of(mut im::context& ctx, mut std::graph::document& doc, std::graph::library& lib, mut editor::canvas& c, editor::look& look) {
+
+    mut bool changed = false;
+    mut im::frame f = ctx.begin_frame(ui::input{ .cursor = ui::vec2{ .x = 700.0, .y = 500.0 }, .dt = 0.016 }, ui::vec2{ .x = 1200.0, .y = 700.0 });
+    {
+        mut im::scope w = f.panel(7, ui::rect{ .width = 800.0, .height = 700.0 }, 2, 0.0);
+        changed = editor::canvas_panel(mut w, mut doc, lib, mut c, look, 1, editor::input{ .cursor = ui::vec2{ .x = 700.0, .y = 500.0 } }) || changed;
+    }
+    {
+        mut im::scope w = f.panel(8, ui::rect{ .x = 800.0, .width = 400.0, .height = 350.0 }, 2, 0.0);
+        mut std::ui::files::folder_view view = default;
+        std::array<std::graph::parameter, 0> none = [];
+        changed = editor::details_panel(mut w, mut doc, lib, mut c, none.as_span(), mut view, 1.0) || changed;
+    }
+    {
+        mut im::scope w = f.panel(9, ui::rect{ .x = 800.0, .y = 350.0, .width = 400.0, .height = 350.0 }, 2, 0.0);
+        changed = editor::members_panel(mut w, mut doc, lib, mut c, 1.0) || changed;
+    }
+    return changed;
+}
+
+i32 main() {
+
+    std::graph::library lib = test_library();
+    mut std::graph::document doc = std::graph::read_document(
+        "node 1 on_start at (0, 0) {\n}\nnode 2 say at (240, 0) called \"greeting\" {\n    text = \"hello\";\n}\nstep 1 -> 2;\n").expect("a graph");
+    editor::look look = default;
+    std::println(f"snap {editor::node_style(look).snap}, the same colour twice: {editor::type_color("number").r == editor::type_color("number").r}");
+
+    // Drawn without a window: nothing is clicked, so nothing changes
+    mut im::context ctx = im::context::create(ui::theme::studio(ui::color::hex(0x3b82f6), ui::brightness::dark));
+    mut editor::canvas c = default;
+    mut bool changed = false;
+    for (u32 i : 0..3) { changed = frame_of(mut ctx, mut doc, lib, mut c, look) || changed; }
+    std::println(f"three frames, changed: {changed}, nodes {doc.nodes.length()}");
+
+    // Titles
+    std::println(f"titles: {editor::node_title(lib, doc.nodes[0]).as_str()}, {editor::node_title(lib, doc.nodes[1]).as_str()}");
+
+    // An edit, taken back and done again
+    editor::remember(mut c, doc, "");
+    doc.remove_node(2);
+    std::println(f"removed: {doc.nodes.length()} node, {doc.steps.length()} steps");
+    std::println(f"undo {editor::undo(mut c, mut doc, true)}: {doc.nodes.length()} nodes, {doc.steps.length()} step");
+    std::println(f"redo {editor::undo(mut c, mut doc, false)}: {doc.nodes.length()} node");
+    std::println(f"undo {editor::undo(mut c, mut doc, true)}, nothing more to undo: {!editor::undo(mut c, mut doc, true)}");
+
+    // Copy and paste
+    std::array<u64, 2> both = [1, 2];
+    std::string copied = editor::copy(doc, both.as_span());
+    std::darray<u64> pasted = editor::paste(mut doc, copied.as_str(), std::math::vec2::make(100.0, 300.0)).expect("pasted");
+    std::println(f"pasted {pasted.length()}: {doc.nodes.length()} nodes, {doc.steps.length()} steps");
+
+    // Files
+    std::println(f"fits: {std::ui::files::fits("icons/boat.png", "png jpg")}, {std::ui::files::fits("icons/boat.txt", "png jpg")}");
+    return 0;
+}

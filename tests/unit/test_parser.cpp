@@ -196,8 +196,12 @@ TEST_CASE("parser: >> closes two template argument lists") {
 TEST_CASE("parser: spec-specific statement errors") {
     CHECK_EQ(body_codes("u32 z;"), std::string("E2010"));
     CHECK_EQ(body_codes("test t{ .x = 5 };"), std::string("E2011"));
-    CHECK_EQ(body_codes("if (x) y = 1;"), std::string("E2005"));
-    CHECK_EQ(body_codes("while (x) y = 1;"), std::string("E2005"));
+    CHECK_EQ(body_codes("if (x) y = 1;"), std::string());
+    CHECK_EQ(body_codes("while (x) y = 1;"), std::string());
+    CHECK_EQ(body_codes("if (x) u32 y = 1;"), std::string("E2005"));
+    CHECK_EQ(body_codes("u32 y = if (x) 1 else 2;"), std::string("E2005"));
+    CHECK_EQ(body_codes("if (x)\n    y = 1;\n    z = 2;"), std::string("E2042"));
+    CHECK_EQ(body_codes("if (x) if (y) z = 1; else z = 2;"), std::string("E2042"));
     CHECK_EQ(body_codes("x++;"), std::string("E2007"));
     CHECK_EQ(body_codes("x--;"), std::string("E2007"));
     CHECK_EQ(body_codes("for (u32 i = 0; i < 3; i += 1) { }"), std::string("E2015"));

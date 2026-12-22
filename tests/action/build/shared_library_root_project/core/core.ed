@@ -1,0 +1,8 @@
+import std;
+namespace core {
+    private struct counters { u64 passes = 0; }
+    private singleton counters state;
+
+    void run_pass() { state.passes += 1; }
+    u64 passes() { return state.passes; }
+}

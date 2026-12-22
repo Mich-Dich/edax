@@ -1,0 +1,3 @@
+// RUN: edaxc run --root=%S/plugin_replaced_file_project --out-dir=%t app
+// A plugin file replaced while the old build is loaded: opening it again gives the new build. std::plugin::close destroys
+// the entry object and keeps the library for what the plugin handed out.

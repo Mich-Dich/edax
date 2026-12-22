@@ -1,0 +1,32 @@
+// RUN: edaxc run %s
+// std::thread::worker: jobs run on its thread in the order they were posted, from the owner and through a poster;
+// destroying it finishes what is queued.
+import std;
+
+i32 main() {
+    std::shared_ptr<std::mutex<std::darray<u32>>> seen = std::shared_ptr<std::mutex<std::darray<u32>>>::make(std::mutex<std::darray<u32>>::make(std::darray<u32>{}));
+    std::shared_ptr<std::mutex<std::string>> where = std::shared_ptr<std::mutex<std::string>>::make(std::mutex<std::string>::make(std::string{}));
+    {
+        std::thread::worker files = std::thread::worker::start("files");
+        std::println(f"worker [{files.name()}]");
+        std::shared_ptr<std::mutex<std::string>> named = where.clone();
+        std::println(f"posted: {files.post([move named]() { mut std::mutex_guard<std::string> held = named->lock(); *held = std::thread::current_name(); })}");
+        for (u32 i : 0..50) {
+            std::shared_ptr<std::mutex<std::darray<u32>>> list = seen.clone();
+            files.post([move list, i]() { mut std::mutex_guard<std::darray<u32>> held = list->lock(); (*held).push(i); });
+        }
+        std::channel_sender<std::thread::job> poster = files.poster();
+        std::shared_ptr<std::mutex<std::darray<u32>>> list = seen.clone();
+        std::thread::handle<void> other = std::thread::spawn([move poster, move list]() {
+            std::shared_ptr<std::mutex<std::darray<u32>>> mine = list.clone();
+            _ = poster.send([move mine]() { mut std::mutex_guard<std::darray<u32>> held = mine->lock(); (*held).push(1000); });
+        });
+        other.join();
+    }
+    std::mutex_guard<std::darray<u32>> ran = seen->lock();
+    mut bool ordered = true;
+    for (usize i : 0..50) { ordered = ordered && (*ran)[i] == cast::truncate<u32>(i); }
+    std::mutex_guard<std::string> ran_on = where->lock();
+    std::println(f"ran {(*ran).length()} jobs, in order: {ordered}, last {(*ran)[50]}, on [{(*ran_on).as_str()}]");
+    return 0;
+}

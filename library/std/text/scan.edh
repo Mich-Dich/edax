@@ -1,0 +1,150 @@
+// The Edax standard library: module std::text::scan (scan.md). Reading and writing the small text formats programs
+// keep their data in: settings, descriptions of things, files a person may edit by hand. Three layers, each usable alone:
+//
+//   std::text::scanner   walks a text token by token: blanks and comments (`//` to the line's end, `/*` to `*/`)
+//                        skipped, the line counted, so a reader of any format says where a problem is;
+//   std::text::value     what such files write after a `=`: a number, a tuple of numbers `(1, 2, 3)`, a word
+//                        (`true`, `opaque`) or a quoted text;
+//   std::text::block     the format most of them share, read whole by read_blocks:
+//
+//                            // Steer and drive the boat
+//                            input_action "Drive" {
+//                                value = axis2;
+//                                scale = (1, 0.5);
+//                                description = "Steer and drive";
+//                            }
+//
+// and the pieces for formats that go line by line: uncommented, words, quoted, unquoted.
+//
+//     mut std::text::scanner s = std::text::scanner::over(text);
+//     std::str kind = s.expect_word("a kind")?;
+//     s.expect('{', "'{'")?;
+//     while (!s.take('}')) {
+//         std::str key = s.expect_word("a setting's name")?;
+//         s.expect('=', "'='")?;
+//         std::text::value v = s.value()?;
+//         s.expect(';', "';'")?;
+//     }
+//
+// Loaded when a program names `std::text::scanner`, `std::text::problem`, `std::text::value`, `std::text::block`,
+// `std::text::read_blocks` or one of the line functions (or a module built on them: `std::config`, `std::graph`).
+import std;
+
+namespace std::text {
+    // What is wrong in a text and where: the line (from 1; 0 when it is about the whole text). Prints as
+    // "line 12: expected ';'"
+    struct problem {
+        u32                                         line = 0;
+        std::string                                 message = default;
+
+        static std::text::problem at(u32 on_line, std::str what);
+
+        void format(mut std::formatter& out);
+    }
+
+    // A value as a file writes it, before the reader knows what it is for
+    enum value : u8 {
+        number(f64),
+        // `(1, 2, 3)`: one number or more
+        tuple(std::darray<f64>),
+        // A name without quotes: true, false, an enum's alternative
+        word(std::string),
+        // A quoted text, its escapes resolved
+        text(std::string),
+    }
+
+    // Where a text is being read: the text, the byte and the line (from 1). Every method that looks for something
+    // skips the blanks and comments before it
+    view struct scanner {
+        std::str                                    text;
+        usize                                       at = 0;
+        u32                                         line = 1;
+
+        static std::text::scanner over(std::str source);
+
+        // A problem at the line the scanner is on
+        std::text::problem problem_here(std::str message);
+
+        // Skips spaces, line ends and comments
+        void skip_blank() mut;
+
+        // The next byte, none at the end
+        std::option<u8> peek() mut;
+
+        // Whether only blanks and comments are left
+        bool at_end() mut;
+
+        // Takes `c` (a character of one byte) when it is next
+        bool take(char c) mut;
+
+        // Takes `c`, or the problem "expected <what>"
+        std::result<void, std::text::problem> expect(char c, std::str what) mut;
+
+        // A name: a letter or '_', then letters, digits and '_'. None (and nothing taken) when something else is next
+        std::option<std::str> word() mut;
+
+        std::result<std::str, std::text::problem> expect_word(std::str what) mut;
+
+        // A number: digits with an optional sign, fraction and exponent
+        std::result<f64, std::text::problem> number() mut;
+
+        // A quoted text on one line, with the escapes \" \\ and \n
+        std::result<std::string, std::text::problem> quoted() mut;
+
+        // A number, a tuple, a word or a quoted text
+        std::result<std::text::value, std::text::problem> value() mut;
+
+        // Everything up to the `close` that ends the block opened by an `open` already taken (nested pairs counted,
+        // quoted texts and comments passed over), as written; the `close` is taken. For formats that hold code or
+        // another format inside a block
+        std::result<std::str, std::text::problem> rest_of_block(char open, char close) mut;
+    }
+
+    // Whether a name may start with `b` (a letter or '_'), go on with it (those and digits), or a number start with it
+    // (a digit, a sign or '.')
+    bool is_word_start(u8 b);
+    bool is_word_byte(u8 b);
+    bool is_number_start(u8 b);
+
+    // A `key = value;` of a block: the value as written (trimmed, quotes kept: `unquoted` or a scanner over it reads it)
+    // and the line of the key
+    struct entry {
+        std::string                                 key = default;
+        std::string                                 value = default;
+        u32                                         line = 0;
+    }
+
+    // A block: `word { entries }`, `word "label" { entries }` or `word name { entries }`
+    struct block {
+        std::string                                 word = default;
+        std::string                                 label = default;
+        u32                                         line = 0;
+        std::darray<std::text::entry>               entries = default;
+
+        // The value of the first entry `key` as written, none when there is none
+        std::option<std::str> find(std::str key);
+
+        // The same with quotes removed, or `fallback`
+        std::string text_of(std::str key, std::str fallback);
+    }
+
+    // The blocks of `text` in order. A value runs to the `;` outside quotes and parentheses, so it may span lines
+    std::result<std::darray<std::text::block>, std::text::problem> read_blocks(std::str text);
+
+    // The blocks as text, the way read_blocks reads them: a label is written quoted when it isn't a name, the entries
+    // one per line, four spaces in
+    std::string write_blocks(std::span<std::text::block> blocks);
+
+    // `line` without a `//` comment at its end (a `//` inside quotes stays)
+    std::str uncommented(std::str line);
+
+    // `text` in quotes, with \" \\ and \n escaped
+    std::string quoted(std::str text);
+
+    // What a quoted text says: the quotes removed and the escapes resolved; a text without quotes as it is (trimmed)
+    std::string unquoted(std::str text);
+
+    // The words of a line, split at spaces outside quotes and parentheses: `at (0, 1) called "the hull"` is
+    // `at`, `(0, 1)`, `called`, `"the hull"`
+    std::darray<std::string> words(std::str line);
+}

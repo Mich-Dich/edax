@@ -3,7 +3,7 @@
 ## Rules
 
 ### General
-- Braces are mandatory everywhere (see [Lexical Structure](lexical.md)).
+- The body of `if`, `else`, `for` and `while` is a block `{ ... }` or **one statement** (see [Bodies without braces](#bodies-without-braces)). `match`, function bodies and an `if` used as a value keep their braces (see [Lexical Structure](lexical.md)).
 - **Assignment is a statement, not an expression**, so `if (x = 0)` can't be written.
 - There is no `++` / `--`. Write `x += 1;`.
 - Conditions are `bool` or contextually converted to it (integers, `std::raw_ptr`; see [Built-in Types and Conversions](types.md)).
@@ -22,6 +22,46 @@ if (ptr) { ... }                       // OK: std::raw_ptr in a condition
 if (count > 10) { ... } else if (count) { ... } else { ... }
 ```
 
+### Bodies without braces
+The body of `if`, `else`, `for`, `while` and of the `else` after a call is a block or one statement:
+```edax
+for (std::string& note : chosen.notes)
+    std::log::info(f"plugins: {note.as_str()}");
+
+if (count == 0) return;
+
+if (value < 10)
+    small += 1;
+else if (value < 100)
+    medium += 1;
+else
+    large += 1;
+
+while (queue.pop() is std::some(job))
+    job.run();                                    // `job` lives in this one statement
+```
+- The statement is on the same line or on the next one. A body of several statements needs a block.
+- Without braces the compiler checks that **the indentation says what the code does** (E2042):
+  - a body that starts a line is indented deeper than its `if`, `else`, `for` or `while`;
+  - the statement after the body is not indented deeper than that line, so a second line can't look like part of the body;
+  - an `else` that starts a line is indented like its `if`. Where an `if` further out, also written without braces, could take the same `else`, the `if` and its `else` have to start lines of their own.
+  ```edax
+  if (ready)
+      start();
+      report();          // error[E2042]: indented like the body of the 'if' above, but is not part of it
+
+  if (ready)
+      if (armed)
+          launch();
+  else                   // error[E2042]: this 'else' is not indented like its 'if' (it belongs to `if (armed)`)
+      wait();
+  ```
+- Braces are still needed (E2005) where one statement can't be the answer:
+  - an `if` used as a value: the value of a branch is the last expression **of a block**;
+  - a declaration as the body (`if (c) u32 x = 1;`): the name would end with its own statement;
+  - a call followed by its own `else` inside an `if` without braces: the `else` could be read as the `if`'s.
+- `if (c);` stays an error: an empty statement is never a body.
+
 ### `else` after a call
 A call to a function marked **`@std::check_result`** (see [Annotations](../compile-time/annotations.md)), written as a statement, may be followed by an `else` block. The block runs when the call returns false:
 ```edax
@@ -31,7 +71,7 @@ std::log::validate(texture.is_valid(), f"texture '{name}' is invalid") else {
 connect(address) else { continue; }          // connect is declared @std::check_result
 ```
 - It means `if (!f(...)) { ... }`, with the call written first.
-- Braces are required, as for `if`.
+- The body is a block or one statement, as for `if`.
 - Only a call to a `@std::check_result` function may be followed by `else`; such a function returns `bool`. For any other call, write `if (!f(...)) { ... }`.
 - `@std::check_result` is for functions that report a failure themselves (log it, count it) and return whether the check passed, like `std::log::validate` and `std::log::ensure`.
 
@@ -139,6 +179,7 @@ std::darray<employee> list = match (load(path)) {
 ```
 
 ## Rationale
+- **One statement without braces, with checked indentation:** forcing a block around one line adds two tokens and often a line without saying anything, and it reads worse where the body is short (`if (count == 0) return;`, a `for` over one call). The reason other languages force the block is the goto-fail bug: a second, indented line that looks like part of the `if` and isn't, and an `else` that belongs to another `if` than the one it is lined up with. Edax removes that bug instead of the short form: the compiler reads the indentation at exactly those places and refuses code whose layout disagrees with its meaning. Indentation carries no meaning of its own; it is only checked.
 - **Assignment as a statement:** together with contextual bool conversion, this rules out the `if (x = 0)` bug completely.
 - **No `++`/`--`:** `+= 1` already exists. One way.
 - **One range syntax:** loops and patterns use the same `a..b` / `a..=b`; there is no library range type.

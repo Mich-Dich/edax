@@ -1,0 +1,108 @@
+// The Edax standard library: module std::ui::files (see files.edh).
+import std;
+
+namespace std::ui::files {
+    bool fits(std::str path, std::str extensions) {
+        for (std::str one : extensions.split(' ')) {
+            std::str wanted = one.trim();
+            if (wanted.is_empty()) { continue; }
+            if (path.ends_with(std::format(f".{wanted}").as_str())) { return true; }
+        }
+        return false;
+    }
+
+    std::darray<std::string> list(mut std::ui::files::folder_view& view, std::str extensions) {
+        u64 wanted = std::hash(extensions);
+        if (view.files_for != wanted) {
+            view.files = std::darray<std::string>{};
+            view.files_for = wanted;
+            std::str root = view.root.as_str();
+            if (!root.is_empty()) {
+                match (std::filesystem::walk_all(view.root.clone(), std::filesystem::walk_options{ .include_directories = false })) {
+                    std::ok(entries) => {
+                        for (std::filesystem::walk_entry<std::filesystem::path>& e : entries) {
+                            std::str p = e.path.as_str();
+                            if (!std::ui::files::fits(p, extensions) || !p.starts_with(root)) { continue; }
+                            mut usize from = root.length();
+                            while (from < p.length() && p.byte(from) == 47) { from += 1; }       // past '/'
+                            view.files.push(std::string::from(p.slice(from, p.length())));
+                        }
+                    },
+                    std::error(_) => {},
+                }
+            }
+            view.files.sort_by([](std::string& a, std::string& b) { return a.as_str() < b.as_str(); });
+        }
+        return view.files.clone();
+    }
+
+    std::darray<std::ui::files::choice> choices(mut std::ui::files::folder_view& view, std::str extensions) {
+        mut std::darray<std::ui::files::choice> out = default;
+        for (std::string& f : std::ui::files::list(mut view, extensions)) { out.push(std::ui::files::choice{ .value = f.clone() }); }
+        return out;
+    }
+
+    std::ui::edit pick(mut std::ui::immediate::scope& s, std::str label, mut std::string& value, std::span<std::ui::files::choice> offered,
+        std::str none, mut std::ui::files::folder_view& view, std::str extensions) {
+        mut std::ui::edit done = std::ui::edit{};
+        std::string now = value.clone();
+        mut std::darray<std::string> stored = default;
+        mut std::darray<std::str> items = default;
+        mut usize at = 0;
+        mut bool found = false;
+        if (!none.is_empty()) {
+            items.push(none);
+            stored.push(std::string{});
+            found = now.is_empty();
+        }
+        for (std::ui::files::choice& c : offered) {
+            if (!found && c.value.as_str() == now.as_str()) {
+                at = items.length();
+                found = true;
+            }
+            items.push(if (c.label.is_empty()) { c.value.as_str() } else { c.label.as_str() });
+            stored.push(c.value.clone());
+        }
+        if (!found) {
+            // chosen, but not offered (a missing file): listed as it is
+            at = items.length();
+            items.push(now.as_str());
+            stored.push(now.clone());
+        }
+        std::string hint = if (extensions.is_empty()) { std::string::from("Search…") } else { std::format(f"Search {extensions}…") };
+        std::ui::rect before = s.allocate(std::ui::vec2{ .x = 1.0, .y = 0.0 });
+        mut std::string search = std::take(mut view.search);
+        bool picked = s.search_combo(label, mut at, items.as_span(), mut search, hint.as_str(), if (none.is_empty()) { "-" } else { none });
+        view.search = move search;
+        std::ui::rect after = s.allocate(std::ui::vec2{ .x = 1.0, .y = 0.0 });
+        if (picked && stored[at].as_str() != now.as_str()) {
+            value = stored[at].clone();
+            done.changed = true;
+            done.committed = true;
+        }
+        // a file of the tool's file browser dragged over the field, and let go on it
+        if (extensions.is_empty()) { return done; }
+        std::ui::rect r = std::ui::rect{ .x = before.x, .y = before.y, .width = (after.right() - before.x).max(s.available_width()),
+            .height = (after.y - before.y).max(1.0) };
+        bool fits = !view.dragged.is_empty() && std::ui::files::fits(view.dragged.as_str(), extensions);
+        if (fits && r.contains(view.cursor)) {
+            mut std::ui::painter p = s.painter();
+            p.list.stroke(r, s.ctx.look.colors.primary, 4.0, 1.5);
+            s.tooltip("Let go to use this file");
+        }
+        if (!view.dropped.is_empty() && r.contains(view.dropped_at) && std::ui::files::fits(view.dropped.as_str(), extensions)) {
+            std::string dropped = std::take(mut view.dropped);
+            view.taken = true;
+            mut std::string chosen = dropped.clone();
+            for (std::ui::files::choice& c : offered) {
+                if (c.value.as_str() == dropped.as_str() || c.label.as_str() == dropped.as_str()) { chosen = c.value.clone(); }
+            }
+            if (chosen.as_str() != now.as_str()) {
+                value = move chosen;
+                done.changed = true;
+                done.committed = true;
+            }
+        }
+        return done;
+    }
+}

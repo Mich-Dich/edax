@@ -1,0 +1,30 @@
+import std;
+namespace core {
+    class store {
+        void keep(core::record r) mut override { records.push(move r); }
+        core::record give(u64 n) mut override { return records[cast::truncate<usize>(n)].clone(); }
+        u64 count() { return cast<u64>(records.length()); }
+
+        std::darray<core::record> records = default;
+    }
+
+    core::record make_record(std::str name, u64 first) {
+        mut core::record r = core::record{ .name = std::string::from(name) };
+        for (usize i : 0..40) { r.numbers[i] = first + cast<u64>(i); }
+        r.more.push(first);
+        return r;
+    }
+
+    u64 sum(core::record r) {
+        mut u64 s = 0;
+        for (u64 n : r.numbers) { s += n; }
+        return s + cast<u64>(r.more.length());
+    }
+
+    core::record through(mut core::keeper& k, core::record r) {
+        k.keep(move r);
+        return k.give(0);
+    }
+
+    std::unique_ptr<core::keeper> make_store() { return std::unique_ptr<core::store>::make(core::store{}); }
+}

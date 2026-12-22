@@ -4,16 +4,13 @@ namespace core {
     private static mut u32 made = 10;
 
     class circle : shape {
-    public:
         static circle make(f64 r) { return circle{ .r = r }; }
         f64 area() override { return 3.0 * this.r * this.r; }
 
-    private:
         f64 r;
     }
 
     class counter {
-    public:
         static counter make(std::str label) {
             unsafe { made += 1; }
             return counter{ .n = 0, .text = std::string::from(label) };
@@ -25,7 +22,6 @@ namespace core {
         std::str label() { return this.text; }
         ~counter() { std::println(f"core: '{this.text}' counted {this.n}"); }
 
-    private:
         u32 n;
         std::string text;
     }

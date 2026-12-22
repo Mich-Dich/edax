@@ -1,0 +1,273 @@
+// The Edax standard library: module std::ecs::edit (see edit.edh).
+import std;
+
+namespace std::ecs::edit {
+    // Seconds without changes after which a step is done (typing a number, dragging a value)
+    private compile_time f64 settle_seconds = 0.35;
+
+    struct history {
+        std::darray<std::ecs::moved_entity>         renamed = default;      // entities brought back under new handles
+        u32                                         watched = 0;            // the tick `begin` was called at
+        usize                                       counted = 0;            // the world's entities at `begin`
+        bool                                        applying = false;       // undo or redo changed the world this frame
+    }
+
+    private u64 key_of(std::ecs::entity e) { return (cast<u64>(e.index) << 32) | cast<u64>(e.generation); }
+
+    private std::ecs::entity entity_of(u64 key) {
+        return std::ecs::entity{ .index = cast::truncate<u32>(key >> 32), .generation = cast::truncate<u32>(key) };
+    }
+
+    private bool same_bytes(std::darray<u8>& a, std::darray<u8>& b) {
+        if (a.length() != b.length()) { return false; }
+        for (usize i : 0..a.length()) {
+            if (a[i] != b[i]) { return false; }
+        }
+        return true;
+    }
+
+    // What save_entities writes of `e` alone
+    private std::darray<u8> saved(mut std::ecs::world& world, std::ecs::entity e) {
+        mut std::archive::writer out = std::archive::writer::make();
+        std::array<std::ecs::entity, 1> one = [e];
+        world.save_entities(one.as_span(), mut out);
+        return out.finish();
+    }
+
+    // The changes of entities in `list` (all of them when `everything`) taken into `known` without a step
+    private void take_in(mut std::ecs::edit::history& h, mut std::ecs::world& world, std::span<std::ecs::entity> list) {
+        for (std::ecs::entity e : list) {
+            if (world.alive(e)) { h.known.insert(std::ecs::edit::key_of(e), std::ecs::edit::saved(mut world, e)); }
+        }
+    }
+
+    // Entities in `known` that aren't alive any more: forgotten, and returned with what they were
+    private std::darray<std::ecs::edit::entity_change> drop_dead(mut std::ecs::edit::history& h, std::ecs::world& world) {
+        mut std::darray<std::ecs::edit::entity_change> gone = default;
+        mut std::darray<u64> dead = default;
+        for (std::map_entry<u64, std::darray<u8>> entry : h.known.entries()) {
+            if (!world.alive(std::ecs::edit::entity_of(entry.key))) { dead.push(entry.key); }
+        }
+        for (u64 k : dead) {
+            match (h.known.remove(k)) {
+                std::some(bytes) => gone.push(std::ecs::edit::entity_change{ .entity = std::ecs::edit::entity_of(k), .before = move bytes }),
+                std::none => {},
+            }
+        }
+        return gone;
+    }
+
+    // `change` joined to the step being made: an entity changed twice keeps its first `before`
+    private void join(mut std::ecs::edit::history& h, std::ecs::edit::entity_change change) {
+        for (usize i : 0..h.pending.length()) {
+            if (h.pending[i].entity != change.entity) { continue; }
+            h.pending[i].after = change.after.clone();
+            // made and removed again in one step: nothing happened
+            if (h.pending[i].before.is_empty() && h.pending[i].after.is_empty()) { h.pending.remove(i); }
+            return;
+        }
+        h.pending.push(move change);
+    }
+
+    // "Change buoy 1", "Add 3 entities", "Delete Camera"
+    private std::string label_of(std::ecs::world& world, std::span<std::ecs::edit::entity_change> changes) {
+        mut usize made = 0;
+        mut usize removed = 0;
+        for (std::ecs::edit::entity_change& c : changes) {
+            if (c.before.is_empty()) { made += 1; }
+            if (c.after.is_empty()) { removed += 1; }
+        }
+        std::str verb = if (made == changes.length()) { "Add" } else if (removed == changes.length()) { "Delete" } else { "Change" };
+        if (changes.length() == 1) {
+            std::ecs::entity e = changes[0].entity;
+            if (world.has_resource<std::ecs::edit::describer>()) {
+                std::string called = world.resource<std::ecs::edit::describer>().name_of(world, e);
+                if (!called.is_empty()) { return std::format(f"{verb} {called.as_str()}"); }
+            }
+            return std::format(f"{verb} an entity");
+        }
+        return std::format(f"{verb} {changes.length()} entities");
+    }
+
+    private void commit(mut std::ecs::edit::history& h, std::ecs::world& world) {
+        if (h.pending.is_empty()) { return; }
+        std::darray<std::ecs::edit::entity_change> changes = std::take(mut h.pending);
+        std::string label = if (h.label.is_empty()) { std::ecs::edit::label_of(world, changes.as_span()) } else { std::take(mut h.label) };
+        h.done.push(std::ecs::edit::step{ .label = move label, .changes = move changes });
+        h.undone.clear();
+        while (h.done.length() > h.limit) { h.done.remove(0); }
+    }
+
+    // `from` was brought back as `to`
+    private void rename(mut std::ecs::edit::history& h, std::ecs::entity from, std::ecs::entity to) {
+        for (mut std::ecs::moved_entity& r : h.renamed) {
+            if (r.to == from) { r.to = to; }
+        }
+        h.renamed.push(std::ecs::moved_entity{ .from = from, .to = to });
+    }
+
+    // The world as `step` had it before (`back`) or after it
+    private void apply(mut std::ecs::edit::history& h, mut std::ecs::world& world, std::ecs::edit::step& step, bool back) {
+        usize count = step.changes.length();
+        for (usize n : 0..count) {
+            usize i = if (back) { count - 1 - n } else { n };
+            std::ecs::edit::entity_change& change = step.changes[i];
+            std::ecs::entity target = std::ecs::edit::current(h, change.entity);
+            std::darray<u8>& data = if (back) { change.before } else { change.after };
+            if (data.is_empty()) {
+                if (world.alive(target)) { world.destroy(target); }
+                h.known.remove(std::ecs::edit::key_of(target));
+            } else if (!world.alive(target)) {
+                mut std::archive::reader in = std::archive::reader::of(data.as_span());
+                match (world.load_entities_in_place(mut in, h.renamed.as_span())) {
+                    std::ok(report) => {
+                        if (!report.entities.is_empty()) {
+                            std::ecs::entity made = report.entities[0].to;
+                            std::ecs::edit::rename(mut h, target, made);
+                            h.known.insert(std::ecs::edit::key_of(made), std::ecs::edit::saved(mut world, made));
+                        }
+                    },
+                    std::error(e) => std::log::error(f"undo: an entity couldn't be brought back [{e}]"),
+                }
+            } else {
+                mut std::archive::reader in = std::archive::reader::of(data.as_span());
+                match (world.restore_entity(target, mut in, h.renamed.as_span())) {
+                    std::ok(_) => {},
+                    std::error(e) => std::log::error(f"undo: {target} couldn't be put back [{e}]"),
+                }
+                h.known.insert(std::ecs::edit::key_of(target), std::ecs::edit::saved(mut world, target));
+            }
+        }
+        h.applying = true;
+    }
+
+    std::ecs::entity current(std::ecs::edit::history& h, std::ecs::entity e) {
+        for (std::ecs::moved_entity r : h.renamed) {
+            if (r.from == e) { return r.to; }
+        }
+        return e;
+    }
+
+    void begin(mut std::ecs::world& world) {
+        mut std::ecs::edit::history h = world.take_resource<std::ecs::edit::history>().value_or(std::ecs::edit::history{});
+        if (!h.started) {
+            mut std::darray<std::ecs::entity> all = default;
+            world.each([mut &all](std::ecs::entity e) { all.push(e); });
+            std::ecs::edit::take_in(mut h, mut world, all.as_span());
+            h.started = true;
+        } else {
+            // since the last begin: the user's changes (known already) and the world's own
+            std::darray<std::ecs::entity> changed = world.changed_entities(h.watched - 1);
+            std::ecs::edit::take_in(mut h, mut world, changed.as_span());
+            if (world.count() != h.known.length()) { std::ecs::edit::drop_dead(mut h, world); }
+        }
+        h.watched = world.tick();
+        h.counted = world.count();
+        world.set_resource(move h);
+    }
+
+    void end(mut std::ecs::world& world, f64 clock, bool held, bool record) {
+        if (!world.has_resource<std::ecs::edit::history>()) { return; }
+        mut std::ecs::edit::history h = world.take_resource<std::ecs::edit::history>().expect("the history");
+        std::darray<std::ecs::entity> changed = world.changed_entities(h.watched - 1);
+        if (h.applying || !record) {
+            // undo or redo did it (it knows), or it isn't the user's
+            std::ecs::edit::take_in(mut h, mut world, changed.as_span());
+            std::ecs::edit::drop_dead(mut h, world);
+            h.applying = false;
+            world.set_resource(move h);
+            return;
+        }
+        mut usize made = 0;
+        mut bool grew = false;
+        for (std::ecs::entity e : changed) {
+            if (!world.alive(e)) { continue; }
+            u64 k = std::ecs::edit::key_of(e);
+            std::darray<u8> after = std::ecs::edit::saved(mut world, e);
+            std::darray<u8> before = match (h.known.get(k)) {
+                std::some(b) => b.clone(),
+                std::none => {
+                    made += 1;
+                    std::darray<u8>{}
+                },
+            };
+            if (std::ecs::edit::same_bytes(before, after)) { continue; }
+            h.known.insert(k, after.clone());
+            std::ecs::edit::join(mut h, std::ecs::edit::entity_change{ .entity = e, .before = move before, .after = move after });
+            grew = true;
+        }
+        // removed by the user: fewer entities than there were and were made
+        if (world.count() < h.counted + made) {
+            mut std::darray<std::ecs::edit::entity_change> gone = std::ecs::edit::drop_dead(mut h, world);
+            for (std::ecs::edit::entity_change change : gone.drain()) {
+                std::ecs::edit::join(mut h, move change);
+                grew = true;
+            }
+        }
+        if (grew) { h.changed_at = clock; }
+        if (!held && !h.pending.is_empty() && clock - h.changed_at >= std::ecs::edit::settle_seconds) { std::ecs::edit::commit(mut h, world); }
+        world.set_resource(move h);
+    }
+
+    void name(mut std::ecs::world& world, std::str label) {
+        if (world.has_resource<std::ecs::edit::history>()) { world.resource_mut<std::ecs::edit::history>().label = std::string::from(label); }
+    }
+
+    void finish(mut std::ecs::world& world) {
+        if (!world.has_resource<std::ecs::edit::history>()) { return; }
+        mut std::ecs::edit::history h = world.take_resource<std::ecs::edit::history>().expect("the history");
+        std::ecs::edit::commit(mut h, world);
+        world.set_resource(move h);
+    }
+
+    std::option<std::string> undo(mut std::ecs::world& world) {
+        if (!world.has_resource<std::ecs::edit::history>()) { return std::none; }
+        mut std::ecs::edit::history h = world.take_resource<std::ecs::edit::history>().expect("the history");
+        std::ecs::edit::commit(mut h, world);
+        mut std::option<std::string> label = std::none;
+        match (h.done.pop()) {
+            std::some(step) => {
+                std::ecs::edit::apply(mut h, mut world, step, true);
+                label = std::some(step.label.clone());
+                h.undone.push(move step);
+            },
+            std::none => {},
+        }
+        world.set_resource(move h);
+        return label;
+    }
+
+    std::option<std::string> redo(mut std::ecs::world& world) {
+        if (!world.has_resource<std::ecs::edit::history>()) { return std::none; }
+        mut std::ecs::edit::history h = world.take_resource<std::ecs::edit::history>().expect("the history");
+        std::ecs::edit::commit(mut h, world);
+        mut std::option<std::string> label = std::none;
+        match (h.undone.pop()) {
+            std::some(step) => {
+                std::ecs::edit::apply(mut h, mut world, step, false);
+                label = std::some(step.label.clone());
+                h.done.push(move step);
+            },
+            std::none => {},
+        }
+        world.set_resource(move h);
+        return label;
+    }
+
+    std::option<std::string> next_undo(std::ecs::world& world) {
+        if (!world.has_resource<std::ecs::edit::history>()) { return std::none; }
+        std::ecs::edit::history& h = world.resource<std::ecs::edit::history>();
+        if (!h.pending.is_empty()) { return std::some(std::ecs::edit::label_of(world, h.pending.as_span())); }
+        if (h.done.is_empty()) { return std::none; }
+        return std::some(h.done[h.done.length() - 1].label.clone());
+    }
+
+    std::option<std::string> next_redo(std::ecs::world& world) {
+        if (!world.has_resource<std::ecs::edit::history>()) { return std::none; }
+        std::ecs::edit::history& h = world.resource<std::ecs::edit::history>();
+        if (h.undone.is_empty()) { return std::none; }
+        return std::some(h.undone[h.undone.length() - 1].label.clone());
+    }
+
+    void forget(mut std::ecs::world& world) { world.take_resource<std::ecs::edit::history>(); }
+}

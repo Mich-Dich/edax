@@ -1,0 +1,1953 @@
+// The Edax standard library: module std::graph::editor (see editor.edh).
+import std;
+
+namespace std::graph::editor {
+    // An entry of the add menu: a node kind, or a node reading or setting a variable (`variable`)
+    private struct menu_entry {
+        std::string                                 kind = default;
+        std::string                                 label = default;
+        std::string                                 detail = default;
+        std::string                                 group = default;
+        u32                                         color = 0;
+        std::string                                 variable = default;
+        usize                                       preset = 0;             // the library's preset it adds (index + 1; 0: none)
+    }
+
+    // A category's header colour: by its place among the library's categories
+    private u32 category_color(std::graph::library& lib, std::str category) {
+        std::array<u32, 10> palette = [0x8a5a5a, 0x6f7a8a, 0x5f9a4a, 0x7a8a5f, 0x4f7fa8, 0x9a7a4a, 0xa85f7f, 0x4fa5a5, 0x8a6fbf, 0xb88a4f];
+        for (usize i : 0..lib.rules.categories.length()) {
+            if (lib.rules.categories[i].as_str() == category) { return palette[i % 10]; }
+        }
+        return 0x7c8aa0;
+    }
+
+    // The kind of node `id` (none: the node isn't there, or the library hasn't got its kind)
+    private std::option<std::graph::node_kind> kind_of(std::graph::document& doc, std::graph::library& lib, u64 id) {
+        return lib.kind_of(doc, id);
+    }
+
+    // A setting's name without the part a link goes to ("size.x": size)
+    private std::str setting_root(std::str name) {
+        match (name.find(".")) {
+            std::some(dot) => return name.slice(0, dot),
+            std::none => return name,
+        }
+    }
+
+    // The further settings node `id` shows as pins (its kind has open settings): the ones written, then the ones only
+    // linked, each once
+    private std::darray<std::string> open_names(std::graph::document& doc, std::graph::node_kind& kind, u64 id) {
+        mut std::darray<std::string> out = default;
+        if (!kind.open_settings) { return out; }
+        match (doc.find(id)) {
+            std::some(n) => {
+                for (std::graph::setting& s : n.settings) {
+                    if (kind.setting_named(s.name.as_str()).is_none() && !out.contains(s.name)) { out.push(s.name.clone()); }
+                }
+            },
+            std::none => {},
+        }
+        for (std::graph::link& l : doc.links) {
+            if (l.to != id || l.setting.is_empty()) { continue; }
+            std::string root = std::string::from(std::graph::editor::setting_root(l.setting.as_str()));
+            if (kind.setting_named(root.as_str()).is_none() && !out.contains(root)) { out.push(move root); }
+        }
+        return out;
+    }
+
+    // The pin of setting `name` of node `id` of `kind` ("size.x": the part's pin while the setting is split, else the
+    // whole setting's; none: the node doesn't show it)
+    private std::option<u64> setting_pin(std::graph::document& doc, std::graph::library& lib, std::graph::node_kind& kind, u64 id, std::str name) {
+        std::str root = std::graph::editor::setting_root(name);
+        for (usize k : 0..kind.settings.length()) {
+            if (kind.settings[k].name.as_str() != root) { continue; }
+            if (root.length() < name.length() && std::graph::editor::split(doc, id, root)) {
+                std::str part = name.slice(root.length() + 1, name.length());
+                std::darray<std::graph::pin> parts = lib.parts_of(kind.settings[k].value_type.as_str());
+                match (parts.position([part](std::graph::pin& p) { return p.name.as_str() == part; })) {
+                    std::some(p) => return std::some(std::graph::editor::setting_slot_pin(id, k, std::some(p))),
+                    std::none => {},
+                }
+            }
+            return std::some(std::graph::editor::setting_slot_pin(id, k, std::none));
+        }
+        std::darray<std::string> open = std::graph::editor::open_names(doc, kind, id);
+        for (usize k : 0..open.length()) {
+            if (open[k].as_str() == root) { return std::some(std::graph::editor::setting_slot_pin(id, kind.settings.length() + k, std::none)); }
+        }
+        return std::none;
+    }
+
+    // The name of the setting at a node's setting slot `k` (its kind's, then the further ones it shows)
+    private std::option<std::string> setting_at(std::graph::document& doc, std::graph::node_kind& kind, u64 id, usize k) {
+        if (k < kind.settings.length()) { return std::some(kind.settings[k].name.clone()); }
+        std::darray<std::string> open = std::graph::editor::open_names(doc, kind, id);
+        if (k - kind.settings.length() < open.length()) { return std::some(open[k - kind.settings.length()].clone()); }
+        return std::none;
+    }
+
+    // Whether a written setting's text is a plain text in quotes
+    private bool is_quoted(std::str text) {
+        return text.length() >= 2 && text.starts_with("\"") && text.ends_with("\"");
+    }
+
+    // A setting's text as its field shows it: a quoted text without its quotes
+    private std::string shown_text(std::str text) {
+        if (std::graph::editor::is_quoted(text)) { return std::text::unquoted(text); }
+        return std::string::from(text);
+    }
+
+    // What a field typed becomes as a setting of `value_type`: texts in quotes (unless they are an expression or a
+    // plain word list), the rest as typed
+    private std::string written_text(std::str value_type, std::str typed) {
+        std::str trimmed = typed.trim();
+        if (trimmed.is_empty()) { return std::string{}; }
+        if (value_type == "string" && !trimmed.contains("$") && !std::graph::editor::is_quoted(trimmed)) { return std::text::quoted(trimmed); }
+        return std::string::from(trimmed);
+    }
+
+    // Whether `value_type` is an integer type
+    private bool integer_type(std::str value_type) {
+        return value_type == "u8" || value_type == "u16" || value_type == "u32" || value_type == "u64"
+            || value_type == "i8" || value_type == "i16" || value_type == "i32" || value_type == "i64";
+    }
+
+    std::option<std::string> value_field(mut std::ui::immediate::scope& row, std::graph::library& lib, std::graph::setting_spec& spec,
+        std::str written, mut std::ui::files::folder_view& view, mut bool& expression, bool compact) {
+        std::str value_type = spec.value_type.as_str();
+        std::str now = if (written.is_empty()) { spec.text.as_str() } else { written };
+        bool is_number = lib.types.any([value_type](std::graph::type_spec& t) { return t.name.as_str() == value_type && t.number; });
+        std::darray<std::graph::pin> parts = lib.parts_of(value_type);
+        bool numbers = !parts.is_empty() && parts.all([&lib](std::graph::pin& p) { return lib.types.any([&p](std::graph::type_spec& t) { return t.name == p.value_type && t.number; }); });
+        bool typed_out = expression || std::graph::is_expression(now);
+        // a number or a vector can be written as an expression in place of its control: the switch between them
+        if ((is_number || numbers) && !compact) {
+            if (row.icon_button(if (typed_out) { std::ui::icon::scale } else { std::ui::icon::code },
+                if (typed_out) { "Back to its control (an expression written goes)" } else { "An expression in its place ($names, maths)" })) {
+                if (typed_out) {
+                    expression = false;
+                    if (std::graph::is_expression(written)) { return std::some(std::string{}); }
+                } else {
+                    expression = true;
+                }
+                return std::none;
+            }
+        }
+        f64 speed = if (spec.step > 0.0) { spec.step } else if (std::graph::editor::integer_type(value_type)) { 0.2 } else { 0.01 };
+        // a number: a slider between its bounds, else a number to drag
+        if (is_number && !typed_out) {
+            f64 read = std::graph::editor::shown_text(now).as_str().trim().parse<f64>().value_or(0.0);
+            bool whole = std::graph::editor::integer_type(value_type);
+            mut f32 value = cast::round<f32>(read);
+            f32 before = value;
+            mut bool moved = false;
+            mut i64 count = cast::saturate<i64>(std::math::round(read));
+            i64 count_before = count;
+            {
+                mut std::ui::immediate::scope field = row.width(std::ui::fill(1.0));
+                moved = if (whole) {
+                    if (spec.min < spec.max && !compact) {
+                        field.number("", mut count, cast::saturate<i64>(std::math::round(spec.min)), cast::saturate<i64>(std::math::round(spec.max)))
+                    } else {
+                        field.drag("", mut count, speed)
+                    }
+                } else if (spec.min < spec.max && !compact) {
+                    field.number("", mut value, cast::round<f32>(spec.min), cast::round<f32>(spec.max))
+                } else {
+                    field.drag("", mut value, speed)
+                };
+            }
+            if (!compact && !spec.unit.is_empty()) { row.muted(f"{spec.unit.as_str()}"); }
+            if (whole) {
+                if (!moved || count == count_before) { return std::none; }
+                return std::some(std::format(f"{count}"));
+            }
+            if (!moved || value == before) { return std::none; }
+            return std::some(std::graph::number_text(cast<f64>(value)));
+        }
+        // a vector written as it is: a number to drag per part
+        if (numbers && !typed_out) {
+            std::option<std::graph::value> read = std::graph::read_plain(now);
+            mut std::array<f64, 4> values = [0.0, 0.0, 0.0, 0.0];
+            match (read) {
+                std::some(v) => { for (usize i : 0..4) { values[i] = v.numbers[i]; } },
+                std::none => {},
+            }
+            f32 each = ((row.available_width() - 4.0 * cast::round<f32>(parts.length())) / cast::round<f32>(parts.length())).max(24.0);
+            mut bool edited = false;
+            for (usize i : 0..parts.length()) {
+                mut std::ui::immediate::scope part = row.id(i);
+                mut f32 one = cast::round<f32>(values[i]);
+                if (part.width(std::ui::px(each)).drag("", mut one, speed)) {
+                    values[i] = cast<f64>(one);
+                    edited = true;
+                }
+                part.tooltip(parts[i].name.as_str());
+            }
+            if (!edited) { return std::none; }
+            mut std::string out = std::string::from("(");
+            for (usize i : 0..parts.length()) {
+                if (i > 0) { out.push_str(", "); }
+                out.push_str(std::graph::number_text(values[i]).as_str());
+            }
+            out.push_str(")");
+            return std::some(move out);
+        }
+        // a transform: its location, rotation and scale, a number to drag per part of each
+        if (value_type == std::graph::transform_type && !typed_out) {
+            mut std::graph::value read = match (std::graph::read_plain(now)) {
+                std::some(v) => move v,
+                std::none => std::graph::transform_value(std::math::mat4x3::identity()),
+            };
+            std::array<std::static_str, 3> named = ["location", "rotation", "scale"];
+            std::array<std::static_str, 3> marks = ["Loc", "Rot", "Scale"];
+            std::array<std::static_str, 3> axis = ["x", "y", "z"];
+            // a line per part: its name, then x, y and z
+            mut std::ui::immediate::scope lines = row.width(std::ui::fill(1.0)).grid(4);
+            mut bool edited = false;
+            for (usize g : 0..3) {
+                std::array<f64, 3> zero = [0.0, 0.0, 0.0];
+                mut std::graph::value part = match (std::graph::part_of_value(read, named[g])) {
+                    std::some(v) => move v,
+                    std::none => std::graph::value::vector(zero.as_span()),
+                };
+                lines.muted(f"{marks[g]}");
+                for (usize i : 0..3) {
+                    mut std::ui::immediate::scope one = lines.id(g * 3 + i);
+                    mut f32 number = cast::round<f32>(part.numbers[i]);
+                    if (one.drag("", mut number, if (g == 1) { 0.5 } else { speed })) {
+                        part.numbers[i] = cast<f64>(number);
+                        if (part.width < 3) { part.width = 3; }
+                        edited = true;
+                    }
+                    one.tooltip(std::format(f"{named[g]} {axis[i]}").as_str());
+                }
+                read = std::graph::with_part_value(move read, named[g], move part);
+            }
+            if (!edited) { return std::none; }
+            return std::some(read.to_text());
+        }
+        if (!spec.choices.is_empty() && !typed_out) {
+            std::string shown = std::graph::editor::shown_text(now);
+            mut usize chosen = spec.choices.length();
+            for (usize i : 0..spec.choices.length()) {
+                if (spec.choices[i].as_str() == shown.as_str()) { chosen = i; }
+            }
+            // an integer picks by its index
+            if (chosen == spec.choices.length() && std::graph::editor::integer_type(value_type)) {
+                match (shown.as_str().parse<usize>()) {
+                    std::some(index) => { if (index < spec.choices.length()) { chosen = index; } },
+                    std::none => {},
+                }
+            }
+            mut std::darray<std::str> items = default;
+            for (std::string& c : spec.choices) { items.push(c.as_str()); }
+            if (chosen == spec.choices.length()) { items.push(if (shown.is_empty()) { "(pick one)" } else { shown.as_str() }); }
+            usize before = chosen;
+            row.width(std::ui::fill(1.0)).combo("", mut chosen, items.as_span());
+            if (chosen == before || chosen >= spec.choices.length()) { return std::none; }
+            if (std::graph::editor::integer_type(value_type)) { return std::some(std::format(f"{chosen}")); }
+            if (value_type == "string") { return std::some(std::text::quoted(spec.choices[chosen].as_str())); }
+            return std::some(spec.choices[chosen].clone());
+        }
+        if (value_type == "bool" && !std::graph::is_expression(now)) {
+            mut bool on = now.trim() == "true";
+            if (row.checkbox("", mut on)) { return std::some(std::string::from(if (on) { "true" } else { "false" })); }
+            return std::none;
+        }
+        if (!spec.assets.is_empty()) {
+            mut std::string picked = std::graph::editor::shown_text(written);
+            std::darray<std::ui::files::choice> offered = std::ui::files::choices(mut view, spec.assets.as_str());
+            if (std::ui::files::pick(mut row, "", mut picked, offered.as_span(), "None", mut view, spec.assets.as_str()).changed) {
+                return std::some(std::graph::editor::written_text("string", picked.as_str()));
+            }
+            return std::none;
+        }
+        mut std::string text = std::graph::editor::shown_text(written);
+        if (!spec.text.is_empty()) { row.placeholder(std::graph::editor::shown_text(spec.text.as_str()).as_str()); }
+        else if (typed_out) { row.placeholder("an expression: $speed * 2"); }
+        if (row.width(std::ui::fill(1.0)).input_text("", mut text)) { return std::some(std::graph::editor::written_text(value_type, text.as_str())); }
+        return std::none;
+    }
+
+    // What a pin is: its node, what side and which of them, and the part of it (a split pin's)
+    private enum pin_side : u8 { step_in, step_out, input, output, setting }
+
+    private struct pin_place {
+        u64                                         node = 0;
+        std::graph::editor::pin_side                 side = std::graph::editor::pin_side::input;
+        usize                                       index = 0;
+        std::option<usize>                          part = std::none;
+    }
+
+    // Where pin `pin` is (none: a slot no pin has)
+    private std::option<std::graph::editor::pin_place> pin_at(u64 pin) {
+        u64 node = pin / std::graph::editor::pins_per_node;
+        u64 slot = pin % std::graph::editor::pins_per_node;
+        u64 stride = std::graph::editor::part_stride;
+        if (slot >= std::graph::editor::setting_part_first) {
+            u64 k = slot - std::graph::editor::setting_part_first;
+            return std::some(std::graph::editor::pin_place{ .node = node, .side = std::graph::editor::pin_side::setting,
+                .index = cast::truncate<usize>(k / stride), .part = std::some(cast::truncate<usize>(k % stride)) });
+        }
+        if (slot >= std::graph::editor::output_part_first) {
+            u64 k = slot - std::graph::editor::output_part_first;
+            return std::some(std::graph::editor::pin_place{ .node = node, .side = std::graph::editor::pin_side::output,
+                .index = cast::truncate<usize>(k / stride), .part = std::some(cast::truncate<usize>(k % stride)) });
+        }
+        if (slot >= std::graph::editor::setting_first) {
+            return std::some(std::graph::editor::pin_place{ .node = node, .side = std::graph::editor::pin_side::setting, .index = cast::truncate<usize>(slot - std::graph::editor::setting_first) });
+        }
+        if (slot >= std::graph::editor::output_first) {
+            return std::some(std::graph::editor::pin_place{ .node = node, .side = std::graph::editor::pin_side::output, .index = cast::truncate<usize>(slot - std::graph::editor::output_first) });
+        }
+        if (slot >= std::graph::editor::input_first) {
+            return std::some(std::graph::editor::pin_place{ .node = node, .side = std::graph::editor::pin_side::input, .index = cast::truncate<usize>(slot - std::graph::editor::input_first) });
+        }
+        if (slot >= std::graph::editor::step_out_first) {
+            return std::some(std::graph::editor::pin_place{ .node = node, .side = std::graph::editor::pin_side::step_out, .index = cast::truncate<usize>(slot - std::graph::editor::step_out_first) });
+        }
+        return std::some(std::graph::editor::pin_place{ .node = node, .side = std::graph::editor::pin_side::step_in });
+    }
+
+    // The pin of output `output` of node `id` (its part `part` when it is split; none: the whole)
+    private u64 output_pin(u64 id, usize output, std::option<usize> part) {
+        u64 base = id * std::graph::editor::pins_per_node;
+        match (part) {
+            std::some(p) => return base + std::graph::editor::output_part_first + cast<u64>(output) * std::graph::editor::part_stride + cast<u64>(p),
+            std::none => return base + std::graph::editor::output_first + cast<u64>(output),
+        }
+    }
+
+    // The pin of setting slot `k` of node `id` (its part `part` when it is split)
+    private u64 setting_slot_pin(u64 id, usize k, std::option<usize> part) {
+        u64 base = id * std::graph::editor::pins_per_node;
+        match (part) {
+            std::some(p) => return base + std::graph::editor::setting_part_first + cast<u64>(k) * std::graph::editor::part_stride + cast<u64>(p),
+            std::none => return base + std::graph::editor::setting_first + cast<u64>(k),
+        }
+    }
+
+    // Whether node `id` shows its output `output` (or its setting `name`) split into parts
+    private bool split(std::graph::document& doc, u64 id, std::str what) {
+        match (doc.find(id)) {
+            std::some(n) => return n.split.any([what](std::string& s) { return s.as_str() == what; }),
+            std::none => return false,
+        }
+    }
+
+    // Whether a dot (a reroute) carries the step line: a step goes into it or out of it
+    private bool dot_steps(std::graph::document& doc, u64 id) {
+        return doc.steps.any([id](std::graph::step& s) { return s.from == id || s.to == id; });
+    }
+
+    // Whether anything links into or out of node `id`
+    private bool linked(std::graph::document& doc, u64 id) {
+        return doc.steps.any([id](std::graph::step& s) { return s.from == id || s.to == id; })
+            || doc.links.any([id](std::graph::link& l) { return l.from == id || l.to == id; });
+    }
+
+    // The type a link from output `output` of `id` carries, through dots (none: a dot nothing links into)
+    private std::option<std::string> output_type(std::graph::document& doc, std::graph::library& lib, u64 id, usize output, u32 depth) {
+        match (lib.kind_of(doc, id)) {
+            std::some(kind) => {
+                if (kind.dot) {
+                    if (depth > 16) { return std::none; }
+                    for (std::graph::link& l : doc.links) {
+                        if (l.to == id) {
+                            std::option<std::string> before = std::graph::editor::output_type(doc, lib, l.from, cast<usize>(l.output), depth + 1);
+                            if (l.part.is_empty()) { return before; }
+                            match (before) {
+                                std::some(t) => {
+                                    std::darray<std::graph::pin> parts = lib.parts_of(t.as_str());
+                                    for (std::graph::pin& p : parts) { if (p.name == l.part) { return std::some(p.value_type.clone()); } }
+                                    return std::none;
+                                },
+                                std::none => return std::none,
+                            }
+                        }
+                    }
+                    return std::none;
+                }
+                if (output < kind.outputs.length()) { return std::some(kind.outputs[output].value_type.clone()); }
+                return std::none;
+            },
+            std::none => return std::none,
+        }
+    }
+
+    // The type a pin gives (an output, its part) or takes (an input, a setting, its part); none: no such pin, or a dot
+    // that takes anything yet
+    private std::option<std::string> pin_type(std::graph::document& doc, std::graph::library& lib, u64 pin) {
+        std::graph::editor::pin_place at = match (std::graph::editor::pin_at(pin)) {
+            std::some(p) => p,
+            std::none => return std::none,
+        };
+        std::graph::node_kind kind = match (lib.kind_of(doc, at.node)) {
+            std::some(k) => move k,
+            std::none => return std::none,
+        };
+        if (kind.dot) {
+            return match (std::graph::editor::output_type(doc, lib, at.node, 0, 0)) {
+                std::some(t) => std::some(t.clone()),
+                std::none => std::some(std::string::from(std::graph::any_type)),
+            };
+        }
+        mut std::string whole = default;
+        if (at.side == std::graph::editor::pin_side::output) {
+            if (at.index >= kind.outputs.length()) { return std::none; }
+            whole = kind.outputs[at.index].value_type.clone();
+        } else if (at.side == std::graph::editor::pin_side::input) {
+            if (at.index >= kind.inputs.length()) { return std::none; }
+            whole = kind.inputs[at.index].value_type.clone();
+        } else if (at.side == std::graph::editor::pin_side::setting) {
+            if (at.index < kind.settings.length()) { whole = kind.settings[at.index].value_type.clone(); }
+            else if (std::graph::editor::setting_at(doc, kind, at.node, at.index).is_some()) { whole = std::string::from(std::graph::any_type); }
+            else { return std::none; }
+        } else {
+            return std::none;
+        }
+        match (at.part) {
+            std::some(p) => {
+                std::darray<std::graph::pin> parts = lib.parts_of(whole.as_str());
+                if (p < parts.length()) { return std::some(parts[p].value_type.clone()); }
+                return std::none;
+            },
+            std::none => return std::some(whole.clone()),
+        }
+    }
+
+    // Whether a pin's slot is a step pin
+    private bool is_step_slot(u64 slot) {
+        return slot < std::graph::editor::input_first;
+    }
+
+    // Links output pin `from` into input pin `to` as the document has it (a step, a link into an input, a setting or a
+    // part of one, from an output or a part of one); why not when it can't be. A dot nothing links to yet takes the step
+    // line as well as a value
+    private std::result<void, std::string> connect_pins(mut std::graph::document& doc, std::graph::library& lib, u64 from, u64 to) {
+        mut std::graph::editor::pin_place a = std::graph::editor::pin_at(from).expect("a pin");
+        mut std::graph::editor::pin_place b = std::graph::editor::pin_at(to).expect("a pin");
+        if (a.node == b.node) { return std::error(std::string::from("a node doesn't link into itself")); }
+        std::graph::node_kind into = match (lib.kind_of(doc, b.node)) {
+            std::some(k) => move k,
+            std::none => return std::error(std::string::from("that node isn't known here")),
+        };
+        std::graph::node_kind out_of = match (lib.kind_of(doc, a.node)) {
+            std::some(k) => move k,
+            std::none => return std::error(std::string::from("that node isn't known here")),
+        };
+        bool a_step = a.side == std::graph::editor::pin_side::step_out || a.side == std::graph::editor::pin_side::step_in;
+        bool b_step = b.side == std::graph::editor::pin_side::step_out || b.side == std::graph::editor::pin_side::step_in;
+        // a free dot is what the other end needs
+        if (a_step && !b_step && into.dot && !std::graph::editor::linked(doc, b.node)) {
+            b = std::graph::editor::pin_place{ .node = b.node, .side = std::graph::editor::pin_side::step_in };
+        }
+        if (b_step && !a_step && out_of.dot && !std::graph::editor::linked(doc, a.node)) {
+            a = std::graph::editor::pin_place{ .node = a.node, .side = std::graph::editor::pin_side::step_out };
+        }
+        bool steps_out = a.side == std::graph::editor::pin_side::step_out;
+        bool steps_in = b.side == std::graph::editor::pin_side::step_in;
+        if (steps_out || steps_in || a.side == std::graph::editor::pin_side::step_in || b.side == std::graph::editor::pin_side::step_out) {
+            if (!steps_out || !steps_in) { return std::error(std::string::from("the white step line goes from a step output into a step input")); }
+            return doc.connect_step(a.node, cast::truncate<u32>(a.index), b.node);
+        }
+        if (a.side != std::graph::editor::pin_side::output) { return std::error(std::string::from("a link starts at an output")); }
+        std::string gives = std::graph::editor::pin_type(doc, lib, from).value_or(std::string::from(std::graph::any_type));
+        std::string takes = match (std::graph::editor::pin_type(doc, lib, to)) {
+            std::some(t) => move t,
+            std::none => return std::error(std::string::from("that pin isn't there")),
+        };
+        if (!lib.links_into(gives.as_str(), takes.as_str())) {
+            return std::error(std::format(f"a {gives.as_str()} doesn't go into a {takes.as_str()}"));
+        }
+        // the part of the output it takes, by name
+        mut std::string part_name = default;
+        match (a.part) {
+            std::some(p) => {
+                std::string whole = std::graph::editor::output_type(doc, lib, a.node, a.index, 0).value_or(std::string::from(std::graph::any_type));
+                std::darray<std::graph::pin> parts = lib.parts_of(whole.as_str());
+                if (p < parts.length()) { part_name = parts[p].name.clone(); }
+            },
+            std::none => {},
+        }
+        u32 output = cast::truncate<u32>(a.index);
+        if (into.dot) {
+            doc.connect(a.node, output, b.node, 0, false)?;
+        } else if (b.side == std::graph::editor::pin_side::setting) {
+            mut std::string name = std::graph::editor::setting_at(doc, into, b.node, b.index).expect("its type was found");
+            match (b.part) {
+                std::some(p) => {
+                    std::string whole = if (b.index < into.settings.length()) { into.settings[b.index].value_type.clone() } else { std::string::from(std::graph::any_type) };
+                    std::darray<std::graph::pin> parts = lib.parts_of(whole.as_str());
+                    if (p < parts.length()) { name = std::format(f"{name.as_str()}.{parts[p].name.as_str()}"); }
+                },
+                std::none => {},
+            }
+            doc.connect_setting(a.node, output, b.node, name.as_str())?;
+            if (!part_name.is_empty()) {
+                for (mut std::graph::link& l : doc.links.as_mut_span()) {
+                    if (l.to == b.node && l.setting == name) { l.part = part_name.clone(); }
+                }
+            }
+            return std::ok();
+        } else {
+            doc.connect(a.node, output, b.node, cast::truncate<u32>(b.index), into.inputs[b.index].many)?;
+        }
+        if (!part_name.is_empty()) {
+            // the link just made into the input: the last one there
+            mut std::option<usize> last = std::none;
+            for (usize i : 0..doc.links.length()) {
+                std::graph::link& l = doc.links[i];
+                if (l.from == a.node && l.output == output && l.to == b.node && l.setting.is_empty() && l.input == cast::truncate<u32>(if (into.dot) { 0 } else { b.index })) { last = std::some(i); }
+            }
+            match (last) {
+                std::some(i) => { doc.links[i].part = part_name.clone(); },
+                std::none => {},
+            }
+        }
+        return std::ok();
+    }
+
+    // Links the node `made` (of `kind`) to the pin a link was dragged from: on along the step line, or the first of
+    // its pins whose type fits
+    private void connect_drop(mut std::graph::document& doc, std::graph::library& lib, std::graph::node_kind& kind, u64 made,
+        std::ui::nodes::canvas_drop drop) {
+        u64 base = made * std::graph::editor::pins_per_node;
+        u64 slot = drop.from % std::graph::editor::pins_per_node;
+        if (std::graph::editor::is_step_slot(slot)) {
+            if (drop.from_output && kind.step_in) { _ = std::graph::editor::connect_pins(mut doc, lib, drop.from, base + std::graph::editor::step_in_slot); }
+            if (!drop.from_output && !kind.step_outs.is_empty()) { _ = std::graph::editor::connect_pins(mut doc, lib, base + std::graph::editor::step_out_first, drop.from); }
+            return;
+        }
+        if (drop.from_output) {
+            for (usize k : 0..kind.inputs.length()) {
+                if (std::graph::editor::connect_pins(mut doc, lib, drop.from, base + std::graph::editor::input_first + cast<u64>(k)).is_ok()) { return; }
+            }
+            for (usize k : 0..kind.settings.length()) {
+                if (std::graph::editor::connect_pins(mut doc, lib, drop.from, base + std::graph::editor::setting_first + cast<u64>(k)).is_ok()) { return; }
+            }
+            return;
+        }
+        for (usize k : 0..kind.outputs.length()) {
+            if (std::graph::editor::connect_pins(mut doc, lib, base + std::graph::editor::output_first + cast<u64>(k), drop.from).is_ok()) { return; }
+        }
+    }
+
+    // Whether a node of `kind` has a pin the dragged link fits
+    private bool fits_drop(std::graph::document& doc, std::graph::library& lib, std::graph::node_kind& kind, std::ui::nodes::canvas_drop drop) {
+        u64 slot = drop.from % std::graph::editor::pins_per_node;
+        if (std::graph::editor::is_step_slot(slot)) {
+            return if (drop.from_output) { kind.step_in } else { !kind.step_outs.is_empty() };
+        }
+        std::string pin_type = std::graph::editor::pin_type(doc, lib, drop.from).value_or(std::string::from(std::graph::any_type));
+        if (drop.from_output) {
+            for (std::graph::pin& p : kind.inputs) { if (lib.links_into(pin_type.as_str(), p.value_type.as_str())) { return true; } }
+            for (std::graph::setting_spec& s : kind.settings) { if (lib.links_into(pin_type.as_str(), s.value_type.as_str())) { return true; } }
+            return false;
+        }
+        for (std::graph::pin& p : kind.outputs) { if (lib.links_into(p.value_type.as_str(), pin_type.as_str())) { return true; } }
+        return false;
+    }
+
+    // Puts a dot of the library's reroute kind on link `id` at `at` (canvas units), the link going through it; the dot
+    private std::option<u64> reroute_link(mut std::graph::document& doc, std::graph::library& lib, u64 id, std::ui::vec2 at) {
+        if (lib.rules.reroute.is_empty()) { return std::none; }
+        f32 half = 10.0;
+        std::math::vec2 place = std::math::vec2::make(at.x - half, at.y - half);
+        if (id >= std::graph::editor::step_link_first) {
+            usize k = cast::truncate<usize>(id - std::graph::editor::step_link_first);
+            if (k >= doc.steps.length()) { return std::none; }
+            std::graph::step s = doc.steps[k];
+            u64 made = doc.add_node(lib.rules.reroute.as_str(), place);
+            doc.steps.remove(k);
+            doc.steps.push(std::graph::step{ .from = s.from, .out = s.out, .to = made });
+            doc.steps.push(std::graph::step{ .from = made, .out = 0, .to = s.to });
+            return std::some(made);
+        }
+        if (id == 0 || cast::truncate<usize>(id - 1) >= doc.links.length()) { return std::none; }
+        usize k = cast::truncate<usize>(id - 1);
+        std::graph::link l = doc.links[k].clone();
+        u64 made = doc.add_node(lib.rules.reroute.as_str(), place);
+        doc.links[k] = std::graph::link{ .from = made, .output = 0, .to = l.to, .input = l.input, .setting = l.setting.clone() };
+        doc.links.push(std::graph::link{ .from = l.from, .output = l.output, .part = l.part.clone(), .to = made, .input = 0 });
+        return std::some(made);
+    }
+
+    // Takes the dot `id` out, its links joined past it
+    private void dissolve_dot(mut std::graph::document& doc, u64 id) {
+        mut std::option<std::graph::link> into = std::none;
+        for (std::graph::link& l : doc.links) { if (l.to == id) { into = std::some(l.clone()); } }
+        mut std::option<std::graph::step> step_into = std::none;
+        for (std::graph::step& s : doc.steps) { if (s.to == id) { step_into = std::some(s); } }
+        mut std::darray<std::graph::link> joined = default;
+        match (into) {
+            std::some(i) => {
+                for (std::graph::link& l : doc.links) {
+                    if (l.from != id) { continue; }
+                    joined.push(std::graph::link{ .from = i.from, .output = i.output, .part = i.part.clone(), .to = l.to, .input = l.input, .setting = l.setting.clone() });
+                }
+            },
+            std::none => {},
+        }
+        std::option<u64> on = doc.step_from(id, 0);
+        doc.remove_node(id);
+        for (std::graph::link& l : joined) { doc.links.push(l.clone()); }
+        match ((step_into, on)) {
+            (std::some(s), std::some(next)) => { doc.steps.push(std::graph::step{ .from = s.from, .out = s.out, .to = next }); },
+            _ => {},
+        }
+    }
+
+    // Comments holding nodes fit around them (as they were drawn last), leaving the ones held that are gone
+    private void fit_comments(mut std::graph::document& doc, std::graph::editor::canvas& c) {
+        for (usize ci : 0..doc.comments.length()) {
+            if (doc.comments[ci].holds.is_empty()) { continue; }
+            mut std::darray<u64> held = default;
+            for (u64 id : doc.comments[ci].holds) { if (doc.index_of(id).is_some()) { held.push(id); } }
+            doc.comments[ci].holds = held.clone();
+            match (std::graph::editor::box_around(doc, c, held.as_span())) {
+                std::some((at, size)) => {
+                    doc.comments[ci].at = at;
+                    doc.comments[ci].size = size;
+                },
+                std::none => {},
+            }
+        }
+    }
+
+    // Nodes let go after a drag join the smallest comment their middle is in (and leave the others)
+    private bool join_comments(mut std::graph::document& doc, std::graph::editor::canvas& c, std::span<u64> moved) {
+        mut bool changed = false;
+        for (u64 id : moved) {
+            std::graph::node n = match (doc.find(id)) {
+                std::some(found) => found.clone(),
+                std::none => continue,
+            };
+            f32 wide = c.view.widths.get(id).value_or(200.0);
+            f32 tall = c.view.heights.get(id).value_or(80.0);
+            f32 mx = n.at.x + wide * 0.5;
+            f32 my = n.at.y + tall * 0.5;
+            mut std::option<usize> best = std::none;
+            mut f32 best_area = 1.0e30;
+            for (usize ci : 0..doc.comments.length()) {
+                std::graph::comment& k = doc.comments[ci];
+                if (mx < k.at.x || my < k.at.y || mx > k.at.x + k.size.x || my > k.at.y + k.size.y) { continue; }
+                f32 area = k.size.x * k.size.y;
+                if (area < best_area) {
+                    best_area = area;
+                    best = std::some(ci);
+                }
+            }
+            for (usize ci : 0..doc.comments.length()) {
+                bool inside = match (best) {
+                    std::some(b) => b == ci,
+                    std::none => false,
+                };
+                bool held = doc.comments[ci].holds.contains(id);
+                if (inside && !held) {
+                    doc.comments[ci].holds.push(id);
+                    changed = true;
+                }
+                if (!inside && held && !doc.comments[ci].holds.is_empty()) {
+                    doc.comments[ci].holds.retain([id](u64& h) { return h != id; });
+                    changed = true;
+                }
+            }
+        }
+        return changed;
+    }
+
+    // The box around the nodes `ids` as they were drawn (canvas units), with room for a comment's title
+    private std::option<(std::math::vec2, std::math::vec2)> box_around(std::graph::document& doc, std::graph::editor::canvas& c, std::span<u64> ids) {
+        mut bool any = false;
+        mut std::math::vec2 low = default;
+        mut std::math::vec2 high = default;
+        for (u64 id : ids) {
+            match (doc.find(id)) {
+                std::some(n) => {
+                    f32 wide = c.view.widths.get(id).value_or(200.0);
+                    f32 tall = c.view.heights.get(id).value_or(80.0);
+                    std::math::vec2 far = std::math::vec2::make(n.at.x + wide, n.at.y + tall);
+                    if (!any) {
+                        low = n.at;
+                        high = far;
+                        any = true;
+                    } else {
+                        low = std::math::vec2::make(low.x.min(n.at.x), low.y.min(n.at.y));
+                        high = std::math::vec2::make(high.x.max(far.x), high.y.max(far.y));
+                    }
+                },
+                std::none => {},
+            }
+        }
+        if (!any) { return std::none; }
+        f32 pad = 30.0;
+        return std::some((std::math::vec2::make(low.x - pad, low.y - pad - 30.0), std::math::vec2::make(high.x - low.x + 2.0 * pad, high.y - low.y + 2.0 * pad + 30.0)));
+    }
+
+    // The add menu over the canvas while it is open: its search, the entries that fit, and the node made from the one
+    // chosen; whether the document changed
+    private bool add_menu(mut std::ui::immediate::scope& w, mut std::graph::document& doc, std::graph::library& lib,
+        mut std::graph::editor::canvas& c, f32 dense) {
+        if (c.menu_at.is_none()) { return false; }
+        bool flip = std::take(mut c.menu_flip);
+        f32 wide = (460.0 * dense).round();
+        std::ui::rect anchor = std::ui::rect{ .x = c.menu_screen.x, .y = c.menu_screen.y, .width = wide, .height = 1.0 };
+        mut std::ui::immediate::scope pop = w.popup_at("graph add node", anchor, wide, flip);
+        if (!flip && !pop.open()) {
+            c.menu_at = std::none;
+            c.menu_drop = std::none;
+            return false;
+        }
+        pop.placeholder("Search nodes and variables…");
+        if (flip) { pop.edit_next_field(); }
+        pop.input_text("", mut c.menu_search);
+        bool typed_enter = pop.text_done();
+        std::string wanted = c.menu_search.as_str().trim().to_lower();
+        std::option<std::ui::nodes::canvas_drop> dropped = c.menu_drop;
+
+        // the node kinds (a unique one only while the graph hasn't got it), then reading and setting each variable
+        mut std::darray<std::graph::editor::menu_entry> entries = default;
+        for (std::graph::node_kind& k : lib.kinds) {
+            if (k.name.as_str() == "get_variable" || k.name.as_str() == "set_variable" || k.dot) { continue; }
+            if (k.unique && doc.nodes.any([&k](std::graph::node& n) { return n.kind == k.name; })) { continue; }
+            if (!lib.rules.steps && (k.step_in || !k.step_outs.is_empty())) { continue; }
+            match (dropped) {
+                std::some(drop) => { if (!std::graph::editor::fits_drop(doc, lib, k, drop)) { continue; } },
+                std::none => {},
+            }
+            u32 tint = if (k.color != 0) { k.color } else { std::graph::editor::category_color(lib, k.category.as_str()) };
+            // a kind with presets: an entry per preset
+            mut bool preset = false;
+            for (usize pi : 0..lib.presets.length()) {
+                if (lib.presets[pi].kind != k.name) { continue; }
+                preset = true;
+                entries.push(std::graph::editor::menu_entry{ .kind = k.name.clone(), .label = lib.presets[pi].label.clone(), .detail = lib.presets[pi].detail.clone(),
+                    .group = k.category.clone(), .color = tint, .preset = pi + 1 });
+            }
+            if (preset) { continue; }
+            entries.push(std::graph::editor::menu_entry{ .kind = k.name.clone(), .label = k.title.clone(), .detail = k.description.clone(),
+                .group = k.category.clone(), .color = tint });
+        }
+        mut std::darray<(std::string, std::string, bool)> named = default;
+        for (std::graph::variable& v : doc.variables) { named.push((v.name.clone(), v.value_type.clone(), false)); }
+        for (std::graph::parameter& p : doc.parameters) { named.push((p.name.clone(), p.value_type.clone(), true)); }
+        for ((std::string, std::string, bool)& one : named) {
+            u32 tint = lib.color_of(one.1.as_str());
+            std::str what = if (one.2) { "parameter" } else { "variable" };
+            mut bool reads = lib.find("get_variable").is_some();
+            mut bool sets = !one.2 && lib.find("set_variable").is_some();
+            match (dropped) {
+                std::some(drop) => {
+                    u64 slot = drop.from % std::graph::editor::pins_per_node;
+                    std::string pin_type = std::graph::editor::pin_type(doc, lib, drop.from).value_or(std::string::from(std::graph::any_type));
+                    if (std::graph::editor::is_step_slot(slot)) {
+                        reads = false;
+                        sets = sets && drop.from_output;
+                    } else if (drop.from_output) {
+                        reads = false;
+                        sets = sets && lib.links_into(pin_type.as_str(), one.1.as_str());
+                    } else {
+                        sets = false;
+                        reads = reads && lib.links_into(one.1.as_str(), pin_type.as_str());
+                    }
+                },
+                std::none => {},
+            }
+            if (reads) {
+                entries.push(std::graph::editor::menu_entry{ .kind = std::string::from("get_variable"), .label = std::format(f"get {one.0.as_str()}"),
+                    .detail = std::format(f"What the {what} {one.0.as_str()} ({one.1.as_str()}) holds"), .group = std::string::from("Variables"),
+                    .color = tint, .variable = one.0.clone() });
+            }
+            if (sets) {
+                entries.push(std::graph::editor::menu_entry{ .kind = std::string::from("set_variable"), .label = std::format(f"set {one.0.as_str()}"),
+                    .detail = std::format(f"Puts a value into the variable {one.0.as_str()} ({one.1.as_str()})"), .group = std::string::from("Variables"),
+                    .color = tint, .variable = one.0.clone() });
+            }
+        }
+
+        // by the library's categories in their order, then any other by name
+        mut std::darray<std::string> groups = default;
+        for (std::string& g : lib.rules.categories) {
+            if (entries.any([&g](std::graph::editor::menu_entry& e) { return e.group == g; })) { groups.push(g.clone()); }
+        }
+        mut std::darray<std::string> others = default;
+        for (std::graph::editor::menu_entry& e : entries) {
+            if (!groups.contains(e.group) && !others.contains(e.group)) { others.push(e.group.clone()); }
+        }
+        others.sort_by([](std::string& a, std::string& b) { return a.as_str() < b.as_str(); });
+        for (std::string& o : others) { groups.push(o.clone()); }
+
+        f32 name_column = (140.0 * dense).round();
+        mut std::option<usize> chosen = std::none;
+        mut usize listed = 0;
+        {
+            mut std::ui::immediate::scope list = pop.scroll((420.0 * dense).round());
+            for (std::string& g : groups) {
+                if (wanted.is_empty()) {
+                    mut std::ui::immediate::scope part = list.section(g.as_str(), true);
+                    if (!part.open()) { continue; }
+                    for (usize i : 0..entries.length()) {
+                        if (entries[i].group.as_str() != g.as_str()) { continue; }
+                        listed += 1;
+                        mut std::ui::immediate::scope one = part.id(i);
+                        if (one.menu_item_columns(entries[i].label.as_str(), entries[i].detail.as_str(), name_column, std::ui::color::hex(entries[i].color))) {
+                            chosen = std::some(i);
+                        }
+                    }
+                    continue;
+                }
+                for (usize i : 0..entries.length()) {
+                    std::graph::editor::menu_entry& e = entries[i];
+                    if (e.group.as_str() != g.as_str()) { continue; }
+                    bool hit = e.kind.as_str().contains(wanted.as_str()) || e.label.as_str().to_lower().as_str().contains(wanted.as_str())
+                        || e.group.as_str().to_lower().as_str().contains(wanted.as_str()) || e.detail.as_str().to_lower().as_str().contains(wanted.as_str());
+                    if (!hit) { continue; }
+                    // Enter takes the first one listed
+                    if (listed == 0) {
+                        list.choose_next_item();
+                        if (typed_enter) { chosen = std::some(i); }
+                    }
+                    listed += 1;
+                    mut std::ui::immediate::scope one = list.id(i);
+                    if (one.menu_item_columns(e.label.as_str(), e.detail.as_str(), name_column, std::ui::color::hex(e.color))) { chosen = std::some(i); }
+                }
+            }
+            if (listed == 0) { list.muted(f"Nothing fits."); }
+        }
+        match (chosen) {
+            std::some(i) => {
+                std::graph::editor::menu_entry entry = entries[i].clone();
+                std::ui::vec2 p = c.menu_at.expect("open");
+                std::graph::editor::remember(mut c, doc, "");
+                u64 made = doc.add_node(entry.kind.as_str(), std::math::vec2::make(p.x, p.y));
+                if (entry.preset > 0) {
+                    for (std::graph::setting& written : lib.presets[entry.preset - 1].settings) { doc.set_setting(made, written.name.as_str(), written.text.as_str()); }
+                }
+                if (!entry.variable.is_empty()) {
+                    // the setting that names the variable: "variable" where the kind has one, else "name"
+                    std::str naming = match (lib.find(entry.kind.as_str())) {
+                        std::some(k) => if (k.setting_named("variable").is_some()) { "variable" } else { "name" },
+                        std::none => "name",
+                    };
+                    doc.set_setting(made, naming, std::text::quoted(entry.variable.as_str()).as_str());
+                }
+                match ((dropped, lib.find(entry.kind.as_str()))) {
+                    (std::some(drop), std::some(kind)) => {
+                        std::graph::node_kind k = kind.clone();
+                        std::graph::editor::connect_drop(mut doc, lib, k, made, drop);
+                    },
+                    _ => {},
+                }
+                c.view.selected.clear();
+                c.view.selected.push(made);
+                c.picked = made;
+                c.menu_at = std::none;
+                c.menu_drop = std::none;
+                pop.close_popup();
+                return true;
+            },
+            std::none => {},
+        }
+        return false;
+    }
+
+    // What a pin can be split into or joined from: the name split keeps ("o0", a setting's), its label, its parts
+    private std::option<(std::string, std::string, usize)> split_offer(std::graph::document& doc, std::graph::library& lib, u64 pin) {
+        std::graph::editor::pin_place at = match (std::graph::editor::pin_at(pin)) {
+            std::some(p) => p,
+            std::none => return std::none,
+        };
+        std::graph::node_kind kind = match (lib.kind_of(doc, at.node)) {
+            std::some(k) => move k,
+            std::none => return std::none,
+        };
+        if (kind.dot) { return std::none; }
+        if (at.side == std::graph::editor::pin_side::output && at.index < kind.outputs.length()) {
+            usize count = lib.parts_of(kind.outputs[at.index].value_type.as_str()).length();
+            if (count == 0) { return std::none; }
+            return std::some((std::format(f"o{at.index}"), kind.outputs[at.index].name.clone(), count));
+        }
+        if (at.side == std::graph::editor::pin_side::setting && at.index < kind.settings.length()) {
+            usize count = lib.parts_of(kind.settings[at.index].value_type.as_str()).length();
+            if (count == 0) { return std::none; }
+            return std::some((kind.settings[at.index].name.clone(), kind.settings[at.index].name.clone(), count));
+        }
+        return std::none;
+    }
+
+    // The node menu while it is open: split or join the pin under the click, duplicate, delete, and the entries of the
+    // kind's editor; whether the document changed
+    private bool node_menu(mut std::ui::immediate::scope& w, mut std::graph::document& doc, std::graph::library& lib,
+        mut std::graph::editor::canvas& c, f32 dense) {
+        if (c.node_menu == 0) { return false; }
+        u64 id = c.node_menu;
+        if (doc.index_of(id).is_none()) {
+            c.node_menu = 0;
+            return false;
+        }
+        bool flip = std::take(mut c.node_menu_flip);
+        f32 wide = (220.0 * dense).round();
+        std::ui::rect anchor = std::ui::rect{ .x = c.node_menu_at.x, .y = c.node_menu_at.y, .width = wide, .height = 1.0 };
+        mut std::ui::immediate::scope pop = w.popup_at("graph node menu", anchor, wide, flip);
+        if (!flip && !pop.open()) {
+            c.node_menu = 0;
+            return false;
+        }
+        mut bool changed = false;
+        mut bool done = false;
+        match (std::graph::editor::split_offer(doc, lib, c.node_menu_pin)) {
+            std::some((key, label, _)) => {
+                bool split = std::graph::editor::split(doc, id, key.as_str());
+                std::string entry = if (split) { std::format(f"Join {label.as_str()}") } else { std::format(f"Split {label.as_str()} into its parts") };
+                if (pop.menu_item(std::ui::icon::layers, entry.as_str(), "")) {
+                    std::graph::editor::remember(mut c, doc, "");
+                    usize i = doc.index_of(id).expect("checked");
+                    if (split) {
+                        doc.nodes[i].split.retain([&key](std::string& s) { return s != key; });
+                        // links into its parts go: the whole takes one link
+                        if (!key.as_str().starts_with("o")) {
+                            std::string prefix = std::format(f"{key.as_str()}.");
+                            doc.links.retain([id, &prefix](std::graph::link& l) { return !(l.to == id && l.setting.as_str().starts_with(prefix.as_str())); });
+                        }
+                    } else {
+                        doc.nodes[i].split.push(key.clone());
+                    }
+                    changed = true;
+                    done = true;
+                }
+            },
+            std::none => {},
+        }
+        if (pop.menu_item(std::ui::icon::copy, "Duplicate", "Ctrl+D")) {
+            std::darray<u64> one = std::darray<u64>::from([id]);
+            std::string text = std::graph::editor::copy(doc, one.as_span());
+            std::math::vec2 at = doc.find(id).expect("checked").at;
+            std::graph::editor::remember(mut c, doc, "");
+            match (std::graph::editor::paste(mut doc, text.as_str(), std::math::vec2::make(at.x + 40.0, at.y + 40.0))) {
+                std::ok(made) => {
+                    c.view.selected = move made;
+                    changed = true;
+                },
+                std::error(e) => { c.note = move e; },
+            }
+            done = true;
+        }
+        if (pop.menu_item(std::ui::icon::trash, "Delete", "Delete")) {
+            std::graph::editor::remember(mut c, doc, "");
+            bool dot = match (lib.kind_of(doc, id)) {
+                std::some(k) => k.dot,
+                std::none => false,
+            };
+            if (dot) { std::graph::editor::dissolve_dot(mut doc, id); } else { doc.remove_node(id); }
+            c.view.selected.clear();
+            if (c.picked == id) { c.picked = 0; }
+            changed = true;
+            done = true;
+        }
+        if (!c.menu_extras.is_empty()) { pop.separator(); }
+        for (usize k : 0..c.menu_extras.length()) {
+            mut std::ui::immediate::scope one = pop.id(k);
+            if (one.menu_item(std::ui::icon::none, c.menu_extras[k].as_str(), "")) {
+                c.menu_extra_chosen = std::some((id, c.menu_extras[k].clone()));
+                done = true;
+            }
+        }
+        if (done) {
+            c.node_menu = 0;
+            pop.close_popup();
+        }
+        return changed;
+    }
+
+    // A row of the Members panel's lists: a swatch of its type's colour, its name, its type and what it starts as,
+    // edited with the control its type wants (value_field: a number bar between a parameter's bounds, a checkbox, a
+    // combo of its choices, a field per part); whether it changed
+    private bool member_row(mut std::ui::immediate::scope& w, std::graph::library& lib, mut std::string& name, mut std::string& value_type,
+        mut std::string& text, mut bool& remove, f32 dense, std::graph::setting_spec bounds) {
+        mut bool changed = false;
+        mut std::ui::immediate::scope row = w.row();
+        {
+            // its type's colour
+            std::ui::theme look = row.painter().tokens;
+            f32 height = (look.controls.row_height * look.density).round();
+            f32 swatch = (height * 0.36).round();
+            std::ui::rect r = row.allocate(std::ui::vec2{ .x = swatch + 4.0, .y = height });
+            mut std::ui::painter p = row.painter();
+            p.list.fill(std::ui::rect{ .x = r.x + 2.0, .y = (r.y + (height - swatch) * 0.5).round(), .width = swatch, .height = swatch },
+                std::ui::color::hex(lib.color_of(value_type.as_str())), 2.0);
+        }
+        mut std::string typed = name.clone();
+        if (row.width(std::ui::px((130.0 * dense).round())).input_text("", mut typed)) {
+            std::string word = typed.as_str().trim().replace(" ", "_");
+            if (!word.is_empty()) {
+                name = move word;
+                changed = true;
+            }
+        }
+        row.tooltip("Its name ($name in expressions)");
+        std::string current = value_type.clone();
+        mut std::darray<std::str> types = default;
+        mut usize chosen = lib.types.length();
+        for (usize i : 0..lib.types.length()) {
+            types.push(lib.types[i].name.as_str());
+            if (lib.types[i].name == current) { chosen = i; }
+        }
+        if (chosen == lib.types.length()) { types.push(current.as_str()); }
+        usize before = chosen;
+        row.width(std::ui::px((110.0 * dense).round())).combo("", mut chosen, types.as_span());
+        if (chosen != before && chosen < lib.types.length()) {
+            value_type = lib.types[chosen].name.clone();
+            changed = true;
+        }
+        row.tooltip("Its type");
+        // what it starts as, with its type's control
+        std::graph::setting_spec spec = std::graph::setting_spec{ .name = name.clone(), .value_type = value_type.clone(), .text = std::string::from("0"),
+            .tooltip = bounds.tooltip.clone(), .choices = bounds.choices.clone(), .min = bounds.min, .max = bounds.max, .step = bounds.step };
+        mut std::ui::files::folder_view view = default;
+        mut bool expression = false;
+        match (std::graph::editor::value_field(mut row, lib, spec, text.as_str(), mut view, mut expression, false)) {
+            std::some(t) => {
+                text = t;
+                changed = true;
+            },
+            std::none => {},
+        }
+        if (row.icon_button(std::ui::icon::trash, "Remove it")) { remove = true; }
+        return changed;
+    }
+
+    // A parameter's bounds and what it means, under its row: the lowest and highest value (a number bar between them when
+    // lowest < highest), the step a drag takes, the tooltip and the choices (words, or an enum asset's path); whether
+    // they changed
+    private bool parameter_details(mut std::ui::immediate::scope& w, mut std::graph::parameter& p, f32 dense) {
+        mut bool changed = false;
+        bool number = p.value_type.as_str() == "f32" || p.value_type.as_str() == "f64" || p.value_type.as_str().starts_with("i")
+            || p.value_type.as_str().starts_with("u");
+        if (number) {
+            mut std::ui::immediate::scope row = w.row();
+            row.width(std::ui::px((26.0 * dense).round())).text(f"");
+            if (row.width(std::ui::px((90.0 * dense).round())).drag("lowest", mut p.min, 0.1)) { changed = true; }
+            if (row.width(std::ui::px((90.0 * dense).round())).drag("highest", mut p.max, 0.1)) { changed = true; }
+            if (row.width(std::ui::px((90.0 * dense).round())).drag("step", mut p.step, 0.01)) { changed = true; }
+            row.tooltip("Between lowest and highest (lowest < highest) its value is a number bar; step: how much a drag changes it");
+        }
+        {
+            mut std::ui::immediate::scope row = w.row();
+            row.width(std::ui::px((26.0 * dense).round())).text(f"");
+            row.placeholder("what it means (the tooltip)");
+            if (row.width(std::ui::fill(1.0)).input_text("", mut p.tooltip)) { changed = true; }
+        }
+        if (p.value_type.as_str() == "string") {
+            mut std::ui::immediate::scope row = w.row();
+            row.width(std::ui::px((26.0 * dense).round())).text(f"");
+            row.placeholder("choices: words, or an enum asset (.genum)");
+            if (row.width(std::ui::fill(1.0)).input_text("", mut p.choices)) { changed = true; }
+        }
+        return changed;
+    }
+
+    // A name not taken by the graph's parameters and variables, from `wanted` ("speed", "speed_2", ...)
+    private std::string free_name(std::graph::document& doc, std::str wanted) {
+        mut std::string name = std::string::from(wanted);
+        mut u32 n = 2;
+        while (doc.parameter_named(name.as_str()).is_some() || doc.variable_named(name.as_str()).is_some()) {
+            name = std::format(f"{wanted}_{n}");
+            n += 1;
+        }
+        return name;
+    }
+
+    std::ui::nodes::pin_style type_pin(std::graph::library& lib, std::str value_type, bool many) {
+        mut u8 shape = 0;
+        for (std::graph::type_spec& t : lib.types) { if (t.name.as_str() == value_type) { shape = t.shape; } }
+        if (many || value_type.starts_with("darray<") || value_type.starts_with("array<")) { shape = 1; }
+        if (value_type.starts_with("hash_map<")) { shape = 2; }
+        std::ui::nodes::pin_shape drawn = if (shape == 1) { std::ui::nodes::pin_shape::square } else if (shape == 2) { std::ui::nodes::pin_shape::triangle }
+            else if (shape == 3) { std::ui::nodes::pin_shape::diamond } else { std::ui::nodes::pin_shape::circle };
+        return std::ui::nodes::pin_style{ .color = std::ui::color::hex(lib.color_of(value_type)), .shape = drawn };
+    }
+
+    std::ui::nodes::pin_style step_pin() {
+        return std::ui::nodes::pin_style{ .color = std::ui::color::hex(0xf2f2f2), .shape = std::ui::nodes::pin_shape::triangle };
+    }
+
+    std::string node_title(std::graph::library& lib, std::graph::node& n) {
+        if (!n.label.is_empty()) { return n.label.clone(); }
+        match (lib.find(n.kind.as_str())) {
+            std::some(k) => return k.title.clone(),
+            std::none => return n.kind.clone(),
+        }
+    }
+
+    void remember(mut std::graph::editor::canvas& c, std::graph::document& doc, std::str what) {
+        c.version += 1;
+        if (!what.is_empty() && c.typing.as_str() == what) { return; }
+        c.typing = std::string::from(what);
+        c.undo.push(std::graph::write_document(doc));
+        if (c.undo.length() > 200) { c.undo.remove(0); }
+        c.redo.clear();
+    }
+
+    bool undo(mut std::graph::editor::canvas& c, mut std::graph::document& doc, bool undo) {
+        mut std::darray<std::string>& from = if (undo) { c.undo } else { c.redo };
+        if (from.is_empty()) { return false; }
+        std::string text = from.pop().expect("not empty");
+        std::string now = std::graph::write_document(doc);
+        match (std::graph::read_document(text.as_str())) {
+            std::ok(back) => {
+                doc = move back;
+                if (undo) { c.redo.push(move now); } else { c.undo.push(move now); }
+                c.typing = std::string{};
+                c.version += 1;
+                c.view.selected.retain([&doc](u64& id) { return doc.index_of(id).is_some(); });
+                return true;
+            },
+            std::error(_) => return false,
+        }
+    }
+
+    std::string copy(std::graph::document& doc, std::span<u64> ids) {
+        mut std::hash_map<u64, bool> picked = default;
+        for (u64 id : ids) { picked.insert(id, true); }
+        mut std::graph::document part = default;
+        for (std::graph::node& n : doc.nodes) {
+            if (picked.contains(n.id)) { part.nodes.push(n.clone()); }
+        }
+        for (std::graph::link& l : doc.links) {
+            if (picked.contains(l.from) && picked.contains(l.to)) { part.links.push(l.clone()); }
+        }
+        for (std::graph::step& s : doc.steps) {
+            if (picked.contains(s.from) && picked.contains(s.to)) { part.steps.push(s.clone()); }
+        }
+        return std::graph::write_document(part);
+    }
+
+    std::result<std::darray<u64>, std::string> paste(mut std::graph::document& doc, std::str text, std::math::vec2 at) {
+        std::graph::document part = match (std::graph::read_document(text)) {
+            std::ok(d) => move d,
+            std::error(p) => return std::error(std::format(f"what was copied isn't a graph (line {p.line}: {p.message.as_str()})")),
+        };
+        if (part.nodes.is_empty()) { return std::error(std::string::from("nothing to paste")); }
+        mut std::math::vec2 corner = part.nodes[0].at;
+        for (std::graph::node& n : part.nodes) { corner = std::math::vec2::make(corner.x.min(n.at.x), corner.y.min(n.at.y)); }
+        mut std::hash_map<u64, u64> ids = default;
+        mut std::darray<u64> made = default;
+        for (std::graph::node& n : part.nodes) {
+            u64 id = doc.add_node(n.kind.as_str(), std::math::vec2::make(n.at.x - corner.x + at.x, n.at.y - corner.y + at.y));
+            match (doc.index_of(id)) {
+                std::some(i) => {
+                    doc.nodes[i].label = n.label.clone();
+                    doc.nodes[i].settings = n.settings.clone();
+                    doc.nodes[i].split = n.split.clone();
+                },
+                std::none => {},
+            }
+            ids.insert(n.id, id);
+            made.push(id);
+        }
+        for (std::graph::link& l : part.links) {
+            mut std::graph::link copy = l.clone();
+            copy.from = ids.get(l.from).value_or(0);
+            copy.to = ids.get(l.to).value_or(0);
+            doc.links.push(move copy);
+        }
+        for (std::graph::step& s : part.steps) {
+            doc.steps.push(std::graph::step{ .from = ids.get(s.from).value_or(0), .out = s.out, .to = ids.get(s.to).value_or(0) });
+        }
+        return std::ok(move made);
+    }
+
+    bool canvas_panel(mut std::ui::immediate::scope& w, mut std::graph::document& doc, std::graph::library& lib,
+        mut std::graph::editor::canvas& c, std::graph::editor::look& look, u64 look_version, std::graph::editor::input input) {
+        mut bool changed = false;
+        f32 dense = input.density;
+        if (c.look_version != look_version || c.look_version == 0) {
+            c.view.look = std::graph::editor::node_style(look);
+            c.look_version = look_version.max(1);
+        }
+
+        // what the tool's keys asked for
+        if (std::take(mut c.undo_request)) { changed = std::graph::editor::undo(mut c, mut doc, true) || changed; }
+        if (std::take(mut c.redo_request)) { changed = std::graph::editor::undo(mut c, mut doc, false) || changed; }
+        if (std::take(mut c.copy_request) || c.cut_request) {
+            if (!c.view.selected.is_empty()) { w.ctx.set_clipboard_text(std::graph::editor::copy(doc, c.view.selected.as_span()).as_str()); }
+        }
+        if (std::take(mut c.cut_request) && !c.view.selected.is_empty()) {
+            std::graph::editor::remember(mut c, doc, "");
+            for (u64 id : c.view.selected) { doc.remove_node(id); }
+            c.view.selected.clear();
+            changed = true;
+        }
+        if (std::take(mut c.paste_request)) {
+            std::ui::vec2 cursor = if (c.view.area.contains(input.cursor)) { input.cursor } else { c.view.area.center() };
+            std::ui::vec2 at = (cursor - c.view.area.origin() - c.view.pan) * (1.0 / c.view.zoom);
+            std::string text = std::string::from(w.ctx.clipboard_text());
+            std::graph::editor::remember(mut c, doc, "");
+            match (std::graph::editor::paste(mut doc, text.as_str(), std::math::vec2::make(at.x, at.y))) {
+                std::ok(made) => {
+                    c.view.selected = move made;
+                    changed = true;
+                },
+                std::error(e) => { c.note = move e; },
+            }
+        }
+
+        // the bar: what the graph is, what's wrong, undo and redo
+        // (not while nodes are dragged: where they are changes nothing check() looks at)
+        if (c.findings_for != c.version && c.typing.as_str() != "move") {
+            c.findings = if (c.check) { std::graph::check(doc, lib) } else { std::darray<std::graph::finding>{} };
+            c.findings_for = c.version;
+        }
+        if (c.bar) {
+            mut std::ui::immediate::scope bar = w.row();
+            if (lib.rules.steps) { bar.muted(f"Steps run along the white line from an event; data nodes are worked out when a step needs them."); }
+            bar.spacer();
+            if (!c.note.is_empty()) { bar.muted(f"{c.note.as_str()}"); }
+            if (!c.findings.is_empty()) {
+                bar.text(f"{c.findings.length()} problem{if (c.findings.length() == 1) { "" } else { "s" }}");
+                bar.tooltip("Pick a node to see what's wrong with it (the Details panel lists them all while nothing is picked)");
+            }
+            if (bar.icon_button(std::ui::icon::undo, "Undo the last edit of the graph")) { changed = std::graph::editor::undo(mut c, mut doc, true) || changed; }
+            if (bar.icon_button(std::ui::icon::redo, "Redo")) { changed = std::graph::editor::undo(mut c, mut doc, false) || changed; }
+        }
+
+        mut std::ui::nodes::edits edits = default;
+        mut bool moved = false;
+        mut bool canvas_keys = false;
+        // comments that hold nodes fit around them (as the nodes were drawn last frame)
+        std::graph::editor::fit_comments(mut doc, c);
+        {
+            mut std::ui::nodes::editor ed = w.node_editor("graph canvas", mut c.view, 0.0);
+            // the comments, the bigger first (a smaller one over it)
+            mut std::darray<usize> order = default;
+            for (usize ci : 0..doc.comments.length()) { order.push(ci); }
+            order.sort_by([&doc](usize& a, usize& b) {
+                return doc.comments[a].size.x * doc.comments[a].size.y > doc.comments[b].size.x * doc.comments[b].size.y;
+            });
+            for (usize ci : order) {
+                std::graph::comment k = doc.comments[ci].clone();
+                mut std::ui::rect box = std::ui::rect{ .x = k.at.x, .y = k.at.y, .width = k.size.x, .height = k.size.y };
+                std::string shown = if (k.text.is_empty()) { std::string::from("Comment") } else { k.text.clone() };
+                std::ui::color fill = if (c.picked_comment == k.id) { k.color.with_alpha((k.color.a + 0.12).min(1.0)) } else { k.color };
+                std::ui::nodes::frame_view fv = ed.note(k.id, mut box, shown.as_str(), fill);
+                if (box.x != k.at.x || box.y != k.at.y || box.width != k.size.x || box.height != k.size.y) {
+                    if (!moved) { std::graph::editor::remember(mut c, doc, "move"); }
+                    moved = true;
+                    doc.comments[ci].at = std::math::vec2::make(box.x, box.y);
+                    doc.comments[ci].size = std::math::vec2::make(box.width, box.height);
+                }
+                if (fv.clicked) {
+                    c.picked_comment = k.id;
+                    c.picked = 0;
+                }
+            }
+            canvas_keys = ed.parent.ctx.focused == ed.id && ed.parent.ctx.editing == 0;
+
+            // the nodes: the step row, the step outputs, the inputs, the outputs (split ones as their parts), the
+            // settings (each a pin, its field while nothing is linked into it), the further settings shown, notes
+            mut std::hash_map<u64, bool> declared = default;
+            std::ui::nodes::pin_style grey = std::ui::nodes::pin_style{ .color = std::ui::color::hex(0x8a8f98), .shape = std::ui::nodes::pin_shape::circle };
+            for (usize i : 0..doc.nodes.length()) {
+                std::graph::node n = doc.nodes[i].clone();
+                u64 id = n.id;
+                u64 base = id * std::graph::editor::pins_per_node;
+                std::option<std::graph::node_kind> found = lib.kind_of(doc, id);
+                mut std::ui::vec2 place = std::ui::vec2{ .x = n.at.x, .y = n.at.y };
+                bool dot = match (found) {
+                    std::some(k) => k.dot,
+                    std::none => false,
+                };
+                if (dot) {
+                    // a reroute: white while the step line goes through it, its type's colour while a value does
+                    bool stepping = std::graph::editor::dot_steps(doc, id);
+                    std::ui::nodes::pin_style style = if (stepping) { std::graph::editor::step_pin() } else {
+                        match (std::graph::editor::output_type(doc, lib, id, 0, 0)) {
+                            std::some(t) => std::graph::editor::type_pin(lib, t.as_str(), false),
+                            std::none => grey,
+                        }
+                    };
+                    u64 in_pin = base + if (stepping) { std::graph::editor::step_in_slot } else { std::graph::editor::input_first };
+                    u64 out_pin = base + if (stepping) { std::graph::editor::step_out_first } else { std::graph::editor::output_first };
+                    {
+                        mut std::ui::nodes::node_view nv = ed.node(id, mut place, "", std::ui::nodes::node_look{ .dot = true });
+                        nv.through(in_pin, out_pin, style);
+                    }
+                    declared.insert(in_pin, true);
+                    declared.insert(out_pin, true);
+                } else {
+                    mut std::string title = match (found) {
+                        std::some(k) => if (n.label.is_empty()) { k.title.clone() } else { n.label.clone() },
+                        std::none => std::graph::editor::node_title(lib, n),
+                    };
+                    match (c.title_notes.get(id)) {
+                        std::some(note) => { if (!note.is_empty()) { title = std::format(f"{title.as_str()} · {note.as_str()}"); } },
+                        std::none => {},
+                    }
+                    bool failed = found.is_none() || c.findings.any([id](std::graph::finding& f) { return f.node == id; })
+                        || match (c.body_notes.get(id)) {
+                            std::some(lines) => !lines.is_empty(),
+                            std::none => false,
+                        };
+                    u32 color = match (found) {
+                        std::some(k) => if (failed) { 0xc84a4a } else if (k.color != 0) { k.color } else { std::graph::editor::category_color(lib, k.category.as_str()) },
+                        std::none => 0x993333,
+                    };
+                    bool compact = match (found) {
+                        std::some(k) => k.compact,
+                        std::none => false,
+                    };
+                    std::static_str mark = match (found) {
+                        std::some(k) => if (failed) { "" } else { k.mark },
+                        std::none => "",
+                    };
+                    std::ui::icon symbol = c.icons.get(id).value_or(std::ui::icon::none);
+                    f32 width = if (!mark.is_empty()) { 120.0 } else if (compact) { 180.0 } else { 220.0 };
+                    std::str shown_title = if (mark.is_empty()) { title.as_str() } else { "" };
+                    mut std::ui::nodes::node_view nv = ed.node(id, mut place, shown_title, std::ui::nodes::node_look{
+                        .color = std::ui::color::hex(color), .symbol = symbol, .width = width, .compact = compact, .mark = mark,
+                        .mark_inset = if (mark.is_empty()) { 0.0 } else { 60.0 } });
+                    match (found) {
+                        std::some(kind) => {
+                            std::ui::nodes::pin_style step = std::graph::editor::step_pin();
+                            if (kind.step_in || !kind.step_outs.is_empty()) {
+                                u64 in_pin = if (kind.step_in) { base + std::graph::editor::step_in_slot } else { 0 };
+                                u64 out_pin = if (kind.step_outs.is_empty()) { 0 } else { base + std::graph::editor::step_out_first };
+                                std::str out_label = if (kind.step_outs.is_empty()) { "" } else { kind.step_outs[0].as_str() };
+                                nv.pair(in_pin, "", step, out_pin, out_label, step);
+                                if (in_pin != 0) { declared.insert(in_pin, true); }
+                                if (out_pin != 0) { declared.insert(out_pin, true); }
+                                for (usize k : 1..kind.step_outs.length()) {
+                                    u64 pin = base + std::graph::editor::step_out_first + cast<u64>(k);
+                                    nv.output(pin, kind.step_outs[k].as_str(), step);
+                                    declared.insert(pin, true);
+                                }
+                            }
+                            for (usize k : 0..kind.outputs.length()) {
+                                std::string out_type = kind.outputs[k].value_type.clone();
+                                std::darray<std::graph::pin> parts = if (n.split.contains(std::format(f"o{k}"))) { lib.parts_of(out_type.as_str()) } else { std::darray<std::graph::pin>{} };
+                                if (!parts.is_empty()) {
+                                    for (usize p : 0..parts.length()) {
+                                        u64 pin = std::graph::editor::output_pin(id, k, std::some(p));
+                                        nv.output(pin, std::format(f"{kind.outputs[k].name.as_str()} {parts[p].name.as_str()}").as_str(),
+                                            std::graph::editor::type_pin(lib, parts[p].value_type.as_str(), false));
+                                        declared.insert(pin, true);
+                                    }
+                                    continue;
+                                }
+                                u64 pin = std::graph::editor::output_pin(id, k, std::none);
+                                std::str label = if (mark.is_empty()) { kind.outputs[k].name.as_str() } else { "" };
+                                nv.output(pin, label, std::graph::editor::type_pin(lib, out_type.as_str(), false));
+                                declared.insert(pin, true);
+                            }
+                            for (usize k : 0..kind.inputs.length()) {
+                                u64 pin = base + std::graph::editor::input_first + cast<u64>(k);
+                                nv.input(pin, kind.inputs[k].name.as_str(), std::graph::editor::type_pin(lib, kind.inputs[k].value_type.as_str(), kind.inputs[k].many));
+                                declared.insert(pin, true);
+                            }
+                            for (usize k : 0..kind.settings.length()) {
+                                std::graph::setting_spec s = kind.settings[k].clone();
+                                if (s.hidden) { continue; }
+                                bool linked = doc.links.any([id, &s](std::graph::link& l) {
+                                    return l.to == id && (l.setting == s.name || l.setting.as_str().starts_with(std::format(f"{s.name.as_str()}.").as_str()));
+                                });
+                                std::darray<std::graph::pin> parts = if (n.split.contains(s.name)) { lib.parts_of(s.value_type.as_str()) } else { std::darray<std::graph::pin>{} };
+                                if (!look.setting_pins && !linked && parts.is_empty()) { continue; }
+                                if (!parts.is_empty()) {
+                                    // split: a pin per part, what isn't linked as written
+                                    for (usize p : 0..parts.length()) {
+                                        u64 pin = std::graph::editor::setting_slot_pin(id, k, std::some(p));
+                                        nv.input(pin, std::format(f"{s.name.as_str()} {parts[p].name.as_str()}").as_str(), std::graph::editor::type_pin(lib, parts[p].value_type.as_str(), false));
+                                        declared.insert(pin, true);
+                                    }
+                                    continue;
+                                }
+                                u64 pin = std::graph::editor::setting_slot_pin(id, k, std::none);
+                                declared.insert(pin, true);
+                                std::str label = if (mark.is_empty()) { s.name.as_str() } else { "" };
+                                mut std::ui::immediate::scope f = nv.input_widget(pin, label, std::graph::editor::type_pin(lib, s.value_type.as_str(), false));
+                                std::string written = doc.setting(id, s.name.as_str()).value_or(std::string{});
+                                // the asset picker is too wide for a node: its path shows (picked in Details)
+                                if (!s.assets.is_empty()) {
+                                    std::string path = std::graph::editor::shown_text(written.as_str());
+                                    std::str shown_path = if (path.is_empty()) { "(none)" } else { path.as_str() };
+                                    f.muted(f"{shown_path}");
+                                    continue;
+                                }
+                                mut std::ui::files::folder_view none_view = default;
+                                mut bool on_node_expression = false;
+                                match (std::graph::editor::value_field(mut f, lib, s, written.as_str(), mut none_view, mut on_node_expression, true)) {
+                                    std::some(text) => {
+                                        std::graph::editor::remember(mut c, doc, std::format(f"setting {id} {s.name.as_str()}").as_str());
+                                        doc.set_setting(id, s.name.as_str(), text.as_str());
+                                        changed = true;
+                                    },
+                                    std::none => {},
+                                }
+                            }
+                            // the further settings it shows (written or linked; Details lists every one it takes)
+                            std::darray<std::string> open = std::graph::editor::open_names(doc, kind, id);
+                            for (usize k : 0..open.length()) {
+                                u64 pin = std::graph::editor::setting_slot_pin(id, kind.settings.length() + k, std::none);
+                                declared.insert(pin, true);
+                                mut std::ui::immediate::scope f = nv.input_widget(pin, open[k].as_str(), std::graph::editor::type_pin(lib, std::graph::any_type, false));
+                                std::string written = doc.setting(id, open[k].as_str()).value_or(std::string{});
+                                mut std::ui::files::folder_view none_view = default;
+                                mut bool on_node_expression = false;
+                                std::graph::setting_spec loose = std::graph::setting_spec{ .name = open[k].clone(), .value_type = std::string::from(std::graph::any_type) };
+                                match (std::graph::editor::value_field(mut f, lib, loose, written.as_str(), mut none_view, mut on_node_expression, true)) {
+                                    std::some(text) => {
+                                        std::graph::editor::remember(mut c, doc, std::format(f"setting {id} {open[k].as_str()}").as_str());
+                                        doc.set_setting(id, open[k].as_str(), text.as_str());
+                                        changed = true;
+                                    },
+                                    std::none => {},
+                                }
+                            }
+                        },
+                        std::none => {
+                            mut std::ui::immediate::scope body = nv.body();
+                            body.muted(f"There is no node {n.kind.as_str()} here");
+                        },
+                    }
+                    // what's wrong with it, and what its kind's editor says
+                    for (std::graph::finding& problem : c.findings) {
+                        if (problem.node != id) { continue; }
+                        mut std::ui::immediate::scope body = nv.body();
+                        body.muted(f"⚠ {problem.message.as_str()}");
+                    }
+                    match (c.body_notes.get(id)) {
+                        std::some(lines) => {
+                            for (std::string& line : lines) {
+                                mut std::ui::immediate::scope body = nv.body();
+                                body.text(f"{line.as_str()}");
+                            }
+                        },
+                        std::none => {},
+                    }
+                }
+                if (place.x != n.at.x || place.y != n.at.y) {
+                    if (!moved) { std::graph::editor::remember(mut c, doc, "move"); }
+                    moved = true;
+                    doc.nodes[i].at = std::math::vec2::make(place.x, place.y);
+                    if (!c.dragged.contains(id)) { c.dragged.push(id); }
+                }
+            }
+
+            // the links (from an output or its part, into an input, a setting or its part) and the steps, between pins
+            // that are there
+            for (usize li : 0..doc.links.length()) {
+                std::graph::link l = doc.links[li].clone();
+                mut u64 from_pin = std::graph::editor::output_pin(l.from, cast<usize>(l.output), std::none);
+                if (!l.part.is_empty() && std::graph::editor::split(doc, l.from, std::format(f"o{l.output}").as_str())) {
+                    std::string whole = std::graph::editor::output_type(doc, lib, l.from, cast<usize>(l.output), 0).value_or(std::string{});
+                    std::darray<std::graph::pin> parts = lib.parts_of(whole.as_str());
+                    match (parts.position([&l](std::graph::pin& p) { return p.name == l.part; })) {
+                        std::some(p) => { from_pin = std::graph::editor::output_pin(l.from, cast<usize>(l.output), std::some(p)); },
+                        std::none => {},
+                    }
+                }
+                std::option<u64> to_pin = if (l.setting.is_empty()) {
+                    std::some(l.to * std::graph::editor::pins_per_node + std::graph::editor::input_first + cast<u64>(l.input))
+                } else {
+                    match (std::graph::editor::kind_of(doc, lib, l.to)) {
+                        std::some(kind) => std::graph::editor::setting_pin(doc, lib, kind, l.to, l.setting.as_str()),
+                        std::none => std::none,
+                    }
+                };
+                match (to_pin) {
+                    std::some(to) => {
+                        if (declared.contains(from_pin) && declared.contains(to)) { ed.link(cast<u64>(li) + 1, from_pin, to); }
+                    },
+                    std::none => {},
+                }
+            }
+            for (usize si : 0..doc.steps.length()) {
+                std::graph::step s = doc.steps[si];
+                u64 from_pin = s.from * std::graph::editor::pins_per_node + std::graph::editor::step_out_first + cast<u64>(s.out);
+                u64 to_pin = s.to * std::graph::editor::pins_per_node + std::graph::editor::step_in_slot;
+                if (declared.contains(from_pin) && declared.contains(to_pin)) { ed.link(std::graph::editor::step_link_first + cast<u64>(si), from_pin, to_pin); }
+            }
+            edits = ed.finish();
+        }
+        if (moved) { changed = true; }
+        if (!w.ctx.in.mouse_down && c.typing.as_str() == "move") { c.typing = std::string{}; }
+        // nodes let go inside a comment join it
+        if (!c.dragged.is_empty() && !w.ctx.in.mouse_down) {
+            std::darray<u64> let_go = std::take(mut c.dragged);
+            if (std::graph::editor::join_comments(mut doc, c, let_go.as_span())) { changed = true; }
+        }
+        // the node the cursor rests on
+        mut u64 under = 0;
+        if (c.view.area.contains(input.cursor) && !w.ctx.in.mouse_down && c.menu_at.is_none() && c.node_menu == 0) {
+            for (std::ui::nodes::node_place& b : c.view.boxes) { if (b.bounds.contains(input.cursor)) { under = b.id; } }
+        }
+        if (under != c.hovered) {
+            c.hovered = under;
+            c.hovered_since = input.clock;
+        }
+
+        // the one node selected is the one Details shows (a click on the canvas leaves it)
+        if (c.view.selected.length() == 1) {
+            c.picked = c.view.selected[0];
+            c.picked_comment = 0;
+        } else if (!c.view.selected.is_empty()) {
+            c.picked = 0;
+        }
+
+        // links drawn
+        for (std::ui::nodes::link_request& made : edits.created) {
+            std::graph::editor::remember(mut c, doc, "");
+            match (std::graph::editor::connect_pins(mut doc, lib, made.from, made.to)) {
+                std::ok(_) => {
+                    c.note = std::string{};
+                    changed = true;
+                },
+                std::error(e) => {
+                    c.note = move e;
+                    // nothing changed: the step made for it goes
+                    c.undo.pop();
+                },
+            }
+        }
+        // links and nodes removed
+        if (!edits.deleted_links.is_empty()) {
+            std::graph::editor::remember(mut c, doc, "");
+            mut std::darray<usize> links = default;
+            mut std::darray<usize> steps = default;
+            for (u64 id : edits.deleted_links) {
+                if (id >= std::graph::editor::step_link_first) { steps.push(cast::truncate<usize>(id - std::graph::editor::step_link_first)); }
+                else if (id > 0) { links.push(cast::truncate<usize>(id - 1)); }
+            }
+            links.sort_by([](usize& a, usize& b) { return a > b; });
+            steps.sort_by([](usize& a, usize& b) { return a > b; });
+            for (usize i : links) { if (i < doc.links.length()) { doc.links.remove(i); } }
+            for (usize i : steps) { if (i < doc.steps.length()) { doc.steps.remove(i); } }
+            changed = true;
+        }
+        if (!edits.deleted_nodes.is_empty()) {
+            std::graph::editor::remember(mut c, doc, "");
+            for (u64 id : edits.deleted_nodes) {
+                // a dot goes with its links joined past it
+                bool dot = match (lib.kind_of(doc, id)) {
+                    std::some(k) => k.dot,
+                    std::none => false,
+                };
+                if (dot) { std::graph::editor::dissolve_dot(mut doc, id); } else { doc.remove_node(id); }
+                if (c.picked == id) { c.picked = 0; }
+            }
+            c.view.selected.clear();
+            changed = true;
+        }
+        // a double click on a link: a reroute dot there (picked, to drag it at once)
+        match (edits.link_double_click) {
+            std::some(click) => {
+                std::graph::editor::remember(mut c, doc, "");
+                match (std::graph::editor::reroute_link(mut doc, lib, click.link, click.at)) {
+                    std::some(made) => {
+                        c.view.selected.clear();
+                        c.view.selected_links.clear();
+                        c.view.selected.push(made);
+                        changed = true;
+                    },
+                    std::none => { c.undo.pop(); },
+                }
+            },
+            std::none => {},
+        }
+        // the node menu: a right click on a node (the pin under it, if any)
+        match (edits.node_menu) {
+            std::some(click) => {
+                c.node_menu = click.node;
+                c.node_menu_at = click.at;
+                c.node_menu_flip = true;
+                c.node_menu_pin = 0;
+                mut f32 nearest = 12.0;
+                for (std::ui::nodes::pin_place& pin : c.view.pins) {
+                    if (pin.node != click.node) { continue; }
+                    f32 far = std::math::length(pin.at - click.at);
+                    if (far < nearest || pin.reach.contains(click.at)) {
+                        nearest = far.min(nearest);
+                        c.node_menu_pin = pin.id;
+                    }
+                }
+            },
+            std::none => {},
+        }
+        if (std::graph::editor::node_menu(mut w, mut doc, lib, mut c, dense)) { changed = true; }
+        // Ctrl+D: the selection again, a little lower right
+        if (edits.duplicate && !c.view.selected.is_empty()) {
+            std::string text = std::graph::editor::copy(doc, c.view.selected.as_span());
+            mut std::math::vec2 corner = std::math::vec2::make(1.0e30, 1.0e30);
+            for (u64 id : c.view.selected) {
+                match (doc.find(id)) {
+                    std::some(n) => { corner = std::math::vec2::make(corner.x.min(n.at.x), corner.y.min(n.at.y)); },
+                    std::none => {},
+                }
+            }
+            std::graph::editor::remember(mut c, doc, "");
+            match (std::graph::editor::paste(mut doc, text.as_str(), std::math::vec2::make(corner.x + 40.0, corner.y + 40.0))) {
+                std::ok(made) => {
+                    c.view.selected = move made;
+                    changed = true;
+                },
+                std::error(e) => { c.note = move e; },
+            }
+        }
+        // Delete with a comment picked: the comment (the nodes in it stay)
+        if (canvas_keys && input.delete_key && c.picked_comment != 0 && c.view.selected.is_empty()) {
+            match (doc.comment_index(c.picked_comment)) {
+                std::some(ci) => {
+                    std::graph::editor::remember(mut c, doc, "");
+                    doc.comments.remove(ci);
+                    c.picked_comment = 0;
+                    changed = true;
+                },
+                std::none => {},
+            }
+        }
+        // C: a comment around the selection
+        if (canvas_keys && input.comment_key && !c.view.selected.is_empty()) {
+            match (std::graph::editor::box_around(doc, c, c.view.selected.as_span())) {
+                std::some((at, size)) => {
+                    std::graph::editor::remember(mut c, doc, "");
+                    u64 made = doc.add_comment(at, size, "", look.comment_color);
+                    match (doc.comment_index(made)) {
+                        std::some(ci) => { doc.comments[ci].holds = c.view.selected.clone(); },
+                        std::none => {},
+                    }
+                    c.picked_comment = made;
+                    changed = true;
+                },
+                std::none => {},
+            }
+        }
+        // the add menu: a right click, Space, or a link let go on the canvas
+        match (edits.menu_at) {
+            std::some(p) => {
+                c.menu_at = std::some(p);
+                c.menu_drop = std::none;
+                c.menu_screen = input.cursor;
+                c.menu_flip = true;
+                c.menu_search = std::string{};
+            },
+            std::none => {},
+        }
+        match (edits.dropped) {
+            std::some(drop) => {
+                c.menu_at = std::some(drop.at);
+                c.menu_drop = std::some(drop);
+                c.menu_screen = input.cursor;
+                c.menu_flip = true;
+                c.menu_search = std::string{};
+            },
+            std::none => {},
+        }
+        if (std::graph::editor::add_menu(mut w, mut doc, lib, mut c, dense)) { changed = true; }
+        if (changed) { c.findings_for = 0; }
+        return changed;
+    }
+
+    bool details_panel(mut std::ui::immediate::scope& w, mut std::graph::document& doc, std::graph::library& lib,
+        mut std::graph::editor::canvas& c, std::span<std::graph::parameter> extra, mut std::ui::files::folder_view& view, f32 dense) {
+        mut bool changed = false;
+        f32 name_width = (120.0 * dense).round();
+
+        // a comment: its text and colour
+        match (doc.comment_index(c.picked_comment)) {
+            std::some(ci) => {
+                w.heading("Comment");
+                mut std::string text = doc.comments[ci].text.clone();
+                w.placeholder("What the nodes in it do");
+                if (w.width(std::ui::fill(1.0)).input_text("", mut text)) {
+                    std::graph::editor::remember(mut c, doc, std::format(f"comment {c.picked_comment}").as_str());
+                    doc.comments[ci].text = move text;
+                    changed = true;
+                }
+                std::array<std::str, 6> names = ["Dark", "Blue", "Green", "Red", "Yellow", "Purple"];
+                std::array<u32, 6> colors = [0x000000, 0x2a4f8a, 0x2f6a3a, 0x8a2f2f, 0x8a7a2a, 0x5f3a8a];
+                mut usize chosen = 6;
+                mut std::darray<std::str> items = default;
+                for (std::str n : names) { items.push(n); }
+                items.push("(its own)");
+                for (usize i : 0..6) {
+                    std::ui::color one = std::ui::color::hex(colors[i]);
+                    std::ui::color now = doc.comments[ci].color;
+                    if ((one.r - now.r).abs() < 0.01 && (one.g - now.g).abs() < 0.01 && (one.b - now.b).abs() < 0.01) { chosen = i; }
+                }
+                usize before = chosen;
+                {
+                    mut std::ui::immediate::scope row = w.row();
+                    row.width(std::ui::px(name_width)).text(f"Colour");
+                    row.width(std::ui::fill(1.0)).combo("", mut chosen, items.as_span());
+                }
+                if (chosen != before && chosen < 6) {
+                    std::graph::editor::remember(mut c, doc, "");
+                    doc.comments[ci].color = std::ui::color::hex(colors[chosen]).with_alpha(0.5);
+                    changed = true;
+                }
+                if (w.button("Remove the comment")) {
+                    std::graph::editor::remember(mut c, doc, "");
+                    doc.comments.remove(ci);
+                    c.picked_comment = 0;
+                    changed = true;
+                }
+                return changed;
+            },
+            std::none => {},
+        }
+
+        // nothing picked: what's wrong with the graph
+        u64 id = c.picked;
+        std::option<usize> at = doc.index_of(id);
+        if (at.is_none()) {
+            w.muted(f"Pick a node to set it up. Right click (or Space) on the canvas adds one; C puts a comment around the picked ones.");
+            if (!c.findings.is_empty()) {
+                std::ui::styled::gap(mut w, 6.0);
+                w.heading("Problems");
+                for (usize i : 0..c.findings.length()) {
+                    mut std::ui::immediate::scope one = w.id(i);
+                    std::graph::finding f = c.findings[i].clone();
+                    std::string where = match (doc.find(f.node)) {
+                        std::some(n) => std::graph::editor::node_title(lib, n),
+                        std::none => std::string::from("The graph"),
+                    };
+                    one.text(f"{where.as_str()}: {f.message.as_str()}");
+                }
+            }
+            return changed;
+        }
+        usize index = at.expect("checked");
+        std::graph::node n = doc.nodes[index].clone();
+        std::option<std::graph::node_kind> found = lib.kind_of(doc, id);
+        w.heading(std::graph::editor::node_title(lib, n).as_str());
+        std::string kind_text = match (found) {
+            std::some(k) => if (k.category.is_empty()) { std::format(f"{k.title.as_str()} ({k.name.as_str()})") }
+                else { std::format(f"{k.title.as_str()} ({k.name.as_str()}) · {k.category.as_str()}") },
+            std::none => std::string{},
+        };
+        std::string kind_about = match (found) {
+            std::some(k) => k.description.clone(),
+            std::none => std::format(f"There is no node {n.kind.as_str()} in this kind of graph."),
+        };
+        if (!kind_text.is_empty()) {
+            w.text(f"Type: {kind_text.as_str()}");
+            w.tooltip("The kind of node: what it does, whatever its label says");
+        }
+        if (!kind_about.is_empty()) { w.muted(f"{kind_about.as_str()}"); }
+        for (std::graph::finding& f : c.findings) {
+            if (f.node == id) { w.text(f"⚠ {f.message.as_str()}"); }
+        }
+        std::ui::styled::gap(mut w, 6.0);
+        {
+            mut std::ui::immediate::scope row = w.row();
+            row.width(std::ui::px(name_width)).text(f"Label");
+            mut std::string label = n.label.clone();
+            row.placeholder(match (found) {
+                std::some(k) => k.title.as_str(),
+                std::none => n.kind.as_str(),
+            });
+            if (row.width(std::ui::fill(1.0)).input_text("", mut label)) {
+                std::graph::editor::remember(mut c, doc, std::format(f"label {id}").as_str());
+                doc.nodes[index].label = move label;
+                changed = true;
+            }
+            row.tooltip("What the node is called on the canvas (empty: its kind's title)");
+        }
+
+        // its kind's settings, then the further ones it takes
+        mut std::darray<std::graph::setting_spec> rows = default;
+        match (found) {
+            std::some(k) => { for (std::graph::setting_spec& s : k.settings) { if (!s.hidden) { rows.push(s.clone()); } } },
+            std::none => {},
+        }
+        usize own = rows.length();
+        bool open = match (found) {
+            std::some(k) => k.open_settings,
+            std::none => true,
+        };
+        if (open) {
+            for (std::graph::parameter& p : extra) {
+                if (rows.any([&p](std::graph::setting_spec& r) { return r.name == p.name; })) { continue; }
+                mut std::darray<std::string> choices = default;
+                for (std::str one : p.choices.as_str().split(' ')) { if (!one.is_empty()) { choices.push(std::string::from(one)); } }
+                rows.push(std::graph::setting_spec{ .name = p.name.clone(), .value_type = p.value_type.clone(), .text = p.text.clone(),
+                    .tooltip = p.tooltip.clone(), .choices = move choices, .min = cast<f64>(p.min), .max = cast<f64>(p.max), .step = cast<f64>(p.step) });
+            }
+            // written ones nothing lists (a parameter the recipe hasn't got any more)
+            for (std::graph::setting& s : n.settings) {
+                if (!rows.any([&s](std::graph::setting_spec& r) { return r.name == s.name; })) {
+                    rows.push(std::graph::setting_spec{ .name = s.name.clone(), .value_type = std::string::from(std::graph::any_type),
+                        .tooltip = std::string::from("Nothing takes this value now") });
+                }
+            }
+        }
+        for (usize r : 0..rows.length()) {
+            if (r == own) {
+                std::ui::styled::gap(mut w, 6.0);
+                w.heading("Values");
+                w.muted(f"Each one in place of the default (empty: the default)");
+            }
+            std::graph::setting_spec p = rows[r].clone();
+            std::string written = doc.setting(id, p.name.as_str()).value_or(std::string{});
+            bool linked = doc.setting_link(id, p.name.as_str()).is_some();
+            mut std::ui::immediate::scope one = w.id(r);
+            mut std::ui::immediate::scope row = one.row();
+            row.width(std::ui::px(name_width)).text(f"{std::ui::label_of(p.name.as_str()).as_str()}");
+            row.tooltip(if (p.tooltip.is_empty()) { std::format(f"{p.name.as_str()}: {p.value_type.as_str()}") }
+                else { std::format(f"{p.tooltip.as_str()} ({p.name.as_str()}: {p.value_type.as_str()})") }.as_str());
+            if (linked) {
+                row.muted(f"linked");
+                continue;
+            }
+            if (!written.is_empty() && row.icon_button(std::ui::icon::undo, "Back to the default")) {
+                std::graph::editor::remember(mut c, doc, "");
+                doc.set_setting(id, p.name.as_str(), "");
+                changed = true;
+                continue;
+            }
+            std::string key = std::format(f"{id} {p.name.as_str()}");
+            mut bool expression = c.expressions.contains(key);
+            bool was = expression;
+            match (std::graph::editor::value_field(mut row, lib, p, written.as_str(), mut view, mut expression, false)) {
+                std::some(text) => {
+                    std::graph::editor::remember(mut c, doc, std::format(f"setting {id} {p.name.as_str()}").as_str());
+                    doc.set_setting(id, p.name.as_str(), text.as_str());
+                    changed = true;
+                },
+                std::none => {},
+            }
+            if (expression != was) {
+                if (expression) { c.expressions.push(key.clone()); }
+                else { c.expressions.retain([&key](std::string& k) { return k != key; }); }
+            }
+        }
+        if (changed) { c.findings_for = 0; }
+        return changed;
+    }
+
+    bool members_panel(mut std::ui::immediate::scope& w, mut std::graph::document& doc, std::graph::library& lib,
+        mut std::graph::editor::canvas& c, f32 dense) {
+        mut bool changed = false;
+        if (lib.rules.parameters) {
+            w.heading("Parameters");
+            w.muted(f"Set from outside (per entity, in the Inspector); read as $name");
+            mut std::option<usize> remove = std::none;
+            for (usize i : 0..doc.parameters.length()) {
+                mut std::graph::parameter p = doc.parameters[i].clone();
+                mut bool gone = false;
+                mut std::ui::immediate::scope one = w.id(i);
+                mut std::darray<std::string> choices = default;
+                for (std::str word : p.choices.as_str().split(' ')) { if (!word.is_empty() && !word.ends_with(".genum")) { choices.push(std::string::from(word)); } }
+                std::graph::setting_spec bounds = std::graph::setting_spec{ .tooltip = p.tooltip.clone(), .choices = move choices,
+                    .min = cast<f64>(p.min), .max = cast<f64>(p.max), .step = cast<f64>(p.step) };
+                mut bool edited = std::graph::editor::member_row(mut one, lib, mut p.name, mut p.value_type, mut p.text, mut gone, dense, move bounds);
+                if (std::graph::editor::parameter_details(mut one, mut p, dense)) { edited = true; }
+                if (edited) {
+                    std::graph::editor::remember(mut c, doc, std::format(f"parameter {i}").as_str());
+                    doc.parameters[i] = move p;
+                    changed = true;
+                }
+                if (gone) { remove = std::some(i); }
+            }
+            match (remove) {
+                std::some(i) => {
+                    std::graph::editor::remember(mut c, doc, "");
+                    doc.parameters.remove(i);
+                    changed = true;
+                },
+                std::none => {},
+            }
+            if (w.button("Add a parameter")) {
+                std::graph::editor::remember(mut c, doc, "");
+                doc.parameters.push(std::graph::parameter{ .name = std::graph::editor::free_name(doc, "parameter"), .text = std::string::from("0") });
+                changed = true;
+            }
+            std::ui::styled::gap(mut w, 8.0);
+        }
+        if (lib.rules.variables) {
+            w.heading("Variables");
+            w.muted(f"The graph's own values: every run starts with these and its set variable nodes change them");
+            mut std::option<usize> remove = std::none;
+            for (usize i : 0..doc.variables.length()) {
+                mut std::graph::variable v = doc.variables[i].clone();
+                mut bool gone = false;
+                mut std::ui::immediate::scope one = w.id(1000000 + i);
+                if (std::graph::editor::member_row(mut one, lib, mut v.name, mut v.value_type, mut v.text, mut gone, dense, std::graph::setting_spec{})) {
+                    std::graph::editor::remember(mut c, doc, std::format(f"variable {i}").as_str());
+                    doc.variables[i] = move v;
+                    changed = true;
+                }
+                if (gone) { remove = std::some(i); }
+            }
+            match (remove) {
+                std::some(i) => {
+                    std::graph::editor::remember(mut c, doc, "");
+                    doc.variables.remove(i);
+                    changed = true;
+                },
+                std::none => {},
+            }
+            if (w.button("Add a variable")) {
+                std::graph::editor::remember(mut c, doc, "");
+                doc.variables.push(std::graph::variable{ .name = std::graph::editor::free_name(doc, "variable"), .text = std::string::from("0") });
+                changed = true;
+            }
+        }
+        if (changed) { c.findings_for = 0; }
+        return changed;
+    }
+
+    std::ui::nodes::style node_style(std::graph::editor::look& look) {
+        mut std::ui::nodes::style s = match (look.theme) {
+            std::graph::editor::theme::studio => std::ui::nodes::style::studio(),
+            std::graph::editor::theme::metro => std::ui::nodes::style::metro(),
+            std::graph::editor::theme::blueprint => std::ui::nodes::style::blueprint(),
+            std::graph::editor::theme::neon => std::ui::nodes::style::neon(),
+            std::graph::editor::theme::paper => std::ui::nodes::style::paper(),
+        };
+        s.link.shape = match (look.links) {
+            std::graph::editor::link_style::subway => std::ui::nodes::link_shape::metro,
+            std::graph::editor::link_style::curves => std::ui::nodes::link_shape::curve,
+            std::graph::editor::link_style::straight => std::ui::nodes::link_shape::straight,
+        };
+        s.link.round_corners = look.round_corners;
+        s.link.corner_radius = look.corner_radius;
+        s.link.width = look.link_width;
+        s.grid = match (look.grid) {
+            std::graph::editor::grid_style::levels => std::ui::nodes::grid_kind::levels,
+            std::graph::editor::grid_style::lines => std::ui::nodes::grid_kind::lines,
+            std::graph::editor::grid_style::dots => std::ui::nodes::grid_kind::dots,
+            std::graph::editor::grid_style::none => std::ui::nodes::grid_kind::none,
+        };
+        s.grid_step = look.grid_step.max(4.0);
+        s.major_every = 5;
+        s.origin_lines = look.origin_lines;
+        s.snap = if (look.snap) { s.grid_step } else { 0.0 };
+        s.snap_while_dragging = look.snap_while_dragging;
+        s.size_to_grid = true;
+        s.pins_on_grid = true;
+        s.minimap = look.minimap;
+        return s;
+    }
+
+    std::ui::color type_color(std::str type_name) {
+        if (type_name == "geometry") { return std::ui::color::hex(0x5fb4e8); }
+        if (type_name == "curve") { return std::ui::color::hex(0xe8a85f); }
+        if (type_name == "points") { return std::ui::color::hex(0xb98ae8); }
+        if (type_name == "field") { return std::ui::color::hex(0xc8a070); }
+        if (type_name == "number") { return std::ui::color::hex(0x9ad67a); }
+        if (type_name == "integer") { return std::ui::color::hex(0x4fc4a8); }
+        if (type_name == "truth") { return std::ui::color::hex(0xe86f8a); }
+        if (type_name == "vector") { return std::ui::color::hex(0xe8d45f); }
+        if (type_name == "text") { return std::ui::color::hex(0xc0c4cc); }
+        // a type of a plugin: a soft colour from its name's hash
+        u64 h = std::hash(type_name);
+        f32 r = 0.45 + 0.45 * cast::round<f32>(h % 256) / 255.0;
+        f32 g = 0.45 + 0.45 * cast::round<f32>((h >> 8) % 256) / 255.0;
+        f32 b = 0.45 + 0.45 * cast::round<f32>((h >> 16) % 256) / 255.0;
+        return std::ui::color{ .r = r, .g = g, .b = b, .a = 1.0 };
+    }
+}

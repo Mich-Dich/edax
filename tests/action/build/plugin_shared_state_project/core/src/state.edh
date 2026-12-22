@@ -1,0 +1,15 @@
+import std;
+import sub::part;
+namespace core {
+    interface module { std::static_str name(); void tick() mut; void rest() mut; }
+
+    // The state of the engine: reached by name from the program and from every plugin.
+    u64  bump();
+    void rename(std::str name);
+    std::string title();
+    u64  parts();
+    void add_part(u64 id);
+    std::darray<core::part>& all_parts();
+    // Calls the module while the parts are held: a module may not change them meanwhile.
+    u64  tick_with_parts(mut core::module& m);
+}

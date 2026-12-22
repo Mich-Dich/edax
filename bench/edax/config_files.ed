@@ -1,0 +1,23 @@
+// Settings files with std::config: a file of 60 lines with comments read from text, asked for keys,
+// changed and written back as text, 30k times, as a launcher or an editor does for every project.
+import std;
+
+i32 main() {
+    mut std::string text = std::string::from("# project settings\nname = Storm Keeper\nworld = worlds/sea.world\n\n// renderer\nrenderer = forward_plus\n");
+    for (u32 i : 0..54) { text.push_str(std::format(f"option_{i} = {i * 37 % 101}\n").as_str()); }
+    mut u64 found = 0;
+    mut u64 lines = 0;
+    mut u64 written = 0;
+    for (u32 round : 0..30000) {
+        mut std::config::file f = std::config::file::parse(text.as_str());
+        if (f.has("renderer")) { found += 1; }
+        if (f.has("option_53")) { found += 1; }
+        if (f.has("missing")) { found += 1; }
+        f.set("option_7", std::format(f"{round}").as_str());
+        f.set("last_opened", "today");
+        lines += cast<u64>(f.count());
+        written += cast<u64>(f.to_text().length());
+    }
+    std::println(f"{found} {lines} {written}");
+    return 0;
+}

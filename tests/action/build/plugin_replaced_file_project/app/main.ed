@@ -1,0 +1,39 @@
+import std;
+import api::shape;
+
+void put(std::str build) {      // a build puts a new file in place of the old one, which stays while it is loaded
+    std::filesystem::path live = std::filesystem::executable_dir() / "live.so";
+    _ = std::filesystem::remove(live);
+    std::darray<u8> bytes = std::filesystem::read_bytes(std::filesystem::executable_dir() / build).expect("the build");
+    std::filesystem::write_bytes(live, bytes.as_span()).expect("written");
+}
+
+std::plugin<maker> load() { return std::plugin<maker>::load(std::filesystem::executable_dir() / "live.so").expect("loaded"); }
+
+std::static_str made(std::result<std::plugin_library, std::plugin_error> opened) {
+    return match (std::plugin<maker>::create((move opened).expect("opened"))) {
+        std::ok(_) => "an object",
+        std::error(std::plugin_error::already_created) => "already created",
+        std::error(_) => "another error",
+    };
+}
+
+i32 main() {
+    put("first.so");
+    mut std::plugin<maker> old = load();
+    std::shared_ptr<shape> kept = old->make_shape();
+    put("second.so");
+    mut std::plugin<maker> now = load();                        // the new file, not the library loaded under this name
+    std::println(f"now: {now->make_shape()->text()}");
+    std::println(f"before: {old->make_shape()->text()}");
+    {
+        std::plugin_library library = old.close();              // the entry object is gone, the code stays
+        std::println(f"kept: {kept->text()}");
+        { std::shared_ptr<shape> gone = move kept; }
+    }
+    std::println(f"after: {now->make_shape()->text()}");
+    std::filesystem::path file = std::filesystem::executable_dir() / "second.so";
+    std::plugin<maker> one = std::plugin<maker>::load(file).expect("loaded");
+    std::println(f"the same file again: {made(std::plugin_library::open(file))}, a copy: {made(std::plugin_library::open_copy(file))}");
+    return 0;
+}

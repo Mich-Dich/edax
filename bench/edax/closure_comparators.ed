@@ -1,0 +1,43 @@
+// Sorting with closures that capture: 600k records sorted four times with darray::sort_by, each
+// time by a comparison that uses a captured pivot (nearest key first, then group, then id).
+import std;
+
+struct record {
+    u32 id = 0;
+    u32 key = 0;
+    u32 group = 0;
+}
+
+u32 gap(u32 a, u32 b) {
+    return if (a > b) { a - b } else { b - a };
+}
+
+i32 main() {
+    mut std::darray<record> records = default;
+    mut u32 seed = 2718;
+    for (u32 i : 0..600000) {
+        seed = seed *% 1664525 +% 1013904223;
+        records.push(record{ .id = i, .key = (seed >> 8) % 100000, .group = (seed >> 10) % 16 });
+    }
+    mut u64 check = 0;
+    for (u32 round : 0..4) {
+        u32 pivot = 12500 + round * 25000;
+        u32 first = round * 5 % 16;
+        records.sort_by([pivot, first](record& a, record& b) -> bool {
+            u32 ga = gap(a.key, pivot) / 64;
+            u32 gb = gap(b.key, pivot) / 64;
+            if (ga != gb) { return ga < gb; }
+            u32 oa = (a.group + 16 - first) % 16;
+            u32 ob = (b.group + 16 - first) % 16;
+            if (oa != ob) { return oa < ob; }
+            return a.id < b.id;
+        });
+        mut usize k = 0;
+        while (k < records.length()) {
+            check = check *% 31 +% cast<u64>(records[k].id);
+            k += 1009;
+        }
+    }
+    std::println(f"{check}");
+    return 0;
+}

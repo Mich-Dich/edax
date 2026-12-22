@@ -1,0 +1,62 @@
+// Procedural level generation on a 2048x2048 tile map: random walls smoothed by six rounds of a
+// cellular automaton into caves, the open regions found by a flood fill with a stack of its own,
+// and every wall given its autotile mask from its four neighbours.
+import std;
+
+i32 main() {
+    usize side = 2048;
+    mut std::darray<u8> tiles = default;
+    tiles.resize(side * side, 1);
+    mut u32 seed = 555;
+    for (usize r : 1..side - 1) {
+        for (usize c : 1..side - 1) {
+            seed = seed *% 1664525 +% 1013904223;
+            tiles[r * side + c] = if ((seed >> 8) % 100 < 45) { 1 } else { 0 };
+        }
+    }
+    mut std::darray<u8> next = default;
+    next.resize(side * side, 1);
+    for (u32 round : 0..6) {
+        for (usize r : 1..side - 1) {
+            for (usize c : 1..side - 1) {
+                usize at = r * side + c;
+                u32 walls = cast<u32>(tiles[at - side - 1]) + cast<u32>(tiles[at - side]) + cast<u32>(tiles[at - side + 1]) + cast<u32>(tiles[at - 1])
+                    + cast<u32>(tiles[at + 1]) + cast<u32>(tiles[at + side - 1]) + cast<u32>(tiles[at + side]) + cast<u32>(tiles[at + side + 1]);
+                next[at] = if (walls >= 5 || (walls == 4 && tiles[at] == 1)) { 1 } else { 0 };
+            }
+        }
+        for (usize i : 0..side * side) { tiles[i] = next[i]; }
+    }
+    mut std::darray<u32> region = default;
+    region.resize(side * side, 0);
+    mut std::darray<u32> stack = default;
+    mut u32 regions = 0;
+    mut u64 largest = 0;
+    for (usize start : 0..side * side) {
+        if (tiles[start] != 0 || region[start] != 0) { continue; }
+        regions += 1;
+        mut u64 size = 0;
+        region[start] = regions;
+        stack.push(cast::truncate<u32>(start));
+        while (!stack.is_empty()) {
+            usize at = cast<usize>(stack.pop().expect("not empty"));
+            size += 1;
+            if (tiles[at - side] == 0 && region[at - side] == 0) { region[at - side] = regions; stack.push(cast::truncate<u32>(at - side)); }
+            if (tiles[at + side] == 0 && region[at + side] == 0) { region[at + side] = regions; stack.push(cast::truncate<u32>(at + side)); }
+            if (tiles[at - 1] == 0 && region[at - 1] == 0) { region[at - 1] = regions; stack.push(cast::truncate<u32>(at - 1)); }
+            if (tiles[at + 1] == 0 && region[at + 1] == 0) { region[at + 1] = regions; stack.push(cast::truncate<u32>(at + 1)); }
+        }
+        if (size > largest) { largest = size; }
+    }
+    mut u64 check = 0;
+    for (usize r : 1..side - 1) {
+        for (usize c : 1..side - 1) {
+            usize at = r * side + c;
+            if (tiles[at] == 0) { continue; }
+            u64 mask = cast<u64>(tiles[at - side]) | (cast<u64>(tiles[at + 1]) << 1) | (cast<u64>(tiles[at + side]) << 2) | (cast<u64>(tiles[at - 1]) << 3);
+            check = check *% 31 +% mask;
+        }
+    }
+    std::println(f"{regions} {largest} {check}");
+    return 0;
+}

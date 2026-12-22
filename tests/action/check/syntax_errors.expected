@@ -14,11 +14,12 @@ error[E2016]: unclosed '('
   |             ^     - this '(' is never closed
   = note: the statement ends here, before its ')'
 
-error[E2005]: expected '{' after 'if': braces are required
+error[E2005]: a declaration as the body of 'if' needs braces
  --> tests/action/check/syntax_errors.ed:7:17
   |
-7 |     if (a == b) a = 1;
-  |                 ^ add '{ ... }' around the body
+7 |     if (a == b) u32 c = 1;
+  |                 ^^^^^^^^^^ this name would end with its own statement
+  = note: write '{ ... }' around the body
 
 error[E2009]: unnecessary ';' after the '}' of a struct
   --> tests/action/check/syntax_errors.ed:10:24

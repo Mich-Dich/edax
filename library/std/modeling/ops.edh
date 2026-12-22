@@ -1,0 +1,123 @@
+// The Edax standard library: module std::modeling::ops (geometry/modeling.md).
+//
+// The operations of the modelling kernel: plain functions on std::modeling::geometry, the same for code and (as
+// nodes) for a graph. Makers return new geometry; the others change what they are given. Where an operation takes a
+// `group`, it works on the elements of that group ("" for all of them).
+//
+// Shapes are made around the origin with y up; polygons wind counter-clockwise seen from the side they face, so their
+// normals point out of a closed shape
+//
+// Loaded when a program names `std::modeling`.
+import std;
+
+namespace std::modeling {
+    // How extrude works
+    struct extrude_settings {
+        f32                                         distance = 1.0;         // along the faces' normals (negative: inwards)
+        f32                                         inset = 0.0;            // how far each moved face shrinks at its edges (m; with `separate`)
+        bool                                        separate = false;       // each face on its own (else touching faces move as one)
+        std::static_str                             front_group = "extrude_front"; // the moved faces ("": none)
+        std::static_str                             side_group = "extrude_side";   // the walls made between ("": none)
+    }
+
+    // Where a ray meets a geometry (ray_hit)
+    struct ray_hit_result {
+        std::math::vec3                             point = default;
+        std::math::vec3                             normal = default;       // of the polygon met, the way it faces
+        f32                                         distance = 0.0;         // from the ray's origin
+        u32                                         primitive = 0;          // the polygon met
+    }
+
+    // Adds a polygon through `points`, turned so that it faces `outward`; its index
+    u32 face(mut std::modeling::geometry& g, std::span<u32> points, std::math::vec3 outward);
+
+    // Which primitives a group names: one bool per primitive ("" all; a point group: the primitives all of whose
+    // points are in it), and which points (a primitive group: their points)
+    std::darray<bool> primitives_in(std::modeling::geometry& g, std::str group);
+    std::darray<bool> points_in(std::modeling::geometry& g, std::str group);
+
+    // Where corner `i` of polygon `p` (facing `normal`) goes when the polygon shrinks by `amount` at its edges
+    std::math::vec3 inset_corner(std::modeling::geometry& g, u32 p, u32 i, f32 amount, std::math::vec3 normal);
+
+    // A box of `size` around the origin: 8 points, 6 quads
+    std::modeling::geometry box(std::math::vec3 size);
+
+    // A flat grid of `size` (x, z) around the origin facing up, `columns` by `rows` quads
+    std::modeling::geometry grid(std::math::vec2 size, u32 columns, u32 rows);
+
+    // A tube along y from -height/2 to height/2: `segments` around, `rows` along, radius `bottom` at the bottom and `top`
+    // at the top; `caps` closes its ends with a polygon each
+    std::modeling::geometry tube(f32 bottom, f32 top, f32 height, u32 segments, u32 rows, bool caps);
+
+    // A circle in the x-z plane of `radius` and `segments` points: one polygon facing up
+    std::modeling::geometry circle(f32 radius, u32 segments);
+
+    // An open polyline of `points` points from `from` to `to`
+    std::modeling::geometry line(std::math::vec3 from, std::math::vec3 to, u32 points);
+
+    // Moves the points of `group` (a point group, or a primitive group's points) by `m`; normals ("N") turn with them,
+    // and a mirroring `m` reverses the primitives so they still face out
+    void transform(mut std::modeling::geometry& g, std::math::mat4x3 m, std::str group);
+
+    // Everything of `parts` in one geometry
+    std::modeling::geometry merge(std::span<std::modeling::geometry> parts);
+
+    // Pushes the polygons of `group` out along their normals and builds walls between them and where they were
+    void extrude(mut std::modeling::geometry& g, std::str group, std::modeling::extrude_settings settings);
+
+    // Shrinks each polygon of `group` by `amount` at its edges, with a ring of quads around it (the inner polygons go
+    // into `inner_group` when it isn't "")
+    void inset(mut std::modeling::geometry& g, std::str group, f32 amount, std::str inner_group);
+
+    // Reverses the order of the vertices of the primitives of `group` (they face the other way)
+    void reverse(mut std::modeling::geometry& g, std::str group);
+
+    // Adds a copy mirrored across the plane through `origin` with `normal`; the copy's points within `weld` of the
+    // plane are fused with the originals there (0: none)
+    void mirror(mut std::modeling::geometry& g, std::math::vec3 origin, std::math::vec3 normal, f32 weld);
+
+    // Fuses points closer than `distance` into one (the first of them), then takes away the vertices that became
+    // repeats in a primitive and the primitives that collapsed; how many points went
+    u32 fuse(mut std::modeling::geometry& g, f32 distance);
+
+    // Splits the polygons of `group` with more than three corners into triangles (ear clipping in their plane, so
+    // concave ones too)
+    void triangulate(mut std::modeling::geometry& g, std::str group);
+
+    // Takes away the primitives of `group`, and the points nothing uses any more
+    void delete_primitives(mut std::modeling::geometry& g, std::str group);
+
+    // Vertex normals ("N"): the polygons around a point are averaged, weighted by their area, where they meet at less
+    // than `cusp` degrees; at a sharper edge each side keeps its own (a box: flat sides; a sphere: smooth)
+    void normals(mut std::modeling::geometry& g, f32 cusp);
+
+    // Vertex texture coordinates ("uv") projected from the sides of a box: each polygon onto the plane its normal is
+    // closest to, `scale` meters per unit
+    void uv_box(mut std::modeling::geometry& g, f32 scale);
+
+    // Vertex texture coordinates ("uv") projected along `direction`, `scale` meters per unit
+    void uv_planar(mut std::modeling::geometry& g, std::math::vec3 direction, f32 scale);
+
+    // Sets the primitive attribute "material" of `group` to `name` (the material slot the outputs give them)
+    void set_material(mut std::modeling::geometry& g, std::str group, std::str name);
+
+    // Which connected part each primitive of `g` is in (primitives sharing a point are one part), and how many parts
+    (std::darray<u32>, u32) parts_of(std::modeling::geometry& g);
+
+    // Joins neighbouring polygons that lie in one plane (normals within `angle` degrees of the first one's, points off its
+    // plane no more than that angle bends over the way, the same primitive attributes and groups) into one polygon each, and with `straight` drops the points where their outline goes on straight. A
+    // flat region with a hole or touching itself at a point stays as it was. Outlines may then meet with T-junctions:
+    // for colliders and simpler copies, not for drawing smooth
+    void merge_flat(mut std::modeling::geometry& g, f32 angle, bool straight);
+
+    // The `nth` place (1: the nearest) where the ray from `origin` along `direction` meets a polygon of `g` (either side,
+    // concave ones too), no farther than `reach` (0: any distance); none when it meets fewer
+    std::option<std::modeling::ray_hit_result> ray_hit(std::modeling::geometry& g, std::math::vec3 origin, std::math::vec3 direction,
+        f32 reach, u32 nth);
+
+    // Puts the primitives whose centre is inside `box` into the primitive group `name` (made when missing); how many
+    u32 group_by_box(mut std::modeling::geometry& g, std::str name, std::math::aabb<f32> box);
+
+    // Puts the polygons whose normal is within `spread` degrees of `direction` into the primitive group `name`; how many
+    u32 group_by_normal(mut std::modeling::geometry& g, std::str name, std::math::vec3 direction, f32 spread);
+}

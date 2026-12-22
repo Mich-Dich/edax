@@ -1,0 +1,144 @@
+// Multiplayer state replication: 4096 entities with quantized positions, a heading and health;
+// 1200 ticks in which a third of them change. The server writes a delta snapshot with a bit writer
+// (a bit per entity and per field, small moves in 6 bits, others in full), the client reads it
+// with a bit reader and applies it. At the end both sides must hold the same state.
+import std;
+
+struct entity_state {
+    u32 x = 0;
+    u32 y = 0;
+    u32 z = 0;
+    u32 yaw = 0;
+    u32 health = 100;
+}
+
+struct bit_writer {
+    std::darray<u8> bytes = default;
+    u64 hold = 0;
+    u32 held = 0;
+
+    void put(u32 value, u32 bits) mut {
+        this.hold |= cast<u64>(value) << cast<u64>(this.held);
+        this.held += bits;
+        while (this.held >= 8) {
+            this.bytes.push(cast::truncate<u8>(this.hold & 0xff));
+            this.hold >>= 8;
+            this.held -= 8;
+        }
+    }
+
+    void finish() mut {
+        if (this.held > 0) { this.bytes.push(cast::truncate<u8>(this.hold & 0xff)); }
+        this.hold = 0;
+        this.held = 0;
+    }
+}
+
+struct bit_reader {
+    usize at = 0;
+    u64 hold = 0;
+    u32 held = 0;
+
+    u32 take(std::darray<u8>& bytes, u32 bits) mut {
+        while (this.held < bits) {
+            this.hold |= cast<u64>(bytes[this.at]) << cast<u64>(this.held);
+            this.at += 1;
+            this.held += 8;
+        }
+        u32 value = cast::truncate<u32>(this.hold & ((cast<u64>(1) << cast<u64>(bits)) - 1));
+        this.hold >>= cast<u64>(bits);
+        this.held -= bits;
+        return value;
+    }
+}
+
+void put_coordinate(mut bit_writer& w, u32 old, u32 now) {
+    u32 delta = (now -% old) & 0xffff;
+    if (delta == 0) {
+        w.put(0, 1);
+        return;
+    }
+    w.put(1, 1);
+    if (delta < 32 || delta >= 65504) {
+        w.put(1, 1);
+        w.put(delta & 63, 6);
+    } else {
+        w.put(0, 1);
+        w.put(now, 16);
+    }
+}
+
+u32 take_coordinate(mut bit_reader& r, std::darray<u8>& bytes, u32 old) {
+    if (r.take(bytes, 1) == 0) { return old; }
+    if (r.take(bytes, 1) == 0) { return r.take(bytes, 16); }
+    u32 small = r.take(bytes, 6);
+    u32 delta = if (small < 32) { small } else { small + 65472 };
+    return (old + delta) & 0xffff;
+}
+
+i32 main() {
+    usize count = 4096;
+    mut std::darray<entity_state> server = default;
+    mut std::darray<entity_state> client = default;
+    mut u32 seed = 31337;
+    for (usize i : 0..count) {
+        seed = seed *% 1664525 +% 1013904223;
+        u32 r = seed >> 8;
+        entity_state made = entity_state{ .x = r & 0xffff, .y = (r >> 4) & 0xffff, .z = (r >> 8) & 0xffff, .yaw = r & 1023 };
+        server.push(made);
+        client.push(made);
+    }
+    mut bit_writer w = bit_writer{};
+    mut u64 sent = 0;
+    mut u64 check = 0xcbf29ce484222325;
+    for (u32 tick : 0..1200) {
+        for (usize i : 0..count) {
+            seed = seed *% 1664525 +% 1013904223;
+            u32 r = seed >> 8;
+            if (r % 10 < 3) {
+                server[i].x = (server[i].x + (r >> 4) % 64 + 65504) & 0xffff;
+                server[i].y = (server[i].y + (r >> 10) % 64 + 65504) & 0xffff;
+            }
+            if (r % 10 == 0) { server[i].z = (r >> 3) & 0xffff; }
+            if (r % 4 == 1) { server[i].yaw = (server[i].yaw + (r >> 16) % 16) & 1023; }
+            if (r % 50 == 7) { server[i].health = (r >> 9) % 128; }
+        }
+        w.bytes.clear();
+        for (usize i : 0..count) {
+            entity_state now = server[i];
+            entity_state old = client[i];
+            if (now.x == old.x && now.y == old.y && now.z == old.z && now.yaw == old.yaw && now.health == old.health) {
+                w.put(0, 1);
+                continue;
+            }
+            w.put(1, 1);
+            put_coordinate(mut w, old.x, now.x);
+            put_coordinate(mut w, old.y, now.y);
+            put_coordinate(mut w, old.z, now.z);
+            if (now.yaw == old.yaw) { w.put(0, 1); } else { w.put(1, 1); w.put(now.yaw, 10); }
+            if (now.health == old.health) { w.put(0, 1); } else { w.put(1, 1); w.put(now.health, 7); }
+        }
+        w.finish();
+        sent += cast<u64>(w.bytes.length());
+        for (u8 b : w.bytes) { check = (check ^ cast<u64>(b)) *% 1099511628211; }
+        mut bit_reader r = bit_reader{};
+        for (usize i : 0..count) {
+            if (r.take(w.bytes, 1) == 0) { continue; }
+            client[i].x = take_coordinate(mut r, w.bytes, client[i].x);
+            client[i].y = take_coordinate(mut r, w.bytes, client[i].y);
+            client[i].z = take_coordinate(mut r, w.bytes, client[i].z);
+            if (r.take(w.bytes, 1) == 1) { client[i].yaw = r.take(w.bytes, 10); }
+            if (r.take(w.bytes, 1) == 1) { client[i].health = r.take(w.bytes, 7); }
+        }
+    }
+    mut u64 wrong = 0;
+    mut u64 sum = 0;
+    for (usize i : 0..count) {
+        entity_state a = server[i];
+        entity_state b = client[i];
+        if (a.x != b.x || a.y != b.y || a.z != b.z || a.yaw != b.yaw || a.health != b.health) { wrong += 1; }
+        sum += cast<u64>(b.x + b.y + b.z + b.yaw + b.health);
+    }
+    std::println(f"{sent} {check} {wrong} {sum}");
+    return 0;
+}

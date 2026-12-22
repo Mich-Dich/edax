@@ -1,0 +1,167 @@
+// The Edax standard library: module std::modeling::curves (geometry/modeling.md).
+//
+// Curves, and the shapes made from them: the hull of a boat lofted through its frames, a rail swept along its path, a
+// buoy revolved from its outline.
+//
+//     std::modeling::curve keel = std::modeling::spline([a, b, c, d], 8, false);
+//     std::modeling::curve rope = std::modeling::circle_curve(0.03, 8);
+//     std::modeling::geometry g = std::modeling::sweep(rope, keel, std::modeling::sweep_settings{ .caps = true });
+//
+// A curve is a row of points, open or closed (a loop). Profiles (what sweep moves along a path, what revolve turns)
+// lie in the XY plane: x to the side, y up. Sweep puts a profile's x along the path's side and its y along the up
+// (from `up`, carried along the path without twisting), facing along the path. Revolve turns a profile around the
+// y axis, x being the distance from it.
+//
+// The shapes come with vertex texture coordinates "uv": u around the profile (0 to 1), v along the path or the
+// sections in metres times `uv_scale`; normals come from std::modeling::normals afterwards. Open profiles make open
+// surfaces; closed ones with `caps` close the ends of open paths.
+//
+// Loaded when a program names `std::modeling`.
+import std;
+
+namespace std::modeling {
+    // A row of points, open or closed
+    struct curve {
+        std::darray<std::math::vec3>                points = default;
+        bool                                        closed = false;
+    }
+
+    // A point of a Bezier spline: where the curve goes through and its handles, offsets from the point (the curve comes in
+    // from `handle_in` and leaves toward `handle_out`; a longer handle bends it more). `collinear` keeps the handles on
+    // one line through the point, pointing away from each other (a smooth point: only their lengths may differ);
+    // `equal_magnitude` keeps them as long as each other. Both together: the in handle is the out handle turned round. A
+    // handle of no length isn't set: it flows naturally through the points around it (flowing)
+    struct spline_point {
+        std::math::vec3                             point = default;
+        std::math::vec3                             handle_in = default;    // (0: not set, it flows: flowing)
+        std::math::vec3                             handle_out = default;
+        bool                                        collinear = true;
+        bool                                        equal_magnitude = false;
+    }
+
+    // How sweep makes its shape
+    struct sweep_settings {
+        bool                                        caps = false;           // close the ends (open path, closed profile)
+        std::math::vec3                             up = std::math::vec3::make(0.0, 1.0, 0.0);   // the profile's y at the start
+        f32                                         scale_end = 1.0;        // the profile's size at the end (1 at the start)
+        f32                                         twist = 0.0;            // degrees the profile turns from start to end
+        f32                                         uv_scale = 1.0;         // v per metre along the path
+        // how much the profile leans at each point of the path (none: 0): its x moves by lean times its y, so the line
+        // x = 0 tilts across the profile (leans_toward works out a lean that lays it on a surface)
+        std::darray<f32>                            lean = default;
+    }
+
+    // CURVES ----------------------------------------------------------------------------------------------------------
+
+    // A curve through `points`
+    std::modeling::curve polyline(std::span<std::math::vec3> points, bool closed);
+
+    // A circle (closed) of `radius` around the origin in the XY plane, from +x towards +y
+    std::modeling::curve circle_curve(f32 radius, u32 segments);
+
+    // An arc of `radius` in the XY plane from `from` to `to` degrees (0 is +x, 90 is +y), `segments` pieces
+    std::modeling::curve arc(f32 radius, f32 from, f32 to, u32 segments);
+
+    // A rectangle (closed) of `size` around the origin in the XY plane, its corners cut by `corner` (0: square)
+    std::modeling::curve rectangle(std::math::vec2 size, f32 corner);
+
+    // A smooth curve through `through` (Catmull-Rom), `per_segment` points between two of them
+    std::modeling::curve spline(std::span<std::math::vec3> through, u32 per_segment, bool closed);
+
+    // A Bezier curve through `points`: from each point toward the point plus its out handle, into the next one from its
+    // in handle (handles are offsets; a missing one is 0), `per_segment` points from one point to the next; closed, the
+    // last point joins the first
+    std::modeling::curve bezier(std::span<std::math::vec3> points, std::span<std::math::vec3> handles_in, std::span<std::math::vec3> handles_out,
+        u32 per_segment, bool closed);
+
+    // `p` with its handles held together as its flags say: `leading` keeps its own (1 the in handle, 2 the out handle) and
+    // the other follows it (turned round onto its line with collinear, made as long with equal_magnitude)
+    std::modeling::spline_point held_together(std::modeling::spline_point p, u8 leading);
+
+    // `points` with every handle of no length (one not set) made to flow naturally through its neighbours: collinear,
+    // along the line from the point before to the point after (a third of the way to its neighbour long); not collinear,
+    // toward its own neighbour (a straight run to it); equal_magnitude makes the two as long. A handle that is set leads
+    // the other as held_together says; an end of an open curve takes its one neighbour
+    std::darray<std::modeling::spline_point> flowing(std::span<std::modeling::spline_point> points, bool closed);
+
+    // A Bezier curve through spline points (bezier's): handles not set flow naturally (flowing), the others are held
+    // together first (the out handle leading)
+    std::modeling::curve spline_through(std::span<std::modeling::spline_point> points, u32 per_segment, bool closed);
+
+    // The curve of primitive `p` of `g` (its points in order; closed when it is a polygon), and a curve as geometry
+    // (an open one a polyline, a closed one a polygon)
+    std::modeling::curve curve_of(std::modeling::geometry& g, u32 p);
+    std::modeling::geometry curve_geometry(std::modeling::curve& c);
+
+    // A curve's length; the point at `t` (0 to 1) of its length; how far along each point is
+    f32 length_of(std::modeling::curve& c);
+    std::math::vec3 point_at(std::modeling::curve& c, f32 t);
+    std::darray<f32> distances_of(std::modeling::curve& c);
+
+    // `c` with `count` points evenly along its length, or one every `spacing` metres (its ends kept)
+    std::modeling::curve resample(std::modeling::curve& c, u32 count);
+    std::modeling::curve resample_by_length(std::modeling::curve& c, f32 spacing);
+
+    // `c` moved by `m`
+    std::modeling::curve transformed(std::modeling::curve& c, std::math::mat4x3 m);
+
+    // `c` made longer in a straight line: `start` metres before its first point and `end` metres after its last (a
+    // point added at each end that grows). Each end goes on the way the curve runs there, or along `start_toward` /
+    // `end_toward` when that isn't zero (any length; the start's direction points away from the curve too). A closed
+    // curve, or one with fewer than two points, stays as it is
+    std::modeling::curve extend(std::modeling::curve& c, f32 start, f32 end, std::math::vec3 start_toward, std::math::vec3 end_toward);
+
+    // A frame at every point of `path`: x to the side, y up (from `up`, carried along without twisting; a closed path
+    // shares the mismatch out so that it meets itself), z along the path, the point
+    std::darray<std::math::mat4x3> frames_along(std::modeling::curve& path, std::math::vec3 up);
+
+    // For the frames frames_along(path, up) gives: at every point the lean (sweep_settings.lean) that lays the profile's
+    // line x = 0 on a surface with the normal at the same index of `normals` (the lean is -dot(n, y) / dot(n, x) of
+    // that frame, kept between -4 and 4; 0 where the normal is missing or lies along y)
+    std::darray<f32> leans_toward(std::modeling::curve& path, std::math::vec3 up, std::span<std::math::vec3> normals);
+
+    // SECTIONS --------------------------------------------------------------------------------------------------------
+
+    // Where the polygons of `g` cross the plane through `origin` facing `normal`: a curve (a polyline, or a polygon when it
+    // goes all the way round) for each piece the plane cuts out, each point with the point attribute "N", the normal of
+    // the surface there (the mean of the polygons it lies on). Each curve runs so that cross(normal, its direction)
+    // points away from the side its surface faces (frames_along(curve, normal) then have x pointing in behind the
+    // surface); reversing a curve turns it the other way
+    std::modeling::geometry section(std::modeling::geometry& g, std::math::vec3 origin, std::math::vec3 normal);
+
+    // SHAPES ----------------------------------------------------------------------------------------------------------
+
+    // An H beam's cross-section as a closed profile in XY (for sweep): `height` along x from x = 0 to x = height, `width`
+    // along y (centred on y = 0), flanges `flange` thick and the web between them `web` thick. Not `turned`: the flanges
+    // lie across x, the first one's outer face on x = 0 (on a surface the beam is swept along it lies flat on it, the web
+    // standing up from it). `turned`: the H turned by 90 degrees, the flanges running along x and standing on x = 0 with
+    // their ends, the web across the middle (from the surface's side the open H faces you)
+    std::modeling::curve h_beam(f32 height, f32 width, f32 flange, f32 web, bool turned);
+
+    // A polygon through `points`
+    std::modeling::geometry polygon(std::span<std::math::vec3> points);
+
+    // `profile` (XY) moved along `path` (see the top of this file)
+    std::modeling::geometry sweep(std::modeling::curve& profile, std::modeling::curve& path, std::modeling::sweep_settings settings);
+
+    // A surface through `sections` in their order (each resampled to the most points among them when they differ):
+    // `caps` closes the first and the last when they are closed, `loop` joins the last back to the first
+    std::modeling::geometry loft(std::span<std::modeling::curve> sections, bool caps, bool loop, f32 uv_scale);
+
+    // A surface through a network of curves: `stringers` run one way and `ribs` across them (two or more of each, in
+    // order: each stringer meets every rib, the outer ones closing the network as a loop around it). Each stringer and
+    // rib meet where they come closest (their points there); between two neighbouring stringers and two neighbouring
+    // ribs the four pieces of curve bound a cell, filled as a Coons patch (a point of it follows the four curves around
+    // it, each the more the nearer it is). `along` points per cell along the stringers, `across` along the ribs; quads,
+    // their winding turned round with `flip`, vertex "uv" across the whole network (0 to 1 each way). Parts of a curve
+    // beyond the outer ones aren't used. Why not when there are too few curves or a stringer and a rib don't meet
+    std::result<std::modeling::geometry, std::string> network_surface(std::span<std::modeling::curve> stringers, std::span<std::modeling::curve> ribs,
+        u32 along, u32 across, bool flip);
+
+    // `profile` (XY, x the distance from the axis) turned `degrees` around the y axis in `segments` steps; points on
+    // the axis are shared (the shape closes there); `caps` closes the ends of a part turn when the profile is closed
+    std::modeling::geometry revolve(std::modeling::curve& profile, f32 degrees, u32 segments, bool caps);
+
+    // A sphere of `radius` around the origin: `segments` around, `rings` from pole to pole
+    std::modeling::geometry sphere(f32 radius, u32 segments, u32 rings);
+}

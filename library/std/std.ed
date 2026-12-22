@@ -911,8 +911,10 @@ namespace std {
         mut usize i = from + 1;
         while (i < to) {
             if (less(*p.offset(i), *p.offset(i - 1))) {
+                // The neighbour is known to be larger: it moves up without being compared again.
                 T moving = std::raw::read(p.offset(i));
-                mut usize j = i;
+                std::raw::write(p.offset(i), std::raw::read(p.offset(i - 1)));
+                mut usize j = i - 1;
                 while (j > from && less(moving, *p.offset(j - 1))) {
                     std::raw::write(p.offset(j), std::raw::read(p.offset(j - 1)));
                     j -= 1;
@@ -959,24 +961,38 @@ namespace std {
         }
     }
 
-    // Quicksort on `p[0..n)` with a median-of-three pivot; small runs are left for one final
-    // insertion sort, and a run that recurses too deep is heap sorted (O(n log n) worst case).
+    // Puts `p[a]`, `p[b]` and `p[c]` in order, the median at `b`.
+    private unsafe template<type T, type F>
+    void order_three(std::raw_ptr<mut T> p, usize a, usize b, usize c, F& less) {
+        if (less(*p.offset(b), *p.offset(a))) { swap_at(p, b, a); }
+        if (less(*p.offset(c), *p.offset(a))) { swap_at(p, c, a); }
+        if (less(*p.offset(c), *p.offset(b))) { swap_at(p, c, b); }
+    }
+
+    // Quicksort on `p[0..n)`; small runs are left for one final insertion sort, and a run that recurses
+    // too deep is heap sorted (O(n log n) worst case). The pivot is the median of three (first, middle,
+    // last), and for runs over 128 the median of three such medians: input that is already in some
+    // order (sorted by another key before) otherwise splits badly and falls to the heap sort.
     private unsafe template<type T, type F>
     void quick_sort(std::raw_ptr<mut T> p, usize n, u32 depth, F& less) {
         mut std::raw_ptr<mut T> base = p;
         mut usize len = n;
         mut u32 budget = depth;
-        while (len > 24) {
+        while (len > 16) {
             if (budget == 0) {
                 heap_sort(base, len, less);
                 return;
             }
             budget -= 1;
-            // Median of three, moved to the front as the pivot.
+            // The pivot's median ends in the middle and is moved to the front; an element that is not
+            // smaller than it stays to its right, which is where the scan from the left stops at the latest.
             usize mid = len / 2;
-            if (less(*base.offset(mid), *base.offset(0))) { swap_at(base, mid, 0); }
-            if (less(*base.offset(len - 1), *base.offset(0))) { swap_at(base, len - 1, 0); }
-            if (less(*base.offset(len - 1), *base.offset(mid))) { swap_at(base, len - 1, mid); }
+            order_three(base, 0, mid, len - 1, less);
+            if (len > 128) {
+                order_three(base, 1, mid - 1, len - 2, less);
+                order_three(base, 2, mid + 1, len - 3, less);
+                order_three(base, mid - 1, mid, mid + 1, less);
+            }
             swap_at(base, 0, mid);
             // Hoare partition around base[0].
             mut usize i = 0;
@@ -2551,6 +2567,10 @@ namespace std {
         std::raw_ptr<mut u8> dlopen(std::raw_ptr<u8> name, i32 flags);
         std::raw_ptr<u8> dlsym(std::raw_ptr<mut u8> handle, std::raw_ptr<u8> symbol);
         i32 dlclose(std::raw_ptr<mut u8> handle);
+        std::raw_ptr<u8> dlerror();
+        i32 access(std::raw_ptr<u8> path, i32 mode);
+        i32 mkstemps(std::raw_ptr<mut u8> name, i32 ending);
+        i32 close(i32 file);
         i32 dladdr(std::raw_ptr<u8> address, std::raw_ptr<mut dl_info> info);
     }
 
@@ -2577,8 +2597,8 @@ namespace std {
     // T::make() and writes it, as a `std::raw_ptr<mut I>` (the object and its interface table), to
     // `out`. `exports` lists the @std::plugin_export constants and functions.
 
-    private compile_time u64 plugin_magic          = 0x5249465450474C33;   // "EDAXPGL3"
-    private compile_time u64 plugin_magic_previous = 0x5249465450474C32;   // v2: built by an older edaxc
+    private compile_time u64 plugin_magic          = 0x5249465450474C35;   // "EDAXPGL5"
+    private compile_time u64 plugin_magic_previous = 0x5249465450474C34;   // v4: built by an older edaxc
 
     // One field of a plugin object's state (hot reload); a row with a null name ends the table.
     private struct plugin_state_field {
@@ -2604,6 +2624,142 @@ namespace std {
         std::raw_ptr<plugin_state_field> state;      // null: the object carries no state over
         std::raw_ptr<plugin_export_row>  exports;
         std::raw_ptr<plugin_interface_row> interfaces;   // every interface of the entry class; hash 0 ends it
+        std::raw_ptr<plugin_shared_state>  shared;       // per shared library it links; a null list ends it
+    }
+
+    // What a binary holds of a shared library's state while it calls `call`, or touches when it is called
+    // so (edaxc's Program::EffectRow); a null call ends the rows.
+    private struct effect_row {
+        std::raw_ptr<u8> call;
+        std::raw_ptr<u8> field;   // null (held rows): the call runs on another thread
+        std::raw_ptr<u8> code;
+        u64              write;
+    }
+
+    private struct effect_node {
+        std::raw_ptr<mut effect_node> next;
+        std::raw_ptr<u8>              name;
+        std::raw_ptr<effect_row>      held;
+        std::raw_ptr<effect_row>      touched;
+    }
+
+    // The binaries that use one shared library's state; one list per process, in the library.
+    private struct effect_list {
+        std::raw_ptr<mut effect_node> first;
+        std::atomic<u64>              locked;
+    }
+
+    private struct plugin_shared_state {
+        std::raw_ptr<mut effect_list> list;
+        std::raw_ptr<mut effect_node> node;
+    }
+
+    private void effect_lock(mut effect_list& list) {
+        while (list.locked.exchange(1, std::memory_order::acquire) != 0) { std::thread::yield_now(); }
+    }
+
+    // `state` and `state.modules` overlap, `state.a` and `state.b` don't.
+    private bool effect_fields_overlap(std::str a, std::str b) {
+        std::str shorter = if (a.length() < b.length()) { a } else { b };
+        std::str longer = if (a.length() < b.length()) { b } else { a };
+        if (!longer.starts_with(shorter)) { return false; }
+        if (longer.length() == shorter.length()) { return true; }
+        std::str rest = longer.slice(shorter.length(), longer.length());
+        return rest.starts_with(".") || rest.starts_with("[");
+    }
+
+    // Whether `toucher` touches what `holder` holds during the same call; says so in the log.
+    private unsafe bool effects_conflict(effect_node& holder, effect_node& toucher) {
+        mut usize h = 0;
+        while ((*holder.held.offset(h)).call) {
+            effect_row& held = *holder.held.offset(h);
+            h += 1;
+            mut usize t = 0;
+            while ((*toucher.touched.offset(t)).call) {
+                effect_row& touched = *toucher.touched.offset(t);
+                t += 1;
+                if (held.write == 0 && touched.write == 0) { continue; }
+                if (std::raw::str_from(held.call, strlen(held.call)) != std::raw::str_from(touched.call, strlen(touched.call))) { continue; }
+                std::str field = std::raw::str_from(touched.field, strlen(touched.field));
+                if (held.field && !effect_fields_overlap(std::raw::str_from(held.field, strlen(held.field)), field)) { continue; }
+                std::eprintln(f"plugin refused: [{std::raw::str_from(toucher.name, strlen(toucher.name))}] touches [{field}] in {std::raw::str_from(touched.code, strlen(touched.code))}, which [{std::raw::str_from(holder.name, strlen(holder.name))}] holds while calling it: {std::raw::str_from(held.code, strlen(held.code))}");
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Compares a plugin with every binary that uses the same shared libraries and adds it to their lists.
+    // Builds of one plugin (a reload) aren't compared with each other.
+    private unsafe bool plugin_joins(std::raw_ptr<plugin_shared_state> links) {
+        mut bool fits = true;
+        mut usize joined = 0;
+        while (fits && (*links.offset(joined)).list) {
+            mut effect_list& list = *(*links.offset(joined)).list;
+            std::raw_ptr<mut effect_node> own = (*links.offset(joined)).node;
+            effect_lock(mut list);
+            mut std::raw_ptr<mut effect_node> other = list.first;
+            while (other && fits) {
+                bool same = std::raw::str_from((*other).name, strlen((*other).name)) == std::raw::str_from((*own).name, strlen((*own).name));
+                if (!same && (effects_conflict(*other, *own) || effects_conflict(*own, *other))) { fits = false; }
+                other = (*other).next;
+            }
+            if (fits) {
+                (*own).next = list.first;
+                list.first = own;
+                joined += 1;
+            }
+            list.locked.store(0, std::memory_order::release);
+        }
+        if (!fits) { plugin_leaves(links, joined); }
+        return fits;
+    }
+
+    // Takes a plugin out of the first `count` of its lists.
+    private unsafe void plugin_leaves(std::raw_ptr<plugin_shared_state> links, usize count) {
+        for (usize i : 0..count) {
+            if (!(*links.offset(i)).list) { return; }
+            mut effect_list& list = *(*links.offset(i)).list;
+            std::raw_ptr<mut effect_node> own = (*links.offset(i)).node;
+            effect_lock(mut list);
+            if (list.first == own) {
+                list.first = (*own).next;
+            } else {
+                mut std::raw_ptr<mut effect_node> at = list.first;
+                while (at && (*at).next != own) { at = (*at).next; }
+                if (at) { (*at).next = (*own).next; }
+            }
+            list.locked.store(0, std::memory_order::release);
+        }
+    }
+
+    // Whether the library at `path` (NUL-terminated) is loaded, or another one under that name.
+    private unsafe bool is_loaded(std::raw_ptr<u8> path) {
+        std::raw_ptr<mut u8> handle = dlopen(path, 2 | 4);   // RTLD_NOW | RTLD_NOLOAD
+        if (!handle) { return false; }
+        dlclose(handle);
+        return true;
+    }
+
+    // `path` in a spelling not used before, NUL-terminated. The system knows loaded libraries by name: asked for the
+    // same name again, it returns the loaded one, also when a new build has replaced the file. Under another name it
+    // looks at the file. The number of the request is written as `/` and `/./` in front of the file's name.
+    private static std::atomic<u64> respelled_count = default;
+    private std::string respelled(std::str path) {
+        usize at = match (path.rfind("/")) {
+            std::some(i) => i,
+            std::none => 0,
+        };
+        mut std::string out = std::string::from(if (at == 0 && !path.starts_with("/")) { "." } else { path.slice(0, at) });
+        mut u64 number = respelled_count.fetch_wrapping_add(1, std::memory_order::relaxed) + 1;
+        while (number > 0) {
+            out.push_str(if (number % 2 == 1) { "/." } else { "/" });
+            number /= 2;
+        }
+        out.push_str(if (path.slice(at, path.length()).starts_with("/")) { "" } else { "/" });
+        out.push_str(path.slice(at, path.length()));
+        out.push('\0');
+        return out;
     }
 
     // An interface a plugin's entry class can be used through: its hash and the class's itable for it.
@@ -2637,10 +2793,16 @@ namespace std {
             if (on_disk.as_str().is_empty()) { return std::error(plugin_error::not_found); }
             mut std::string c_name = std::string::from(on_disk.as_str());
             c_name.push('\0');
+            if (unsafe { is_loaded(c_name.as_str().as_ptr()) }) { c_name = respelled(on_disk.as_str()); }
             std::str text = c_name;
             unsafe {
                 std::raw_ptr<mut u8> handle = dlopen(text.as_ptr(), 2);   // RTLD_NOW
-                if (!handle) { return std::error(plugin_error::not_found); }
+                if (!handle) {
+                    // the file is there: why it doesn't load (a missing symbol or library) is only said here
+                    std::raw_ptr<u8> why = dlerror();
+                    if (why && access(text.as_ptr(), 0) == 0) { std::eprintln(f"plugin can't be loaded: {std::raw::str_from(why, strlen(why))}"); }
+                    return std::error(plugin_error::not_found);
+                }
                 std::raw_ptr<u8> entry = dlsym(handle, c"edax_plugin_entry");
                 if (!entry) {
                     dlclose(handle);
@@ -2657,8 +2819,32 @@ namespace std {
                     dlclose(handle);
                     return std::error(plugin_error::incompatible);
                 }
+                if (!plugin_joins((*d).shared)) {
+                    dlclose(handle);
+                    return std::error(plugin_error::state_conflict);
+                }
                 return std::ok(plugin_library{ .handle = handle, .descriptor = d });
             }
+        }
+
+        static std::result<plugin_library, plugin_error> open_copy(std::filesystem::path& path, implicit compile_time std::call_site where) {
+            std::darray<u8> build = match (std::filesystem::read_bytes(path, where)) {
+                std::ok(bytes) => move bytes,
+                std::error(_) => return std::error(plugin_error::not_found),
+            };
+            std::string wanted = std::format(f"{std::filesystem::temp_dir().as_str()}/edax-plugin-XXXXXX.so");
+            std::str text = wanted;
+            mut std::darray<u8> name = default;
+            for (usize i : 0..text.length()) { name.push(unsafe { std::raw::read(text.as_ptr().offset(i)) }); }
+            name.push(0);
+            i32 file = unsafe { mkstemps(name.as_mut_ptr(), 3) };      // fills the X in
+            if (file < 0) { return std::error(plugin_error::platform_error); }
+            unsafe { close(file); }
+            std::filesystem::path copy = std::filesystem::path::from(unsafe { std::raw::str_from(name.as_span().as_ptr(), name.length() - 1) });
+            std::result<void, std::io_error> written = std::filesystem::write_bytes(copy, build.as_span());
+            std::result<plugin_library, plugin_error> opened = if (written.is_ok()) { plugin_library::open(copy, where) } else { std::error(plugin_error::platform_error) };
+            _ = std::filesystem::remove(copy);
+            return opened;
         }
 
         template<type T>
@@ -2700,9 +2886,13 @@ namespace std {
         }
 
         ~plugin_library() {
+            if (!this.handle) { return; }   // taken out by std::plugin::close
             // std::trace may hold records whose texts are in the library: copied before it goes.
             std::trace::release_library(library_base_of(unsafe { cast::reinterpret<std::raw_ptr<u8>>(this.descriptor) }));
-            unsafe { dlclose(this.handle); }
+            unsafe {
+                plugin_leaves((*this.descriptor).shared, usize::max);
+                dlclose(this.handle);
+            }
         }
 
         std::raw_ptr<mut u8>            handle;
@@ -2817,7 +3007,19 @@ namespace std {
 
         bool owns_code(std::raw_ptr<u8> address) { return this.loaded.owns_code(address); }
 
+        std::plugin_library close() move {
+            unsafe {
+                std::raw::drop(this.object);
+                std::raw::free(this.object);
+            }
+            this.object_gone = true;
+            mut std::plugin_library library = std::plugin_library{ .handle = nullptr, .descriptor = nullptr };
+            std::swap(mut library, mut this.loaded);
+            return library;
+        }
+
         ~plugin() {
+            if (this.object_gone) { return; }
             unsafe {
                 std::raw::drop(this.object);
                 std::raw::free(this.object);
@@ -2826,6 +3028,7 @@ namespace std {
 
         std::plugin_library loaded;
         std::raw_ptr<mut I>  object;
+        bool                 object_gone = false;   // destroyed by close
     }
 
     // The field called `name` in a state table, or null.
@@ -5854,6 +6057,36 @@ namespace std {
         compile_time static std::call_site from_call(std::call_site where) override {
             return where;
         }
+    }
+}
+
+namespace std::stable_hash {
+    private compile_time u64 prime = 0x100000001b3;
+
+    u64 step(u64 h, u64 v) {
+        return (h ^ v) *% std::stable_hash::prime;
+    }
+
+    u64 value(u64 h, u64 v) {
+        mut u64 out = h;
+        for (u64 i : 0..8) { out = (out ^ ((v >> (i * 8)) & 0xff)) *% std::stable_hash::prime; }
+        return out;
+    }
+
+    u64 text(u64 h, std::str t) {
+        mut u64 out = h;
+        for (usize i : 0..t.length()) { out = (out ^ cast<u64>(t.byte(i))) *% std::stable_hash::prime; }
+        return out;
+    }
+
+    u64 bytes(u64 h, std::span<u8> b) {
+        mut u64 out = h;
+        for (u8 one : b) { out = (out ^ cast<u64>(one)) *% std::stable_hash::prime; }
+        return out;
+    }
+
+    u64 of_text(std::str t) {
+        return std::stable_hash::text(std::stable_hash::start, t);
     }
 }
 

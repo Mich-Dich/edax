@@ -1,0 +1,21 @@
+import std;
+namespace build {
+    compile_time void build(mut std::build::graph& g) {
+        std::build::project core_project = g.dependency(std::build::local{ .path = "core" });
+        std::build::target core = g.target_of(core_project, "core");
+        std::build::target app = g.add_executable(std::build::edax_target{ .name = "app", .root = "app/main.ed", .modules = "app" });
+        g.link(app, core);
+        g.import_modules(app, core_project, "engine");
+        // Follows the rule: it touches other fields than those its callers hold
+        std::build::target counter = g.add_plugin(std::build::edax_target{ .name = "counter", .root = "plug/counter.ed", .modules = "plug" });
+        g.link(counter, core);
+        g.import_modules(counter, core_project, "engine");
+        g.depends_on(app, counter);
+        if (g.option("bad", false, "also builds the plugin that breaks the rule")) {
+            std::build::target greedy = g.add_plugin(std::build::edax_target{ .name = "greedy", .root = "bad/greedy.ed", .modules = "bad" });
+            g.link(greedy, core);
+            g.import_modules(greedy, core_project, "engine");
+            if (g.option("together", true, "the program is built with it, so the build says so")) { g.depends_on(app, greedy); }
+        }
+    }
+}

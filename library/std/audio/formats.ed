@@ -664,22 +664,26 @@ namespace std::audio {
 
     class decoder {
         static std::result<decoder, decode_error> open(std::darray<u8> file) {
-            byte_reader r = byte_reader{ .bytes = file.as_span() };
-            if (r.tag("RIFF")) {
+            // (each branch takes the file, so none keeps a reader of it)
+            bool wav = byte_reader{ .bytes = file.as_span() }.tag("RIFF");
+            bool qoa = byte_reader{ .bytes = file.as_span() }.tag("qoaf");
+            bool flac = byte_reader{ .bytes = file.as_span() }.tag("fLaC") || flac_after_id3(file.as_span());
+            bool ogg = byte_reader{ .bytes = file.as_span() }.tag("OggS");
+            if (wav) {
                 wav_info info = read_wav_info(file.as_span())?;
                 mut decoder d = decoder::made(move file, decoder_source::wav(info));
                 d.next_byte = 0;
                 return std::ok(move d);
             }
-            if (r.tag("qoaf")) {
+            if (qoa) {
                 qoa_info info = read_qoa_info(file.as_span())?;
                 return std::ok(decoder::made(move file, decoder_source::qoa(info)));
             }
-            if (r.tag("fLaC") || flac_after_id3(file.as_span())) {
+            if (flac) {
                 flac_stream s = flac_stream::open(move file)?;
                 return std::ok(decoder::made(default, decoder_source::flac(move s)));
             }
-            if (r.tag("OggS")) {
+            if (ogg) {
                 vorbis_stream s = vorbis_stream::open(move file)?;
                 return std::ok(decoder::made(default, decoder_source::vorbis(move s)));
             }

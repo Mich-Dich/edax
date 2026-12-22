@@ -40,7 +40,20 @@ error[E5022]: 'clear_all' changes 'libraries.order', which 'name' borrows
 ```
 The note shows the chain of calls that leads to the conflicting write.
 
-- **Free functions may return references and views into singleton fields** (`mut library_table& table()`, `std::str first()`). The result borrows that field like any other reference.
+**The call itself holds places too:** the object a method is called on (also through a smart pointer in it), reference arguments, and the container a loop walks. `state.parts[0]->run()` is an error when some `run` changes `state.parts`, and so is `for (mut std::unique_ptr<part>& p : state.parts) { p->run(); }`. When the code may change the container, take the object out for the call (`std::take`) and put it back.
+
+- **Free functions may return references and views into singleton fields** (`mut library_table& table()`, `std::str first()`). The result borrows that field like any other reference. That may be a `match` binding: `match (mut state.window) { std::some(w) => return w, ... }`.
+- **A returned view may refer to several fields.** A function that builds a view struct out of several places of a singleton (a context for callbacks) may return it; the caller's local holds each of those places, `mut` where the view's field is `mut T&`:
+  ```edax
+  view struct context { mut session_list& sessions; event_queue& events; }
+  context pass_context() { return context{ .sessions = state.sessions, .events = state.events }; }
+
+  mut context ctx = pass_context();   // holds state.sessions as mut and state.events
+  end_sessions();                     // error[E5022]: 'end_sessions' changes 'state.sessions', which 'ctx' holds as 'mut'
+  ```
+  The parts may come from other functions (`.sessions = sessions()`), and the view may be returned by name (`context c = context{ ... }; return c;`) or passed on (`return pass_context();`).
+- **A place reached through a returned reference is in the place that was returned:** `sessions().list[0]` borrows `state.sessions.list`, and `sessions().list.push(x)` changes it, for the function that writes this and for everything that calls it.
+- **Making a `mut` way to a field counts as changing it,** as `mut T& r = state.field;` does: a view struct literal with a `mut T&` field, a tuple with a `mut T&` element, `std::some(place)` for a `mut T&` payload.
 - Two fields are separate places, as with locals. Two indexes into one container are one place.
 
 ### Threads
@@ -103,12 +116,34 @@ void f(bool done) {
 ```
 
 ### Plugins
-A plugin's singletons are declared in the plugin's own files (its entry file and those in its folder). A singleton of a module outside it (one of the program's) is an error in the plugin: it would be a second copy, not the program's.
+A plugin's singletons are declared in the plugin's own files (its entry file and those in its folder). A singleton (or a `static` that can change, or a `thread_local`) of a module outside it is an error in the plugin (E4210): the module is compiled into the plugin, so it would be a second copy, not the program's. **To share the program's state, put its modules into a shared library** that both link (below).
 - They are made when the plugin first runs code (`create`), and destroyed when it is unloaded, after its entry object.
 - They belong to the plugin's **one entry object**: the program reaches them only through it, so its borrow of `std::plugin<I>` orders every use. A second object of the same loaded library is `std::plugin_error::already_created`.
 - Code the program may run without that object can't use them (E4233): `@std::plugin_export` functions, methods of other classes that implement the program's interfaces (objects the plugin hands out), and lambdas the program can get as callable values.
 - The entry object may move to another thread, so the fields it uses must be `std::sendable`. When its interface is `std::shareable`, its non-`mut` methods may run on several threads at once: they only read, and only `std::shareable` fields.
 - Hot reload carries the entry object's `@std::hot_reload_state` fields over, not singletons: the new build starts with its own.
+
+### State shared with plugins
+The singletons of a [shared Edax library](../../stdlib/system/dynamic-libraries.md) exist once. The program and every plugin that link the library use them by name, like code of one program:
+```edax
+std::build::target core   = g.add_shared_library(std::build::edax_target{ .name = "core", .root = "core/core.ed" });
+std::build::target app    = g.add_executable(std::build::edax_target{ .name = "app", .root = "app/main.ed" });
+std::build::target plugin = g.add_plugin(std::build::edax_target{ .name = "tools", .root = "tools/tools.ed" });
+g.link(app, core);
+g.link(plugin, core);           // core::rename("...") in the plugin changes the program's state
+```
+The rule stays the same: **code may not touch a field that its caller holds.** No binary sees the bodies of the others, so each keeps two inferred lists: which fields it holds while it calls something that another binary may implement (an interface or virtual method, a callable value, a `@std::runs_kept` method), and which fields its own code touches when it is called that way. They are compared at three points:
+
+| When | What is compared | Error |
+|---|---|---|
+| Compiling a plugin | Its code with the library's modules that it imports, as in one program | E5022 at the call |
+| The end of `edaxc build` | Every binary with the libraries it links and, for a program, the plugins it is built after (`g.depends_on`) | E4235 names both places |
+| `std::plugin_library::open` | The plugin with everything loaded that uses the same library | `std::plugin_error::state_conflict`; a line on stderr says what and where |
+
+- Nothing is written down in interfaces, and a plugin built somewhere else can't get past the last check.
+- **Calls on another thread:** when a binary calls such a method inside code given to another thread, no implementation in another binary may touch the shared state at all, because nothing says what the other threads use meanwhile.
+- Exported functions (`@std::plugin_export`) may not use the shared state either (E4233): a call through `std::plugin_library::function` isn't followed.
+- What a plugin calls in the library is an ordinary call: there is no table to pass in and no copy to keep in step.
 
 ### `std::shareable` interfaces
 An interface that is used from several threads says so: `interface asset_source : std::shareable { ... }`. Then every implementation must be shareable (checked), and a `std::plugin<I>` of such an interface is shareable too. An interface without it is not thread safe, because nothing promises its implementations are.
@@ -120,4 +155,4 @@ An interface that is used from several threads says so: `interface asset_source 
 - **No new thread per pass:** threads come from a pool made once. A pool task costs a queue push, so joining per pass is cheap, and scoped joins are what let the checker free the fields again.
 - **Nothing domain-specific:** versions, handles and retire queues are general tools. A renderer uses them for buffers in flight, a database for pages, an editor for undo snapshots.
 - **Callable values grouped by type:** knowing which lambda a stored value holds would need data-flow analysis across the program. Grouping by the callable's type is sound and cheap; its cost is an occasional false conflict between two unrelated sets of callbacks of one signature.
-- **Limits:** code in C libraries (callbacks given to C) and in plugins (other binaries) isn't followed; std's own implementation is where held values end, so it isn't checked for `@std::must_consume`.
+- **Limits:** code in C libraries (callbacks given to C) isn't followed, and code in plugins is followed only for the state of shared libraries; std's own implementation is where held values end, so it isn't checked for `@std::must_consume`.

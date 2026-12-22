@@ -1,0 +1,141 @@
+// The Edax standard library: module std::graph::expression (graph.md).
+//
+// The small expressions a graph's settings may be written in, shared by every graph runtime. A setting's text is a plain value ("1.5", "(0, 1, 0)", "\"oak\"", "true") or,
+// when it holds a `$` or an `@` outside quotes, an expression worked out on every run:
+//
+//     $length * 0.5                       a graph parameter, or a loop's $iteration and $count
+//     (0, $height + 0.1, -$length / 2)    vectors of 2 to 4 parts, worked out part by part
+//     @primitives < 500                   a detail attribute of the node's first input
+//     max($width, 0.2)  $size.y  "row_" + $iteration  if($winch, 0.4, 0.2)
+//     $heights[2]  $prices["oak"]  count($heights)  append($heights, 1.5)
+//
+// Numbers are f64; a vector and a number combine part by part (the number goes to every part); comparisons, && and ||
+// give 1 or 0 (0 is false, anything else true); + joins texts (numbers in them written out). Functions: abs, floor,
+// ceil, round, sqrt, sin, cos, tan (degrees), min, max, clamp, lerp, pow, if, length, x, y, z, w, and on vectors dot,
+// cross, normalize, distance, rotate_y (a vector turned degrees around y).
+//
+// A list is written [1, 2, 3] and a map {"oak": 2, "pine": 1.5}; `list[i]` reads item i (from 0), `map[key]` the value
+// of a key. count(c) is how many it holds, sum(list) its numbers added, contains(c, v) whether a list holds v or a map
+// the key v, append(list, v) the list with v at its end, set(c, at, v) with item (or key) `at` set to v, remove(c, at)
+// without it, keys(map) and values(map) its keys and values as lists. None of these changes what it is given: the
+// result is a new list or map.
+//
+// Loaded when a program names `std::graph::`.
+import std;
+
+namespace std::graph {
+    // Whether a value is one value, a list of them or a map of keys to them
+    enum value_holds : u8 {
+        one = 0,
+        list,
+        map,
+    }
+
+    // What an expression gives: 1 to 4 numbers, or a text (width 0); or a list of such values (`items`), or a map (`keys`
+    // and their `items`, in the order they were put in)
+    struct value {
+        u32                                         width = 1;
+        std::array<f64, 4>                          numbers = [0.0, 0.0, 0.0, 0.0];
+        std::string                                 text = default;
+        std::graph::value_holds                     holds = std::graph::value_holds::one;
+        std::darray<std::graph::value>              items = default;
+        std::darray<std::graph::value>              keys = default;
+        // a thing a kind of graph names that isn't a number or a text (a script's entity), as the kind packs it; 0 none
+        u64                                         handle = 0;
+
+        // A number, a vector of `parts` (1 to 4), a text, a list and a map (a key for every item)
+        static std::graph::value number(f64 v);
+        static std::graph::value vector(std::span<f64> parts);
+        static std::graph::value of_text(std::str t);
+        static std::graph::value list(std::darray<std::graph::value> items);
+        static std::graph::value map(std::darray<std::graph::value> keys, std::darray<std::graph::value> items);
+        // A handle (see `handle`)
+        static std::graph::value of_handle(u64 handle);
+
+        // Whether it is one text (not a list or a map), and whether it is a list or a map
+        bool is_text();
+        bool is_container();
+
+        // Whether it is the same as `other`: its numbers, text, items and keys
+        bool same_as(std::graph::value& other);
+
+        // Where the map keeps `key`
+        std::option<usize> key_index(std::graph::value& key);
+
+        // Whether it counts as true: a number that isn't 0, a text that isn't empty
+        bool truth();
+
+        // The value as a setting's plain text: "1.5", "(1, 0, 2)", "\"oak\"", "[1, 2]", "{\"oak\": 2}"
+        std::string to_text();
+    }
+
+    // What a part of a read expression does
+    enum expression_kind : u8 {
+        constant = 0,   // `value`
+        parameter,      // $name
+        detail,         // @name
+        either,         // a || b
+        both,           // a && b
+        compared,       // a <sign in name> b
+        arithmetic,     // a <op> b (+ - * / %)
+        negated,        // -a
+        opposite,       // !a
+        indexed,        // a[b]
+        component,      // a.x (`op` the part, `name` its letter)
+        vector,         // (a, b, ...)
+        list,           // [a, b, ...]
+        map,            // {k: v, ...}: keys and values one after the other
+        called,         // name(a, b, ...)
+    }
+
+    // A part of a read expression; `args` are other parts of it
+    struct expression_part {
+        std::graph::expression_kind                 kind = std::graph::expression_kind::constant;
+        std::graph::value                           value = default;
+        std::string                                 name = default;
+        u8                                          op = 0;
+        std::darray<u32>                            args = default;
+    }
+
+    // An expression read once, to work out many times (a formula run for every point): its parts, the one it gives
+    // (`root`), or why it can't be read (`error`)
+    struct expression {
+        std::darray<std::graph::expression_part>    parts = default;
+        u32                                         root = 0;
+        std::string                                 error = default;
+    }
+
+    // Whether `text` is an expression (a $ or an @ outside quotes) rather than a plain value
+    bool is_expression(std::str text);
+    // `text` with commas used as decimal points made points: a comma before a digit outside parentheses, brackets, braces
+    // and quotes (",5" and "0,5" are 0.5; in "(0, 5)", "[1,5]" and "max(1,5)" commas still part the values)
+    std::string decimal_commas(std::str text);
+
+    // Where a name ($parameter, @detail, function: letters, digits after the first, _) starting at `from` ends in `text`
+    usize name_end(std::str text, usize from);
+    // Whether `name` is a word of the expressions themselves (true, false, pi) rather than a name of the graph's
+    bool is_constant_word(std::str name);
+
+    // `v` with the shortest text that reads back the same
+    std::string number_text(f64 v);
+
+    // A plain value's text read as a value: a number, "(a, b, c)", "true"/"false" (1 and 0), a quoted text, a list
+    // "[a, b]" or a map "{k: v}" of such values; none when it is none of these
+    std::option<std::graph::value> read_plain(std::str text);
+
+    // `text` read for evaluate_read; what can't be read is kept as its error
+    std::graph::expression read_expression(std::str text);
+
+    // A part worked out from what its args gave, in order (a constant, a $name and an @name are the caller's): what
+    // code made from an expression runs part by part, the same as evaluate_read
+    std::result<std::graph::value, std::string> apply_part(std::graph::expression_kind kind, u8 op, std::str name, std::span<std::graph::value> args);
+
+    // Works out `text`. `lookup(name, detail)` gives the value of `$name` (detail false) or `@name` (detail true), none
+    // when there is no such thing; the error says what couldn't be read or found
+    template<type F>
+    std::result<std::graph::value, std::string> evaluate(std::str text, F lookup);
+
+    // Works out `e` (from read_expression) as evaluate does its text, without reading it again
+    template<type F>
+    std::result<std::graph::value, std::string> evaluate_read(std::graph::expression& e, F lookup);
+}

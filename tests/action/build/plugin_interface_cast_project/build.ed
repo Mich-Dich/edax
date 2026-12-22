@@ -1,0 +1,10 @@
+import std;
+namespace build {
+    compile_time void build(mut std::build::graph& g) {
+        std::build::target app = g.add_executable(std::build::edax_target{ .name = "app", .root = "app/main.ed", .modules = "." });
+        std::build::target loop = g.add_plugin(std::build::edax_target{ .name = "loop", .root = "plug/loop.ed", .modules = "." });
+        std::build::target sound = g.add_plugin(std::build::edax_target{ .name = "sound", .root = "plug/sound.ed", .modules = "." });
+        g.depends_on(app, loop);
+        g.depends_on(app, sound);
+    }
+}

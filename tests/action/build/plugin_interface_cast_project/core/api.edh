@@ -1,0 +1,8 @@
+import std;
+namespace api {
+    interface module { std::static_str name(); }
+    interface looper { u64 run(u64 passes) mut; }
+    interface part { u32 id(); }
+    interface factory : api::module { std::unique_ptr<api::part> make_part() mut; }
+    interface shiny { u32 shine(); }
+}

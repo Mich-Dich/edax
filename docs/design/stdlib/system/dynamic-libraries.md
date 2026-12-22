@@ -44,7 +44,7 @@ vulkan->draw(frame);                        // the plugin's object, through the 
 - `*p` / `p->` give the object as `I&` (`mut I&` through a `mut` plugin). These are references into the plugin, so they can't outlive it (see [Ownership, Copies, Moves and References](../../language/memory/ownership-and-references.md)).
 - **Destroying the `std::plugin` destroys its object and unloads the library.** Values the plugin returned that own memory from the plugin's code must be destroyed first; the borrow rules enforce this for everything that borrows the plugin.
 - Edax types (strings, containers, results) can cross the boundary, because both sides are built from the same modules by the same `edaxc`.
-- Errors: `std::plugin_error` is `not_found`, `not_a_plugin`, `incompatible`, `platform_error`, and for the steps below `symbol_not_found`, `symbol_type_mismatch`, `no_entry`, `already_created` (a plugin with singletons makes one object per load) (and `state_changed` for `reload`).
+- Errors: `std::plugin_error` is `not_found` (also when the file is there but the system can't load it, because a symbol or another library is missing; a line on stderr says which), `not_a_plugin`, `incompatible`, `platform_error`, and for the steps below `symbol_not_found`, `symbol_type_mismatch`, `no_entry`, `already_created` (a plugin with singletons makes one object per load), `state_conflict` (it touches shared state that loaded code holds while calling it) (and `state_changed` for `reload`).
 
 ### Opening without creating: `std::plugin_library`
 A program often needs to know what a plugin is before it makes anything of it: its name, its version, what it depends on, which subsystem it implements. `std::plugin_library` opens a plugin and reads what it exports by name, typed; the plugin's object is made only by `std::plugin<I>::create`, or never.
@@ -92,6 +92,8 @@ mut std::plugin<engine_api::renderer> r = std::plugin<engine_api::renderer>::cre
 | `lib.function<R(A...)>(name)` | The exported function as `std::plugin_library::function<R(A...)>`, checked by signature; called like any function, without `unsafe` |
 | `lib.owns_code(address)`, `p.owns_code(address)` | Whether a code or data address (a function pointer's, a constant's) is in the plugin: what must be let go before it is unloaded (`std::ecs::world::forget_code`) |
 | `lib.provides<I>()` | Whether the entry class implements `I`, directly or through an interface that extends `I` (the interface hash); makes nothing |
+| `std::plugin_library::open_copy(path)` | Opens a copy of the file as a library of its own, with its own singletons, also while the file is loaded already |
+| `(move p).close()` | Destroys the entry object of a `std::plugin<I>` and returns the library, still loaded: for a program that lets other objects the plugin made live on and unloads it after the last one |
 | `std::plugin<I>::create(move lib)` | Makes the entry object with `make()`; the plugin owns the library from then on. `no_entry` without an entry class, `incompatible` for another interface. On an error the library is unloaded |
 | `p.reload(move lib)` | `reload` with a build that is open already, so its exports can be checked first |
 
@@ -106,7 +108,12 @@ std::build::target app  = g.add_executable(std::build::edax_target{ .name = "app
 g.link(app, core);              // app imports core's modules; their code is in libcore.so
 ```
 - The library's modules are those in the directory of its `.root` (and below). Their code is compiled once, into `lib<name>.so` in the programs' directory; programs find it there (`$ORIGIN`).
+- A program's root file may stand in that directory too (`core/entry_point.ed` next to `core/core.ed`, with `.root = "core/entry_point.ed"` for the program): the root is the program's own module and is compiled into the program; the library holds every other file it imports.
 - Everything the modules define that isn't generic is in the library: functions, methods, `static` variables, vtables and type ids, so there is one of each (`cast::dynamic` works on objects made on either side). Its `static` variables are initialized when the library is loaded.
+- **Plugins link it too** (`g.link(plugin, core)`), and share its state, singletons included. Each may import the library's modules under a name of its own (`g.import_modules(plugin, project, "engine")`): the symbols are named after the library, not after the import.
+- Programs and plugins look for the library by its file name (SONAME) next to them, so a build folder can be moved.
+- Values of any size cross the boundary: parameters and results may be large structs, as inside one program.
+- A named `compile_time` constant is each binary's own copy (a plugin can use one the library itself never needed), so don't compare the addresses of constants.
 - **Generic code is made where it is used**: `core::biggest<u32>` or `std::darray<core::item>` are instantiated in the program, as for a static library, since the library can't know its users' type arguments.
 - Each side has its own copy of the standard library's code, as a plugin has; Edax types cross the boundary because both sides are built from the same modules by the same `edaxc`, in the same mode.
 - std's own singletons are per copy by design (a plugin may have them, unlike singletons of the program's modules). `std::trace`'s joins the process's one recording when the plugin is loaded, and `~std::plugin_library` hands the texts of not yet collected records over before it unloads the library (see [Tracing](tracing.md)).
@@ -149,6 +156,8 @@ game.reload(path)?;          // the new build of the same plugin, with the state
   - a field whose type changed refuses the reload: `std::plugin_error::state_changed`, before anything moved.
   - The values are moved, not copied: the old object, holding the new build's defaults, is destroyed by the old build, then the old library is unloaded.
 - Only the entry object's own fields are migrated. A field's type is compared as a whole (its hash covers its layout), so a changed struct inside it counts as a changed type. Function pointers and interface pointers into the old library must not be kept in that state; everything else the plugin rebuilds itself.
+- The file may be replaced in place: a path that is loaded already is looked at again, so the new build is loaded while the old one is still there.
+- The symbols of a plugin's C and C++ libraries stay inside the plugin. (Exported, some C++ symbols would keep it loaded until the program ends.)
 - Values that borrow the old library must be gone first; the borrow rules enforce it, as for unloading.
 - `std::filesystem::watch(dir)` reports changed files below a directory (`changes()` without waiting, `wait(ms)`), so a program can rebuild and reload when a source changes.
 
@@ -195,7 +204,7 @@ hot reload: [game.hot.so] loaded, generation [1], [2741] functions replaced
 - The target must have the `dynamic_libraries` capability (see [Edax as a Build System](../../build/build-system.md)); otherwise `load` is a compile error.
 - `std::plugin<I>` is `std::sendable`, and `std::shareable` when `I` is (`interface asset_registry : std::shareable`): then several threads may call its non-`mut` methods at once, and every implementation in every plugin must be shareable. `std::c_library` is `std::sendable` only.
 - Events between a program and its plugins go through a `std::event::router`: posters and inboxes are values, and the router keeps no plugin code (see [Events](../events/events.md)). Call `deliver()` before unloading a plugin.
-- A plugin may declare singletons in its own files: they belong to its one entry object (a second `create` of the same loaded library is `already_created`), are destroyed when it is unloaded, and only the entry object's methods may use them; a singleton of the program's modules can't be imported into a plugin (see [Singletons](../../language/memory/singletons.md), "Plugins"). The program may keep its loaded plugins in a singleton too.
+- A plugin may declare singletons in its own files: they belong to its one entry object (a second `create` of the same loaded library is `already_created`), are destroyed when it is unloaded, and only the entry object's methods may use them; a singleton of the program's modules can't be compiled into a plugin; in a shared library that both link there is one, used by both (see [Singletons](../../language/memory/singletons.md), "State shared with plugins"). The program may keep its loaded plugins in a singleton too.
 
 ## Rationale
 - **Hot reload without a program structure:** reloading plugins needs the program to be split along an interface and its state to be declared. Hot reload of programs keeps the program as it is: the price is paid in debug builds (a slot per function, a cell per variable), and what can't be patched safely, changed layouts, restarts the program instead of running new code on old objects.

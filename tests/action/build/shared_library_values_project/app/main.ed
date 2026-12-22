@@ -1,0 +1,31 @@
+import std;
+import core::core;
+
+struct here : core::keeper {
+    std::darray<core::record> kept = default;
+    void keep(core::record r) mut override { kept.push(move r); }
+    core::record give(u64 n) mut override { return kept[cast::truncate<usize>(n)].clone(); }
+}
+
+void show(std::str what, core::record r) {
+    std::println(f"{what}: '{r.name.as_str()}' {r.numbers[0]} {r.numbers[39]} {core::sum(r.clone())}");
+}
+
+i32 main() {
+    show("made in the library", core::make_record("a", 1));
+    mut core::store s = core::store{};
+    s.keep(core::make_record("b", 2));
+    show("the library's class", s.give(0));
+    mut std::unique_ptr<core::keeper> k = core::make_store();
+    k->keep(core::make_record("c", 3));
+    show("through its interface", k->give(0));
+    mut here h = here{};
+    show("the program's type, called by the library", core::through(mut h, core::make_record("d", 4)));
+    std::filesystem::path file = std::filesystem::executable_dir() / "plug.so";
+    mut std::plugin<core::keeper> p = std::plugin<core::keeper>::load(file).expect("loads");
+    show("the plugin's, called by the library", core::through(mut *p, core::make_record("e", 5)));
+    mut u64 total = 0;
+    for (u64& w : core::weights) { total += w; }
+    std::println(f"a constant of the library: {total}");
+    return 0;
+}

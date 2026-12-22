@@ -1,0 +1,262 @@
+// The Edax standard library: module std::config (see config.edh).
+import std;
+
+namespace std::config {
+    // A text line as a file's line
+    private std::config::line line_of(std::str raw) {
+        std::str trimmed = raw.trim();
+        if (trimmed.is_empty() || trimmed.starts_with("#") || trimmed.starts_with("//")) {
+            return std::config::line{ .raw = std::string::from(raw) };
+        }
+        match (trimmed.find("=")) {
+            std::some(at) => {
+                std::str key = trimmed.slice(0, at).trim();
+                if (key.is_empty()) { return std::config::line{ .raw = std::string::from(raw) }; }
+                return std::config::line{ .key = std::string::from(key), .value = std::string::from(trimmed.slice(at + 1, trimmed.length()).trim()) };
+            },
+            std::none => return std::config::line{ .raw = std::string::from(raw) },
+        }
+    }
+
+    template<type V>
+    compile_time bool kept() {
+        if compile_time (std::is_integer<V>() || std::is_float<V>() || std::is_same<V, bool>() || std::is_same<V, std::string>()
+            || std::is_same<V, std::filesystem::absolute_path>() || std::is_same<V, std::option<std::filesystem::absolute_path>>()) {
+            return true;
+        } else if compile_time (std::meta::is_enum<V>()) {
+            for (std::meta::alternative a : std::meta::alternatives<V>()) {
+                if (a.has_payload) { return false; }
+            }
+            return true;
+        } else {
+            return false;
+        }
+    }
+
+    template<type V>
+    std::string text_of(V& value) {
+        if compile_time (std::is_same<V, bool>()) {
+            return std::string::from(if (value) { "true" } else { "false" });
+        } else if compile_time (std::is_same<V, std::string>()) {
+            return value.clone();
+        } else if compile_time (std::is_same<V, std::filesystem::absolute_path>()) {
+            return std::string::from(value.as_str());
+        } else if compile_time (std::is_same<V, std::option<std::filesystem::absolute_path>>()) {
+            match (value) {
+                std::some(p) => return std::string::from(p.as_str()),
+                std::none => return std::string{},
+            }
+        } else if compile_time (std::meta::is_enum<V>()) {
+            return std::string::from(std::meta::name_of(value));
+        } else {
+            return std::format(f"{value}");
+        }
+    }
+
+    template<type V>
+    bool read_into(mut V& target, std::str text) {
+        if compile_time (std::is_same<V, bool>()) {
+            if (text == "true") { target = true; } else if (text == "false") { target = false; } else { return false; }
+            return true;
+        } else if compile_time (std::is_same<V, std::string>()) {
+            target = std::string::from(text);
+            return true;
+        } else if compile_time (std::is_same<V, std::filesystem::absolute_path>()) {
+            match (std::filesystem::path::from(text).to_absolute()) {
+                std::some(p) => {
+                    target = move p;
+                    return true;
+                },
+                std::none => return false,
+            }
+        } else if compile_time (std::is_same<V, std::option<std::filesystem::absolute_path>>()) {
+            target = std::filesystem::path::from(text).to_absolute();
+            return true;
+        } else if compile_time (std::meta::is_enum<V>()) {
+            match (std::meta::from_name<V>(text)) {
+                std::some(v) => {
+                    target = v;
+                    return true;
+                },
+                std::none => return false,
+            }
+        } else {
+            match (text.parse<V>()) {
+                std::some(v) => {
+                    target = v;
+                    return true;
+                },
+                std::none => return false,
+            }
+        }
+    }
+
+    struct file {
+        static std::config::file parse(std::str text) {
+            mut std::config::file out = default;
+            mut std::darray<std::str> raws = text.split('\n');
+            // a text that ends with a line break has no empty line after it
+            if (!raws.is_empty() && raws[raws.length() - 1].is_empty()) { raws.pop(); }
+            for (std::str raw : raws) {
+                std::str unended = if (raw.ends_with("\r")) { raw.slice(0, raw.length() - 1) } else { raw };
+                std::config::line l = std::config::line_of(unended);
+                // a key written twice: the last one counts, as when set() is called twice
+                if (!l.key.is_empty() && out.has(l.key.as_str())) {
+                    out.set(l.key.as_str(), l.value.as_str());
+                    continue;
+                }
+                out.lines.push(move l);
+            }
+            return out;
+        }
+
+        static std::option<std::config::file> load(std::filesystem::path& from) {
+            match (std::filesystem::read_text(from)) {
+                std::ok(text) => return std::some(std::config::file::parse(text.as_str())),
+                std::error(_) => return std::none,
+            }
+        }
+
+        usize count() {
+            mut usize n = 0;
+            for (std::config::line& l : lines) { if (!l.key.is_empty()) { n += 1; } }
+            return n;
+        }
+
+        bool has(std::str key) {
+            return find(key).is_some();
+        }
+
+        std::option<std::str> find(std::str key) {
+            for (std::config::line& l : lines) {
+                if (!l.key.is_empty() && l.key.as_str() == key) { return std::some(l.value.as_str()); }
+            }
+            return std::none;
+        }
+
+        std::string get(std::str key, std::str fallback) {
+            return std::string::from(find(key).value_or(fallback));
+        }
+
+        template<type T>
+        T get_as(std::str key, T fallback) {
+            mut T out = fallback;
+            match (find(key)) {
+                std::some(text) => { std::config::read_into<T>(mut out, text); },
+                std::none => {},
+            }
+            return out;
+        }
+
+        void set(std::str key, std::str value) mut {
+            for (mut std::config::line& l : lines) {
+                if (!l.key.is_empty() && l.key.as_str() == key) {
+                    l.value = std::string::from(value.trim());
+                    return;
+                }
+            }
+            lines.push(std::config::line{ .key = std::string::from(key.trim()), .value = std::string::from(value.trim()) });
+        }
+
+        bool remove(std::str key) mut {
+            for (usize i : 0..lines.length()) {
+                if (!lines[i].key.is_empty() && lines[i].key.as_str() == key) {
+                    lines.remove(i);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        template<type T>
+        T read(std::str prefix) {
+            mut T out = default;
+            read_fields<T>(mut out, prefix);
+            return out;
+        }
+
+        template<type T>
+        std::darray<std::string> read_fields(mut T& into, std::str prefix) {
+            mut std::darray<std::string> problems = default;
+            for compile_time (std::meta::field f : std::meta::fields<T>()) {
+                compile_time type ft = f.type;
+                if compile_time (std::config::kept<ft>()) {
+                    std::string key = std::format(f"{prefix}{f.name}");
+                    match (find(key.as_str())) {
+                        std::some(text) => {
+                            if (!std::config::read_into<ft>(mut f.get(mut into), text)) {
+                                problems.push(std::format(f"{key.as_str()}: [{text}] doesn't read as a {std::type_name<ft>()}"));
+                            }
+                        },
+                        std::none => {},
+                    }
+                }
+            }
+            return problems;
+        }
+
+        template<type T>
+        void write(T& value, std::str prefix) mut {
+            for compile_time (std::meta::field f : std::meta::fields<T>()) {
+                compile_time type ft = f.type;
+                if compile_time (std::config::kept<ft>()) {
+                    std::string key = std::format(f"{prefix}{f.name}");
+                    set(key.as_str(), std::config::text_of<ft>(f.get(value)).as_str());
+                }
+            }
+        }
+
+        std::string to_text() {
+            mut std::string out = default;
+            for (std::config::line& l : lines) {
+                if (l.key.is_empty()) {
+                    out.push_str(l.raw.as_str());
+                } else {
+                    out.push_str(l.key.as_str());
+                    out.push_str(" = ");
+                    out.push_str(l.value.as_str());
+                }
+                out.push('\n');
+            }
+            return out;
+        }
+
+        std::result<void, std::io_error> save(std::filesystem::path& to) {
+            match (std::filesystem::create_directories(to.parent())) {
+                std::ok(_) => {},
+                std::error(e) => return std::error(e),
+            }
+            return std::filesystem::write_text(to, to_text().as_str());
+        }
+    }
+
+    std::darray<std::string> list(std::str value, char separator) {
+        mut std::darray<std::string> out = default;
+        for (std::str part : value.split(separator)) {
+            std::str trimmed = part.trim();
+            if (!trimmed.is_empty()) { out.push(std::string::from(trimmed)); }
+        }
+        return out;
+    }
+
+    std::option<std::string> value_in(std::str text, std::str key) {
+        for (std::str raw : text.split('\n')) {
+            std::config::line l = std::config::line_of(raw);
+            if (!l.key.is_empty() && l.key.as_str() == key) { return std::some(l.value.clone()); }
+        }
+        return std::none;
+    }
+
+    std::string value_of(std::filesystem::path& at, std::str key) {
+        match (std::filesystem::read_text(at)) {
+            std::ok(text) => return std::config::value_in(text.as_str(), key).value_or(std::string{}),
+            std::error(_) => return std::string{},
+        }
+    }
+
+    std::result<void, std::io_error> set_value(std::filesystem::path& at, std::str key, std::str value) {
+        mut std::config::file f = std::config::file::load(at).value_or(std::config::file{});
+        f.set(key, value);
+        return f.save(at);
+    }
+}

@@ -1,0 +1,61 @@
+// feature 12/34: a reference into `this` keeps its field borrowed. A call of another method on `this`
+// changes the fields that method changes, itself or through the methods it calls.
+import std;
+
+class machine {
+    void push_b() mut { b.push(1); }
+    void indirect() mut { mut std::darray<u64>& r = a; r.push(1); }
+    void deep() mut { push_b(); indirect(); }
+    mut std::darray<u64>& get() mut { return a; }
+    void through_get() mut { mut std::darray<u64>& r = get(); r.push(1); }
+
+    void another_field() mut { u64& x = a[0]; push_b(); b.push(2); std::println(f"{x}"); }
+    void same_field() mut { u64& x = a[0]; a.push(1); std::println(f"{x}"); }        //~ error[E5022]: while 'x' refers to it
+    void by_a_method() mut { u64& x = a[0]; deep(); std::println(f"{x}"); }          //~ error[E5022]: 'deep' changes 'this.a', which 'x' refers to
+    void by_a_result() mut { u64& x = a[0]; through_get(); std::println(f"{x}"); }   //~ error[E5022]: 'through_get' changes 'this.a'
+    void a_view() mut { std::span<u64> s = a.as_span(); a.push(1); std::println(f"{s.length()}"); }   //~ error[E5022]: while 's' borrows it
+    void a_loop() mut { for (u64& x : a) { deep(); if (x == 9) { break; } } }        //~ error[E5021]: 'deep' changes 'this.a'
+    void a_free_loop() mut { for (u64& x : a) { push_b(); if (x == 9) { break; } } }
+    void a_match() mut {
+        match (a.get(0)) {
+            std::some(x) => { deep(); std::println(f"{x}"); },                       //~ error[E5022]: 'deep' changes 'this.a'
+            std::none => {},
+        }
+    }
+    void after_the_last_use() mut { mut u64& x = a[0]; x += 1; deep(); }
+
+    std::darray<u64> a = default;
+    std::darray<u64> b = default;
+}
+
+// From outside, a `mut` method borrows the whole object: what a caller may do doesn't depend on its body.
+struct pair { std::darray<u64> a = default; std::darray<u64> b = default; void grow_b() mut { b.push(1); } }
+void outside(mut pair p) {
+    u64& x = p.a[0];
+    p.grow_b();                            //~ error[E5022]: while 'x' refers to it
+    std::println(f"{x}");
+}
+
+// An inner loop doesn't change which field the outer one borrows.
+void nested_loops(mut pair p) {
+    mut u64 sum = 0;
+    for (u64& x : p.a) {
+        for (usize j : 0..3) { sum += x; }
+        p.b.push(sum);
+    }
+}
+
+// A reference taken out of what a field's method returns borrows that field.
+class simulation {
+    std::hash_map<u32, u64> bodies = default;
+    std::darray<u64>        steps = default;
+    void step() mut {
+        mut u64& body = bodies.get_mut(1).expect("a body");
+        steps.push(body);
+        body += 1;
+        bodies.clear();                    // after the last use
+        mut u64& other = bodies.get_mut(1).expect("a body");
+        bodies.insert(2, 0);               //~ error[E5022]: while 'other' refers to it
+        other += 1;
+    }
+}

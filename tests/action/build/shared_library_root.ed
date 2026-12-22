@@ -1,0 +1,3 @@
+// RUN: edaxc run --root=%S/shared_library_root_project --out-dir=%t app
+// A program whose root file stands in the folder of a shared Edax library it links: the root is the program's own
+// module, every other file of the folder is the library's.

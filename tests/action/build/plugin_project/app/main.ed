@@ -8,7 +8,7 @@ i32 main() {
         mut std::plugin<api::greeter> quiet = std::plugin<api::greeter>::load(dir / "quiet.so").expect("quiet");
         std::println(shout->greet("plugins"));
         std::println(quiet->greet("plugins"));
-        _ = shout->calls();
+        shout->calls();
         std::println(f"calls: {shout->calls()} {quiet->calls()}");
     }
     std::result<std::plugin<api::greeter>, std::plugin_error> wrong = std::plugin<api::greeter>::load(dir / "wrong.so");

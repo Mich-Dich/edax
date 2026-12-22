@@ -1,0 +1,43 @@
+kind material on line 3
+  blend: the word masked
+  cutoff: the number 0.5
+  tint: a tuple of 3, last -20.0
+  name: the text [a "quoted" name]
+code [if (x) { y = "}"; } // }], then at the end: true, line 13
+kind material on line 1
+problem: line 2: expected '='
+kind material on line 1
+problem: line 2: the text has no closing '"' on its line
+kind material on line 1
+problem: line 3: the block isn't closed
+block input_action [Drive the boat] on line 2: 3 entries
+  value = axis2 (line 3)
+  scale = (1,
+        0.5) (line 4)
+  description = "Steer; and drive" (line 6)
+block map [forward] on line 8: 1 entries
+  key = w (line 9)
+block empty [] on line 11: 0 entries
+description: [Steer; and drive], missing: [none], key: w
+input_action "Drive the boat" {
+    value = axis2;
+    scale = (1,
+        0.5);
+    description = "Steer; and drive";
+}
+map forward {
+    key = w;
+}
+empty {
+}
+read again: 3 blocks, label [Drive the boat], 3 entries
+[{ }]: line 1: a block starts with a word
+[thing]: line 1: 'thing' isn't followed by {
+[thing { key }]: line 1: 'key' isn't followed by =
+[thing { key = 1 }]: line 1: 'key' has no ; at its end
+[thing { key = 1;]: line 1: 'thing' isn't closed with }
+[step 1 -> 2;   ] [text = "a // b"; ]
+"say \"hi\"\\now\nnext" -> [say "hi"\now
+next] plain: [plain]
+<node> <3> <number> <at> <(0, 120)> <called> <"the hull"> <split> <(o0)> 
+true false true true

@@ -182,6 +182,11 @@ struct Module {
     // The project it belongs to (spec 30): "" for the program's own files, "std" for the
     // standard library, else the root directory of the dependency it was loaded from.
     std::string               project;
+    // A module of a shared Edax library: that library, and the module's name in it. The program and its
+    // plugins may import it under another name (`engine::render::mesh`, g.mount), so the symbols of its
+    // items are named after this one.
+    std::string               library;
+    std::string               link_name;
     std::optional<ModuleFile> header;
     std::optional<ModuleFile> source;
 
@@ -371,6 +376,23 @@ struct Program {
     // Every interface the entry class implements, the ones they extend included, with its hash:
     // std::plugin<I> makes the object for any of them (a renderer plugin is also a module).
     std::vector<std::pair<const Symbol*, std::uint64_t>> plugin_interfaces;
+    // Singletons of shared libraries are reached by several binaries, each compiled without the others'
+    // bodies. Every binary keeps two lists, inferred by the ownership checker: the fields it holds while it
+    // calls something that another binary may implement (`held_rows`), and the fields that its own
+    // implementations of such things touch (`touched_rows`). What one holds and another touches is an error.
+    struct EffectRow {
+        std::string library;         // whose singleton
+        std::string call;            // "api::module::tick", "fn std::function<void()>", "kept std::ecs::world"
+        std::string field;           // "state.modules"; empty in `held_rows`: the call runs on another thread
+        bool        write = false;   // held as `mut`, or changed
+        std::string code;            // the function, or the chain of calls that touches the field
+        Span        at;
+        std::string where;           // `at` as text (set by the driver)
+    };
+    std::vector<EffectRow>                         held_rows;
+    std::vector<EffectRow>                         touched_rows;
+    // The interfaces that `cast::dynamic` converts other interfaces to: objects must find their tables for these.
+    std::set<const Symbol*>                        cast_interfaces;
     std::vector<const Symbol*>                     plugin_exports;   // @std::plugin_export constants and functions
     // The plugin's own modules (its entry file and those in its folder): its singletons live there.
     std::set<const Module*>                        plugin_own_modules;

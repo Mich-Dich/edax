@@ -1,0 +1,74 @@
+// A renderer's draw queue: 16 frames of 500k draws, each given a 64-bit sort key (layer, material,
+// depth, index packed by shifts), sorted with a radix sort of 11 bits per pass written here, then
+// walked in order to count the state changes (batches) a renderer would make.
+import std;
+
+struct draw {
+    u32 mesh = 0;
+    u32 material = 0;
+    u32 layer = 0;
+    f32 depth = 0.0;
+}
+
+void radix_pass(std::darray<u64>& from, mut std::darray<u64>& to, u64 shift) {
+    mut std::array<usize, 2048> count = default;
+    for (usize i : 0..2048) { count[i] = 0; }
+    for (u64 k : from) { count[cast::truncate<usize>((k >> shift) & 2047)] += 1; }
+    mut usize at = 0;
+    for (usize i : 0..2048) {
+        usize n = count[i];
+        count[i] = at;
+        at += n;
+    }
+    for (u64 k : from) {
+        usize bucket = cast::truncate<usize>((k >> shift) & 2047);
+        to[count[bucket]] = k;
+        count[bucket] += 1;
+    }
+}
+
+i32 main() {
+    usize n = 500000;
+    mut std::darray<draw> draws = std::darray<draw>::with_capacity(n);
+    draws.resize(n, draw{});
+    mut std::darray<u64> keys = default;
+    keys.resize(n, 0);
+    mut std::darray<u64> scratch = default;
+    scratch.resize(n, 0);
+    mut u32 seed = 99;
+    mut u64 batches = 0;
+    mut u64 check = 0;
+    for (u32 frame : 0..16) {
+        for (usize i : 0..n) {
+            seed = seed *% 1664525 +% 1013904223;
+            u32 a = seed >> 8;
+            seed = seed *% 1664525 +% 1013904223;
+            u32 b = seed >> 8;
+            draws[i] = draw{ .mesh = a % 3000, .material = (a >> 12) % 400, .layer = b % 4, .depth = cast::round<f32>(b) / 16777216.0 };
+        }
+        for (usize i : 0..n) {
+            draw d = draws[i];
+            u64 depth = cast<u64>(cast::truncate<u32>(d.depth * 16777215.0));
+            keys[i] = (cast<u64>(d.layer) << 60) | (cast<u64>(d.material) << 44) | (depth << 20) | cast<u64>(i);
+        }
+        radix_pass(keys, mut scratch, 0);
+        radix_pass(scratch, mut keys, 11);
+        radix_pass(keys, mut scratch, 22);
+        radix_pass(scratch, mut keys, 33);
+        radix_pass(keys, mut scratch, 44);
+        radix_pass(scratch, mut keys, 55);
+        mut u32 material = 0xffffffff;
+        mut u32 mesh = 0xffffffff;
+        for (usize i : 0..n) {
+            draw d = draws[cast::truncate<usize>(keys[i] & 0xfffff)];
+            if (d.material != material || d.mesh != mesh) {
+                batches += 1;
+                material = d.material;
+                mesh = d.mesh;
+            }
+            check = check *% 31 +% cast<u64>(d.mesh);
+        }
+    }
+    std::println(f"{batches} {check}");
+    return 0;
+}

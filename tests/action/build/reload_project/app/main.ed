@@ -4,8 +4,8 @@ import api::greeter;
 i32 main() {
     std::filesystem::path dir = std::filesystem::executable_dir() / "plugins";
     mut std::plugin<api::greeter> game = std::plugin<api::greeter>::load(dir / "v1.so").expect("v1");
-    _ = game->calls();
-    _ = game->calls();
+    game->calls();
+    game->calls();
     std::println(f"{game->greet("you")}: {game->calls()} calls");
     std::println("reloading v2");
     game.reload(dir / "v2.so").expect("v2");

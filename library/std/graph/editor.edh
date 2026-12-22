@@ -1,0 +1,215 @@
+// The Edax standard library: module std::graph::editor (graph.md).
+//
+// The editor of node graphs, for a tool with std::ui: the canvas, the Details panel and the Members panel of any kind
+// of graph, over a std::graph::document and the std::graph::library of its kind. The library decides everything the
+// editor offers: the add menu lists its node kinds by its categories, the pins take its types' colours and link where
+// its types fit, a node's settings are its kind's (bools as checkboxes, choices as combos, files with the file picker
+// std::ui::files, the rest as written), the white step line is there when its rules have one. A kind of graph only
+// brings its library (and, for nodes with open settings, the settings they take).
+//
+// On the canvas: drag from a pin to link (a link dropped on the canvas opens the add menu with the nodes that fit),
+// right click or Space for the add menu, a right click on a node for its menu (split a vector pin into its parts and
+// join it again, duplicate, delete, and what the kind's editor adds), a double click on a link puts a reroute dot on it
+// (when the library has one; deleting a dot joins its links again), Delete removes, C puts a comment around the
+// selection (a comment fits around the nodes it holds, and nodes let go inside one join it), Ctrl+D duplicates;
+// copy, cut, paste, undo and redo come from the tool's keys (the requests of `canvas`). Data nodes are compact, an
+// operation shows its mark, a setting whose type has number parts gets a field per part.
+//
+// How every graph looks and behaves is one settings page (`look`, "Graphs", in the settings window named "editor")
+// that each graph editor reads, so all graphs of a tool look alike. `node_style` makes a std::ui::nodes style from
+// it; `type_color` is the colour of a value's type on pins and links (a link takes its output's colour):
+//
+//     std::graph::editor::look look = settings.get<std::graph::editor::look>();
+//     if (std::graph::editor::canvas_panel(mut panel, mut doc, lib, mut canvas, look, settings.version<std::graph::editor::look>(), input)) { changed(); }
+//
+// Loaded when a program names `std::graph::editor`.
+import std;
+
+namespace std::graph::editor {
+    // How links run between nodes
+    enum link_style : u8 {
+        subway,                                     // straight runs in 8 directions (up, up-right, right, ...)
+        curves,                                     // smooth S-curves
+        straight,                                   // straight from pin to pin after a short run out of each
+    }
+
+    // The canvas behind the nodes
+    enum grid_style : u8 {
+        levels,                                     // lines in powers of 5: close faint ones near, every 5th thicker,
+                                                    // the smallest fading out as you zoom out
+        lines,                                      // lines at the grid's step, every 5th darker
+        dots,
+        none,
+    }
+
+    // How the nodes and the canvas are drawn
+    enum theme : u8 {
+        studio,                                     // neutral cards with a tinted header
+        metro,                                      // a subway map: thick lines, stations for pins
+        blueprint,                                  // white lines on blue
+        neon,                                       // glowing outlines on black
+        paper,                                      // cream paper, black outlines
+    }
+
+    // The settings of every graph editor
+    @std::settings::page{ .title = "Graphs", .note = "How every node graph looks and behaves: links, snapping, the grid",
+        .window = "editor" }
+    struct look {
+        @std::ui::tooltip{ .text = "How links run: subway lines in 8 directions, curves or straight" }
+        std::graph::editor::link_style                      links = std::graph::editor::link_style::subway;
+        @std::ui::tooltip{ .text = "Subway and straight links: round the corners" }
+        bool                                        round_corners = true;
+        @std::ui::range{ .min = 0.0, .max = 40.0 }
+        @std::ui::tooltip{ .text = "How round a corner is" }
+        f32                                         corner_radius = 10.0;
+        @std::ui::range{ .min = 1.0, .max = 6.0 }
+        @std::ui::tooltip{ .text = "How thick links are drawn" }
+        f32                                         link_width = 2.0;
+        @std::ui::group{ .name = "Grid" }
+        @std::ui::tooltip{ .text = "Nodes are always on the grid: new, pasted and dragged ones land on it (a shadow shows where while dragging)" }
+        bool                                        snap = true;
+        @std::ui::group{ .name = "Grid" }
+        @std::ui::tooltip{ .text = "Dragged nodes and comments jump from line to line of the grid while dragging, not only when let go" }
+        bool                                        snap_while_dragging = false;
+        @std::ui::group{ .name = "Grid" }
+        @std::ui::range{ .min = 4.0, .max = 100.0 }
+        @std::ui::tooltip{ .text = "The grid's smallest step, which nodes snap to (at zoom 1)" }
+        f32                                         grid_step = 20.0;
+        @std::ui::group{ .name = "Grid" }
+        @std::ui::tooltip{ .text = "Levels of 5 that fade as you zoom out, plain lines, dots or none" }
+        std::graph::editor::grid_style                      grid = std::graph::editor::grid_style::levels;
+        @std::ui::group{ .name = "Grid" }
+        @std::ui::tooltip{ .text = "A green line across and a blue one down through the origin" }
+        bool                                        origin_lines = true;
+        @std::ui::tooltip{ .text = "The look of nodes and canvas" }
+        std::graph::editor::theme                     theme = std::graph::editor::theme::studio;
+        @std::ui::tooltip{ .text = "A small map of the whole graph in a corner" }
+        bool                                        minimap = true;
+        @std::ui::tooltip{ .text = "Every setting of a node as a pin a value can link into (off: only the linked ones)" }
+        bool                                        setting_pins = true;
+        @std::ui::tooltip{ .text = "The colour a new comment starts with (C around the selected nodes)" }
+        std::math::color                            comment_color = std::math::color{ .r = 0.0, .g = 0.0, .b = 0.0, .a = 0.5 };
+    }
+
+    // A node editor's style from the settings
+    std::ui::nodes::style node_style(std::graph::editor::look& look);
+
+    // The colour of a value's type on pins and links: "geometry", "curve", "points", "field" (a distance field),
+    // "number", "integer", "truth", "vector", "text"; any other name gets a colour of its own from its hash
+    std::ui::color type_color(std::str type_name);
+
+    // A node's pins are its id × pins_per_node + a slot: the step input, the step outputs, the inputs, the
+    // outputs, the settings (each one linkable), then the parts of split outputs and settings (part_stride each)
+    compile_time u64 pins_per_node = 4096;
+    compile_time u64 step_in_slot = 0;
+    compile_time u64 step_out_first = 1;
+    compile_time u64 input_first = 64;
+    compile_time u64 output_first = 192;
+    compile_time u64 setting_first = 320;
+    compile_time u64 output_part_first = 512;
+    compile_time u64 setting_part_first = 1024;
+    compile_time u64 part_stride = 8;
+    // links are numbered from 1 in the document's order, steps from here
+    compile_time u64 step_link_first = 1099511627776;
+
+    // What the canvas gets from the tool each frame
+    struct input {
+        std::ui::vec2                               cursor = default;
+        bool                                        comment_key = false;
+        f64                                         clock = 0.0;
+        f32                                         density = 1.0;          // the tool's look's
+        bool                                        delete_key = false;
+    }
+
+    // A graph open in an editor: its view, the edits to undo and redo, what is picked, the add menu and what the
+    // editor's keys asked of it
+    struct canvas {
+        std::ui::nodes::view_state                  view = default;
+        u64                                         look_version = 0;
+        std::darray<std::string>                    undo = default;         // the document's texts before each edit
+        std::darray<std::string>                    redo = default;
+        std::string                                 typing = default;       // the edit the last undo step was for: more of it makes none
+        u64                                         version = 1;            // goes up with every edit (and undo)
+        u64                                         picked = 0;             // the node the Details panel shows (0: none)
+        std::darray<std::string>                    expressions = default;  // the settings Details shows as expressions ("<node> <name>")
+        u64                                         picked_comment = 0;
+        std::option<std::ui::vec2>                  menu_at = std::none;    // the add menu, where its node goes (canvas units)
+        std::ui::vec2                               menu_screen = default;
+        std::option<std::ui::nodes::canvas_drop>    menu_drop = std::none;  // the link let go that opened it
+        bool                                        menu_flip = false;
+        std::string                                 menu_search = default;
+        std::string                                 note = default;         // why the last edit was refused
+        bool                                        copy_request = false;
+        bool                                        cut_request = false;
+        bool                                        paste_request = false;
+        bool                                        undo_request = false;
+        bool                                        redo_request = false;
+        std::darray<std::graph::finding>            findings = default;     // check()'s, for `findings_for`
+        u64                                         findings_for = 0;
+        bool                                        check = true;           // check() runs on the graph (off: the kind's editor says what's wrong)
+        bool                                        bar = true;             // the bar above it (off: the kind's editor has its own)
+        // the node menu (a right click on a node): which node, where, the pin under the click (0: none)
+        u64                                         node_menu = 0;
+        std::ui::vec2                               node_menu_at = default;
+        u64                                         node_menu_pin = 0;
+        bool                                        node_menu_flip = false;
+        // the nodes dragged since the button went down (let go inside a comment, they join it)
+        std::darray<u64>                            dragged = default;
+        // the node the cursor rests on (0: none) and since when
+        u64                                         hovered = 0;
+        f64                                         hovered_since = 0.0;
+        // what the editor of a kind of graph adds, by node: a note after the title ("0.4 ms"), lines in the body (what
+        // went wrong), an icon in the header; its own entries of the node menu, and the one chosen (the node and the
+        // entry; taken by that editor)
+        std::hash_map<u64, std::string>             title_notes = default;
+        std::hash_map<u64, std::darray<std::string>> body_notes = default;
+        std::hash_map<u64, std::ui::icon>           icons = default;
+        std::darray<std::string>                    menu_extras = default;
+        std::option<(u64, std::string)>             menu_extra_chosen = std::none;
+    }
+
+    // A pin of `value_type` in `lib`'s colour (a square when it takes many links), and the white step pin
+    std::ui::nodes::pin_style type_pin(std::graph::library& lib, std::str value_type, bool many);
+    std::ui::nodes::pin_style step_pin();
+
+    // The canvas of `doc` with its nodes, links, steps and comments, the add menu, and what the requests ask; whether
+    // the document changed. `look` is the graph look every graph editor shares (its version tells when it changed)
+    bool canvas_panel(mut std::ui::immediate::scope& w, mut std::graph::document& doc, std::graph::library& lib,
+        mut std::graph::editor::canvas& c, std::graph::editor::look& look, u64 look_version, std::graph::editor::input input);
+
+    // The picked node's settings (or the picked comment, or what's wrong with the graph); `extra`: the further
+    // settings the picked node takes when its kind has open settings (as parameters: name, type, default, choices
+    // split by spaces). Whether the document changed
+    bool details_panel(mut std::ui::immediate::scope& w, mut std::graph::document& doc, std::graph::library& lib,
+        mut std::graph::editor::canvas& c, std::span<std::graph::parameter> extra, mut std::ui::files::folder_view& view, f32 dense);
+
+    // The graph's parameters and local variables, added, renamed, typed and removed (as its rules allow); whether the
+    // document changed
+    bool members_panel(mut std::ui::immediate::scope& w, mut std::graph::document& doc, std::graph::library& lib,
+        mut std::graph::editor::canvas& c, f32 dense);
+
+    // Keeps the document as it is for undo, before an edit; more edits of the same `what` ("" never the same) after
+    // it make no further step
+    void remember(mut std::graph::editor::canvas& c, std::graph::document& doc, std::str what);
+
+    // Takes back the last edit (or does it again); whether there was one
+    bool undo(mut std::graph::editor::canvas& c, mut std::graph::document& doc, bool undo);
+
+    // The nodes `ids` with the links and steps between them, as a graph file's text
+    std::string copy(std::graph::document& doc, std::span<u64> ids);
+
+    // Adds the nodes of a graph file's text (copy's) with new ids, the first one's top left at `at`; their ids
+    std::result<std::darray<u64>, std::string> paste(mut std::graph::document& doc, std::str text, std::math::vec2 at);
+
+    // The title a node shows: its label, else its kind's title (or the kind's name when the library hasn't got it)
+    std::string node_title(std::graph::library& lib, std::graph::node& n);
+
+    // The field of a setting, by its type and what its spec says: a checkbox for a bool, a combo of its choices, the
+    // file picker (std::ui::files, over `view`) for a file, a number bar between its bounds for a number with them
+    // (min < max) and a number to drag for one without, a number to drag per part for a vector, a text field for a
+    // text or anything else (an expression, or a type the editor has no control for). `expression`: it is typed as an
+    // expression (with $names) in place of its control (an expression written shows as one anyway); `compact`: on a
+    // node (no bounded bar, no unit, no switch). The new text when it changed ("" takes the setting out)
+    std::option<std::string> value_field(mut std::ui::immediate::scope& row, std::graph::library& lib, std::graph::setting_spec& spec,
+        std::str written, mut std::ui::files::folder_view& view, mut bool& expression, bool compact);
+}

@@ -1,0 +1,12 @@
+quad: 4 points, 1 primitive, collider: false
+box: 8 points, 6 faces, volume 6.0
+triangulated: 12 faces, volume 6.0
+ray: distance 4.5, normal y 1.0
+merged: 16 points, 12 faces
+fused: 4 points gone, 12 left
+union 1.5
+difference 0.5
+intersect 0.5
+circle: length 3.06
+line: 3 points
+sphere field: faces true, volume near 4.19: true

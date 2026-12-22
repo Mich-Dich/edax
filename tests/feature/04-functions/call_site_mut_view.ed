@@ -1,0 +1,20 @@
+// feature 04: a view made for the call can be passed as 'mut'; any other value without a name can't.
+import std;
+
+view struct context {
+    mut std::darray<i32>& sessions;
+    i32                   step = 1;
+}
+context make_context(mut std::darray<i32>& sessions) { return context{ .sessions = sessions, .step = 1 }; }
+void run(mut context& ctx) { ctx.sessions.push(ctx.step); }
+
+std::darray<i32> make_list() { return default; }
+void grow(mut std::darray<i32>& list) { list.push(1); }
+
+void calls() {
+    mut std::darray<i32> sessions = default;
+    run(mut make_context(mut sessions));     // what 'run' changes is 'sessions'
+    grow(mut make_list());                   //~ error[E4025]: cannot pass as a mutable reference this expression
+    run(make_context(mut sessions));         //~ error[E4023]
+    grow(mut sessions);
+}

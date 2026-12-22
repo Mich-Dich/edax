@@ -1,0 +1,25 @@
+// Exact booleans of the modelling kernel (std::modeling): a slab that has 36 boxes cut out of it
+// one after the other, then a union with a tube, eight times; as a procedural mesh with windows and
+// holes is made.
+import std;
+namespace model = std::modeling;
+namespace m = std::math;
+
+i32 main() {
+    mut u64 faces = 0;
+    mut i64 volume = 0;
+    for (u32 round : 0..8) {
+        mut model::geometry wall = model::box(m::vec3::make(14.0, 1.0, 14.0));
+        for (u32 i : 0..36) {
+            mut model::geometry hole = model::box(m::vec3::make(1.0, 3.0, 1.0));
+            model::transform(mut hole, m::mat4x3::translation(m::vec3::make(cast::round<f32>(i % 6) * 2.0 - 5.0, 0.0, cast::round<f32>(i / 6) * 2.0 - 5.0)), "");
+            wall = model::boolean(wall, hole, model::boolean_op::difference);
+        }
+        model::geometry pipe = model::tube(0.4, 0.4, 20.0, 12 + round, 1, true);
+        model::geometry joined = model::boolean(wall, pipe, model::boolean_op::union);
+        faces += cast<u64>(joined.primitive_count());
+        volume += cast::truncate<i64>(model::volume_of(joined) * 100.0);
+    }
+    std::println(f"{faces} {volume}");
+    return 0;
+}

@@ -1,0 +1,99 @@
+// Game AI: a behaviour tree of sequences, selectors, inverters, conditions and actions kept in one
+// flat array, ticked 150 times for 20k agents that each have a blackboard of eight numbers. The tick
+// is a recursive function with a match over the node's kind.
+import std;
+
+enum node_kind : u8 { sequence, selector, inverter, condition, action }
+
+struct node {
+    node_kind kind = node_kind::action;
+    u32 first = 0;
+    u32 count = 0;
+    u32 param = 0;
+}
+
+bool tick(std::darray<node>& nodes, u32 at, mut std::array<u32, 8>& board, mut u64& ran) {
+    ran += 1;
+    node n = nodes[cast<usize>(at)];
+    match (n.kind) {
+        node_kind::sequence => {
+            for (u32 c : n.first..n.first + n.count) {
+                if (!tick(nodes, c, mut board, mut ran)) { return false; }
+            }
+            return true;
+        },
+        node_kind::selector => {
+            for (u32 c : n.first..n.first + n.count) {
+                if (tick(nodes, c, mut board, mut ran)) { return true; }
+            }
+            return false;
+        },
+        node_kind::inverter => { return !tick(nodes, n.first, mut board, mut ran); },
+        node_kind::condition => { return board[cast<usize>(n.param & 7)] > (n.param >> 3) % 100; },
+        node_kind::action => {
+            usize slot = cast<usize>(n.param & 7);
+            board[slot] = (board[slot] *% 31 +% (n.param >> 3)) % 100;
+            return (board[slot] & 1) == 0;
+        },
+    }
+}
+
+i32 main() {
+    mut std::darray<node> nodes = default;
+    mut std::darray<u32> depth = default;
+    mut u32 seed = 4242;
+    nodes.push(node{ .kind = node_kind::selector });
+    depth.push(0);
+    mut usize i = 0;
+    while (i < nodes.length()) {
+        node_kind kind = nodes[i].kind;
+        u32 level = depth[i];
+        mut u32 children = 0;
+        if (kind == node_kind::sequence || kind == node_kind::selector) {
+            seed = seed *% 1664525 +% 1013904223;
+            children = 3 + (seed >> 8) % 3;
+        } else if (kind == node_kind::inverter) {
+            children = 1;
+        }
+        nodes[i].first = cast::truncate<u32>(nodes.length());
+        nodes[i].count = children;
+        for (u32 c : 0..children) {
+            seed = seed *% 1664525 +% 1013904223;
+            u32 r = seed >> 8;
+            u32 pick = r % 10;
+            mut node_kind made = node_kind::action;
+            if (level < 2 && pick < 5) { made = node_kind::sequence; }
+            else if (level < 2) { made = node_kind::selector; }
+            else if (level < 4 && pick < 3) { made = node_kind::sequence; }
+            else if (level < 4 && pick < 6) { made = node_kind::selector; }
+            else if (level < 4 && pick < 7) { made = node_kind::inverter; }
+            else if (pick < 9) { made = node_kind::condition; }
+            nodes.push(node{ .kind = made, .param = r >> 4 });
+            depth.push(level + 1);
+        }
+        i += 1;
+    }
+    usize agents = 20000;
+    mut std::darray<std::array<u32, 8>> boards = default;
+    for (usize a : 0..agents) {
+        mut std::array<u32, 8> board = default;
+        for (usize k : 0..8) {
+            seed = seed *% 1664525 +% 1013904223;
+            board[k] = (seed >> 8) % 100;
+        }
+        boards.push(board);
+    }
+    mut u64 ran = 0;
+    mut u64 succeeded = 0;
+    for (u32 frame : 0..150) {
+        for (usize a : 0..agents) {
+            if (tick(nodes, 0, mut boards[a], mut ran)) { succeeded += 1; }
+        }
+    }
+    mut u64 sum = 0;
+    for (usize a : 0..agents) {
+        for (usize k : 0..8) { sum += cast<u64>(boards[a][k]); }
+    }
+    std::println(f"{nodes.length()} {ran} {succeeded} {sum}");
+    return 0;
+}

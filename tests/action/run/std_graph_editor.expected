@@ -1,0 +1,9 @@
+snap 20.0, the same colour twice: true
+three frames, changed: false, nodes 2
+titles: On start, greeting
+removed: 1 node, 0 steps
+undo true: 2 nodes, 1 step
+redo true: 1 node
+undo true, nothing more to undo: true
+pasted 2: 4 nodes, 2 steps
+fits: true, false

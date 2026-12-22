@@ -59,6 +59,7 @@ struct CodegenOptions {
     std::string optimization = "none";   // "none", "size", "speed"
     bool        debug_info   = false;    // (the IR carries it: LlvmOptions::debug_info)
     bool        shared       = false;    // a shared library (a plugin) instead of a program
+    std::string soname;                  // a shared library's: what links it looks for this name, not for a path
     std::string sanitize     = "none";   // the mode's sanitize() (spec 34): "none", "address", "thread"
     // Profile-guided optimization (build modes): `edaxc build --profile-generate` instruments the
     // program to write raw profiles to this pattern (`%p` is the process id); the mode's

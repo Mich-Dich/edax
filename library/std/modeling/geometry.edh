@@ -1,0 +1,215 @@
+// The Edax standard library: module std::modeling::geometry (geometry/modeling.md).
+//
+// Geometry to model with (procedural meshes, level tools, CAD-like tools), laid out the way Houdini's is and kept in
+// columns for speed: points (a position each), vertices (a corner of a primitive, pointing at a point), primitives
+// (polygons, or open polylines for curves) and the detail (one value for the whole). Any of the four can carry attributes: named columns of numbers (1 to 4
+// wide), integers or texts; and named groups of points or primitives. A primitive is a run of vertices in one array, so
+// nothing is allocated per element.
+//
+//     mut std::modeling::geometry g = std::modeling::geometry{};
+//     u32 a = g.add_point(std::math::vec3::make(0.0, 0.0, 0.0));
+//     ...
+//     g.add_polygon([a, b, c, d]);
+//     std::modeling::handle color = g.add_attribute(std::modeling::owner::primitive, "Cd", 3, [1.0, 0.0, 0.0]);
+//     g.set_vec3(color, 0, std::math::vec3::make(0.2, 0.4, 0.9));
+//
+// Adding points, vertices or primitives gives their attributes the default value; removing them (delete_primitives,
+// fuse) keeps attributes and groups in step. Edges are found when an operation needs them (edges_of), not kept up to
+// date. The standard attributes the outputs understand are named below
+//
+// Loaded when a program names `std::modeling`.
+import std;
+
+namespace std::modeling {
+    // The attributes the outputs read: normals (vertex or point, 3), texture coordinates (vertex or point, 2; a second
+    // set), colour (any owner, 3) and its alpha (any owner, 1), the material slot's name (primitive, text) and the part
+    // (primitive, integer)
+    compile_time std::static_str normal_name = "N";
+    compile_time std::static_str uv_name = "uv";
+    compile_time std::static_str uv2_name = "uv2";
+    compile_time std::static_str color_name = "Cd";
+    compile_time std::static_str alpha_name = "Alpha";
+    compile_time std::static_str material_name = "material";
+    compile_time std::static_str part_name = "part";
+
+    // The attributes of a hanging piece (for the program's outputs): its name (primitive, text), where it hangs from and which way
+    // it swings away (point, 3 each; transform and mirror move them with the points)
+    compile_time std::static_str hang_name = "hang";
+    compile_time std::static_str hang_at_name = "hang_at";
+    compile_time std::static_str hang_away_name = "hang_away";
+
+    // The attributes of an instance (for the program's outputs): the asset it shows (primitive, text) and its frame,
+    // the place the copy was put and its axes with their sizes (point, 3 each; transform and mirror move them with the
+    // points)
+    compile_time std::static_str instance_name = "instance";
+    compile_time std::static_str instance_at_name = "instance_at";
+    compile_time std::static_str instance_x_name = "instance_x";
+    compile_time std::static_str instance_y_name = "instance_y";
+    compile_time std::static_str instance_z_name = "instance_z";
+
+    // The primitive group of collider polygons (shapes for collisions, not to be seen) and their integer attributes: the
+    // piece's shape (a number the program gives its meaning), the cell of the grid it was put in (0 for whole parts) and
+    // the part it was marked as. Booleans and cuts keep them
+    compile_time std::static_str collider_group = "collider";
+    compile_time std::static_str collider_shape_name = "collider_shape";
+    compile_time std::static_str collider_cell_name = "collider_cell";
+    compile_time std::static_str collider_part_name = "collider_part";
+
+    // What an attribute or a group belongs to
+    enum owner : u8 {
+        point = 0,
+        vertex,
+        primitive,
+        detail,
+    }
+
+    // What an attribute holds
+    enum attribute_kind : u8 {
+        number = 0,                                 // f32, 1 to 4 per element
+        integer,                                    // i32, one per element
+        text,                                       // an index into the attribute's own table of texts
+    }
+
+    // A column of values for every point, vertex or primitive (or one for the detail)
+    struct attribute {
+        std::string                                 name = default;
+        std::modeling::owner                        owner = std::modeling::owner::point;
+        std::modeling::attribute_kind               kind = std::modeling::attribute_kind::number;
+        u32                                         width = 1;              // numbers per element
+        std::darray<f32>                            numbers = default;      // width per element
+        std::darray<i32>                            integers = default;     // integers and texts
+        std::darray<std::string>                    texts = default;        // what text values index
+        std::darray<f32>                            fallback = default;     // a new element's numbers (width of them)
+        i32                                         fallback_integer = 0;
+    }
+
+    // A named set of points or primitives
+    struct group {
+        std::string                                 name = default;
+        std::modeling::owner                        owner = std::modeling::owner::primitive;
+        std::darray<u64>                            bits = default;
+    }
+
+    // An attribute found by name, to read and write it without looking it up again (it stays good until attributes
+    // are removed)
+    struct handle {
+        u32                                         index = 0xffffffff;
+
+        bool valid();
+    }
+
+    // The edges of a geometry's polygons, found once: per vertex the half-edge from it to the next vertex of its
+    // primitive, and the half-edge running the other way along the same edge (none on a boundary)
+    struct edges {
+        std::darray<u32>                            primitive_of = default; // per vertex
+        std::darray<u32>                            next = default;         // per vertex: the next vertex of its primitive
+        std::darray<u32>                            twin = default;         // per vertex: 0xffffffff on a boundary
+    }
+
+    // Points, vertices, primitives, the detail, their attributes and groups
+    struct geometry {
+        std::darray<std::math::vec3>                positions = default;    // per point (Houdini's P)
+        std::darray<u32>                            vertex_points = default;// per vertex: its point
+        std::darray<u32>                            starts = default;       // per primitive: its first vertex
+        std::darray<u8>                             closed = default;       // per primitive: 1 a polygon, 0 an open polyline
+        std::darray<std::modeling::attribute>       attributes = default;
+        std::darray<std::modeling::group>           groups = default;
+
+        // A copy of everything
+        std::modeling::geometry clone();
+
+        u32 point_count();
+        u32 vertex_count();
+        u32 primitive_count();
+        // How many of `o` there are (1 for the detail)
+        u32 count_of(std::modeling::owner o);
+
+        // Adds a point at `at`; its index
+        u32 add_point(std::math::vec3 at) mut;
+
+        // Adds a polygon through `points` (in order; seen from the side it faces, counter-clockwise), or an open
+        // polyline; its index
+        u32 add_polygon(std::span<u32> points) mut;
+        u32 add_polyline(std::span<u32> points) mut;
+
+        // The vertices of primitive `p`: size_of(p) of them from first_vertex(p) (first_vertex(primitive_count()) is
+        // vertex_count())
+        u32 first_vertex(u32 p);
+        u32 size_of(u32 p);
+        bool is_closed(u32 p);
+        // The point of vertex `i` of primitive `p` (0 to size_of(p) - 1)
+        u32 point_of(u32 p, u32 i);
+
+        // A primitive's plane: the normal by Newell's method (unit; zero for a degenerate one), its centre and area
+        std::math::vec3 primitive_normal(u32 p);
+        std::math::vec3 primitive_center(u32 p);
+        f32 primitive_area(u32 p);
+
+        // The bounds of the points
+        std::math::aabb<f32> bounds();
+
+        // Attributes. add_attribute makes `name` on `o` (or gives the one there if it is the same kind and width) with
+        // `fallback` for every element there is and every one added later
+        std::modeling::handle add_attribute(std::modeling::owner o, std::str name, u32 width, std::span<f32> fallback) mut;
+        std::modeling::handle add_integer_attribute(std::modeling::owner o, std::str name, i32 fallback) mut;
+        std::modeling::handle add_text_attribute(std::modeling::owner o, std::str name, std::str fallback) mut;
+        // The attribute `name` on `o` (an invalid handle when there is none)
+        std::modeling::handle find(std::modeling::owner o, std::str name);
+        // The first of vertex, point, primitive and detail that has `name`
+        std::modeling::handle find_any(std::str name);
+        void remove_attribute(std::modeling::owner o, std::str name) mut;
+
+        f32 get_f32(std::modeling::handle h, u32 i);
+        std::math::vec2 get_vec2(std::modeling::handle h, u32 i);
+        std::math::vec3 get_vec3(std::modeling::handle h, u32 i);
+        std::math::vec4 get_vec4(std::modeling::handle h, u32 i);
+        i32 get_i32(std::modeling::handle h, u32 i);
+        std::str get_text(std::modeling::handle h, u32 i);
+        void set_f32(std::modeling::handle h, u32 i, f32 v) mut;
+        void set_vec2(std::modeling::handle h, u32 i, std::math::vec2 v) mut;
+        void set_vec3(std::modeling::handle h, u32 i, std::math::vec3 v) mut;
+        void set_vec4(std::modeling::handle h, u32 i, std::math::vec4 v) mut;
+        void set_i32(std::modeling::handle h, u32 i, i32 v) mut;
+        void set_text(std::modeling::handle h, u32 i, std::str v) mut;
+
+        // Groups. add_group makes `name` on `o` (empty), or gives the one there
+        u32 add_group(std::modeling::owner o, std::str name) mut;
+        // The group `name` on `o`
+        std::option<u32> find_group(std::modeling::owner o, std::str name);
+        void set_in_group(u32 group, u32 i, bool in) mut;
+        bool in_group(u32 group, u32 i);
+        // Whether element `i` of `o` is in the group `name`; "" means every element, a missing group none
+        bool selected(std::modeling::owner o, std::str name, u32 i);
+
+        // Keeps the primitives `keep` says (one bool per primitive) and the points they still use, attributes and
+        // groups with them
+        void keep_primitives(std::span<bool> keep) mut;
+
+        // Makes the primitives anew from the old ones: new vertex i is old vertex `vertex_from[i]` (its point and its
+        // attributes), new primitive j starts at `starts[j]`, is closed by `closed[j]` and takes old primitive
+        // `primitive_from[j]`'s attributes and groups. Points stay as they are (remove_unused_points after it)
+        void rebuild_primitives(std::span<u32> vertex_from, std::span<u32> starts, std::span<u8> closed, std::span<u32> primitive_from) mut;
+
+        // Takes away the points no vertex uses (their attributes and groups too)
+        void remove_unused_points() mut;
+
+        // Adds everything of `other`: its points, vertices and primitives after these, its attributes merged by name
+        // (elements of the one that lacks an attribute get its fallback), its groups too
+        void append(std::modeling::geometry& other) mut;
+
+        // Copies element `from` of `o`'s attributes to element `to` (both exist)
+        void copy_element(std::modeling::owner o, u32 from, u32 to) mut;
+
+        // Whether everything is in step: the counts of the columns, vertices pointing at points that exist
+        std::option<std::string> problem();
+    }
+
+    // The edges of `g`'s primitives (polylines too: their last vertex has no next and is left as its own)
+    std::modeling::edges edges_of(std::modeling::geometry& g);
+
+    // The primitives using each point: for point i, uses[start[i]..start[i + 1]] are vertex indices
+    void point_uses(std::modeling::geometry& g, mut std::darray<u32>& start, mut std::darray<u32>& uses);
+
+    // Whether primitive `p` of `g` is a collider polygon (in the group `collider_group`)
+    bool is_collider(std::modeling::geometry& g, u32 p);
+}

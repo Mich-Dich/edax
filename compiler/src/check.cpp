@@ -530,6 +530,29 @@ public:
         }
     }
 
+    // Whether a module's `static` or `thread_local` can change after its initialization: it is `mut`, or
+    // its type changes through a shared reference (std::atomic, std::mutex, std::versioned, ...).
+    bool keeps_state(const VariableDecl& v, const Symbol* item) {
+        if (v.storage != Storage::static_ && v.storage != Storage::thread_local_) return false;
+        if (v.is_mut || v.storage == Storage::thread_local_) return true;
+        std::set<const Symbol*>          seen;
+        std::function<bool(const Type*)> changes = [&](const Type* t) {
+            if (!t) return false;
+            if (t->inner && !t->is(Kind::pointer) && !t->is(Kind::fn_ptr) && changes(t->inner)) return true;
+            if (!t->is(Kind::user) || !t->symbol || !seen.insert(t->symbol).second) return false;
+            const Symbol* named = t->symbol->template_of ? t->symbol->template_of : t->symbol;
+            if (named->ns == "std" && (named->name == "atomic" || named->name == "mutex" || named->name == "rw_mutex" || named->name == "versioned" ||
+                                       named->name == "once" || named->name == "channel")) {
+                return true;
+            }
+            for (const Symbol* m : t->symbol->member_order) {
+                if (m->kind == SymbolKind::field && !m->is_static && m->decl && changes(tc_.lower(*m->decl->as<VariableDecl>().type, sema::substitution_of(m)))) return true;
+            }
+            return false;
+        };
+        return v.type && changes(tc_.lower(*v.type, sema::substitution_of(item)));
+    }
+
     // A plugin (`g.add_plugin`): its `@std::plugin_entry` class T, if any, which implements an
     // interface I and has `static T make()`, and its `@std::plugin_export` constants and functions.
     void find_plugin_entry() {
@@ -553,16 +576,19 @@ public:
             // Every binary has its own copy of std, and std's singletons are meant per copy
             // (std::trace's joins the process's recording).
             if (mod->project == "std") continue;
+            if (program_.shared_modules.contains(mod.get())) continue;   // in a shared library that the plugin links: one copy
             for (Symbol* item : mod->item_order) {
-                if (item->kind != SymbolKind::global || !item->decl || item->decl->kind != DeclKind::variable ||
-                    item->decl->as<VariableDecl>().storage != Storage::singleton_) {
-                    continue;
-                }
+                if (item->kind != SymbolKind::global || !item->decl || item->decl->kind != DeclKind::variable) continue;
+                const auto& v = item->decl->as<VariableDecl>();
+                bool singleton = v.storage == Storage::singleton_;
+                if (!singleton && !keeps_state(v, item)) continue;
                 note(error(DiagCode::E4210, item->span,
-                           std::format("the plugin imports the singleton '{}' of a module outside the plugin's folder", item->name),
+                           std::format("the plugin imports the {} '{}' of a module outside the plugin's folder",
+                                       singleton ? "singleton" : "changeable variable", item->name),
                            "would be a second copy"),
-                     "a plugin is a binary of its own: it would get its own copy, not the program's. Singletons of a plugin "
-                     "are declared in its own files; the program passes what a plugin needs through its interface");
+                     "a plugin is a binary of its own: a module compiled into it has its own state, not the program's. Put the "
+                     "module into a shared library that the program and the plugin link (g.add_shared_library, g.link), or "
+                     "declare the state in the plugin's own files");
             }
         }
         find_plugin_exports();
@@ -5590,7 +5616,18 @@ private:
                   std::format("'mut' marks a mutable reference argument, but the parameter is {}", quoted(param)),
                   "remove 'mut'");
         }
-        if (marked || mut_ref) require_mutable(place_of(value), value, "pass as a mutable reference");
+        if (marked || mut_ref) {
+            // A view made for this call (`run(mut make_context())`) has no name, and needs none: what the call changes
+            // is what the view refers to. Any other value without a name would lose the changes.
+            Place place          = place_of(value);
+            bool  view_for_call  = !place.is_place && value.type && view_type(types::strip_ref(value.type));
+            if (!view_for_call && !place.is_place) {
+                note(error(DiagCode::E4025, value.span, "cannot pass as a mutable reference this expression", "not a variable or field"),
+                     "what the call changes would be lost with the value: give it a name first. A view, made of references, needs none");
+            } else if (!view_for_call) {
+                require_mutable(place, value, "pass as a mutable reference");
+            }
+        }
         if (param->is(Kind::external) && param->name == "std::format_args") {
             // A plain literal passed as a std::format_args is an f-string without holes (spec 31).
             if (value.kind == ExprKind::string_literal && value.as<LiteralExpr>().token_kind == TokenKind::string_literal) {
@@ -6247,6 +6284,19 @@ private:
                e.as<CallExpr>().callee->as<PathExpr>().symbol == f;
     }
 
+    // `cast::dynamic<mut T&>(mut x)`: `x` can change through the result, so it is marked as an argument is.
+    void check_mut_cast(CastExpr& c, const Type* to) {
+        if (!to->is(Kind::reference) || !to->is_mut) return;
+        bool  marked = c.operand->kind == ExprKind::unary && c.operand->as<UnaryExpr>().op == UnaryOp::mut_marker;
+        Expr& value  = marked ? *c.operand->as<UnaryExpr>().operand : *c.operand;
+        Place p      = place_of(value);
+        if (!marked) {
+            error(DiagCode::E4023, c.operand->span, "the value of a cast to a mutable reference is marked with 'mut'",
+                  std::format("write 'mut {}'", p.name.empty() ? "..." : p.name));
+        }
+        require_mutable(p, value, "cast to a mutable reference");
+    }
+
     const Type* infer_cast(CastExpr& c) {
         const Type* to = lower(*c.target);
         if (Symbol* check = c.variant.empty() ? distinct_check_of(to) : nullptr; check && !calls(*c.operand, check)) {
@@ -6319,14 +6369,16 @@ private:
             set(c, option ? tc_.instance(option, {to}) : tc_.external("std::option<" + types::to_string(to) + ">"));
             const Type* target = types::strip_ref(to);
             if (from->is_unknown() || target->is_unknown()) return c.type;
-            if (from->is(Kind::user) && from->symbol->kind == SymbolKind::interface) {   // interface → its implementer
-                if (!to->is(Kind::reference) || !target->is(Kind::user) ||
+            if (from->is(Kind::user) && from->symbol->kind == SymbolKind::interface) {   // interface → its implementer, or another interface
+                if (to->is(Kind::reference) && target->is(Kind::user) && target->symbol->kind == SymbolKind::interface) {
+                    program_.cast_interfaces.insert(target->symbol);
+                } else if (!to->is(Kind::reference) || !target->is(Kind::user) ||
                     (target->symbol->kind != SymbolKind::class_ && target->symbol->kind != SymbolKind::struct_) ||
                     !is_ancestor(target->symbol, from->symbol)) {
                     error(DiagCode::E4091, c.span, std::format("cast::dynamic cannot convert {} to {}", quoted(from), quoted(to)),
                           "the target does not implement it");
                 }
-                if (to->is_mut) require_mutable(place_of(*c.operand), *c.operand, "cast to a mutable reference");
+                check_mut_cast(c, to);
                 return c.type;
             }
             if (!to->is(Kind::reference) || !target->is(Kind::user) || !from->is(Kind::user) ||
@@ -6341,7 +6393,7 @@ private:
                 error(DiagCode::E4091, c.span, std::format("cast::dynamic needs an open class hierarchy; {} is not one", quoted(from)),
                       "not polymorphic");
             }
-            if (to->is_mut) require_mutable(place_of(*c.operand), *c.operand, "cast to a mutable reference");
+            check_mut_cast(c, to);
             return c.type;
         } else if (!v.empty() && v != "truncate" && v != "saturate" && v != "round") {
             error(DiagCode::E4092, c.span, std::format("unknown cast 'cast::{}'", v), "unknown cast")

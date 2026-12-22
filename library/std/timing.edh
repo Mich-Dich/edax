@@ -1,0 +1,75 @@
+// The Edax standard library: module std::timing (timing.md).
+//
+// Where a pass's time goes, thread by thread: each thread measures its own passes (a lane) as named parts, its work and
+// its waits apart, and publishes its newest pass on a board every thread shares. A lane's parts come one after the
+// other (they add up to its pass); lanes run beside each other. The main thread, the render thread and a renderer's GPU
+// passes are lanes, and a part of a program that runs work on a thread of its own can add one.
+//
+//     mut std::timing::lane_timer timer = std::timing::lane_timer::make("Main");
+//     timer.enter("update");
+//     ...
+//     timer.leave();
+//     timer.enter_wait("wait for the renderer");
+//     ...
+//     timer.leave();
+//     board->publish(timer.finish());              // once per pass; a tool reads board->lanes()
+//
+// std::trace records every zone for a profiler; this keeps one small summary per thread that is cheap enough to stay on.
+//
+// Loaded when a program names `std::timing`.
+import std;
+
+namespace std::timing {
+    // What a part of a pass went to, how long it took (ms, its own: the parts entered inside it are theirs) and whether
+    // the thread waited then (for another thread, the GPU or the display) rather than worked
+    struct part {
+        std::string                                 name = default;
+        f32                                         ms = 0.0;
+        bool                                        waiting = false;
+    }
+
+    // A lane's newest pass: its name ("Main", "Render", "GPU"), its parts in the order they first came, how long the
+    // pass took (ms; what no part names is the rest) and how many passes the lane has had
+    struct lane {
+        std::string                                 name = default;
+        std::darray<std::timing::part>              parts = default;
+        f32                                         ms = 0.0;
+        u64                                         passes = 0;
+    }
+
+    // The time of the lane's parts that it worked (not waited), ms
+    f32 working_ms(std::timing::lane& l);
+
+    // The time of the lane's parts that it waited, ms
+    f32 waiting_ms(std::timing::lane& l);
+
+    // Measures the passes of one thread: parts are entered and left like scopes (they nest), finish ends a pass. Used by
+    // one thread at a time
+    class lane_timer {
+        static std::timing::lane_timer make(std::str lane);
+
+        // A part where the thread works, until the matching leave
+        void enter(std::str part) mut;
+
+        // A part where the thread waits (for another thread, the GPU or the display), until the matching leave
+        void enter_wait(std::str part) mut;
+
+        // Ends the part entered last
+        void leave() mut;
+
+        // The pass measured since the last finish; the next one starts now (parts still open go on in it)
+        std::timing::lane finish() mut;
+    }
+
+    // The newest pass of every lane, by its name: what each thread publishes and the tools show. Shared between the
+    // threads (std::shared_ptr); every method is thread-safe
+    class board {
+        static std::shared_ptr<std::timing::board> make();
+
+        // Takes `l` as its lane's newest pass
+        void publish(std::timing::lane l);
+
+        // The lanes, in the order they were first published
+        std::darray<std::timing::lane> lanes();
+    }
+}

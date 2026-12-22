@@ -1,0 +1,17 @@
+import std;
+import core::core;
+namespace plug {
+    @std::plugin_entry
+    class plugin : core::keeper {
+        static plug::plugin make() { return plug::plugin{}; }
+        void keep(core::record r) mut override { last = move r; }
+        core::record give(u64 n) mut override {
+            mut core::record out = last.clone();
+            out.numbers[0] += n + 1000;
+            out.name = std::string::from("from the plugin");
+            return out;
+        }
+
+        core::record last = default;
+    }
+}

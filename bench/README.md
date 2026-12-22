@@ -16,7 +16,7 @@ python3 bench/run.py [--edaxc build/compiler/edaxc] [--runs 3] [filter...]
   only its time counts.
 - A benchmark that says `needs: release_with_debug_info` (`trace_zones`, since plain release
   compiles tracing out) is built in that mode.
-- A benchmark without a C++ file (`ui_layout`, `ui_nodes`, `render_graph`, `spirv_reflect`) has no ratio; it is there so `--compare` shows what a
+- A benchmark without a C++ file (`ui_layout`, `ui_nodes`, `render_graph`, `spirv_reflect`, `text_scan_blocks`, `graph_expressions`, `modeling_boolean`, `modeling_sdf_mesh`, `config_files`) has no ratio; it is there so `--compare` shows what a
   change elsewhere did to it.
 - `compile/` holds the compiler's own benchmarks (Compiler-side): cold builds, an incremental
   rebuild, the size of a program and its start time. They run in the same table; their unit is

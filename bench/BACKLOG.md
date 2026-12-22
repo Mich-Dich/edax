@@ -188,6 +188,40 @@ Status: **done** (in `bench/edax` and `bench/cpp`, or `bench/compile` for the co
 | 177 | Strings and text | `hash_text_lengths` | std::hash of text of 8, 24 and 200 bytes | std::hash<std::string_view> | done | 0.95x (cloud) | two hash functions: output not compared |
 | 178 | Concurrency | `atomic_compare_exchange` | compare-exchange loops and exchange from 4 threads | std::atomic | done | 0.87x to 1.33x (cloud) | 4 threads on 2 cores: measure on the PC |
 | 179 | I/O and system | `path_normalize` | 600k paths normalized, their file names | std::filesystem::path::lexically_normal | done | 0.54x (cloud) |  |
+| 180 | Engine-shaped workloads | `pathfinding_astar` | A* on a 512x512 grid with walls, 300 paths, open list in std::priority_queue | std::priority_queue | done | 0.69x (cloud) |  |
+| 181 | Engine-shaped workloads | `boids_spatial_grid` | 20k boids, 30 steps: cell lists by counting sort, neighbours from nine cells | hand-written C++ | done | 1.11x (cloud) | cell lists written in the benchmark |
+| 182 | Engine-shaped workloads | `rigid_body_solver` | 4000 discs in a pile, 240 steps: pairs through a grid, eight rounds of sequential impulses over the contact list | hand-written C++ | done | 0.95x (cloud) |  |
+| 183 | Engine-shaped workloads | `skeleton_pose_blend` | 4000 characters x 64 bones x 30 frames: two clips sampled, blended, multiplied down the hierarchy | hand-written C++ | done | 1.15x (cloud) | maths written in the benchmark so both sides use the same formulas; std has no animation module |
+| 184 | Math, geometry and graphics | `skinning_vertices` | 300k vertices skinned by four of 128 bone matrices, 40 frames, separate x/y/z arrays | hand-written C++ | done | 0.94x (cloud) | was 1.44x with an index check per matrix element (14 per bone); a vertex's bones and weights and each matrix are slices now |
+| 185 | Engine-shaped workloads | `render_queue_sort` | 16 frames of 500k draws: 64-bit sort keys packed by shifts, radix sort, batches counted | hand-written C++ | done | 1.09x (cloud) | radix sort written in the benchmark (std has none) |
+| 186 | Engine-shaped workloads | `behavior_tree_tick` | a behaviour tree of 605 nodes in a flat array ticked 150 times for 20k agents (recursion, match over an enum) | enum class and switch | done | 1.12x (cloud) |  |
+| 187 | Engine-shaped workloads | `voxel_raycast_dda` | 1.5M rays walked cell by cell through a 128^3 voxel world | hand-written C++ | done | 1.13x (cloud) |  |
+| 188 | Engine-shaped workloads | `network_snapshot_delta` | 4096 entities, 1200 ticks: delta snapshots written and read with a bit writer and reader | hand-written C++ | done | 1.14x (cloud) | bit writer written in the benchmark (std has none) |
+| 189 | Engine-shaped workloads | `tilemap_caves_flood` | 2048x2048 tile map: cellular automaton caves, flood fill with a stack, autotile masks | hand-written C++ | done | 0.88x (cloud) |  |
+| 190 | Concurrency | `worker_thread_jobs` | 2M closures posted to a std::thread::worker | std::thread with a deque of std::function behind a mutex | done | 0.62x (cloud) | 2 cores in the cloud: measure on the PC |
+| 191 | Strings and text | `text_scan_blocks` | 60k asset blocks (`material "name" { key = value; }`) read with std::text::read_blocks, eight times |  | done |  | no C++ version yet |
+| 192 | Engine-shaped workloads | `graph_expressions` | eight std::graph expressions read once, worked out 300k times each with names looked up |  | done |  | no C++ version |
+| 193 | Math, geometry and graphics | `modeling_boolean` | std::modeling: 36 boxes cut out of a slab, a tube joined, eight times |  | done |  | no C++ version |
+| 194 | Math, geometry and graphics | `modeling_sdf_mesh` | std::modeling: 24 spheres joined smoothly, a box cut out, meshed with surface nets |  | done |  | no C++ version |
+| 195 | Language features | `struct_by_value` | 64-byte structs passed and returned by value through three functions (one recursive), 10M times | C++ structs by value, by const reference | done | 0.34x (cloud) | 0.23x against by value; look at what Edax passes before trusting the number |
+| 196 | Language features | `fixed_arrays_stencil` | life on std::array<std::array<u8, 66>, 66> boards inside a struct, 20000 generations | std::array of std::array | done | 1.07x (cloud) |  |
+| 197 | Engine-shaped workloads | `terrain_erosion` | a 768x768 height field: four blur passes, 40 rounds of thermal erosion, normals | hand-written C++ | done | 0.79x (cloud) | was 1.28x with a check per neighbour; the rows are slices now |
+| 198 | Engine-shaped workloads | `narrowphase_gjk` | GJK and SAT on 200k pairs of boxes and convex hulls | hand-written C++ | planned |  |  |
+| 199 | Engine-shaped workloads | `flow_field_crowd` | four flow fields over a 512x512 grid (breadth-first search from the goal), each followed by 50k agents for 200 steps | hand-written C++ | done | 1.17x (cloud) |  |
+| 200 | Engine-shaped workloads | `command_buffer_replay` | 20 frames of 1M render commands (an enum with payloads) recorded into one darray and replayed | std::variant, a byte buffer | done | 1.06x (cloud) | C++: std::variant, switch over index() |
+| 201 | Engine-shaped workloads | `name_interning` | 50k path-like names to ids and back, 3M lookups | std::unordered_map, Abseil | done | 0.64x (cloud) | against std::unordered_map only so far |
+| 202 | Engine-shaped workloads | `frame_fork_join` | a frame of 12 systems with dependencies run on the thread pool, 2000 frames | std::thread pool written in C++ | planned |  | task_graph times the graph alone |
+| 203 | Engine-shaped workloads | `ecs_undo_history` | std::ecs::edit: 20k edits watched, undone and redone |  | planned |  | no C++ counterpart |
+| 204 | Engine-shaped workloads | `graph_flow_run` | std::graph::flow: a script graph of 200 nodes run by its step line 100k times |  | planned |  | no C++ counterpart |
+| 205 | Engine-shaped workloads | `save_game_roundtrip` | a world of 100k entities written to an archive and read back | Boost.Serialization | planned |  |  |
+| 206 | Engine-shaped workloads | `sprite_batch_fill` | 200k sprites, 150 frames: moved, turned and written as four vertices each into one vertex buffer | hand-written C++ | done | 1.05x (cloud) |  |
+| 207 | Engine-shaped workloads | `light_clustering` | 20k point lights binned into a 64x36x24 cluster grid, 30 frames (count, prefix sum, fill) | hand-written C++ | done | 1.09x (cloud) |  |
+| 208 | Audio | `audio_bus_graph` | 64 voices into eight buses with a low-pass each, master soft-clipped, 100 s of audio in blocks of 256 | hand-written C++ | done | 0.98x (cloud) |  |
+| 209 | I/O and system | `config_files` | std::config: a file of 60 lines read, asked, changed, written as text, 30k times |  | done |  | no C++ version yet |
+| 210 | Language features | `closure_comparators` | 600k records sorted four times with sort_by and a closure that captures | std::sort with lambdas | done | 1.23x (cloud) | was 1.47x: std's sort made 30 % more comparisons than std::sort on input sorted by another key (pivot from nine samples now). The closure is still called, not inlined (always inlined: 1.15x) |
+| 211 | Language features | `generic_containers_user_types` | darray, hash_map and option of a user type with a destructor: moves, drops, clones | std::vector, std::unordered_map | planned |  |  |
+| 212 | Language features | `match_on_text` | a match over 40 texts (command names) against a chain of compares | std::unordered_map, if chain | planned |  |  |
+| 213 | Engine-shaped workloads | `narrowphase_sat` | 20M pairs of turned boxes through the separating axis test in 2D, the smallest overlap kept | hand-written C++ | done | 0.55x (cloud) | C++ takes the boxes by reference, Edax by value: look at the generated code |
 
 ## Coverage
 
@@ -249,6 +283,25 @@ Not timed, and why:
 - `std::hot_reload` and `std::plugin` need a plugin built next to the program (`hot_reload_swap` is blocked on that).
 - `std::ui::dock` and `std::ui::styled` sit on the same layout code as `ui_layout`.
 
+### What an engine does in a frame, and the benchmark that times it
+
+The language is meant for engines and games, so every row here should have a benchmark; `planned` ones are in the table above.
+
+| Engine or game work | Benchmarks |
+|---|---|
+| Entities and components | `ecs`, `ecs_world`, `ecs_soa`, `ecs_queries_mixed`, `ecs_structural_changes`, `handles` |
+| Transforms and scene | `scene_graph_update`, `frustum_culling`, `bvh_build_and_query`, `math_scene` |
+| Animation | `skeleton_pose_blend`, `skinning_vertices`, `quaternion_slerp`, `easing_curves` |
+| Physics | `rigid_body_solver`, `collision_broadphase`, `ray_triangle`, `voxel_raycast_dda`; `narrowphase_sat`; planned `narrowphase_gjk` |
+| Rendering on the CPU | `render_queue_sort`, `render_graph`, `depth_pyramid`, `particles`, `mesh_processing`, `light_clustering`, `sprite_batch_fill`, `command_buffer_replay` |
+| Game AI | `pathfinding_astar`, `behavior_tree_tick`, `boids_spatial_grid`, `fsm_dispatch`, `flow_field_crowd` |
+| World generation | `tilemap_caves_flood`, `noise_generation`, `modeling_boolean`, `modeling_sdf_mesh`, `terrain_erosion` |
+| Networking | `network_snapshot_delta`, `pack_unpack` |
+| Scripting and tools | `graph_expressions`, `pattern_match_dense`, `ui_layout`, `ui_nodes`; planned `graph_flow_run`, `ecs_undo_history` |
+| Assets and saving | `asset_load`, `text_scan_blocks`, `archive`, `image_encode_png`, `qoi_encode_decode`; `name_interning`, `config_files`; planned `save_game_roundtrip` |
+| Frame and threads | `frame_simulation`, `frame_alloc`, `task_graph`, `thread_pool`, `worker_thread_jobs`, `fiber_scheduler`, `events`, `event_queue_deferred`; planned `frame_fork_join` |
+| Audio | `mixer_voices`, `effects_chain`, `spatial_audio`, `resample`, `audio_bus_graph` |
+
 ## Gaps in std these benchmarks found
 
 Benchmarks that had to write the container in Edax themselves, because std has none (std now has
@@ -267,3 +320,6 @@ Benchmarks that had to write the container in Edax themselves, because std has n
 - An FFT (`fft`)
 - JSON, regular expressions and a copy-on-write buffer (`json_parse`, `json_write`, `regex`, `copy_on_write`: blocked)
 - Animation clips and skeletons (`animation_sampling`: blocked; that lives in Gluttony)
+- A radix sort (`render_queue_sort`)
+- A bit writer and reader (`network_snapshot_delta`)
+- Cell lists for neighbour searches (`boids_spatial_grid`, `rigid_body_solver`)

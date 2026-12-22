@@ -1,0 +1,30 @@
+// RUN: edaxc run %s
+// A view made for the call, passed as `mut` (docs/design/language/functions/functions.md): the call changes what the
+// view refers to, and its own fields for as long as the call runs.
+import std;
+
+struct engine { std::darray<i32> sessions = default; u64 passes = 0; }
+singleton engine state;
+
+view struct context {
+    i32                   step = 1;
+    mut std::darray<i32>& sessions;
+}
+context pass_context(i32 step) { return context{ .step = step, .sessions = state.sessions }; }
+
+void count() { state.passes += 1; }
+void run_hooks(mut context& ctx) {
+    ctx.sessions.push(ctx.step);
+    ctx.step += 1;
+    ctx.sessions.push(ctx.step);
+    count();                                 // another field than the view holds
+}
+
+i32 main() {
+    run_hooks(mut pass_context(5));
+    run_hooks(mut pass_context(7));
+    for (i32 session : state.sessions)
+        std::println(f"{session}");
+    std::println(f"passes: {state.passes}");
+    return 0;
+}

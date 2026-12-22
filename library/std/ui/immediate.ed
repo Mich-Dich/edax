@@ -1037,7 +1037,7 @@ namespace std::ui::immediate {
             mut f32 sat = 0.0;
             mut f32 val = 0.0;
             {
-                mut widget_storage& kept = this.storage(kept_id);
+                mut widget_storage& kept = pop.storage(kept_id);
                 mut bool fresh = opener.clicked || kept.numbers.length() != 3;
                 if (!fresh) {
                     std::ui::color again = rgb_of_hsv(cast::round<f32>(kept.numbers[0]), cast::round<f32>(kept.numbers[1]),
@@ -1132,7 +1132,7 @@ namespace std::ui::immediate {
                 std::none => {},
             }
             {
-                mut widget_storage& kept = this.storage(kept_id);
+                mut widget_storage& kept = pop.storage(kept_id);
                 kept.numbers[0] = cast<f64>(h);
                 kept.numbers[1] = cast<f64>(sat);
                 kept.numbers[2] = cast<f64>(val);
@@ -1197,7 +1197,8 @@ namespace std::ui::immediate {
             ui::rect clip = this.ctx.layers[this.layer_index].list.current_clip();
             response resp = this.ctx.respond(wid, r, this.window, clip, false);
             bool chosen = std::take(mut this.ctx.choose_next);
-            if (chosen) {
+            if (chosen && this.ctx.chosen_item != wid) {
+                this.ctx.chosen_item = wid;
                 this.ctx.reveal = std::some(r);
             }
             mut ui::painter p = ui::painter{ .list = this.ctx.layers[this.layer_index].list, .faces = this.ctx.faces, .tokens = this.ctx.look };
@@ -1608,6 +1609,7 @@ namespace std::ui::immediate {
             selected = selected.min(items.length() - 1);
             bool is_open = this.ctx.open_popup == wid;
             ui::text_style style = t.style(ui::text_role::body, t.colors.text);
+            f32 turn = this.ctx.ease(std::hash_combine(wid, 3), if (is_open) { 1.0 } else { 0.0 }, t.motion.fast);
             {
                 mut ui::painter p = ui::painter{ .list = this.ctx.layers[this.layer_index].list, .faces = this.ctx.faces, .tokens = this.ctx.look };
                 this.ctx.painters.field(mut p, ui::field_part{ .bounds = area, .editing = is_open, .state = resp.state });
@@ -1615,7 +1617,6 @@ namespace std::ui::immediate {
                 p.list.push_clip(area.shrunk(1.0));
                 p.text(ui::vec2{ .x = area.x + t.space.s, .y = area.y + ((area.height - line) * 0.5).round() }, items[selected], style);
                 p.list.pop_clip();
-                f32 turn = this.ctx.ease(std::hash_combine(wid, 3), if (is_open) { 1.0 } else { 0.0 }, t.motion.fast);
                 f32 mark = (area.height * 0.5).round();
                 p.list.draw_icon(if (turn > 0.5) { ui::icon::chevron_up } else { ui::icon::chevron_down }, ui::rect{ .x = area.right() - mark - 6.0, .y = (area.y + (area.height - mark) * 0.5).round(), .width = mark, .height = mark }, t.colors.text_muted);
             }

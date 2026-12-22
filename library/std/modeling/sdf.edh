@@ -1,0 +1,83 @@
+// The Edax standard library: module std::modeling::sdf (geometry/modeling.md).
+//
+// Signed distance fields: a shape as the distance from any point to its surface (negative inside), for what a box
+// modeller can't make well: rocks, cliffs, blobs, smooth joins. Shapes are made (sphere, box, capsule, torus,
+// cylinder), combined (union, difference, intersection, each smooth by `smooth` metres), moved, turned and scaled, and
+// roughened by noise; mesh_sdf turns a field into a closed quad mesh (surface nets: a point per grid cell the surface
+// passes, placed where the surface crosses the cell's edges, a quad per crossed edge) with normals from the field.
+//
+//     std::modeling::sdf rock = std::modeling::sdf_combine(std::modeling::sdf_sphere(std::math::vec3::make(0.0, 0.6, 0.0), 1.0),
+//         std::modeling::sdf_box(std::math::vec3::make(0.0, -0.5, 0.0), std::math::vec3::make(2.0, 0.5, 2.0), 0.0),
+//         std::modeling::boolean_op::difference, 0.1);
+//     std::modeling::geometry g = std::modeling::mesh_sdf(std::modeling::sdf_noisy(rock, 0.15, 0.7, 4, 3), 0.05);
+//
+// A field is a program in postfix order (a shape pushes a distance, a combination takes two and pushes one, a move
+// wraps the ops between its begin and end). In a graph it travels as a geometry without points that carries the
+// program as the text detail attribute "sdf" (sdf_geometry, sdf_of)
+//
+// Loaded when a program names `std::modeling`.
+import std;
+
+namespace std::modeling {
+    // The detail attribute a field travels in through a graph
+    compile_time std::static_str sdf_name = "sdf";
+
+    // The most samples along an axis mesh_sdf takes (a smaller cell is made bigger to fit)
+    compile_time u32 sdf_max_samples = 192;
+
+    // What an op of a field does
+    enum sdf_kind : u8 {
+        sphere = 0,                                 // center (3), radius
+        box,                                        // center (3), half size (3), rounding
+        capsule,                                    // from (3), to (3), radius
+        torus,                                      // center (3), major radius, minor radius (around Y)
+        cylinder,                                   // center (3), radius, half height, rounding (along Y)
+        combine,                                    // the boolean (boolean_op), smooth
+        begin_move,                                 // translate (3), rotation (quaternion, 4), scale: the ops up to end_move moved
+        end_move,
+        noise,                                      // amplitude, size, octaves, seed
+    }
+
+    // An op of a field and its numbers
+    struct sdf_op {
+        std::modeling::sdf_kind                     kind = std::modeling::sdf_kind::sphere;
+        std::darray<f32>                            numbers = default;
+    }
+
+    // A field: its ops in postfix order
+    struct sdf {
+        std::darray<std::modeling::sdf_op>          ops = default;
+    }
+
+    // The shapes: a sphere, a box with its edges rounded by `rounding`, a capsule from `from` to `to`, a torus around Y,
+    // a cylinder along Y with rounded rims
+    std::modeling::sdf sdf_sphere(std::math::vec3 center, f32 radius);
+    std::modeling::sdf sdf_box(std::math::vec3 center, std::math::vec3 half, f32 rounding);
+    std::modeling::sdf sdf_capsule(std::math::vec3 from, std::math::vec3 to, f32 radius);
+    std::modeling::sdf sdf_torus(std::math::vec3 center, f32 major, f32 minor);
+    std::modeling::sdf sdf_cylinder(std::math::vec3 center, f32 radius, f32 half_height, f32 rounding);
+
+    // `a` op `b`, blended over `smooth` metres (0: a sharp edge)
+    std::modeling::sdf sdf_combine(std::modeling::sdf& a, std::modeling::sdf& b, std::modeling::boolean_op op, f32 smooth);
+
+    // `a` scaled by `scale` (the same on every axis, so it stays a distance), turned (degrees about X, then Y, then Z)
+    // and moved by `translate`
+    std::modeling::sdf sdf_moved(std::modeling::sdf& a, std::math::vec3 translate, std::math::vec3 rotate, f32 scale);
+
+    // `a` with its surface pushed in and out by noise of `amplitude` metres, features about `size` metres across
+    std::modeling::sdf sdf_noisy(std::modeling::sdf& a, f32 amplitude, f32 size, u32 octaves, u32 seed);
+
+    // The distance from `p` to the surface (negative inside)
+    f32 sdf_distance(std::modeling::sdf& s, std::math::vec3 p);
+
+    // A box the surface lies in (noise and smooth joins included)
+    std::math::aabb<f32> sdf_bounds(std::modeling::sdf& s);
+
+    // The field as a closed quad mesh: sampled every `cell` metres over its bounds (more coarsely when that would be
+    // more than sdf_max_samples along an axis), the points' normals (N) from the field
+    std::modeling::geometry mesh_sdf(std::modeling::sdf& s, f32 cell);
+
+    // A field as a graph carries it (a geometry with only the detail "sdf"), and back (none: no field in it)
+    std::modeling::geometry sdf_geometry(std::modeling::sdf& s);
+    std::option<std::modeling::sdf> sdf_of(std::modeling::geometry& g);
+}

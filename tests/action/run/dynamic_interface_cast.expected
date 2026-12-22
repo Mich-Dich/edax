@@ -1,0 +1,8 @@
+exit: 0
+--- stdout
+plain: runs 5, paints false, u32 true, u64 false
+base: doesn't run, paints false, u32 false, u64 false
+base: runs 6, paints true, u32 false, u64 false
+plain: runs 5, paints false, u32 true, u64 false
+6
+--- stderr

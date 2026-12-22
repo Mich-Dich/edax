@@ -1,0 +1,741 @@
+// The Edax standard library: module std::graph::expression (see expression.edh).
+import std;
+
+// hot code: optimized in every build, debug included
+@std::optimize{ .level = std::build::optimization::speed };
+
+namespace std::graph {
+    // Part `i` of `c` worked out with `lookup` (and the parts it needs); the same errors reading it as it goes would give
+    private template<type F>
+    std::result<std::graph::value, std::string> run_part(std::graph::expression& c, u32 i, F& lookup) {
+        std::graph::expression_part& p = c.parts[cast<usize>(i)];
+        match (p.kind) {
+            std::graph::expression_kind::constant => { return std::ok(p.value.clone()); },
+            std::graph::expression_kind::parameter => {
+                return match (lookup(p.name.as_str(), false)) {
+                    std::some(v) => std::ok(v.clone()),
+                    std::none => std::error(std::format(f"there is no ${p.name.as_str()}")),
+                };
+            },
+            std::graph::expression_kind::detail => {
+                return match (lookup(p.name.as_str(), true)) {
+                    std::some(v) => std::ok(v.clone()),
+                    std::none => std::error(std::format(f"the input has no detail attribute @{p.name.as_str()}")),
+                };
+            },
+            _ => {
+                mut std::darray<std::graph::value> args = default;
+                for (u32 at : p.args) { args.push(std::graph::run_part(c, at, lookup)?); }
+                return std::graph::apply_part(p.kind, p.op, p.name.as_str(), args.as_span());
+            },
+        }
+    }
+
+    // The parts of the grammar read into `c` (lowest binding first, as read_or and the rest): each reads from `at` on,
+    // leaves `at` after what it read and gives the index of the part it made
+    private u32 add_part(mut std::graph::expression& c, std::graph::expression_kind kind, std::darray<u32> args) {
+        c.parts.push(std::graph::expression_part{ .kind = kind, .args = move args });
+        return cast::truncate<u32>(c.parts.length() - 1);
+    }
+
+    private std::result<u32, std::string> compile_or(std::str text, mut usize& at, mut std::graph::expression& c) {
+        mut u32 left = std::graph::compile_and(text, mut at, mut c)?;
+        while (std::graph::take(text, mut at, "||")) {
+            u32 right = std::graph::compile_and(text, mut at, mut c)?;
+            left = std::graph::add_part(mut c, std::graph::expression_kind::either, std::darray<u32>::from([left, right]));
+        }
+        return std::ok(left);
+    }
+
+    private std::result<u32, std::string> compile_and(std::str text, mut usize& at, mut std::graph::expression& c) {
+        mut u32 left = std::graph::compile_compare(text, mut at, mut c)?;
+        while (std::graph::take(text, mut at, "&&")) {
+            u32 right = std::graph::compile_compare(text, mut at, mut c)?;
+            left = std::graph::add_part(mut c, std::graph::expression_kind::both, std::darray<u32>::from([left, right]));
+        }
+        return std::ok(left);
+    }
+
+    private std::result<u32, std::string> compile_compare(std::str text, mut usize& at, mut std::graph::expression& c) {
+        u32 left = std::graph::compile_sum(text, mut at, mut c)?;
+        std::array<std::static_str, 6> signs = ["<=", ">=", "==", "!=", "<", ">"];
+        for (std::static_str sign : signs) {
+            if (std::graph::take(text, mut at, sign)) {
+                u32 right = std::graph::compile_sum(text, mut at, mut c)?;
+                u32 made = std::graph::add_part(mut c, std::graph::expression_kind::compared, std::darray<u32>::from([left, right]));
+                c.parts[cast<usize>(made)].name = std::string::from(sign);
+                return std::ok(made);
+            }
+        }
+        return std::ok(left);
+    }
+
+    private std::result<u32, std::string> compile_sum(std::str text, mut usize& at, mut std::graph::expression& c) {
+        mut u32 left = std::graph::compile_product(text, mut at, mut c)?;
+        while (true) {
+            std::graph::skip_space(text, mut at);
+            if (at >= text.length()) { break; }
+            u8 ch = text.byte(at);
+            if (ch != 43 && ch != 45) { break; }
+            at += 1;
+            u32 right = std::graph::compile_product(text, mut at, mut c)?;
+            left = std::graph::add_part(mut c, std::graph::expression_kind::arithmetic, std::darray<u32>::from([left, right]));
+            c.parts[cast<usize>(left)].op = ch;
+        }
+        return std::ok(left);
+    }
+
+    private std::result<u32, std::string> compile_product(std::str text, mut usize& at, mut std::graph::expression& c) {
+        mut u32 left = std::graph::compile_unary(text, mut at, mut c)?;
+        while (true) {
+            std::graph::skip_space(text, mut at);
+            if (at >= text.length()) { break; }
+            u8 ch = text.byte(at);
+            if (ch != 42 && ch != 47 && ch != 37) { break; }
+            at += 1;
+            u32 right = std::graph::compile_unary(text, mut at, mut c)?;
+            left = std::graph::add_part(mut c, std::graph::expression_kind::arithmetic, std::darray<u32>::from([left, right]));
+            c.parts[cast<usize>(left)].op = ch;
+        }
+        return std::ok(left);
+    }
+
+    private std::result<u32, std::string> compile_unary(std::str text, mut usize& at, mut std::graph::expression& c) {
+        std::graph::skip_space(text, mut at);
+        if (at < text.length() && text.byte(at) == 45) {
+            at += 1;
+            u32 inner = std::graph::compile_unary(text, mut at, mut c)?;
+            return std::ok(std::graph::add_part(mut c, std::graph::expression_kind::negated, std::darray<u32>::from([inner])));
+        }
+        if (at < text.length() && text.byte(at) == 33 && !(at + 1 < text.length() && text.byte(at + 1) == 61)) {
+            at += 1;
+            u32 inner = std::graph::compile_unary(text, mut at, mut c)?;
+            return std::ok(std::graph::add_part(mut c, std::graph::expression_kind::opposite, std::darray<u32>::from([inner])));
+        }
+        mut u32 v = std::graph::compile_primary(text, mut at, mut c)?;
+        while (at < text.length()) {
+            if (text.byte(at) == 91) {
+                at += 1;
+                u32 index = std::graph::compile_or(text, mut at, mut c)?;
+                if (!std::graph::take(text, mut at, "]")) { return std::error(std::string::from("a [ without its ]")); }
+                v = std::graph::add_part(mut c, std::graph::expression_kind::indexed, std::darray<u32>::from([v, index]));
+                continue;
+            }
+            if (text.byte(at) != 46 || at + 1 >= text.length()) { break; }
+            u8 ch = text.byte(at + 1);
+            u8 part = if (ch == 120) { 0 } else if (ch == 121) { 1 } else if (ch == 122) { 2 } else if (ch == 119) { 3 } else { 9 };
+            if (part == 9) { break; }
+            v = std::graph::add_part(mut c, std::graph::expression_kind::component, std::darray<u32>::from([v]));
+            c.parts[cast<usize>(v)].op = part;
+            c.parts[cast<usize>(v)].name = std::string::from(text.slice(at + 1, at + 2));
+            at += 2;
+        }
+        return std::ok(v);
+    }
+
+    private std::result<u32, std::string> compile_primary(std::str text, mut usize& at, mut std::graph::expression& c) {
+        std::graph::skip_space(text, mut at);
+        if (at >= text.length()) { return std::error(std::string::from("the expression ends early")); }
+        u8 ch = text.byte(at);
+        // a vector or parentheses
+        if (ch == 40) {
+            at += 1;
+            mut std::darray<u32> parts = default;
+            parts.push(std::graph::compile_or(text, mut at, mut c)?);
+            while (std::graph::take(text, mut at, ",")) { parts.push(std::graph::compile_or(text, mut at, mut c)?); }
+            if (!std::graph::take(text, mut at, ")")) { return std::error(std::string::from("a ( without its )")); }
+            if (parts.length() == 1) { return std::ok(parts[0]); }
+            if (parts.length() > 4) { return std::error(std::string::from("a vector of more than 4 parts")); }
+            return std::ok(std::graph::add_part(mut c, std::graph::expression_kind::vector, move parts));
+        }
+        // a list
+        if (ch == 91) {
+            at += 1;
+            mut std::darray<u32> items = default;
+            if (!std::graph::take(text, mut at, "]")) {
+                items.push(std::graph::compile_or(text, mut at, mut c)?);
+                while (std::graph::take(text, mut at, ",")) { items.push(std::graph::compile_or(text, mut at, mut c)?); }
+                if (!std::graph::take(text, mut at, "]")) { return std::error(std::string::from("a [ without its ]")); }
+            }
+            return std::ok(std::graph::add_part(mut c, std::graph::expression_kind::list, move items));
+        }
+        // a map
+        if (ch == 123) {
+            at += 1;
+            mut std::darray<u32> pairs = default;
+            if (!std::graph::take(text, mut at, "}")) {
+                while (true) {
+                    pairs.push(std::graph::compile_or(text, mut at, mut c)?);
+                    if (!std::graph::take(text, mut at, ":")) { return std::error(std::string::from("a map's key without its : and value")); }
+                    pairs.push(std::graph::compile_or(text, mut at, mut c)?);
+                    if (!std::graph::take(text, mut at, ",")) { break; }
+                }
+                if (!std::graph::take(text, mut at, "}")) { return std::error(std::string::from("a { without its }")); }
+            }
+            return std::ok(std::graph::add_part(mut c, std::graph::expression_kind::map, move pairs));
+        }
+        // a text
+        if (ch == 34) {
+            usize start = at + 1;
+            mut usize end = start;
+            while (end < text.length() && text.byte(end) != 34) { end += 1; }
+            if (end >= text.length()) { return std::error(std::string::from("a text without its closing quote")); }
+            at = end + 1;
+            u32 made = std::graph::add_part(mut c, std::graph::expression_kind::constant, std::darray<u32>{});
+            c.parts[cast<usize>(made)].value = std::graph::value::of_text(text.slice(start, end));
+            return std::ok(made);
+        }
+        // a number
+        if ((ch >= 48 && ch <= 57) || ch == 46) {
+            usize start = at;
+            while (at < text.length()) {
+                u8 d = text.byte(at);
+                bool exponent_sign = (d == 43 || d == 45) && at > start && (text.byte(at - 1) == 101 || text.byte(at - 1) == 69);
+                if ((d >= 48 && d <= 57) || d == 46 || d == 101 || d == 69 || exponent_sign) { at += 1; } else { break; }
+            }
+            f64 number = match (text.slice(start, at).parse<f64>()) {
+                std::some(v) => v,
+                std::none => return std::error(std::format(f"\"{text.slice(start, at)}\" isn't a number")),
+            };
+            u32 made = std::graph::add_part(mut c, std::graph::expression_kind::constant, std::darray<u32>{});
+            c.parts[cast<usize>(made)].value = std::graph::value::number(number);
+            return std::ok(made);
+        }
+        // $parameter, @detail
+        if (ch == 36 || ch == 64) {
+            at += 1;
+            usize end = std::graph::name_end(text, at);
+            std::str name = text.slice(at, end);
+            at = end;
+            if (name.is_empty()) { return std::error(std::string::from("a $ or @ without a name")); }
+            u32 made = std::graph::add_part(mut c, if (ch == 64) { std::graph::expression_kind::detail } else { std::graph::expression_kind::parameter }, std::darray<u32>{});
+            c.parts[cast<usize>(made)].name = std::string::from(name);
+            return std::ok(made);
+        }
+        // true, false, a function
+        usize end = std::graph::name_end(text, at);
+        std::str name = text.slice(at, end);
+        if (name.is_empty()) { return std::error(std::format(f"\"{text.slice(at, at + 1)}\" can't start a value")); }
+        at = end;
+        if (name == "true" || name == "false" || name == "pi") {
+            u32 made = std::graph::add_part(mut c, std::graph::expression_kind::constant, std::darray<u32>{});
+            c.parts[cast<usize>(made)].value = std::graph::value::number(if (name == "true") { 1.0 } else if (name == "false") { 0.0 } else { 3.141592653589793 });
+            return std::ok(made);
+        }
+        if (!std::graph::take(text, mut at, "(")) { return std::error(std::format(f"\"{name}\" isn't known (a parameter is written ${name})")); }
+        mut std::darray<u32> args = default;
+        if (!std::graph::take(text, mut at, ")")) {
+            args.push(std::graph::compile_or(text, mut at, mut c)?);
+            while (std::graph::take(text, mut at, ",")) { args.push(std::graph::compile_or(text, mut at, mut c)?); }
+            if (!std::graph::take(text, mut at, ")")) { return std::error(std::format(f"{name}( without its )")); }
+        }
+        u32 made = std::graph::add_part(mut c, std::graph::expression_kind::called, move args);
+        c.parts[cast<usize>(made)].name = std::string::from(name);
+        return std::ok(made);
+    }
+
+    // `at` past spaces
+    private void skip_space(std::str text, mut usize& at) {
+        while (at < text.length() && (text.byte(at) == 32 || text.byte(at) == 9 || text.byte(at) == 10 || text.byte(at) == 13)) {
+            at += 1;
+        }
+    }
+
+    // `at` past `word` when it comes next (after spaces); whether it did. A < or > followed by = isn't taken alone
+    private bool take(std::str text, mut usize& at, std::str word) {
+        std::graph::skip_space(text, mut at);
+        if (at + word.length() > text.length() || text.slice(at, at + word.length()) != word) { return false; }
+        if (word.length() == 1 && (word == "<" || word == ">") && at + 1 < text.length() && text.byte(at + 1) == 61) { return false; }
+        at += word.length();
+        return true;
+    }
+
+    usize name_end(std::str text, usize from) {
+        mut usize at = from;
+        while (at < text.length()) {
+            u8 c = text.byte(at);
+            bool ok = (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95 || (at > from && c >= 48 && c <= 57);
+            if (!ok) { break; }
+            at += 1;
+        }
+        return at;
+    }
+
+    bool is_constant_word(std::str name) {
+        return name == "true" || name == "false" || name == "pi";
+    }
+
+    // Item `index` of the list `v` (a number, from 0), the value of key `index` of the map `v`, or part `index` of a vector
+    private std::result<std::graph::value, std::string> item_of(std::graph::value& v, std::graph::value& index) {
+        if (v.holds == std::graph::value_holds::map) {
+            return match (v.key_index(index)) {
+                std::some(i) => std::ok(v.items[i].clone()),
+                std::none => std::error(std::format(f"the map has no key {index.to_text().as_str()}")),
+            };
+        }
+        if (index.is_text() || index.is_container() || index.width != 1) { return std::error(std::string::from("an index must be a number")); }
+        f64 wanted = std::math::floor(index.numbers[0] + 0.5);
+        usize size = if (v.holds == std::graph::value_holds::list) { v.items.length() } else if (v.is_text()) { 0 } else { cast<usize>(v.width) };
+        if (wanted < 0.0 || wanted >= cast::round<f64>(size)) {
+            return std::error(std::format(f"index {std::graph::number_text(wanted).as_str()} of {size} items"));
+        }
+        usize i = cast::truncate<usize>(wanted);
+        if (v.holds == std::graph::value_holds::list) { return std::ok(v.items[i].clone()); }
+        return std::ok(std::graph::value::number(v.numbers[i]));
+    }
+
+    // `c` with item `at` (a list's index, which may be its count: one more; a map's key) set to `item`
+    private std::result<std::graph::value, std::string> with_item(std::graph::value& c, std::graph::value& at, std::graph::value& item) {
+        mut std::graph::value out = c.clone();
+        if (c.holds == std::graph::value_holds::map) {
+            if (at.is_container()) { return std::error(std::string::from("a map's key must be a number, a vector or a text")); }
+            match (c.key_index(at)) {
+                std::some(i) => { out.items[i] = item.clone(); },
+                std::none => {
+                    out.keys.push(at.clone());
+                    out.items.push(item.clone());
+                },
+            }
+            return std::ok(move out);
+        }
+        if (c.holds != std::graph::value_holds::list) { return std::error(std::string::from("set() works on a list or a map")); }
+        if (at.is_text() || at.is_container() || at.width != 1) { return std::error(std::string::from("an index must be a number")); }
+        f64 wanted = std::math::floor(at.numbers[0] + 0.5);
+        if (wanted < 0.0 || wanted > cast::round<f64>(c.items.length())) {
+            return std::error(std::format(f"index {std::graph::number_text(wanted).as_str()} of {c.items.length()} items"));
+        }
+        usize i = cast::truncate<usize>(wanted);
+        if (i == out.items.length()) { out.items.push(item.clone()); } else { out.items[i] = item.clone(); }
+        return std::ok(move out);
+    }
+
+    // The functions on lists and maps (count, sum, contains, append, set, remove, keys, values); none when `name` isn't one
+    private std::option<std::result<std::graph::value, std::string>> container_call(std::str name, std::span<std::graph::value> args) {
+        bool known = name == "count" || name == "sum" || name == "contains" || name == "append" || name == "set" || name == "remove"
+            || name == "keys" || name == "values";
+        if (!known) { return std::none; }
+        usize wanted = if (name == "set") { 3 } else if (name == "contains" || name == "append" || name == "remove") { 2 } else { 1 };
+        if (args.length() != wanted) { return std::some(std::error(std::format(f"{name}() takes {wanted} values"))); }
+        std::graph::value& c = args[0];
+        bool is_map = c.holds == std::graph::value_holds::map;
+        if (!c.is_container()) { return std::some(std::error(std::format(f"{name}() works on a list or a map"))); }
+        if (name == "count") { return std::some(std::ok(std::graph::value::number(cast::round<f64>(c.items.length())))); }
+        if (name == "sum") {
+            mut std::graph::value total = std::graph::value::number(0.0);
+            for (std::graph::value& item : c.items) {
+                total = match (std::graph::combine(total, item, 43)) {
+                    std::ok(t) => t.clone(),
+                    std::error(why) => return std::some(std::error(why.clone())),
+                };
+            }
+            return std::some(std::ok(move total));
+        }
+        if (name == "contains") {
+            if (is_map) { return std::some(std::ok(std::graph::value::number(if (c.key_index(args[1]).is_some()) { 1.0 } else { 0.0 }))); }
+            bool found = c.items.any([&args](std::graph::value& item) { return item.same_as(args[1]); });
+            return std::some(std::ok(std::graph::value::number(if (found) { 1.0 } else { 0.0 })));
+        }
+        if (name == "append") {
+            if (is_map) { return std::some(std::error(std::string::from("append() works on a list (a map: set(map, key, value))"))); }
+            mut std::graph::value out = c.clone();
+            out.items.push(args[1].clone());
+            return std::some(std::ok(move out));
+        }
+        if (name == "set") { return std::some(std::graph::with_item(c, args[1], args[2])); }
+        if (name == "remove") {
+            mut std::graph::value out = c.clone();
+            if (is_map) {
+                match (c.key_index(args[1])) {
+                    std::some(i) => {
+                        out.keys.remove(i);
+                        out.items.remove(i);
+                    },
+                    std::none => {},
+                }
+                return std::some(std::ok(move out));
+            }
+            std::graph::value& at = args[1];
+            if (at.is_text() || at.is_container() || at.width != 1) { return std::some(std::error(std::string::from("an index must be a number"))); }
+            f64 wanted_at = std::math::floor(at.numbers[0] + 0.5);
+            if (wanted_at < 0.0 || wanted_at >= cast::round<f64>(c.items.length())) {
+                return std::some(std::error(std::format(f"index {std::graph::number_text(wanted_at).as_str()} of {c.items.length()} items")));
+            }
+            out.items.remove(cast::truncate<usize>(wanted_at));
+            return std::some(std::ok(move out));
+        }
+        if (!is_map) { return std::some(std::error(std::format(f"{name}() works on a map"))); }
+        return std::some(std::ok(std::graph::value::list(if (name == "keys") { c.keys.clone() } else { c.items.clone() })));
+    }
+
+    // The functions on whole vectors (dot, cross, normalize, distance, rotate_y); none when `name` isn't one
+    private std::option<std::result<std::graph::value, std::string>> vector_call(std::str name, std::span<std::graph::value> args) {
+        bool known = name == "dot" || name == "cross" || name == "normalize" || name == "distance" || name == "rotate_y";
+        if (!known) { return std::none; }
+        usize wanted = if (name == "normalize") { 1 } else { 2 };
+        if (args.length() != wanted) { return std::some(std::error(std::format(f"{name}() takes {wanted} values"))); }
+        std::graph::value& a = args[0];
+        if (name == "normalize") {
+            mut f64 sum = 0.0;
+            for (u32 i : 0..a.width) { sum += a.numbers[cast<usize>(i)] * a.numbers[cast<usize>(i)]; }
+            f64 size = std::math::sqrt(sum);
+            mut std::graph::value out = a.clone();
+            if (size > 0.0) { for (u32 i : 0..a.width) { out.numbers[cast<usize>(i)] = a.numbers[cast<usize>(i)] / size; } }
+            return std::some(std::ok(move out));
+        }
+        std::graph::value& b = args[1];
+        if (name == "rotate_y") {
+            if (a.width != 3 || b.width != 1) { return std::some(std::error(std::string::from("rotate_y(vector of 3, degrees)"))); }
+            f64 c = std::math::cos(std::math::deg_f64(b.numbers[0]));
+            f64 s = std::math::sin(std::math::deg_f64(b.numbers[0]));
+            std::array<f64, 3> turned = [a.numbers[0] * c + a.numbers[2] * s, a.numbers[1], a.numbers[2] * c - a.numbers[0] * s];
+            return std::some(std::ok(std::graph::value::vector(turned.as_span())));
+        }
+        if (a.width != b.width) { return std::some(std::error(std::format(f"{name}() of vectors of different sizes"))); }
+        if (name == "cross") {
+            if (a.width != 3) { return std::some(std::error(std::string::from("cross() takes vectors of 3"))); }
+            std::array<f64, 3> out = [a.numbers[1] * b.numbers[2] - a.numbers[2] * b.numbers[1], a.numbers[2] * b.numbers[0] - a.numbers[0] * b.numbers[2],
+                a.numbers[0] * b.numbers[1] - a.numbers[1] * b.numbers[0]];
+            return std::some(std::ok(std::graph::value::vector(out.as_span())));
+        }
+        mut f64 sum = 0.0;
+        for (u32 i : 0..a.width) {
+            f64 x = a.numbers[cast<usize>(i)];
+            f64 y = b.numbers[cast<usize>(i)];
+            sum += if (name == "dot") { x * y } else { (x - y) * (x - y) };
+        }
+        return std::some(std::ok(std::graph::value::number(if (name == "dot") { sum } else { std::math::sqrt(sum) })));
+    }
+
+    // `a` (op) `b` part by part; + of texts joins them
+    private std::result<std::graph::value, std::string> combine(std::graph::value& a, std::graph::value& b, u8 op) {
+        if (a.is_container() || b.is_container()) {
+            return std::error(std::string::from("a list or a map doesn't combine with + - * /: use append(), set() or remove()"));
+        }
+
+        if (a.is_text() || b.is_text()) {
+            if (op != 43) { return std::error(std::string::from("only + works on texts")); }
+            std::string left = if (a.is_text()) { a.text.clone() } else { std::graph::bare_text(a) };
+            std::string right = if (b.is_text()) { b.text.clone() } else { std::graph::bare_text(b) };
+            return std::ok(std::graph::value::of_text(std::format(f"{left.as_str()}{right.as_str()}").as_str()));
+        }
+        if (a.width != b.width && a.width != 1 && b.width != 1) {
+            return std::error(std::format(f"a vector of {a.width} and one of {b.width} don't combine"));
+        }
+        u32 width = a.width.max(b.width);
+        mut std::graph::value out = std::graph::value{ .width = width };
+        for (u32 i : 0..width) {
+            f64 x = a.numbers[cast<usize>(if (a.width == 1) { 0 } else { i })];
+            f64 y = b.numbers[cast<usize>(if (b.width == 1) { 0 } else { i })];
+            out.numbers[cast<usize>(i)] = if (op == 43) { x + y } else if (op == 45) { x - y } else if (op == 42) { x * y }
+                else if (op == 47) { if (y == 0.0) { 0.0 } else { x / y } }
+                else { if (y == 0.0) { 0.0 } else { x - std::math::floor(x / y) * y } };
+        }
+        return std::ok(move out);
+    }
+
+    // A value written without quotes (numbers in a joined text)
+    private std::string bare_text(std::graph::value& v) {
+        if (v.is_text()) { return v.text.clone(); }
+        if (v.width == 1) { return std::graph::number_text(v.numbers[0]); }
+        return v.to_text();
+    }
+
+    // `a` (sign) `b`: numbers by their first parts (all parts for == and !=), texts by their bytes
+    private bool compare(std::graph::value& a, std::graph::value& b, std::str sign) {
+        if (a.is_text() || b.is_text() || a.is_container() || b.is_container()) {
+            bool same = a.same_as(b);
+            return if (sign == "!=") { !same } else { same && (sign == "==" || sign == "<=" || sign == ">=") };
+        }
+        if (sign == "==" || sign == "!=") {
+            mut bool same = a.width == b.width;
+            for (u32 i : 0..a.width.min(b.width)) { if (a.numbers[cast<usize>(i)] != b.numbers[cast<usize>(i)]) { same = false; } }
+            return if (sign == "==") { same } else { !same };
+        }
+        f64 x = a.numbers[0];
+        f64 y = b.numbers[0];
+        return if (sign == "<") { x < y } else if (sign == ">") { x > y } else if (sign == "<=") { x <= y } else { x >= y };
+    }
+
+    // The function `name` of `args`
+    private std::result<std::graph::value, std::string> call(std::str name, std::span<std::graph::value> args) {
+        match (std::graph::container_call(name, args)) {
+            std::some(r) => return move r,
+            std::none => {},
+        }
+        for (std::graph::value& a : args) {
+            if (a.is_container() && name != "if") { return std::error(std::format(f"{name}() of a list or a map")); }
+            if (a.is_text() && name != "if") { return std::error(std::format(f"{name}() of a text")); }
+        }
+        match (std::graph::vector_call(name, args)) {
+            std::some(r) => return move r,
+            std::none => {},
+        }
+        if (name == "if") {
+            if (args.length() != 3) { return std::error(std::string::from("if(condition, then, else)")); }
+            return std::ok(if (args[0].truth()) { args[1].clone() } else { args[2].clone() });
+        }
+        if (name == "length") {
+            if (args.length() != 1) { return std::error(std::string::from("length(vector)")); }
+            mut f64 sum = 0.0;
+            for (u32 i : 0..args[0].width) { sum += args[0].numbers[cast<usize>(i)] * args[0].numbers[cast<usize>(i)]; }
+            return std::ok(std::graph::value::number(std::math::sqrt(sum)));
+        }
+        if (name == "x" || name == "y" || name == "z" || name == "w") {
+            usize part = if (name == "x") { 0 } else if (name == "y") { 1 } else if (name == "z") { 2 } else { 3 };
+            if (args.length() != 1 || cast<usize>(args[0].width) <= part) { return std::error(std::format(f"{name}(vector)")); }
+            return std::ok(std::graph::value::number(args[0].numbers[part]));
+        }
+        // part by part
+        u32 wanted = if (name == "min" || name == "max" || name == "pow") { 2 } else if (name == "clamp" || name == "lerp") { 3 } else { 1 };
+        if (args.length() != cast<usize>(wanted)) { return std::error(std::format(f"{name}() takes {wanted} values")); }
+        mut u32 width = 1;
+        for (std::graph::value& a : args) {
+            if (a.width != 1 && width != 1 && a.width != width) { return std::error(std::format(f"{name}() of vectors of different sizes")); }
+            width = width.max(a.width);
+        }
+        mut std::graph::value out = std::graph::value{ .width = width };
+        for (u32 i : 0..width) {
+            mut std::array<f64, 3> x = [0.0, 0.0, 0.0];
+            for (usize k : 0..args.length()) { x[k] = args[k].numbers[cast<usize>(if (args[k].width == 1) { 0 } else { i })]; }
+            f64 r = if (name == "abs") { x[0].abs() } else if (name == "floor") { std::math::floor(x[0]) }
+                else if (name == "ceil") { std::math::ceil(x[0]) } else if (name == "round") { std::math::floor(x[0] + 0.5) }
+                else if (name == "sqrt") { std::math::sqrt(x[0].max(0.0)) } else if (name == "sin") { std::math::sin(std::math::deg_f64(x[0])) }
+                else if (name == "cos") { std::math::cos(std::math::deg_f64(x[0])) } else if (name == "tan") { std::math::tan(std::math::deg_f64(x[0])) }
+                else if (name == "min") { x[0].min(x[1]) } else if (name == "max") { x[0].max(x[1]) } else if (name == "pow") { std::math::pow(x[0], x[1]) }
+                else if (name == "clamp") { x[0].max(x[1]).min(x[2]) } else if (name == "lerp") { x[0] + (x[1] - x[0]) * x[2] }
+                else { return std::error(std::format(f"there is no function {name}()")); };
+            out.numbers[cast<usize>(i)] = r;
+        }
+        return std::ok(move out);
+    }
+
+    struct value {
+        static std::graph::value number(f64 v) {
+            mut std::graph::value out = std::graph::value{};
+            out.numbers[0] = v;
+            return out;
+        }
+
+        static std::graph::value vector(std::span<f64> parts) {
+            mut std::graph::value out = std::graph::value{ .width = cast::truncate<u32>(parts.length().min(4)) };
+            for (usize i : 0..parts.length().min(4)) { out.numbers[i] = parts[i]; }
+            return out;
+        }
+
+        static std::graph::value of_text(std::str t) {
+            return std::graph::value{ .width = 0, .text = std::string::from(t) };
+        }
+
+        static std::graph::value list(std::darray<std::graph::value> items) {
+            return std::graph::value{ .holds = std::graph::value_holds::list, .items = move items };
+        }
+
+        static std::graph::value map(std::darray<std::graph::value> keys, std::darray<std::graph::value> items) {
+            return std::graph::value{ .holds = std::graph::value_holds::map, .items = move items, .keys = move keys };
+        }
+
+        bool is_text() { return width == 0 && holds == std::graph::value_holds::one; }
+
+        bool is_container() { return holds != std::graph::value_holds::one; }
+
+        static std::graph::value of_handle(u64 handle) {
+            return std::graph::value{ .handle = handle };
+        }
+
+        bool same_as(std::graph::value& other) {
+            if (holds != other.holds || width != other.width || this.handle != other.handle) { return false; }
+            if (holds == std::graph::value_holds::one) {
+                if (width == 0) { return text.as_str() == other.text.as_str(); }
+                for (u32 i : 0..width) { if (numbers[cast<usize>(i)] != other.numbers[cast<usize>(i)]) { return false; } }
+                return true;
+            }
+            if (items.length() != other.items.length() || keys.length() != other.keys.length()) { return false; }
+            for (usize i : 0..items.length()) { if (!items[i].same_as(other.items[i])) { return false; } }
+            for (usize i : 0..keys.length()) { if (!keys[i].same_as(other.keys[i])) { return false; } }
+            return true;
+        }
+
+        std::option<usize> key_index(std::graph::value& key) {
+            return keys.position([&key](std::graph::value& k) { return k.same_as(key); });
+        }
+
+        bool truth() {
+            if (holds != std::graph::value_holds::one) { return !items.is_empty(); }
+            if (width == 0) { return !text.is_empty(); }
+            for (u32 i : 0..width) { if (numbers[cast<usize>(i)] != 0.0) { return true; } }
+            return false;
+        }
+
+        std::string to_text() {
+            if (holds != std::graph::value_holds::one) {
+                bool keyed = holds == std::graph::value_holds::map;
+                mut std::string out = std::string::from(if (keyed) { "{" } else { "[" });
+                for (usize i : 0..items.length()) {
+                    if (i > 0) { out.push_str(", "); }
+                    if (keyed) {
+                        out.push_str(keys[i].to_text().as_str());
+                        out.push_str(": ");
+                    }
+                    out.push_str(items[i].to_text().as_str());
+                }
+                out.push_str(if (keyed) { "}" } else { "]" });
+                return out;
+            }
+            if (width == 0) { return std::format(f"\"{text.as_str()}\""); }
+            if (width == 1) { return std::graph::number_text(numbers[0]); }
+            mut std::string out = std::string::from("(");
+            for (u32 i : 0..width) {
+                if (i > 0) { out.push_str(", "); }
+                out.push_str(std::graph::number_text(numbers[cast<usize>(i)]).as_str());
+            }
+            out.push_str(")");
+            return out;
+        }
+    }
+
+    std::graph::expression read_expression(std::str given) {
+        std::string pointed = std::graph::decimal_commas(given);
+        std::str text = pointed.as_str();
+        mut std::graph::expression c = default;
+        mut usize at = 0;
+        match (std::graph::compile_or(text, mut at, mut c)) {
+            std::ok(root) => {
+                c.root = root;
+                std::graph::skip_space(text, mut at);
+                if (at < text.length()) { c.error = std::format(f"\"{text.slice(at, text.length())}\" is left over"); }
+            },
+            std::error(why) => { c.error = move why; },
+        }
+        return move c;
+    }
+
+    std::result<std::graph::value, std::string> apply_part(std::graph::expression_kind kind, u8 op, std::str name, std::span<std::graph::value> args) {
+        match (kind) {
+            std::graph::expression_kind::either => {
+                return std::ok(std::graph::value::number(if (args[0].truth() || args[1].truth()) { 1.0 } else { 0.0 }));
+            },
+            std::graph::expression_kind::both => {
+                return std::ok(std::graph::value::number(if (args[0].truth() && args[1].truth()) { 1.0 } else { 0.0 }));
+            },
+            std::graph::expression_kind::compared => {
+                return std::ok(std::graph::value::number(if (std::graph::compare(args[0], args[1], name)) { 1.0 } else { 0.0 }));
+            },
+            std::graph::expression_kind::arithmetic => { return std::graph::combine(args[0], args[1], op); },
+            std::graph::expression_kind::negated => { return std::graph::combine(std::graph::value::number(0.0), args[0], 45); },
+            std::graph::expression_kind::opposite => { return std::ok(std::graph::value::number(if (args[0].truth()) { 0.0 } else { 1.0 })); },
+            std::graph::expression_kind::indexed => { return std::graph::item_of(args[0], args[1]); },
+            std::graph::expression_kind::component => {
+                std::graph::value& v = args[0];
+                u32 part = cast<u32>(op);
+                if (v.is_text() || v.is_container() || part >= v.width) { return std::error(std::format(f"\".{name}\" of a value without it")); }
+                return std::ok(std::graph::value::number(v.numbers[cast<usize>(part)]));
+            },
+            std::graph::expression_kind::vector => {
+                mut std::darray<f64> numbers = default;
+                for (std::graph::value& v : args) {
+                    if (v.is_text() || v.width != 1) { return std::error(std::string::from("a vector's parts must be numbers")); }
+                    numbers.push(v.numbers[0]);
+                }
+                return std::ok(std::graph::value::vector(numbers.as_span()));
+            },
+            std::graph::expression_kind::list => {
+                mut std::darray<std::graph::value> items = default;
+                for (std::graph::value& v : args) { items.push(v.clone()); }
+                return std::ok(std::graph::value::list(move items));
+            },
+            std::graph::expression_kind::map => {
+                mut std::graph::value made = std::graph::value::map(std::darray<std::graph::value>{}, std::darray<std::graph::value>{});
+                mut usize k = 0;
+                while (k + 1 < args.length()) {
+                    made = std::graph::with_item(made, args[k], args[k + 1])?;
+                    k += 2;
+                }
+                return std::ok(move made);
+            },
+            std::graph::expression_kind::called => { return std::graph::call(name, args); },
+            _ => { return std::error(std::string::from("a constant or a name has no part to work out")); },
+        }
+    }
+
+    bool is_expression(std::str text) {
+        mut bool quoted = false;
+        for (usize i : 0..text.length()) {
+            u8 c = text.byte(i);
+            if (c == 34) { quoted = !quoted; }
+            if (!quoted && (c == 36 || c == 64)) { return true; }
+        }
+        return false;
+    }
+
+    std::string number_text(f64 v) {
+        if (v == std::math::floor(v) && v.abs() < 1.0e15) { return std::format(f"{cast::truncate<i64>(v)}"); }
+        return std::format(f"{v}");
+    }
+
+    std::string decimal_commas(std::str text) {
+        mut std::string out = default;
+        mut i32 depth = 0;
+        mut bool quoted = false;
+        mut usize start = 0;
+        for (usize i : 0..text.length()) {
+            u8 c = text.byte(i);
+            if (c == 34) { quoted = !quoted; }
+            if (!quoted && (c == 40 || c == 91 || c == 123)) { depth += 1; }
+            if (!quoted && (c == 41 || c == 93 || c == 125)) { depth -= 1; }
+            bool digit_next = i + 1 < text.length() && text.byte(i + 1) >= 48 && text.byte(i + 1) <= 57;
+            if (!quoted && depth == 0 && c == 44 && digit_next) {
+                out.push_str(text.slice(start, i));
+                out.push_str(".");
+                start = i + 1;
+            }
+        }
+        out.push_str(text.slice(start, text.length()));
+        return out;
+    }
+
+    std::option<std::graph::value> read_plain(std::str given) {
+        std::string pointed = std::graph::decimal_commas(given);
+        std::str text = pointed.as_str();
+        std::str t = text.trim();
+        if (t == "true") { return std::some(std::graph::value::number(1.0)); }
+        if (t == "false") { return std::some(std::graph::value::number(0.0)); }
+        if (t.starts_with("[") || t.starts_with("{")) {
+            // a list or a map of plain values: read as the expressions read them, with no names to look up
+            return match (std::graph::evaluate(t, [](std::str name, bool detail) -> std::option<std::graph::value> { return std::none; })) {
+                std::ok(v) => std::some(v.clone()),
+                std::error(_) => std::none,
+            };
+        }
+        if (t.length() >= 2 && t.starts_with("\"") && t.ends_with("\"")) {
+            return std::some(std::graph::value::of_text(t.slice(1, t.length() - 1)));
+        }
+        if (t.starts_with("(") && t.ends_with(")")) {
+            mut std::darray<f64> parts = default;
+            for (std::str part : t.slice(1, t.length() - 1).split(',')) {
+                match (part.trim().parse<f64>()) {
+                    std::some(v) => parts.push(v),
+                    std::none => return std::none,
+                }
+            }
+            if (parts.length() < 2 || parts.length() > 4) { return std::none; }
+            return std::some(std::graph::value::vector(parts.as_span()));
+        }
+        return match (t.parse<f64>()) {
+            std::some(v) => std::some(std::graph::value::number(v)),
+            std::none => std::none,
+        };
+    }
+
+    template<type F>
+    std::result<std::graph::value, std::string> evaluate(std::str given, F lookup) {
+        std::graph::expression read = std::graph::read_expression(given);
+        return std::graph::evaluate_read(read, lookup);
+    }
+
+    template<type F>
+    std::result<std::graph::value, std::string> evaluate_read(std::graph::expression& e, F lookup) {
+        if (!e.error.is_empty()) { return std::error(e.error.clone()); }
+        if (e.parts.is_empty()) { return std::error(std::string::from("the expression ends early")); }
+        return std::graph::run_part(e, e.root, lookup);
+    }
+}

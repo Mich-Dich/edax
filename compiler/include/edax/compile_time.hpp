@@ -116,6 +116,7 @@ struct BuildTarget {
     // Edax targets: the directories of the shared Edax libraries it links (their modules are
     // compiled there, not here); set by the driver.
     std::vector<std::string>                 shared_library_dirs;
+    std::vector<std::string>                 shared_library_names;   // of each of those directories
     std::size_t                              dependency = 0;    // foreign: 1 + the dependency's index
     std::string                              base;              // the root its paths are relative to ("" = the project's)
     std::string                              generated_dir;     // `<build dir>/gen` of the build.ed that added it (g.output_path)

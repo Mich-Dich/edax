@@ -1,7 +1,11 @@
-// feature 10: braces are mandatory and assignment is not an expression.
+// feature 10: where braces are still needed, and assignment is not an expression.
 u32 main() {
     mut u32 x = 0;
-    if (x == 0) x = 1;   //~ error
+    u32 y = if (x == 0) 1 else 2;   //~ error[E2005]: expected '{' after 'if': an 'if' used as a value needs braces
+    if (x == 0)
+}                                   //~ error[E2005]: expected a statement or '{' after 'if'
+u32 other() {
+    mut u32 x = 0;
     if (x = 0) { }       //~ error
     x++;                 //~ error
     return 0;

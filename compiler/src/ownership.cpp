@@ -97,17 +97,22 @@ struct ViewBorrow {
 class Ownership {
 public:
     Ownership(sema::Program& program, DiagnosticEngine& diags)
-        : program_(program), diags_(diags), tc_(*program.types) {}
+        : program_(program), diags_(diags), tc_(*program.types) {
+        this_root_.name = "this";
+    }
 
     void run() {
         compute_singleton_effects();
         check_plugin_singletons();
+        if (shares_state_) note_touched_rows();
         for (auto& [name, m] : program_.modules) {
-            module_ = m.get();
+            module_          = m.get();
+            checks_own_code_ = !program_.shared_modules.contains(m.get());
             check_types_and_signatures(*m);
             if (m->header) walk_file(m->header->ast);
             if (m->source) walk_file(m->source->ast);
         }
+        checks_own_code_ = true;   // instances are made in the binary that uses them
         for (std::size_t i = 0; i < program_.instances.size(); ++i) {
             walk_instance(*program_.instances[i], *program_.instance_copies[i]);
         }
@@ -491,7 +496,7 @@ private:
             if (b->is_template && b->has_deferred_body()) return;
         }   // a compile_time constant lives as long as the program
         if (sources.empty() && has_singletons_) {   // `mut renderer& renderer()`: borrows a singleton's field
-            if (auto it = summaries_.find(body_of(&s)); it != summaries_.end() && it->second.returns) return;
+            if (auto it = summaries_.find(body_of(&s)); it != summaries_.end() && (it->second.returns || !it->second.returns_parts.empty())) return;
         }
         if (sources.empty()) {
             Diagnostic& d = error(DiagCode::E5012, f->result->span,
@@ -751,6 +756,186 @@ private:
         }
     }
 
+    // The end of what is evaluated before the change being checked: the value of an assignment, or the value
+    // arguments of a mut method call. A reference whose last use is in it no longer borrows (`x = f(r)`,
+    // `counts.insert(key, r + 1)`).
+    std::uint32_t evaluated_to_ = 0;
+
+    // The end of a call's arguments when all of them are copied before the call starts (two-phase), else 0: a
+    // reference or a view among them is still used while the method runs.
+    std::uint32_t copied_arguments_end(const CallExpr& c, const FunctionDecl& fn, const Symbol* owner) {
+        if (c.args.empty() || c.args.size() > fn.params.size() || (fn.is_template && !(owner && owner->template_of))) return 0;
+        for (std::size_t i = 0; i < c.args.size(); ++i) {
+            const Type* param = lower(*fn.params[i].type, owner);
+            if (!param || param->is(Kind::reference) || is_view(param) || !c.args[i]->type || is_view(types::strip_ref(c.args[i]->type))) return 0;
+        }
+        return c.args.back()->span.end;
+    }
+
+    // --- what a type's own methods change -------------------------------------------------------
+    // `this.step()` inside a method of the same type changes the fields that `step` changes, itself or
+    // through the methods it calls on `this`; the others stay free for references held meanwhile.
+    // Only for calls on `this`: from outside, a type's methods borrow all of the object, so what a
+    // caller may do never depends on a method's body.
+
+    using Path = std::vector<std::string>;
+
+    struct OwnWrites {
+        std::vector<Path>                fields;    // an empty path: all of `this`
+        std::vector<const FunctionDecl*> calls;     // the methods it calls on `this`
+        bool                             returns_mut = false;
+    };
+    std::unordered_map<const FunctionDecl*, OwnWrites> own_writes_;
+
+    // The method that `this.name(...)` runs when that is known here, or null: another receiver, or a
+    // method that a derived class may replace.
+    const FunctionDecl* own_method(const MemberExpr& callee) {
+        if (callee.arrow || callee.object->kind != ExprKind::this_) return nullptr;
+        const FunctionDecl* f = body_of(callee.symbol);
+        if (!f || !f->body || f->is_static || f->is_move || f->is_abstract || f->is_virtual || f->is_override) return nullptr;
+        return f;
+    }
+
+    const OwnWrites& own_writes(const FunctionDecl* f) {
+        auto [it, fresh] = own_writes_.try_emplace(f);
+        if (!fresh) return it->second;
+        OwnWrites out;
+        // What a `mut` method returns a reference to may be changed through it by the method's caller.
+        out.returns_mut = f->is_mut && f->result && (f->result->kind == TypeKind::tuple ||
+                                                     (f->result->kind == TypeKind::reference && f->result->as<ReferenceType>().is_mut));
+        for_each_part(*f->body, [&](Expr& e, bool write) { find_own_writes(e, write, out); });
+        if (f->body->tail && out.returns_mut) find_own_writes(*f->body->tail, true, out);
+        return own_writes_[f] = std::move(out);
+    }
+
+    // Every expression directly in a block, and whether its place is changed there.
+    static void for_each_part(BlockExpr& b, const std::function<void(Expr&, bool)>& visit) {
+        for (StmtPtr& st : b.statements) {
+            switch (st->kind) {
+            case StmtKind::variable:
+                if (auto& v = st->as<VariableStmt>(); v.init) visit(*v.init, makes_mut_reference(v));
+                break;
+            case StmtKind::assign:
+                visit(*st->as<AssignStmt>().target, true);
+                visit(*st->as<AssignStmt>().value, false);
+                break;
+            case StmtKind::discard: visit(*st->as<DiscardStmt>().value, false); break;
+            case StmtKind::destructure: visit(*st->as<DestructureStmt>().init, false); break;
+            case StmtKind::expression: visit(*st->as<ExprStmt>().expr, false); break;
+            case StmtKind::check:
+                if (Check& c = st->as<CheckStmt>().check; c.condition) visit(*c.condition, false);
+                break;
+            }
+        }
+        if (b.tail) visit(*b.tail, false);
+    }
+
+    void find_own_writes(Expr& e, bool write, OwnWrites& out) {
+        if (root_of(e) == &this_root_) {
+            if (write) {
+                Path path;
+                bool ended = false;
+                field_path(e, path, ended);
+                out.fields.push_back(std::move(path));
+            }
+            if (e.kind == ExprKind::this_) return;
+        }
+        auto visit = [&](Expr& x, bool w) { find_own_writes(x, w, out); };
+        switch (e.kind) {
+        case ExprKind::member: visit(*e.as<MemberExpr>().object, false); return;
+        case ExprKind::unary: {
+            auto& u = e.as<UnaryExpr>();
+            visit(*u.operand, write || u.op == UnaryOp::mut_marker || u.op == UnaryOp::address_of_mut || u.op == UnaryOp::move);
+            return;
+        }
+        case ExprKind::call: {
+            auto& c = e.as<CallExpr>();
+            if (c.callee->kind == ExprKind::member) {
+                auto& me = c.callee->as<MemberExpr>();
+                if (const FunctionDecl* own = own_method(me)) {
+                    if (own->is_mut) out.calls.push_back(own);
+                } else {
+                    const FunctionDecl* fn      = me.symbol ? me.symbol->function() : nullptr;
+                    const Type*         t       = types::strip_ref(me.object->type);
+                    bool                unknown = !me.symbol && (!t || t->is_unknown());
+                    visit(*me.object, unknown || (fn && !fn->is_static && (fn->is_mut || fn->is_move)) ||
+                                          (!me.symbol && types::is_mutating_library_method(t, me.name.segments.back().name)));
+                }
+            } else {
+                visit(*c.callee, false);
+            }
+            for (ExprPtr& a : c.args) visit(*a, false);
+            if (c.wrapped) for_each_part(*c.wrapped, visit);
+            return;
+        }
+        case ExprKind::lambda: {
+            auto& l = e.as<LambdaExpr>();
+            for (Capture& cap : l.captures) {
+                if (cap.init) visit(*cap.init, cap.kind == CaptureKind::mut_ref);
+            }
+            for_each_part(*l.body, visit);
+            return;
+        }
+        case ExprKind::cast: visit(*e.as<CastExpr>().operand, casts_to_mut(e.as<CastExpr>())); return;
+        case ExprKind::return_:
+            if (e.as<ReturnExpr>().value) visit(*e.as<ReturnExpr>().value, out.returns_mut);
+            return;
+        case ExprKind::tuple: for_each_child(e, [&](Expr& x) { visit(x, write); }); return;
+        case ExprKind::block: for_each_part(e.as<BlockExpr>(), visit); return;
+        case ExprKind::for_: {
+            auto& f = e.as<ForExpr>();
+            if (f.unrolled) {
+                for (BlockPtr& copy : f.copies) for_each_part(*copy, visit);
+                return;
+            }
+            visit(*f.iterable, f.is_mut || (f.type && f.type->kind == ast::TypeKind::reference && f.type->as<ReferenceType>().is_mut));
+            for_each_part(*f.body, visit);
+            return;
+        }
+        default: for_each_child(e, [&](Expr& x) { visit(x, false); }); return;
+        }
+    }
+
+    // `this.method()` while something borrows a field that the method changes.
+    void check_own_call(const FunctionDecl& method, Span span) {
+        std::vector<std::pair<const FunctionDecl*, std::string>> queue{{&method, method.name}};
+        std::set<const FunctionDecl*>                            seen{&method};
+        for (std::size_t i = 0; i < queue.size(); ++i) {
+            auto [f, chain]      = queue[i];
+            const OwnWrites& own = own_writes(f);
+            for (const Path& path : own.fields) {
+                if (own_conflict(method, path, chain, span)) return;
+            }
+            for (const FunctionDecl* next : own.calls) {
+                if (seen.insert(next).second) queue.push_back({next, chain + " -> " + next->name});
+            }
+        }
+    }
+
+    bool own_conflict(const FunctionDecl& method, const Path& changed, const std::string& chain, Span span) {
+        auto report = [&](DiagCode code, std::string_view holder, Span held_at) {
+            if (silent_ != 0 || !reported_.insert({&this_root_, span.begin}).second) return true;
+            Diagnostic& d = error(code, span, std::format("'{}' changes '{}', which '{}' refers to", method.name,
+                                                          place_text(Effect{&this_root_, changed, true}), holder),
+                                  "changes a borrowed field");
+            note(d, std::format("'{}' borrows it here", holder), held_at);
+            note(d, std::format("through {}", chain));
+            return true;
+        };
+        for (const ViewBorrow& v : frame_.views) {
+            if (v.root == &this_root_ && view_active(v, span) && overlaps(v.path, changed)) return report(DiagCode::E5022, v.holder->name, v.at);
+        }
+        for (const LoopContext& l : frame_.loops) {
+            if (l.borrowed == &this_root_ && overlaps(l.path, changed)) return report(DiagCode::E5021, l.var, l.span);
+        }
+        for (const Borrow& b : frame_.borrows) {
+            if (b.root == &this_root_ && span.begin > b.decl.end && std::max(span.begin, evaluated_to_) < b.live_end && overlaps(b.path, changed)) {
+                return report(DiagCode::E5022, b.ref->name, b.decl);
+            }
+        }
+        return false;
+    }
+
     void mutation(const Symbol* root, Span span, std::string_view action, const Expr* place = nullptr) {
         if (!root) return;
         for (const ViewBorrow& v : frame_.views) {
@@ -771,7 +956,7 @@ private:
         }
         for (const Borrow& b : frame_.borrows) {
             if (!overlaps(b.path, changed)) continue;
-            if (b.root == root && span.begin > b.decl.end && span.begin < b.live_end) {
+            if (b.root == root && span.begin > b.decl.end && std::max(span.begin, evaluated_to_) < b.live_end) {
                 Diagnostic& d = error(DiagCode::E5022, span,
                                       std::format("cannot {} '{}' while '{}' refers to it", action, root->name, b.ref->name),
                                       "still borrowed");
@@ -954,6 +1139,16 @@ private:
             if (u.op == UnaryOp::move || u.op == UnaryOp::mut_marker) return borrows_of(*u.operand);
             return out;
         }
+        case ExprKind::cast: {   // `cast::dynamic<T&>(x)`: a reference to the same object
+            const auto& c = e.as<CastExpr>();
+            if (c.variant != "dynamic") return out;
+            if (const Symbol* root = root_of(*c.operand)) {
+                out.push_back({root, casts_to_mut(c)});
+                add_holder(root);
+                return out;
+            }
+            return temporary_sources(*c.operand);
+        }
         case ExprKind::call: {
             const auto& c = e.as<CallExpr>();
             if (!c.type || !is_view(c.type) || c.type->is(Kind::reference)) return out;
@@ -962,7 +1157,7 @@ private:
                 const FunctionDecl* fn = me.symbol ? me.symbol->function() : nullptr;
                 if (fn && !fn->is_static) {
                     const Symbol* root = root_of(*me.object);
-                    if (root && root != &this_root_) out.push_back({root, fn->is_mut});
+                    if (root) out.push_back({root, fn->is_mut});
                     if (root) add_holder(root);
                     if (!root) {   // a method of a temporary view: `list.as_mut_span().chunks(n)`
                         for (auto b : borrows_of(*me.object)) out.push_back(b);
@@ -980,7 +1175,6 @@ private:
                     const Type* pt = fn->params[i].symbol ? fn->params[i].symbol->type : nullptr;
                     if (!pt || !pt->is(Kind::reference)) continue;
                     if (const Symbol* root = root_of(*c.args[i])) {
-                        if (root == &this_root_) continue;
                         out.push_back({root, pt->is_mut});
                         add_holder(root);
                     } else {
@@ -991,8 +1185,10 @@ private:
             // A function's view result borrows what its view arguments borrow (spec 12):
             // `std::thread::spawn([&x]() { ... })`. With several view arguments it may borrow from
             // any of them (`spawn(options{ .name = ... }, [mut &x]() { ... })`), so all of them count.
+            // A `std::str` can't be where a reference to an object comes from: `find(name.as_str())`.
+            bool objects = refers_to_objects(c.type);
             for (const ExprPtr& a : c.args) {
-                if (a->type && is_view(a->type)) {
+                if (a->type && is_view(a->type) && !(objects && types::strip_ref(a->type)->external_base() == "std::str")) {
                     for (auto b : borrows_of(*a)) out.push_back(b);
                 }
             }
@@ -1000,6 +1196,25 @@ private:
         }
         default: return out;
         }
+    }
+
+    // Whether the only thing `t` borrows is an object of a struct, class or enum: `T&`, `std::option<T&>`.
+    bool refers_to_objects(const Type* t, int depth = 0) {
+        if (!t || depth > 4) return false;
+        if (t->is(Kind::reference)) return t->inner && t->inner->is(Kind::user) && !is_view(t->inner);
+        const std::vector<const Type*>* args = nullptr;
+        if (std::string_view base = t->external_base(); base == "std::option" || base == "std::result") args = tc_.external_args(t);
+        if (t->is(Kind::user) && t->symbol->template_of && t->symbol->ns == "std" && (t->symbol->template_of->name == "option" || t->symbol->template_of->name == "result")) {
+            args = &t->symbol->template_args;
+        }
+        if (!args || args->empty()) return false;
+        return std::all_of(args->begin(), args->end(), [&](const Type* a) { return !is_view(a) || refers_to_objects(a, depth + 1); }) &&
+               std::any_of(args->begin(), args->end(), [&](const Type* a) { return is_view(a); });
+    }
+
+    // Whether `cast::dynamic<mut T&>(...)`.
+    static bool casts_to_mut(const CastExpr& c) {
+        return c.variant == "dynamic" && c.target && c.target->kind == TypeKind::reference && c.target->as<ReferenceType>().is_mut;
     }
 
     // What a method the compiler provides (`expect`, `value_or` of option and result) passes on
@@ -1038,7 +1253,6 @@ private:
         const FunctionDecl* fn = me.symbol ? me.symbol->function() : nullptr;
         if (!fn || fn->is_static) return {};
         if (const Symbol* root = root_of(*me.object)) {
-            if (root == &this_root_) return {};
             std::vector<std::pair<const Symbol*, bool>> out{{root, fn->is_mut}};
             for (const ViewBorrow& v : frame_.views) {
                 if (v.holder == root) out.push_back({v.root, v.exclusive});
@@ -1048,23 +1262,62 @@ private:
         return borrows_of(*me.object);
     }
 
+    // Whether `holder` borrows until its scope ends: its destructor may use what it borrows. A reference
+    // destroys nothing. A loop's variable borrows for the whole loop, which reads the container again
+    // for each element.
+    bool held_to_scope_end(const Symbol* holder) {
+        if (loop_holders_.contains(holder)) return true;
+        return !(holder->type && holder->type->is(Kind::reference)) && destroys_borrowed(types::strip_ref(holder->type));
+    }
+
+    // Whether destroying a value of view type `t` may use what it borrows: its written destructor may, and
+    // those of its fields that borrow. A string next to a reference in a struct is no reason.
+    bool destroys_borrowed(const Type* t, int depth = 0) {
+        if (!t || depth > 20 || !drops(t)) return false;
+        const Symbol* s = t->is(Kind::user) ? t->symbol : nullptr;
+        if (!s || s->template_of || (s->kind != SymbolKind::struct_ && s->kind != SymbolKind::class_) || s->base_class()) return true;
+        for (const Symbol* m : s->member_order) {
+            if (m->kind == SymbolKind::method && m->function() && m->function()->is_destructor) return true;
+            if (m->kind != SymbolKind::field || m->is_static) continue;
+            const Type* ft = lower(*m->decl->as<VariableDecl>().type, m);
+            if (ft && !ft->is(Kind::reference) && is_view(ft) && destroys_borrowed(ft, depth + 1)) return true;
+        }
+        return false;
+    }
+
+    // The field of `root` that `value` comes from: `bodies` for `this.bodies.get_mut(e).expect("a body")`; empty
+    // when it isn't known (an argument, a local that holds a view).
+    std::vector<std::string> made_from(const Expr& value, const Symbol* root) {
+        const Expr* at = &value;
+        while (true) {
+            if (at->kind == ExprKind::unary && (at->as<UnaryExpr>().op == UnaryOp::move || at->as<UnaryExpr>().op == UnaryOp::mut_marker)) {
+                at = at->as<UnaryExpr>().operand.get();
+            } else if (at->kind == ExprKind::cast) {
+                at = at->as<CastExpr>().operand.get();
+            } else if (at->kind == ExprKind::call && at->as<CallExpr>().callee->kind == ExprKind::member) {
+                for (const ExprPtr& a : at->as<CallExpr>().args) {
+                    if (root_of(*a) == root && a->type && (is_view(a->type) || copy_kind(a->type) != Copy::yes)) return {};   // it may come from there
+                }
+                at = at->as<CallExpr>().callee->as<MemberExpr>().object.get();
+            } else {
+                break;
+            }
+        }
+        std::vector<std::string> path;
+        bool                     ended = false;
+        if (root_of(*at) == root) field_path(*at, path, ended);
+        return path;
+    }
+
     // `holder` (declared at `at`) now borrows what `value` borrows.
     void hold(const Symbol* holder, const Expr& value, Span at) {
         if (!holder) return;
         int depth = holder_depth_.contains(holder) ? holder_depth_[holder] : frame_.depth;
-        bool to_end = drops(types::strip_ref(holder->type));
+        bool to_end = held_to_scope_end(holder);
         // A view of a field borrows that field only: `t.position.as_mut_span()` leaves `t.velocity` free.
-        const Symbol*            receiver_root = nullptr;
-        std::vector<std::string> receiver_path;
-        const Expr*              made = &value;
+        const Expr* made = &value;
         while (made->kind == ExprKind::unary && (made->as<UnaryExpr>().op == UnaryOp::move || made->as<UnaryExpr>().op == UnaryOp::mut_marker)) {
             made = made->as<UnaryExpr>().operand.get();
-        }
-        if (made->kind == ExprKind::call && made->as<CallExpr>().callee->kind == ExprKind::member) {
-            const Expr& object = *made->as<CallExpr>().callee->as<MemberExpr>().object;
-            receiver_root      = root_of(object);
-            bool ended         = false;
-            field_path(object, receiver_path, ended);
         }
         for (auto [root, exclusive] : borrows_of(value)) {
             if (root == holder || is_singleton(root)) continue;   // a singleton's fields: hold_singletons
@@ -1072,9 +1325,84 @@ private:
                 return v.holder == holder && v.root == root && v.at.begin == at.begin;
             });
             if (!known) {
-                frame_.views.push_back(ViewBorrow{holder, root, exclusive, at, to_end, depth, root == receiver_root ? receiver_path
-                                                                                                                    : std::vector<std::string>{}});
+                frame_.views.push_back(ViewBorrow{holder, root, exclusive, at, to_end, depth, made_from(*made, root)});
             }
+            // Through a reference (`T& m = list[0]; auto l = m.view();`): what that one borrows, too
+            std::vector<Borrow> through;
+            for (const Borrow& b : frame_.borrows) {
+                if (b.ref == root && !is_singleton(b.root)) through.push_back(b);
+            }
+            for (Borrow& b : through) frame_.views.push_back(ViewBorrow{holder, b.root, exclusive && b.exclusive, at, to_end, depth, std::move(b.path)});
+        }
+        hold_parts(holder, value, at);
+    }
+
+    // The references given to a view as it is made: the fields of `context{ .world = w, .events = r }`, the payload
+    // of `std::some(list[0])` where a reference is wanted, a tuple's elements.
+    void hold_parts(const Symbol* holder, const Expr& value, Span at) {
+        auto part = [&](const Expr& given, const Type* wanted) {
+            if (!wanted) return;
+            if (wanted->is(Kind::reference)) hold_place(holder, given, wanted->is_mut, at);
+            else if (is_view(wanted)) {
+                hold(holder, given, at);
+                if (has_singletons_) hold_singletons(holder, given, at);   // `.name = state.name.as_str()`
+            }
+        };
+        const Type* t = types::strip_ref(value.type);
+        switch (value.kind) {
+        case ExprKind::unary:
+            if (value.as<UnaryExpr>().op == UnaryOp::move) hold_parts(holder, *value.as<UnaryExpr>().operand, at);
+            return;
+        case ExprKind::struct_literal:
+            if (!t || !t->is(Kind::user)) return;
+            for (const FieldInit& f : value.as<StructLiteralExpr>().fields) {
+                auto it = t->symbol->members.find(f.name);
+                if (it != t->symbol->members.end()) part(*f.value, lower(*it->second.front()->decl->as<VariableDecl>().type, it->second.front()));
+            }
+            return;
+        case ExprKind::tuple:
+            if (!t || !t->is(Kind::tuple)) return;
+            for (std::size_t i = 0; i < value.as<TupleExpr>().elements.size() && i < t->args.size(); ++i) part(*value.as<TupleExpr>().elements[i], t->args[i]);
+            return;
+        case ExprKind::call: {   // `std::some(place)`, `std::ok(place)`
+            const auto& c = value.as<CallExpr>();
+            if (c.args.size() != 1 || c.callee->kind != ExprKind::path || !t || !t->is(Kind::user) || t->symbol->kind != SymbolKind::enum_) return;
+            const auto& segments = c.callee->as<PathExpr>().path.segments;
+            for (const Symbol* a : t->symbol->member_order) {
+                if (!segments.empty() && a->name == segments.back().name && a->alternative && a->alternative->payload) {
+                    part(*c.args[0], lower(*a->alternative->payload, a));
+                }
+            }
+            return;
+        }
+        default: return;
+        }
+    }
+
+    // `holder` keeps a reference to `place`.
+    void hold_place(const Symbol* holder, const Expr& place, bool exclusive, Span at) {
+        int  depth  = holder_depth_.contains(holder) ? holder_depth_[holder] : frame_.depth;
+        bool to_end = held_to_scope_end(holder);
+        auto add    = [&](const Symbol* root, bool mut, std::vector<std::string> path) {
+            if (root != holder) frame_.views.push_back(ViewBorrow{holder, root, mut, at, to_end, depth, std::move(path)});
+        };
+        if (const Symbol* root = root_of(place)) {
+            std::vector<std::string> path;
+            bool                     ended = false;
+            field_path(place, path, ended);
+            add(root, exclusive, std::move(path));
+            std::vector<ViewBorrow> held;   // through a reference or a view: what that one borrows, too
+            for (const Borrow& b : frame_.borrows) {
+                if (b.ref == root) held.push_back(ViewBorrow{holder, b.root, exclusive && b.exclusive, at, to_end, depth, b.path});
+            }
+            for (const ViewBorrow& v : frame_.views) {
+                if (v.holder == root) held.push_back(ViewBorrow{holder, v.root, exclusive && v.exclusive, at, to_end, depth, v.path});
+            }
+            frame_.views.insert(frame_.views.end(), held.begin(), held.end());
+        } else if (std::optional<Effect> p = singleton_place(place)) {
+            add(p->root, exclusive || p->write, p->path);
+        } else {
+            for (const auto& [from, mut] : temporary_sources(place)) add(from, exclusive && mut, made_from(place, from));
         }
     }
 
@@ -1093,7 +1421,7 @@ private:
         if (frame_.state.moved.count(v.holder)) return false;   // joined, consumed or moved away
         if (v.to_scope_end) return true;
         auto it = frame_.live_end.find(v.holder);
-        return it != frame_.live_end.end() && span.begin < it->second;
+        return it != frame_.live_end.end() && std::max(span.begin, evaluated_to_) < it->second;
     }
 
     void view_conflict(const ViewBorrow& v, Span span, std::string_view action) {
@@ -1153,19 +1481,13 @@ private:
                 if (t && !t->is(Kind::reference) && is_view(t) && v.init) hold(v.symbol, *v.init, v.span);
                 if (t && !t->is(Kind::reference) && v.init && has_singletons_) hold_singletons(v.symbol, *v.init, v.span);
                 if (t && t->is(Kind::reference) && v.init) {
-                    if (const Symbol* root = root_of(*v.init); root && root != &this_root_) {
-                        Borrow b{v.symbol, root, v.span, frame_.live_end[v.symbol]};
-                        // A reference to a field borrows that field only: `mut T& r = st.items[0];`
-                        // leaves `st.count` free (spec 34).
-                        bool ended = false;
-                        field_path(*v.init, b.path, ended);
-                        b.exclusive = t->is_mut;
-                        frame_.borrows.push_back(std::move(b));
+                    if (const Symbol* root = root_of(*v.init); root) {
+                        borrow_place(v.symbol, *v.init, root, v.span, t->is_mut);
                     } else if (std::optional<Effect> place = singleton_place(*v.init)) {   // `mut renderer& r = renderer();`
                         frame_.borrows.push_back(Borrow{v.symbol, place->root, v.span, frame_.live_end[v.symbol], place->path, t->is_mut});
                     } else if (!root) {
                         for (const auto& source : reference_sources(*v.init)) {
-                            if (source.first != &this_root_) frame_.borrows.push_back(Borrow{v.symbol, source.first, v.span, frame_.live_end[v.symbol]});
+                            frame_.borrows.push_back(Borrow{v.symbol, source.first, v.span, frame_.live_end[v.symbol], made_from(*v.init, source.first)});
                         }
                     }
                 }
@@ -1176,6 +1498,7 @@ private:
             auto& a = s.as<AssignStmt>();
             walk(*a.value);
             const Symbol* target_local = local_of(*a.target);
+            evaluated_to_ = a.value->span.end;
             if (a.op == TokenKind::eq && target_local) {
                 mutation(target_local, a.target->span, "assign to");
                 if (frame_.state.must_alive.count(target_local)) {
@@ -1193,6 +1516,7 @@ private:
                          "take the old value out first and consume it: 'consume(std::replace(mut place, new_value));'");
                 }
             }
+            evaluated_to_ = 0;
             if (a.op == TokenKind::eq) consume(*a.value, a.target->type);
             return;
         }
@@ -1268,6 +1592,7 @@ private:
         case ExprKind::cast: {
             auto& c = e.as<CastExpr>();
             walk(*c.operand);
+            if (casts_to_mut(c)) mutation(root_of(*c.operand), c.operand->span, "cast to a mutable reference", c.operand.get());
             if (c.variant.empty()) consume(*c.operand, nullptr);   // `cast<meters>(x)`, `cast<path>(move p)` take the value (spec 34)
             return;
         }
@@ -1340,8 +1665,12 @@ private:
             for (MatchArm& arm : m.arms) {
                 frame_.state = before;
                 forget_bindings(*arm.pattern);   // fresh bindings in every arm (and iteration)
+                std::size_t borrows = frame_.borrows.size();
+                borrow_bindings(*arm.pattern, *m.scrutinee);
                 if (arm.guard) walk(*arm.guard);
                 walk(*arm.body);
+                frame_.borrows.resize(borrows);
+                std::erase_if(frame_.views, [&](const ViewBorrow& v) { return v.depth > frame_.depth; });
                 after = merge(after, frame_.state);
             }
             if (!m.arms.empty()) frame_.state = after;
@@ -1379,7 +1708,6 @@ private:
             bool          by_ref   = f.symbol && f.symbol->type ? f.symbol->type->is(Kind::reference)   // `auto` too
                                                                   : f.type->kind == TypeKind::reference;
             if (by_ref) borrowed = root_of(*f.iterable);
-            if (borrowed == &this_root_) borrowed = nullptr;
             if (f.drain_symbol && (by_ref || !f.symbol || !f.symbol->type || copy_kind(f.symbol->type) != Copy::no)) {
                 f.drain_symbol = nullptr;   // copies of the elements are enough
                 f.next_symbol  = nullptr;
@@ -1393,12 +1721,12 @@ private:
                                  types::to_string(f.symbol->type), types::to_string(f.symbol->type)));
             }
             bool is_mut = by_ref && f.symbol && f.symbol->type ? f.symbol->type->is_mut : by_ref && f.type->as<ReferenceType>().is_mut;
-            loop_path_.clear();
+            Path path;
             if (borrowed) {   // `for (f32& v : w.b)` borrows w.b, not w.a (spec 34)
                 bool ended = false;
-                field_path(*f.iterable, loop_path_, ended);
+                field_path(*f.iterable, path, ended);
             }
-            walk_loop(nullptr, *f.body, f.symbol, borrowed, is_mut, e.span, f.name, false);
+            walk_loop(nullptr, *f.body, f.symbol, borrowed, is_mut, e.span, f.name, false, std::move(path));
             if (f.symbol) {   // the loop variable is gone after the loop, and so is what it borrowed
                 std::erase_if(frame_.views, [&](const ViewBorrow& v) { return v.holder == f.symbol; });
             }
@@ -1453,7 +1781,6 @@ private:
     }
 
     const Expr* place_ = nullptr;   // the member or index expression whose root is being walked
-    std::vector<std::string> loop_path_;   // the place the next loop borrows
 
     // Whether `place` (null: the whole variable) can reach what the loop `l` borrows.
     bool reaches_loop(const LoopContext& l, const Expr* place) {
@@ -1474,6 +1801,62 @@ private:
             return;
         case PatternKind::struct_:
             for (const FieldPattern& f : p.as<StructPattern>().fields) note_place_bindings(*f.pattern, place);
+            return;
+        default: return;
+        }
+    }
+
+    // `ref`, declared at `at`, refers to `place`, rooted in `root`. A reference to a field borrows that
+    // field only: `mut T& r = st.items[0];` leaves `st.count` free (spec 34). When `root` is itself a
+    // reference or a view, `ref` also borrows what that one borrows, and may outlive its last use.
+    void borrow_place(const Symbol* ref, const Expr& place, const Symbol* root, Span at, bool exclusive) {
+        std::uint32_t live_end = frame_.live_end[ref];
+        Borrow        direct{ref, root, at, live_end};
+        bool          ended = false;
+        field_path(place, direct.path, ended);
+        direct.exclusive = exclusive;
+        std::vector<Borrow> all{std::move(direct)};
+        for (const Borrow& b : frame_.borrows) {
+            if (b.ref == root) all.push_back(Borrow{ref, b.root, at, live_end, b.path, exclusive && b.exclusive});
+        }
+        for (const ViewBorrow& v : frame_.views) {
+            if (v.holder == root) all.push_back(Borrow{ref, v.root, at, live_end, v.path, exclusive && v.exclusive});
+        }
+        for (Borrow& b : all) frame_.borrows.push_back(std::move(b));
+    }
+
+    // A binding of `match (scrutinee)` refers into the matched value while the arm runs, as a named
+    // reference would: the place stays borrowed until the binding's last use. A copy type matched
+    // without `mut` is copied out and borrows nothing. A binding that is itself a reference or a view
+    // (`match (map.get_mut(k)) { std::some(v) => ... }`) borrows what the matched value borrows.
+    void borrow_bindings(const Pattern& p, const Expr& scrutinee) {
+        switch (p.kind) {
+        case PatternKind::binding: {
+            const Symbol* b = p.as<BindingPattern>().symbol;
+            if (!b || !b->type) return;
+            bool copied = copy_kind(b->type) == Copy::yes;
+            if (b->type->is(Kind::reference) || is_view(b->type)) {
+                holder_depth_[b] = frame_.depth + 1;
+                hold(b, scrutinee, p.span);
+                if (has_singletons_ && !root_of(scrutinee)) {
+                    if (std::optional<Effect> place = singleton_place(scrutinee)) {
+                        frame_.borrows.push_back(Borrow{b, place->root, p.span, frame_.live_end[b], place->path, place->write});
+                    }
+                }
+                if (b->type->is(Kind::reference)) return;
+            }
+            const Symbol* root   = root_of(scrutinee);
+            bool          is_mut = scrutinee.kind == ExprKind::unary && scrutinee.as<UnaryExpr>().op == UnaryOp::mut_marker;
+            if (scrutinee.kind == ExprKind::unary && !is_mut) return;   // `move x`: the parts are the arm's own
+            if (!root || (!is_mut && copied)) return;
+            borrow_place(b, scrutinee, root, p.span, is_mut);
+            return;
+        }
+        case PatternKind::enum_alternative:
+            if (p.as<EnumPattern>().payload) borrow_bindings(*p.as<EnumPattern>().payload, scrutinee);
+            return;
+        case PatternKind::struct_:
+            for (const FieldPattern& f : p.as<StructPattern>().fields) borrow_bindings(*f.pattern, scrutinee);
             return;
         default: return;
         }
@@ -1502,7 +1885,7 @@ private:
     }
 
     void walk_loop(Expr* cond, BlockExpr& body, const Symbol* loop_var, const Symbol* borrowed, bool borrow_mut,
-                   Span span, std::string var, bool forever) {
+                   Span span, std::string var, bool forever, Path path = {}) {
         State pre   = frame_.state;
         State entry = pre;
         // Find the state at the loop head by iterating to a fixpoint without reporting,
@@ -1528,8 +1911,7 @@ private:
         ctx.depth      = frame_.depth;
         ctx.borrowed   = borrowed;
         ctx.borrow_mut = borrow_mut;
-        ctx.path       = std::move(loop_path_);
-        loop_path_.clear();
+        ctx.path       = std::move(path);
         ctx.span       = span;
         ctx.var        = std::move(var);
         frame_.loops.push_back(ctx);
@@ -1567,7 +1949,14 @@ private:
                 mut_receiver = true;
                 mutation(receiver, me.object->span, std::format("call '{}' on", me.name.segments.back().name), me.object.get());
             }
-            if (fn && fn->is_mut) {
+            const FunctionDecl* own = fn && fn->is_mut ? own_method(me) : nullptr;
+            const std::uint32_t outer_end = evaluated_to_;
+            if (fn && fn->is_mut) evaluated_to_ = std::max(outer_end, copied_arguments_end(c, *fn, me.symbol));
+            if (own) {   // `this.step()`: only the fields it changes
+                receiver     = &this_root_;
+                mut_receiver = true;
+                check_own_call(*own, me.object->span.end > me.object->span.begin ? me.object->span : c.span);
+            } else if (fn && fn->is_mut) {
                 receiver     = root_of(*me.object);
                 mut_receiver = true;
                 mutation(receiver, me.object->span, std::format("call mut method '{}' on", fn->name), me.object.get());
@@ -1579,6 +1968,7 @@ private:
                     }
                 }
             }
+            evaluated_to_ = outer_end;
             if (fn && fn->is_move) {   // a consuming method (spec 06, 27): the receiver is moved
                 const Expr* o = me.object.get();
                 if (o->kind == ExprKind::unary && o->as<UnaryExpr>().op == UnaryOp::move) o = o->as<UnaryExpr>().operand.get();
@@ -2001,8 +2391,15 @@ private:
         std::vector<const Symbol*>  dispatched;   // interface and virtual methods: every implementation counts
         std::optional<Effect>       returns;
         std::vector<const void*>    returns_via;   // a function whose result this one returns
+        // A view result made of several references (`context{ .sessions = state.sessions, .events = state.router }`):
+        // each place it refers to. The caller's local holds all of them.
+        std::vector<Effect>         returns_parts;
+        std::vector<std::pair<const void*, bool>> parts_via;   // functions whose results are parts of this one's; held as `mut`
+        std::vector<const void*>    writes_via;    // functions whose returned place this one changes (`list().push(x)`)
         std::vector<const types::Type*> indirect;  // callable types it calls values of (std::function, fn_ptr)
         std::vector<const Symbol*>  runs_kept;     // types whose kept callables it runs (@std::runs_kept)
+        Span                        at;            // its body
+        std::set<std::string>       open;          // what it may call that another binary may implement (open_calls)
     };
 
     std::map<const void*, Summary> summaries_;
@@ -2061,10 +2458,39 @@ private:
     // The singleton place a value borrows, when it is one: a place of it, a method's reference or
     // view into such a place, the result of a function that returns one, `.expect()` of those.
     std::optional<Effect> singleton_place(const Expr& e) {
+        if (const Symbol* l = local_of(e)) {   // a binding of `match (mut state.window) { std::some(w) => ... }`
+            auto bound = binding_places_.find(l);
+            if (bound == binding_places_.end()) return std::nullopt;
+            const Expr&           place = *bound->second;
+            std::optional<Effect> p     = singleton_place(place);
+            if (p) p->write = p->write || (place.kind == ExprKind::unary && place.as<UnaryExpr>().op == UnaryOp::mut_marker);
+            return p;
+        }
         if (const Symbol* root = singleton_root(e)) {
             Effect p{root, {}, e.type && e.type->is(Kind::reference) && e.type->is_mut};
             bool   ended = false;
             field_path(e, p.path, ended);
+            return p;
+        }
+        if (e.kind == ExprKind::cast && e.as<CastExpr>().variant == "dynamic") {
+            std::optional<Effect> p = singleton_place(*e.as<CastExpr>().operand);
+            if (p) p->write = p->write || casts_to_mut(e.as<CastExpr>());
+            return p;
+        }
+        // a field or an element of what a function returned: `sessions().list[0]` is in the place `sessions()` returned
+        if (e.kind == ExprKind::member && !e.as<MemberExpr>().arrow) {
+            std::optional<Effect> p = singleton_place(*e.as<MemberExpr>().object);
+            if (p && (p->path.empty() || p->path.back() != "[]")) p->path.push_back(e.as<MemberExpr>().name.segments.back().name);
+            return p;
+        }
+        if (e.kind == ExprKind::index) {
+            std::optional<Effect> p = singleton_place(*e.as<IndexExpr>().object);
+            if (p && (p->path.empty() || p->path.back() != "[]")) p->path.push_back("[]");
+            return p;
+        }
+        if (e.kind == ExprKind::unary && (e.as<UnaryExpr>().op == UnaryOp::move || e.as<UnaryExpr>().op == UnaryOp::mut_marker)) {
+            std::optional<Effect> p = singleton_place(*e.as<UnaryExpr>().operand);
+            if (p) p->write = p->write || e.as<UnaryExpr>().op == UnaryOp::mut_marker;
             return p;
         }
         if (e.kind != ExprKind::call) return std::nullopt;
@@ -2076,7 +2502,9 @@ private:
             if (!me.symbol) return singleton_place(*me.object);   // `.expect()`, `.value_or()` pass on what they hold
             if (fn && !fn->is_static && (e.type && (e.type->is(Kind::reference) || is_view(e.type)))) {
                 if (std::optional<Effect> p = singleton_place(*me.object)) {
-                    p->write = p->write || exclusive || fn->is_mut;
+                    // what a method that can't change its object hands out can't change it either, however the
+                    // object was reached (`services().name.as_str()` through a `mut` accessor)
+                    p->write = exclusive || fn->is_mut;
                     return p;
                 }
             }
@@ -2126,6 +2554,13 @@ private:
         for (ast::Decl* copy : program_.instance_copies) {
             if (copy) visit_decl(*copy, nullptr);
         }
+        for (auto& [name, m] : program_.modules) {
+            if (m->library.empty()) continue;
+            for (const Symbol* item : m->item_order) shares_state_ = shares_state_ || is_singleton(item);
+        }
+        if (shares_state_) {
+            for (auto& [key, sum] : summaries_) sum.open = open_calls(sum);
+        }
         // Through calls: until nothing changes (calls may form cycles).
         for (bool changed = true; changed;) {
             changed = false;
@@ -2134,6 +2569,7 @@ private:
                     auto it = summaries_.find(callee);
                     if (it == summaries_.end() || &it->second == &sum) continue;
                     for (const Effect& e : it->second.effects) changed = add_effect(sum.effects, e) || changed;
+                    for (const std::string& o : it->second.open) changed = sum.open.insert(o).second || changed;
                 }
                 if (!sum.returns) {
                     for (const void* via : sum.returns_via) {
@@ -2143,6 +2579,34 @@ private:
                             changed     = true;
                             break;
                         }
+                    }
+                }
+                // what is changed through a reference another function returned changes the place it returned
+                for (const void* via : sum.writes_via) {
+                    auto it = summaries_.find(via);
+                    if (it == summaries_.end()) continue;
+                    if (it->second.returns) {
+                        Effect written = *it->second.returns;
+                        written.write  = true;
+                        changed        = add_effect(sum.effects, written) || changed;
+                    }
+                    for (Effect written : it->second.returns_parts) {
+                        written.write = true;
+                        changed       = add_effect(sum.effects, written) || changed;
+                    }
+                }
+                // the parts of a returned view that other functions returned
+                for (const auto& [via, exclusive] : sum.parts_via) {
+                    auto it = summaries_.find(via);
+                    if (it == summaries_.end() || &it->second == &sum) continue;
+                    if (it->second.returns) {
+                        Effect part = *it->second.returns;
+                        part.write  = part.write || exclusive;
+                        changed     = add_effect(sum.returns_parts, part) || changed;
+                    }
+                    for (Effect part : it->second.returns_parts) {
+                        part.write = part.write || exclusive;
+                        changed    = add_effect(sum.returns_parts, part) || changed;
                     }
                 }
             }
@@ -2256,8 +2720,8 @@ private:
 
     void plugin_error_at(Span at, const void* from, const Effect& e, std::string what, std::string why) {
         if (silent_ != 0 || !reported_.insert({e.root, at.begin}).second) return;
-        Diagnostic& d = error(DiagCode::E4233, at, std::format("{} {} '{}', a singleton of the plugin", what, e.write ? "changes" : "reads",
-                                                               place_text(e)),
+        Diagnostic& d = error(DiagCode::E4233, at, std::format("{} {} '{}', a singleton of the {}", what, e.write ? "changes" : "reads",
+                                                               place_text(e), e.root->module && !e.root->module->library.empty() ? "program" : "plugin"),
                               "the program may run this at any time");
         note(d, why);
         note(d, std::format("through {}", effect_chain(from, e)));
@@ -2302,6 +2766,7 @@ private:
                 const auto* fx = effects_of(f);
                 if (!fx) continue;
                 for (const Effect& e : *fx) {
+                    if (!e.root->module || !e.root->module->library.empty()) continue;   // the program's: checked with what its callers hold
                     if (!is_entry) {
                         plugin_error_at(m->span, f, e, std::format("'{}::{}'", t->name, m->name),
                                         std::format("'{}' implements an interface of the program, so the program may call it "
@@ -2338,6 +2803,7 @@ private:
                 if (!fx) continue;
                 const auto* l = static_cast<const LambdaExpr*>(k);
                 for (const Effect& e : *fx) {
+                    if (!e.root->module || !e.root->module->library.empty()) continue;
                     plugin_error_at(l->span, k, e, std::format("this lambda, a {} the program can get,", quoted(t)),
                                     "the program may call it at any time, without the plugin's entry object");
                 }
@@ -2370,9 +2836,118 @@ private:
         return out;
     }
 
+    // --- state shared by several binaries ------------------------------------------------------------
+    // The singletons of a shared library are used by the program, by the library and by the plugins that
+    // link it. Each is checked like a whole program, except that the others' bodies aren't there: what one
+    // holds while calling out, and what its own code does when it is called, are written down as rows
+    // (sema::Program::EffectRow) and compared when the binaries are built together and when one is loaded.
+
+    bool shares_state_ = false;   // some imported module is in a shared library and declares a singleton
+
+    static std::string qualified(const Symbol* s) {
+        const Symbol* named = s && s->template_of ? s->template_of : s;
+        return !named ? std::string() : named->ns.empty() ? named->name : named->ns + "::" + named->name;
+    }
+
+    static std::string open_method(const Symbol* m) { return qualified(m->parent) + "::" + m->name; }
+
+    // What the code of `sum` itself calls that another binary may implement.
+    static std::set<std::string> open_calls(const Summary& sum) {
+        std::set<std::string> out;
+        for (const Symbol* m : sum.dispatched) out.insert(open_method(m));
+        for (const types::Type* t : sum.indirect) out.insert("fn " + types::to_string(t));
+        for (const Symbol* owner : sum.runs_kept) out.insert("kept " + qualified(owner));
+        return out;
+    }
+
+    // The same for the call `c`, through everything it calls.
+    std::set<std::string> open_calls_of(const CallExpr& c) {
+        std::set<std::string> out;
+        auto add_from = [&](const void* key) {
+            if (auto it = summaries_.find(key); it != summaries_.end()) out.insert(it->second.open.begin(), it->second.open.end());
+        };
+        const Symbol* s = nullptr;
+        if (c.callee->kind == ExprKind::member) s = c.callee->as<MemberExpr>().symbol;
+        else if (c.callee->kind == ExprKind::path) s = c.callee->as<PathExpr>().symbol;
+        if (s && (s->kind == SymbolKind::function || s->kind == SymbolKind::method)) {
+            const FunctionDecl* f = body_of(s);
+            add_from(f);
+            if (f && (f->is_abstract || f->is_virtual || f->is_override || (s->parent && s->parent->kind == SymbolKind::interface))) {
+                out.insert(open_method(s));
+                for (const FunctionDecl* impl : implementations_of(s)) add_from(impl);
+            }
+            if (runs_kept(s)) out.insert("kept " + qualified(owner_of(s)));
+        } else if (const types::Type* t = types::strip_ref(c.callee->type)) {
+            if (t->is(Kind::closure)) add_from(tc_.lambda_of(t));
+            else if (program_callable(t)) out.insert("fn " + types::to_string(t));
+        }
+        std::vector<bool> kept = kept_params(s, c.args.size());
+        for (std::size_t i = 0; i < c.args.size(); ++i) {
+            if (kept[i] || c.args[i]->conversion == Expr::Conversion::to_callable) continue;
+            if (const void* lk = lambda_key(*c.args[i])) add_from(lk);
+        }
+        return out;
+    }
+
+    static bool shared(const Effect& e) { return e.root && e.root->module && !e.root->module->library.empty(); }
+
+    // Whether the code being checked is compiled into this binary (not declared from a shared library).
+    bool compiled_here(const Symbol* s) const { return !program_.shared_modules.contains(s->module) || s->template_of; }
+
+    void add_row(std::vector<sema::Program::EffectRow>& rows, const std::string& library, const std::string& call, std::string field, bool write,
+                 std::string code, Span at) {
+        for (const sema::Program::EffectRow& r : rows) {
+            if (r.library == library && r.call == call && r.field == field && r.write == write) return;
+        }
+        rows.push_back(sema::Program::EffectRow{library, call, std::move(field), write, std::move(code), at, {}});
+    }
+
+    static std::string shared_place(const Effect& e) {
+        std::string text = place_text(e);
+        return e.root->ns.empty() ? text : e.root->ns + "::" + text;
+    }
+
+    void note_held(const std::set<std::string>& calls, const Effect& held, Span at) {
+        if (!shared(held)) return;
+        for (const std::string& call : calls) add_row(program_.held_rows, held.root->module->library, call, shared_place(held), held.write, frame_.name, at);
+    }
+
+    // What this binary's implementations of open calls touch of the shared state.
+    void note_touched_rows() {
+        auto note_all = [&](const void* key, const std::string& call) {
+            auto it = summaries_.find(key);
+            if (it == summaries_.end()) return;
+            for (const Effect& e : it->second.effects) {
+                if (shared(e)) add_row(program_.touched_rows, e.root->module->library, call, shared_place(e), e.write, effect_chain(key, e), it->second.at);
+            }
+        };
+        for (const Symbol* t : all_types_) {
+            if (!compiled_here(t)) continue;
+            std::function<void(const Symbol*, const FunctionDecl*, const Symbol*, int)> bases = [&](const Symbol* at, const FunctionDecl* f, const Symbol* m, int depth) {
+                if (depth > 32) return;
+                for (const Symbol* b : at->bases) {
+                    if (!b) continue;
+                    if (b->members.contains(m->name)) note_all(f, qualified(b) + "::" + m->name);
+                    bases(b, f, m, depth + 1);
+                }
+            };
+            for (const Symbol* m : t->member_order) {
+                if (m->kind != SymbolKind::method || m->is_static) continue;
+                if (const FunctionDecl* f = body_of(m); f && f->body) bases(t, f, m, 0);
+            }
+        }
+        for (const auto& [type, sources] : callable_sources_) {
+            for (const void* key : sources) note_all(key, "fn " + types::to_string(type));
+        }
+        for (const auto& [owner, sources] : kept_) {
+            for (const void* key : sources) note_all(key, "kept " + qualified(owner));
+        }
+    }
+
     void summarize(const void* key, std::string name, BlockExpr& body, bool is_unsafe = false) {
         if (summaries_.count(key)) return;
         summaries_[key].name = std::move(name);
+        summaries_[key].at   = body.span;
         int outer      = unsafe_depth_;
         unsafe_depth_  = is_unsafe ? 1 : 0;
         collect_block(body, key);
@@ -2398,7 +2973,10 @@ private:
         for (StmtPtr& st : b.statements) {
             switch (st->kind) {
             case StmtKind::variable:
-                if (st->as<VariableStmt>().init) collect(*st->as<VariableStmt>().init, false, key);
+                if (st->as<VariableStmt>().init) {
+                    collect(*st->as<VariableStmt>().init, makes_mut_reference(st->as<VariableStmt>()), key);
+                    if (st->as<VariableStmt>().symbol) local_inits_[st->as<VariableStmt>().symbol] = st->as<VariableStmt>().init.get();
+                }
                 break;
             case StmtKind::assign:
                 collect(*st->as<AssignStmt>().target, true, key);
@@ -2417,7 +2995,14 @@ private:
         if (b.tail) collect(*b.tail, false, key);
     }
 
+    // `mut T& r = place;`: what is changed through `r` later changes the place.
+    static bool makes_mut_reference(const VariableStmt& v) {
+        const Type* t = v.symbol ? v.symbol->type : nullptr;
+        return t && t->is(Kind::reference) && t->is_mut;
+    }
+
     void note_return(Expr& value, const void* key) {
+        note_returned_parts(value, key, 0);
         if (std::optional<Effect> p = singleton_place_static(value, key)) {
             Summary& sum = summaries_[key];
             if (!sum.returns) {
@@ -2431,6 +3016,103 @@ private:
         }
     }
 
+    // The places a returned view is made of, when it is made of several: the fields of a view struct literal, a
+    // tuple's elements, the payload of `std::some(place)`, or a local that was made so. What a part gets from another
+    // function is resolved by the fixpoint (parts_via).
+    void note_returned_parts(const Expr& value, const void* key, int depth) {
+        if (depth > 8) return;
+        auto part = [&](const Expr& given, const Type* wanted) {
+            if (!wanted) return;
+            if (wanted->is(Kind::reference)) note_returned_part(given, wanted->is_mut, key);
+            else if (is_view(wanted)) {
+                note_returned_part(given, false, key);
+                note_returned_parts(given, key, depth + 1);
+            }
+        };
+        const Type* t = types::strip_ref(value.type);
+        switch (value.kind) {
+        case ExprKind::unary:
+            if (value.as<UnaryExpr>().op == UnaryOp::move) note_returned_parts(*value.as<UnaryExpr>().operand, key, depth + 1);
+            return;
+        case ExprKind::path: {   // `return ctx;`: what the local was made from
+            auto made = local_inits_.find(value.as<PathExpr>().symbol);
+            if (made != local_inits_.end() && is_view(t) && !(value.type && value.type->is(Kind::reference))) {
+                note_returned_parts(*made->second, key, depth + 1);
+                const Expr* init = made->second;
+                while (init->kind == ExprKind::unary && init->as<UnaryExpr>().op == UnaryOp::move) init = init->as<UnaryExpr>().operand.get();
+                if (const Symbol* f = called_function(*init); f && init->type && is_view(init->type) && !init->type->is(Kind::reference)) {
+                    summaries_[key].parts_via.push_back({body_of(f), false});
+                }
+            }
+            return;
+        }
+        case ExprKind::struct_literal:
+            if (!t || !t->is(Kind::user)) return;
+            for (const FieldInit& f : value.as<StructLiteralExpr>().fields) {
+                auto it = t->symbol->members.find(f.name);
+                if (it != t->symbol->members.end() && it->second.front()->decl && (it->second.front()->decl->kind == DeclKind::variable || it->second.front()->decl->kind == DeclKind::field)) {
+                    part(*f.value, lower(*it->second.front()->decl->as<VariableDecl>().type, it->second.front()));
+                }
+            }
+            return;
+        case ExprKind::tuple:
+            if (!t || !t->is(Kind::tuple)) return;
+            for (std::size_t i = 0; i < value.as<TupleExpr>().elements.size() && i < t->args.size(); ++i) part(*value.as<TupleExpr>().elements[i], t->args[i]);
+            return;
+        case ExprKind::call: {
+            const auto& c = value.as<CallExpr>();
+            if (const Symbol* f = called_function(value)) {   // `return other_context();`
+                if (value.type && is_view(value.type) && !value.type->is(Kind::reference)) summaries_[key].parts_via.push_back({body_of(f), false});
+                return;
+            }
+            if (const Type* payload = alternative_payload(c)) part(*c.args[0], payload);   // `std::some(place)`
+            return;
+        }
+        default: return;
+        }
+    }
+
+    // One reference a returned view keeps: a place of a singleton, or what another function returned.
+    void note_returned_part(const Expr& given, bool exclusive, const void* key) {
+        const Expr* place = &given;
+        while (place->kind == ExprKind::unary && (place->as<UnaryExpr>().op == UnaryOp::move || place->as<UnaryExpr>().op == UnaryOp::mut_marker)) {
+            exclusive = exclusive || place->as<UnaryExpr>().op == UnaryOp::mut_marker;
+            place     = place->as<UnaryExpr>().operand.get();
+        }
+        if (place->kind == ExprKind::call && place->as<CallExpr>().callee->kind == ExprKind::path) {
+            if (const Symbol* f = called_function(*place); f && place->type && (place->type->is(Kind::reference) || is_view(place->type))) {
+                summaries_[key].parts_via.push_back({body_of(f), exclusive});
+            }
+            return;
+        }
+        if (std::optional<Effect> p = singleton_place(*place)) {
+            p->write = p->write || exclusive;
+            add_effect(summaries_[key].returns_parts, *p);
+        } else if (const Symbol* f = base_call(*place)) {
+            summaries_[key].parts_via.push_back({body_of(f), exclusive});
+        }
+    }
+
+    // The function or method a call expression calls by name, or null.
+    static const Symbol* called_function(const Expr& e) {
+        if (e.kind != ExprKind::call) return nullptr;
+        const auto&   c = e.as<CallExpr>();
+        const Symbol* s = c.callee->kind == ExprKind::path ? c.callee->as<PathExpr>().symbol
+                          : c.callee->kind == ExprKind::member ? c.callee->as<MemberExpr>().symbol : nullptr;
+        return s && (s->kind == SymbolKind::function || s->kind == SymbolKind::method) ? s : nullptr;
+    }
+
+    // The payload type of the alternative that `std::some(x)` (one argument) constructs, or null.
+    const Type* alternative_payload(const CallExpr& c) {
+        const Type* t = types::strip_ref(c.type);
+        if (c.args.size() != 1 || c.callee->kind != ExprKind::path || !t || !t->is(Kind::user) || !t->symbol || t->symbol->kind != SymbolKind::enum_) return nullptr;
+        const auto& segments = c.callee->as<PathExpr>().path.segments;
+        for (const Symbol* a : t->symbol->member_order) {
+            if (!segments.empty() && a->name == segments.back().name && a->alternative && a->alternative->payload) return lower(*a->alternative->payload, a);
+        }
+        return nullptr;
+    }
+
     // `singleton_place` while summaries are still being made: a call of another function is noted
     // as `returns_via` and resolved by the fixpoint.
     std::optional<Effect> singleton_place_static(const Expr& e, const void* key) {
@@ -2442,7 +3124,32 @@ private:
                 return std::nullopt;
             }
         }
-        return singleton_place(e);
+        if (std::optional<Effect> p = singleton_place(e)) return p;
+        // a part of what another function returns (`return services().assets;`): that function's place, as a whole
+        if (const Symbol* f = base_call(e)) summaries_[key].returns_via.push_back(body_of(f));
+        return std::nullopt;
+    }
+
+    // The function whose result `e` is a part or a view of: `f().a[i]`, `f().name.as_str()`. Null for anything else.
+    const Symbol* base_call(const Expr& e) {
+        const Expr* at = &e;
+        for (;;) {
+            if (at->kind == ExprKind::unary && (at->as<UnaryExpr>().op == UnaryOp::move || at->as<UnaryExpr>().op == UnaryOp::mut_marker)) {
+                at = at->as<UnaryExpr>().operand.get();
+            } else if (at->kind == ExprKind::member && !at->as<MemberExpr>().arrow) {
+                at = at->as<MemberExpr>().object.get();
+            } else if (at->kind == ExprKind::index) {
+                at = at->as<IndexExpr>().object.get();
+            } else if (at->kind == ExprKind::call && at->as<CallExpr>().callee->kind == ExprKind::member && !at->as<CallExpr>().callee->as<MemberExpr>().arrow &&
+                       at->type && (at->type->is(Kind::reference) || is_view(at->type))) {
+                at = at->as<CallExpr>().callee->as<MemberExpr>().object.get();
+            } else {
+                break;
+            }
+        }
+        if (at == &e || at->kind != ExprKind::call || at->as<CallExpr>().callee->kind != ExprKind::path) return nullptr;
+        const Symbol* s = at->as<CallExpr>().callee->as<PathExpr>().symbol;
+        return s && (s->kind == SymbolKind::function || s->kind == SymbolKind::method) ? s : nullptr;
     }
 
     void note_callee(const Symbol* s, const void* key) {
@@ -2543,6 +3250,11 @@ private:
                 note_callable_call(*c.callee, key);
             }
             if (called && runs_kept(called)) summaries_[key].runs_kept.push_back(owner_of(called));
+            // changed through the reference the call returns (`list().push(x)`, `mut T& r = list();`): the place it returned
+            if (write && called && e.type && (e.type->is(Kind::reference) || is_view(e.type))) summaries_[key].writes_via.push_back(body_of(called));
+            // `std::some(place)` for a `mut T&` payload hands out a way to change the place
+            const Type* payload     = called ? nullptr : alternative_payload(c);
+            bool        payload_mut = payload && payload->is(Kind::reference) && payload->is_mut;
             std::vector<bool> kept = kept_params(called, c.args.size());
             for (std::size_t i = 0; i < c.args.size(); ++i) {
                 if (kept[i] && c.args[i]->kind == ExprKind::lambda) {   // kept to run later: not run by this call
@@ -2552,7 +3264,7 @@ private:
                     }
                     summarize(&l, "the lambda", *l.body);
                 } else {
-                    collect(*c.args[i], false, key);
+                    collect(*c.args[i], payload_mut, key);
                 }
                 if (kept[i]) {
                     if (const void* lk = lambda_key(*c.args[i])) add_kept(owner_of(called), lk);
@@ -2572,6 +3284,15 @@ private:
             if (e.conversion != Expr::Conversion::to_callable) summaries_[key].callees.push_back(&l);
             return;
         }
+        case ExprKind::match: {
+            auto& m = e.as<MatchExpr>();
+            if (singleton_root(*m.scrutinee)) {
+                for (MatchArm& arm : m.arms) note_place_bindings(*arm.pattern, *m.scrutinee);
+            }
+            for_each_child(e, [&](Expr& x) { collect(x, false, key); });
+            return;
+        }
+        case ExprKind::cast: collect(*e.as<CastExpr>().operand, casts_to_mut(e.as<CastExpr>()), key); return;
         case ExprKind::block: collect_block(e.as<BlockExpr>(), key); return;
         case ExprKind::if_: {
             // `if (false) { ... }` (a call written only to check its types) and the branch an
@@ -2605,6 +3326,37 @@ private:
             bool by_mut_ref = f.is_mut || (f.type && f.type->kind == ast::TypeKind::reference && f.type->as<ReferenceType>().is_mut);
             collect(*f.iterable, by_mut_ref, key);
             collect_block(*f.body, key);
+            return;
+        }
+        // a place reached through what a function returned (`sessions().list[i]`): changing it changes that
+        case ExprKind::member: collect(*e.as<MemberExpr>().object, write, key); return;
+        case ExprKind::index:
+            collect(*e.as<IndexExpr>().object, write, key);
+            collect(*e.as<IndexExpr>().index, false, key);
+            return;
+        // a view made of references: a `mut T&` part is a way to change what it refers to
+        case ExprKind::struct_literal: {
+            const Type* t = types::strip_ref(e.type);
+            for (FieldInit& f : e.as<StructLiteralExpr>().fields) {
+                bool as_mut = false;
+                if (t && t->is(Kind::user) && t->symbol) {
+                    auto it = t->symbol->members.find(f.name);
+                    if (it != t->symbol->members.end() && it->second.front()->decl && (it->second.front()->decl->kind == DeclKind::variable || it->second.front()->decl->kind == DeclKind::field)) {
+                        const Type* wanted = lower(*it->second.front()->decl->as<VariableDecl>().type, it->second.front());
+                        as_mut = wanted && wanted->is(Kind::reference) && wanted->is_mut;
+                    }
+                }
+                if (f.value) collect(*f.value, as_mut, key);
+            }
+            return;
+        }
+        case ExprKind::tuple: {
+            const Type* t = types::strip_ref(e.type);
+            auto&       elements = e.as<TupleExpr>().elements;
+            for (std::size_t i = 0; i < elements.size(); ++i) {
+                bool as_mut = t && t->is(Kind::tuple) && i < t->args.size() && t->args[i]->is(Kind::reference) && t->args[i]->is_mut;
+                collect(*elements[i], as_mut, key);
+            }
             return;
         }
         default: for_each_child(e, [&](Expr& x) { collect(x, false, key); }); return;
@@ -2716,6 +3468,14 @@ private:
         return false;
     }
 
+    std::set<std::string> shared_libraries() const {
+        std::set<std::string> out;
+        for (const auto& [name, m] : program_.modules) {
+            if (!m->library.empty()) out.insert(m->library);
+        }
+        return out;
+    }
+
     // Code given to another thread may only touch singleton fields that can be shared (read) or
     // handed over (changed) between threads.
     void check_thread_effects(const CallExpr& c) {
@@ -2724,6 +3484,11 @@ private:
             if (!lk || !runs_elsewhere(c, i)) continue;
             auto it = summaries_.find(lk);
             if (it == summaries_.end()) continue;
+            if (shares_state_ && silent_ == 0 && checks_own_code_) {   // nothing says what the other threads hold meanwhile
+                for (const std::string& library : shared_libraries()) {
+                    for (const std::string& call : it->second.open) add_row(program_.held_rows, library, call, "", true, frame_.name, c.args[i]->span);
+                }
+            }
             for (const Effect& e : it->second.effects) {
                 std::string key = e.root->key() + ":";
                 for (std::size_t k = 0; k < e.path.size() && e.path[k] != "[]"; ++k) key += (k ? "." : "") + e.path[k];
@@ -2742,13 +3507,72 @@ private:
         }
     }
 
+    // A singleton's place that is held while something runs, by whom, and since where.
+    struct Held {
+        Effect      place;   // `write`: held as `mut`
+        std::string by;
+        Span        at;
+    };
+
+    // The singleton places a call itself holds while its function runs: the object the method is
+    // called on (also through a smart pointer in it: `state.parts[0]->run()`) and reference arguments.
+    std::vector<Held> held_by_call(const CallExpr& c) {
+        std::vector<Held> out;
+        const Symbol*     s = nullptr;
+        if (c.callee->kind == ExprKind::member) s = c.callee->as<MemberExpr>().symbol;
+        else if (c.callee->kind == ExprKind::path) s = c.callee->as<PathExpr>().symbol;
+        const FunctionDecl* fn = s ? s->function() : nullptr;
+        if (!fn) return out;
+        if (c.callee->kind == ExprKind::member && !fn->is_static) {
+            const auto& me     = c.callee->as<MemberExpr>();
+            const Type* object = types::strip_ref(me.object->type);
+            if (!(me.arrow && object && object->is(Kind::pointer))) {
+                if (std::optional<Effect> p = singleton_place(*me.object)) {
+                    p->write = p->write || fn->is_mut;
+                    out.push_back(Held{*p, "the call", me.object->span});
+                }
+            }
+        }
+        bool typed = !fn->is_template || s->template_of;
+        for (std::size_t i = 0; i < c.args.size() && i < fn->params.size(); ++i) {
+            const Type* param = typed ? lower(*fn->params[i].type, s) : nullptr;
+            if (!param || !(param->is(Kind::reference) || is_view(param))) continue;
+            if (std::optional<Effect> p = singleton_place(*c.args[i])) {
+                p->write = p->write || (param->is(Kind::reference) && param->is_mut);
+                out.push_back(Held{*p, "the argument", c.args[i]->span});
+            }
+            for (const Effect& p : returned_parts(*c.args[i])) out.push_back(Held{p, "the argument", c.args[i]->span});
+        }
+        return out;
+    }
+
     // A call touches what this function holds of a singleton: an error at the call.
     void check_call_effects(const CallExpr& c) {
         if (!frame_.state.reachable) return;
         check_thread_effects(c);
+        std::vector<Held> during = held_by_call(c);
+        const Symbol* called = c.callee->kind == ExprKind::member ? c.callee->as<MemberExpr>().symbol
+                               : c.callee->kind == ExprKind::path ? c.callee->as<PathExpr>().symbol : nullptr;
+        const FunctionDecl* body = called && (called->kind == SymbolKind::function || called->kind == SymbolKind::method) ? called->function() : nullptr;
+        struct Restore { std::uint32_t& to; std::uint32_t value; ~Restore() { to = value; } } restore{evaluated_to_, evaluated_to_};
+        if (body) evaluated_to_ = std::max(evaluated_to_, copied_arguments_end(c, *body, called));
+        if (shares_state_ && silent_ == 0 && checks_own_code_) {
+            if (std::set<std::string> calls = open_calls_of(c); !calls.empty()) {
+                for (const ViewBorrow& v : frame_.views) {
+                    if (view_active(v, c.span)) note_held(calls, Effect{v.root, v.path, v.exclusive}, v.at);
+                }
+                for (const Borrow& b : frame_.borrows) {
+                    if (c.span.begin > b.decl.end && std::max(c.span.begin, evaluated_to_) < b.live_end) note_held(calls, Effect{b.root, b.path, b.exclusive}, b.decl);
+                }
+                for (const LoopContext& l : frame_.loops) {
+                    if (l.borrowed) note_held(calls, Effect{l.borrowed, l.path, l.borrow_mut}, l.span);
+                }
+                for (const Held& h : during) note_held(calls, h.place, h.at);
+            }
+        }
         for (const auto& [e, from] : call_effects(c)) {
-            auto report = [&](const Symbol* holder, Span held_at, bool exclusive) {
-                if (silent_ != 0 || !reported_.insert({holder, c.span.begin}).second) return;
+            auto report = [&](const Symbol* key, const std::string& holder, Span held_at, bool exclusive) {
+                if (silent_ != 0 || !reported_.insert({key, c.span.begin}).second) return;
                 std::string callee = summaries_.count(from) ? summaries_[from].name : "the call";
                 std::string chain  = effect_chain(from, e);
                 bool        given  = false;
@@ -2765,23 +3589,35 @@ private:
                     callee = fn->name;
                 }
                 Diagnostic& d = error(DiagCode::E5022, c.span,
-                                      std::format("'{}' {} '{}', which '{}' {}", callee, e.write ? "changes" : "reads", place_text(e),
-                                                  holder->name, exclusive ? "holds as 'mut'" : "borrows"),
+                                      std::format("'{}' {} '{}', which {} {}", callee, e.write ? "changes" : "reads", place_text(e),
+                                                  holder, exclusive ? "holds as 'mut'" : "borrows"),
                                       e.write ? "changes a borrowed field" : "reads a field held as 'mut'");
-                note(d, std::format("'{}' borrows it here", holder->name), held_at);
+                note(d, std::format("{} borrows it here", holder), held_at);
                 note(d, std::format("through {}", chain));
             };
             bool done = false;   // one holder is enough to say why
             for (const ViewBorrow& v : frame_.views) {
                 if (!done && v.root == e.root && view_active(v, c.span) && overlaps(v.path, e.path) && (e.write || v.exclusive)) {
-                    report(v.holder, v.at, v.exclusive);
+                    report(v.holder, "'" + v.holder->name + "'", v.at, v.exclusive);
                     done = true;
                 }
             }
             for (const Borrow& b : frame_.borrows) {
-                if (!done && b.root == e.root && c.span.begin > b.decl.end && c.span.begin < b.live_end && overlaps(b.path, e.path) &&
+                if (!done && b.root == e.root && c.span.begin > b.decl.end && std::max(c.span.begin, evaluated_to_) < b.live_end && overlaps(b.path, e.path) &&
                     (e.write || b.exclusive)) {
-                    report(b.ref, b.decl, b.exclusive);
+                    report(b.ref, "'" + b.ref->name + "'", b.decl, b.exclusive);
+                    done = true;
+                }
+            }
+            for (const LoopContext& l : frame_.loops) {
+                if (!done && l.borrowed == e.root && overlaps(l.path, e.path) && (e.write || l.borrow_mut)) {
+                    report(e.root, l.var.empty() ? "the loop" : "'" + l.var + "'", l.span, l.borrow_mut);
+                    done = true;
+                }
+            }
+            for (const Held& h : during) {
+                if (!done && h.place.root == e.root && overlaps(h.place.path, e.path) && (e.write || h.place.write)) {
+                    report(e.root, h.by, h.at, h.place.write);
                     done = true;
                 }
             }
@@ -2811,7 +3647,7 @@ private:
     // joined or destroyed. A local that is a reference or view into a singleton borrows its place.
     void hold_singletons(const Symbol* holder, const Expr& value, Span at) {
         int  depth  = holder_depth_.contains(holder) ? holder_depth_[holder] : frame_.depth;
-        bool to_end = drops(types::strip_ref(holder->type));
+        bool to_end = held_to_scope_end(holder);
         if (value.kind == ExprKind::call) {
             for (const auto& [e, from] : call_effects(value.as<CallExpr>())) {
                 bool lambda = false;
@@ -2824,13 +3660,27 @@ private:
             if (std::optional<Effect> p = singleton_place(value)) {
                 frame_.views.push_back(ViewBorrow{holder, p->root, p->write, at, to_end, depth, p->path});
             }
+            for (const Effect& p : returned_parts(value)) frame_.views.push_back(ViewBorrow{holder, p.root, p.write, at, to_end, depth, p.path});
         }
+    }
+
+    // The places the view that a call returns is made of, when its function made it of several.
+    std::vector<Effect> returned_parts(const Expr& value) {
+        const Expr* made = &value;
+        while (made->kind == ExprKind::unary && (made->as<UnaryExpr>().op == UnaryOp::move || made->as<UnaryExpr>().op == UnaryOp::mut_marker)) {
+            made = made->as<UnaryExpr>().operand.get();
+        }
+        if (const Symbol* f = called_function(*made)) {
+            if (auto it = summaries_.find(body_of(f)); it != summaries_.end()) return it->second.returns_parts;
+        }
+        return {};
     }
 
     sema::Program&                         program_;
     DiagnosticEngine&                      diags_;
     types::TypeContext&                    tc_;
     Module*                                module_ = nullptr;
+    bool                                   checks_own_code_ = true;   // `module_` is compiled into this binary
     const std::map<const Symbol*, const types::Type*>* cur_subst_ = nullptr;   // of the instance being walked
     FunctionFrame                          frame_;
     int                                    silent_ = 0;
@@ -2841,6 +3691,8 @@ private:
     Symbol                                 this_root_;   // stands for `this` in root_of()
     // The place each binding of a match on a place refers into (`match (mut slot.window) { std::some(w) => ... }`)
     std::unordered_map<const Symbol*, const Expr*> binding_places_;
+    // What each local was made from (`T x = init;`), for a view that is returned by name
+    std::unordered_map<const Symbol*, const Expr*> local_inits_;
 };
 
 } // namespace

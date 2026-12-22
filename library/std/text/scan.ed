@@ -1,0 +1,418 @@
+// The Edax standard library: module std::text::scan (see scan.edh).
+import std;
+
+namespace std::text {
+    private compile_time u8 byte_tab = 9;
+    private compile_time u8 byte_newline = 10;
+    private compile_time u8 byte_return = 13;
+    private compile_time u8 byte_space = 32;
+    private compile_time u8 byte_quote = 34;
+    private compile_time u8 byte_open_paren = 40;
+    private compile_time u8 byte_close_paren = 41;
+    private compile_time u8 byte_star = 42;
+    private compile_time u8 byte_plus = 43;
+    private compile_time u8 byte_comma = 44;
+    private compile_time u8 byte_minus = 45;
+    private compile_time u8 byte_dot = 46;
+    private compile_time u8 byte_slash = 47;
+    private compile_time u8 byte_semicolon = 59;
+    private compile_time u8 byte_equals = 61;
+    private compile_time u8 byte_backslash = 92;
+    private compile_time u8 byte_underscore = 95;
+    private compile_time u8 byte_n = 110;
+    private compile_time u8 byte_open_brace = 123;
+    private compile_time u8 byte_close_brace = 125;
+
+    // The byte of a one-byte character
+    private u8 byte_of(char c) {
+        return cast::truncate<u8>(cast<u32>(c));
+    }
+
+    private bool is_space(u8 b) {
+        return b == std::text::byte_space || b == std::text::byte_tab || b == std::text::byte_return || b == std::text::byte_newline;
+    }
+
+    bool is_word_start(u8 b) {
+        return (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == std::text::byte_underscore;
+    }
+
+    bool is_word_byte(u8 b) {
+        return std::text::is_word_start(b) || (b >= 48 && b <= 57);
+    }
+
+    bool is_number_start(u8 b) {
+        return (b >= 48 && b <= 57) || b == std::text::byte_minus || b == std::text::byte_plus || b == std::text::byte_dot;
+    }
+
+    struct problem {
+        static std::text::problem at(u32 on_line, std::str what) {
+            return std::text::problem{ .line = on_line, .message = std::string::from(what) };
+        }
+
+        void format(mut std::formatter& out) {
+            if (line > 0) { out.write(std::format(f"line {line}: ").as_str()); }
+            out.write(message.as_str());
+        }
+    }
+
+    view struct scanner {
+        static std::text::scanner over(std::str source) {
+            return std::text::scanner{ .text = source };
+        }
+
+        std::text::problem problem_here(std::str message) {
+            return std::text::problem{ .line = line, .message = std::string::from(message) };
+        }
+
+        void skip_blank() mut {
+            while (at < text.length()) {
+                u8 b = text.byte(at);
+                bool next_is_slash = at + 1 < text.length() && text.byte(at + 1) == std::text::byte_slash;
+                bool next_is_star = at + 1 < text.length() && text.byte(at + 1) == std::text::byte_star;
+                if (b == std::text::byte_newline) {
+                    line += 1;
+                    at += 1;
+                } else if (b == std::text::byte_space || b == std::text::byte_tab || b == std::text::byte_return) {
+                    at += 1;
+                } else if (b == std::text::byte_slash && next_is_slash) {
+                    while (at < text.length() && text.byte(at) != std::text::byte_newline) { at += 1; }
+                } else if (b == std::text::byte_slash && next_is_star) {
+                    at += 2;
+                    while (at < text.length() && !(text.byte(at) == std::text::byte_star && at + 1 < text.length()
+                        && text.byte(at + 1) == std::text::byte_slash)) {
+                        if (text.byte(at) == std::text::byte_newline) { line += 1; }
+                        at += 1;
+                    }
+                    at = (at + 2).min(text.length());
+                } else {
+                    return;
+                }
+            }
+        }
+
+        std::option<u8> peek() mut {
+            skip_blank();
+            if (at >= text.length()) { return std::none; }
+            return std::some(text.byte(at));
+        }
+
+        bool at_end() mut {
+            skip_blank();
+            return at >= text.length();
+        }
+
+        bool take(char c) mut {
+            skip_blank();
+            if (at < text.length() && text.byte(at) == std::text::byte_of(c)) {
+                at += 1;
+                return true;
+            }
+            return false;
+        }
+
+        std::result<void, std::text::problem> expect(char c, std::str what) mut {
+            if (this.take(c)) { return std::ok(); }
+            return std::error(problem_here(std::format(f"expected {what}").as_str()));
+        }
+
+        std::option<std::str> word() mut {
+            skip_blank();
+            if (at >= text.length() || !std::text::is_word_start(text.byte(at))) { return std::none; }
+            usize from = at;
+            while (at < text.length() && std::text::is_word_byte(text.byte(at))) { at += 1; }
+            return std::some(text.slice(from, at));
+        }
+
+        std::result<std::str, std::text::problem> expect_word(std::str what) mut {
+            match (word()) {
+                std::some(w) => return std::ok(w),
+                std::none => return std::error(problem_here(std::format(f"expected {what}").as_str())),
+            }
+        }
+
+        std::result<f64, std::text::problem> number() mut {
+            skip_blank();
+            usize from = at;
+            while (at < text.length()) {
+                u8 b = text.byte(at);
+                bool sign = b == std::text::byte_minus || b == std::text::byte_plus;
+                bool exponent_sign = sign && at > from && (text.byte(at - 1) == 101 || text.byte(at - 1) == 69);
+                if ((b >= 48 && b <= 57) || b == std::text::byte_dot || b == 101 || b == 69 || exponent_sign || (at == from && sign)) {
+                    at += 1;
+                } else {
+                    break;
+                }
+            }
+            std::str digits = text.slice(from, at);
+            match (digits.parse<f64>()) {
+                std::some(v) => return std::ok(v),
+                std::none => return std::error(problem_here(std::format(f"\"{digits}\" isn't a number").as_str())),
+            }
+        }
+
+        std::result<std::string, std::text::problem> quoted() mut {
+            expect('"', "'\"'")?;
+            mut std::string out = default;
+            usize from = at;
+            mut usize run = at;
+            while (at < text.length()) {
+                u8 b = text.byte(at);
+                if (b == std::text::byte_quote) {
+                    out.push_str(text.slice(run, at));
+                    at += 1;
+                    return std::ok(move out);
+                }
+                if (b == std::text::byte_newline) { break; }
+                if (b == std::text::byte_backslash && at + 1 < text.length()) {
+                    out.push_str(text.slice(run, at));
+                    if (text.byte(at + 1) == std::text::byte_n) { out.push('\n'); }
+                    else { out.push_str(text.slice(at + 1, at + 2)); }
+                    at += 2;
+                    run = at;
+                    continue;
+                }
+                at += 1;
+            }
+            at = from;
+            return std::error(problem_here("the text has no closing '\"' on its line"));
+        }
+
+        std::result<std::text::value, std::text::problem> value() mut {
+            u8 b = match (peek()) {
+                std::some(next) => next,
+                std::none => return std::error(problem_here("expected a value, the text ends")),
+            };
+            if (b == std::text::byte_quote) { return std::ok(std::text::value::text(this.quoted()?)); }
+            if (b == std::text::byte_open_paren) {
+                at += 1;
+                mut std::darray<f64> items = default;
+                if (this.take(')')) { return std::error(problem_here("an empty tuple")); }
+                while (true) {
+                    items.push(number()?);
+                    if (this.take(')')) { break; }
+                    expect(',', "',' or ')'")?;
+                }
+                return std::ok(std::text::value::tuple(move items));
+            }
+            if (std::text::is_number_start(b)) { return std::ok(std::text::value::number(number()?)); }
+            if (std::text::is_word_start(b)) {
+                std::str w = word().value_or("");
+                return std::ok(std::text::value::word(std::string::from(w)));
+            }
+            return std::error(problem_here("expected a value"));
+        }
+
+        std::result<std::str, std::text::problem> rest_of_block(char open, char close) mut {
+            u8 opens = std::text::byte_of(open);
+            u8 closes = std::text::byte_of(close);
+            usize from = at;
+            u32 from_line = line;
+            mut u32 depth = 1;
+            while (at < text.length()) {
+                u8 b = text.byte(at);
+                if (b == std::text::byte_newline) { line += 1; }
+                if (b == std::text::byte_quote) {
+                    at += 1;
+                    while (at < text.length() && text.byte(at) != std::text::byte_quote && text.byte(at) != std::text::byte_newline) {
+                        at += if (text.byte(at) == std::text::byte_backslash) { 2 } else { 1 };
+                    }
+                    at = (at + 1).min(text.length());
+                    continue;
+                }
+                if (b == std::text::byte_slash && at + 1 < text.length() && text.byte(at + 1) == std::text::byte_slash) {
+                    while (at < text.length() && text.byte(at) != std::text::byte_newline) { at += 1; }
+                    continue;
+                }
+                if (b == std::text::byte_slash && at + 1 < text.length() && text.byte(at + 1) == std::text::byte_star) {
+                    at += 2;
+                    while (at < text.length() && !(text.byte(at) == std::text::byte_star && at + 1 < text.length()
+                        && text.byte(at + 1) == std::text::byte_slash)) {
+                        if (text.byte(at) == std::text::byte_newline) { line += 1; }
+                        at += 1;
+                    }
+                    at = (at + 2).min(text.length());
+                    continue;
+                }
+                if (b == opens) { depth += 1; }
+                if (b == closes) {
+                    depth -= 1;
+                    if (depth == 0) {
+                        std::str inside = text.slice(from, at);
+                        at += 1;
+                        return std::ok(inside);
+                    }
+                }
+                at += 1;
+            }
+            return std::error(std::text::problem::at(from_line, "the block isn't closed"));
+        }
+    }
+
+    struct block {
+        std::option<std::str> find(std::str key) {
+            for (std::text::entry& e : entries) {
+                if (e.key.as_str() == key) { return std::some(e.value.as_str()); }
+            }
+            return std::none;
+        }
+
+        std::string text_of(std::str key, std::str fallback) {
+            match (find(key)) {
+                std::some(v) => return std::text::unquoted(v),
+                std::none => return std::string::from(fallback),
+            }
+        }
+    }
+
+    std::result<std::darray<std::text::block>, std::text::problem> read_blocks(std::str text) {
+        mut std::darray<std::text::block> out = default;
+        mut std::text::scanner s = std::text::scanner::over(text);
+        while (!s.at_end()) {
+            u32 block_line = s.line;
+            std::str head = match (s.word()) {
+                std::some(w) => w,
+                std::none => return std::error(s.problem_here("a block starts with a word")),
+            };
+            mut std::text::block current = std::text::block{ .word = std::string::from(head), .line = block_line };
+            match (s.peek()) {
+                std::some(b) => {
+                    if (b == std::text::byte_quote) { current.label = s.quoted()?; }
+                    else if (std::text::is_word_start(b)) { current.label = std::string::from(s.word().value_or("")); }
+                },
+                std::none => {},
+            }
+            if (!s.take('{')) { return std::error(s.problem_here(std::format(f"'{current.word.as_str()}' isn't followed by {{").as_str())); }
+            while (true) {
+                if (s.take('}')) { break; }
+                if (s.at_end()) { return std::error(s.problem_here(std::format(f"'{current.word.as_str()}' isn't closed with }}").as_str())); }
+                u32 key_line = s.line;
+                std::string key = match (s.word()) {
+                    std::some(w) => std::string::from(w),
+                    std::none => return std::error(s.problem_here("a setting starts with its name")),
+                };
+                if (!s.take('=')) { return std::error(s.problem_here(std::format(f"'{key.as_str()}' isn't followed by =").as_str())); }
+                // the value runs to a ; outside quotes and parentheses
+                usize from = s.at;
+                mut i32 depth = 0;
+                mut bool inside = false;
+                mut bool ended = false;
+                while (s.at < s.text.length()) {
+                    u8 v = s.text.byte(s.at);
+                    if (v == std::text::byte_newline) { s.line += 1; }
+                    if (inside) {
+                        if (v == std::text::byte_backslash) { s.at += 1; }
+                        else if (v == std::text::byte_quote) { inside = false; }
+                    } else if (v == std::text::byte_quote) { inside = true; }
+                    else if (v == std::text::byte_open_paren) { depth += 1; }
+                    else if (v == std::text::byte_close_paren) { depth -= 1; }
+                    else if (v == std::text::byte_semicolon && depth == 0) {
+                        ended = true;
+                        break;
+                    }
+                    s.at += 1;
+                }
+                if (!ended) { return std::error(std::text::problem::at(key_line, std::format(f"'{key.as_str()}' has no ; at its end").as_str())); }
+                current.entries.push(std::text::entry{ .key = move key, .value = std::string::from(s.text.slice(from, s.at).trim()), .line = key_line });
+                s.at += 1;
+            }
+            out.push(move current);
+        }
+        return std::ok(move out);
+    }
+
+    std::string write_blocks(std::span<std::text::block> blocks) {
+        mut std::string out = default;
+        for (std::text::block& b : blocks) {
+            out.push_str(b.word.as_str());
+            if (!b.label.is_empty()) {
+                mut bool plain = std::text::is_word_start(b.label.as_str().byte(0));
+                for (usize i : 0..b.label.length()) { plain = plain && std::text::is_word_byte(b.label.as_str().byte(i)); }
+                out.push_str(" ");
+                if (plain) { out.push_str(b.label.as_str()); } else { out.push_str(std::text::quoted(b.label.as_str()).as_str()); }
+            }
+            out.push_str(" {\n");
+            for (std::text::entry& e : b.entries) {
+                out.push_str(std::format(f"    {e.key.as_str()} = {e.value.as_str()};\n").as_str());
+            }
+            out.push_str("}\n");
+        }
+        return out;
+    }
+
+    std::str uncommented(std::str line) {
+        mut bool inside = false;
+        mut usize i = 0;
+        while (i < line.length()) {
+            u8 c = line.byte(i);
+            if (inside && c == std::text::byte_backslash) {
+                i += 2;
+                continue;
+            }
+            if (c == std::text::byte_quote) { inside = !inside; }
+            if (!inside && c == std::text::byte_slash && i + 1 < line.length() && line.byte(i + 1) == std::text::byte_slash) {
+                return line.slice(0, i);
+            }
+            i += 1;
+        }
+        return line;
+    }
+
+    std::string quoted(std::str text) {
+        mut std::string out = std::string::from("\"");
+        for (usize i : 0..text.length()) {
+            u8 c = text.byte(i);
+            if (c == std::text::byte_quote) { out.push_str("\\\""); }
+            else if (c == std::text::byte_backslash) { out.push_str("\\\\"); }
+            else if (c == std::text::byte_newline) { out.push_str("\\n"); }
+            else { out.push_str(text.slice(i, i + 1)); }
+        }
+        out.push_str("\"");
+        return out;
+    }
+
+    std::string unquoted(std::str text) {
+        std::str t = text.trim();
+        if (t.length() < 2 || !t.starts_with("\"") || !t.ends_with("\"")) { return std::string::from(t); }
+        std::str inner = t.slice(1, t.length() - 1);
+        mut std::string out = default;
+        mut usize i = 0;
+        while (i < inner.length()) {
+            u8 c = inner.byte(i);
+            if (c == std::text::byte_backslash && i + 1 < inner.length()) {
+                if (inner.byte(i + 1) == std::text::byte_n) { out.push('\n'); }
+                else { out.push_str(inner.slice(i + 1, i + 2)); }
+                i += 2;
+                continue;
+            }
+            out.push_str(inner.slice(i, i + 1));
+            i += 1;
+        }
+        return out;
+    }
+
+    std::darray<std::string> words(std::str line) {
+        mut std::darray<std::string> out = default;
+        mut usize at = 0;
+        while (at < line.length()) {
+            u8 c = line.byte(at);
+            if (c == std::text::byte_space || c == std::text::byte_tab) {
+                at += 1;
+                continue;
+            }
+            mut usize end = at + 1;
+            if (c == std::text::byte_open_paren) {
+                while (end < line.length() && line.byte(end - 1) != std::text::byte_close_paren) { end += 1; }
+            } else if (c == std::text::byte_quote) {
+                while (end < line.length() && line.byte(end) != std::text::byte_quote) {
+                    end += if (line.byte(end) == std::text::byte_backslash) { 2 } else { 1 };
+                }
+                end = (end + 1).min(line.length());
+            } else {
+                while (end < line.length() && line.byte(end) != std::text::byte_space && line.byte(end) != std::text::byte_tab) { end += 1; }
+            }
+            out.push(std::string::from(line.slice(at, end)));
+            at = end;
+        }
+        return out;
+    }
+}

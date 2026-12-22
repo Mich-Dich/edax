@@ -1,0 +1,87 @@
+// What forward+ rendering does on the CPU: 20k point lights sorted into a grid of 64x36 screen
+// tiles and 24 depth slices, 30 frames. One pass counts the lights per cluster, a prefix sum turns
+// the counts into offsets, a second pass writes each cluster's list of lights.
+import std;
+
+usize bound(f32 v, f32 scale, usize limit) {
+    f32 t = v * scale;
+    if (t < 0.0) { return 0; }
+    usize i = cast::truncate<usize>(t);
+    return if (i >= limit) { limit - 1 } else { i };
+}
+
+i32 main() {
+    usize tx = 64;
+    usize ty = 36;
+    usize tz = 24;
+    usize clusters = tx * ty * tz;
+    usize lights = 20000;
+    mut std::darray<f32> x = default;
+    x.resize(lights, 0.0);
+    mut std::darray<f32> y = default;
+    y.resize(lights, 0.0);
+    mut std::darray<f32> z = default;
+    z.resize(lights, 0.0);
+    mut std::darray<f32> reach = default;
+    reach.resize(lights, 0.0);
+    mut std::darray<u32> start = default;
+    start.resize(clusters + 1, 0);
+    mut std::darray<u32> lists = default;
+    mut u32 seed = 1618;
+    mut u64 placed = 0;
+    mut u64 check = 0;
+    for (u32 frame : 0..30) {
+        for (usize i : 0..lights) {
+            mut std::array<f32, 4> r = default;
+            for (usize k : 0..4) {
+                seed = seed *% 1664525 +% 1013904223;
+                r[k] = cast::round<f32>(seed >> 8) / 16777216.0;
+            }
+            x[i] = r[0];
+            y[i] = r[1];
+            z[i] = r[2];
+            reach[i] = 0.01 + r[3] * 0.05;
+        }
+        for (usize c : 0..clusters + 1) { start[c] = 0; }
+        for (usize i : 0..lights) {
+            usize x0 = bound(x[i] - reach[i], 64.0, tx);
+            usize x1 = bound(x[i] + reach[i], 64.0, tx);
+            usize y0 = bound(y[i] - reach[i], 36.0, ty);
+            usize y1 = bound(y[i] + reach[i], 36.0, ty);
+            usize z0 = bound(z[i] - reach[i], 24.0, tz);
+            usize z1 = bound(z[i] + reach[i], 24.0, tz);
+            for (usize cz : z0..z1 + 1) {
+                for (usize cy : y0..y1 + 1) {
+                    for (usize cx : x0..x1 + 1) { start[(cz * ty + cy) * tx + cx + 1] += 1; }
+                }
+            }
+        }
+        for (usize c : 0..clusters) { start[c + 1] += start[c]; }
+        lists.resize(cast<usize>(start[clusters]), 0);
+        for (usize i : 0..lights) {
+            usize x0 = bound(x[i] - reach[i], 64.0, tx);
+            usize x1 = bound(x[i] + reach[i], 64.0, tx);
+            usize y0 = bound(y[i] - reach[i], 36.0, ty);
+            usize y1 = bound(y[i] + reach[i], 36.0, ty);
+            usize z0 = bound(z[i] - reach[i], 24.0, tz);
+            usize z1 = bound(z[i] + reach[i], 24.0, tz);
+            for (usize cz : z0..z1 + 1) {
+                for (usize cy : y0..y1 + 1) {
+                    for (usize cx : x0..x1 + 1) {
+                        usize c = (cz * ty + cy) * tx + cx;
+                        lists[cast<usize>(start[c])] = cast::truncate<u32>(i);
+                        start[c] += 1;
+                    }
+                }
+            }
+        }
+        placed += cast<u64>(lists.length());
+        mut usize k = 0;
+        while (k < lists.length()) {
+            check = check *% 31 +% cast<u64>(lists[k]);
+            k += 17;
+        }
+    }
+    std::println(f"{placed} {check}");
+    return 0;
+}

@@ -1,0 +1,29 @@
+import std;
+import core::api;
+
+// Every plugin is loaded as a module; what else it offers is asked for.
+void use(std::static_str file) {
+    std::filesystem::path path = std::filesystem::executable_dir() / file;
+    mut std::plugin<api::module> plugin = std::plugin<api::module>::load(path).expect("loads");
+    std::println(f"{plugin->name()}");
+    match (cast::dynamic<mut api::looper&>(mut *plugin)) {
+        std::some(l) => { l.run(2); std::println(f"  runs: {l.run(3)}"); },
+        std::none => std::println("  doesn't run"),
+    }
+    match (cast::dynamic<mut api::factory&>(mut *plugin)) {
+        std::some(f) => {
+            std::unique_ptr<api::part> p = f.make_part();
+            match (cast::dynamic<api::shiny&>(*p)) {   // an object of the plugin that isn't its entry
+                std::some(s) => std::println(f"  part {p->id()} shines {s.shine()}"),
+                std::none => std::println("  a dull part"),
+            }
+        },
+        std::none => std::println("  makes nothing"),
+    }
+}
+
+i32 main() {
+    use("loop.so");
+    use("sound.so");
+    return 0;
+}

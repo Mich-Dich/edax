@@ -1,0 +1,6 @@
+import std;
+namespace core {
+    // Counts the passes of the program: one state for the program and everything else that links the library.
+    void run_pass();
+    u64 passes();
+}

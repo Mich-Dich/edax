@@ -1,0 +1,17 @@
+3 nodes, 2 links, 1 steps, 1 comments
+1 parameters, 1 variables
+node 2: set_procedural_mesh, recipe "boat/boat.gpgraph"
+description: "Builds the boat"
+into node 2, input 0: 1 link
+written twice the same: true
+broken file: line 1
+plain: false, expression: true
+1 + 2 * 3 = 7
+$speed * 2 = 8
+$missing + 1: there is no $missing
+wave of 2, first 0
+wave of 1, first 2
+wave of 1, first 3
+a cycle is refused
+key of a text is its stable hash: true
+mixing keeps the order: true

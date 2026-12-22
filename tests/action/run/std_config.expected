@@ -1,0 +1,29 @@
+4 keys in 8 lines
+width [1700] title [My program = the best] missing [?] has vsync: true
+as numbers: 1700 7 2.5 true high
+read: 1700 1.0 true [My program = the best] high
+problem: width: [wide] doesn't read as a u32
+problem: detail: [ultra] doesn't read as a quality
+kept defaults: 1280 medium
+removed: true false
+# the window
+width = 1920
+
+title = Changed
+// old
+vsync = false
+not a line
+detail = low
+scale = 1.5
+second.width = 1920
+second.scale = 1.5
+second.vsync = false
+second.detail = low
+second: 1920 1.5 []
+kept: true true false false
+no file: [] false
+file: [Storm Keeper] [sea.world]
+name = Storm Keeper
+world = sea.world
+in text: two false
+<a><b><c>

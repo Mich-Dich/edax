@@ -278,6 +278,34 @@ namespace std::thread {
     void spin_hint() {
         unsafe { std::raw::spin_hint(); }
     }
+
+    class worker {
+        static std::thread::worker start(std::static_str name) {
+            std::channel<std::thread::job> jobs = std::channel<std::thread::job>::unbounded();
+            std::channel_receiver<std::thread::job> input = jobs.receiver();
+            std::thread::handle<void> running = std::thread::spawn(std::thread::options{ .name = name }, [move input]() {
+                for (std::thread::job work : input) { work(); }                 // until the queue is closed and drained
+            });
+            return std::thread::worker{ .label = name, .queue = move jobs, .thread = move running };
+        }
+
+        bool post(std::thread::job work) {
+            std::channel_sender<std::thread::job> sender = queue.sender();
+            return sender.send(move work).is_ok();
+        }
+
+        std::channel_sender<std::thread::job> poster() { return queue.sender(); }
+
+        std::static_str name() { return label; }
+
+        ~worker() {
+            queue.close();     // the thread drains the queue; destroying `thread` (declared last, so first) joins it
+        }
+
+        std::static_str                         label = "";
+        std::channel<std::thread::job>          queue = std::channel<std::thread::job>::unbounded();
+        std::thread::handle<void>               thread;                    // joined when destroyed
+    }
 }
 
 namespace std::raw {

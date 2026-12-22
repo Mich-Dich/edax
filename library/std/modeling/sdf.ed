@@ -1,0 +1,592 @@
+// The Edax standard library: module std::modeling::sdf (see sdf.edh).
+import std;
+
+// hot code: optimized in every build, debug included
+@std::optimize{ .level = std::build::optimization::speed };
+
+namespace std::modeling {
+    // A place in a move for eight points: the points before it and the scale it adds
+    private struct sdf_frame {
+        f32x8                                       x = default;
+        f32x8                                       y = default;
+        f32x8                                       z = default;
+        f32                                         scale = 1.0;
+    }
+
+    // What sdf_distance needs while it runs, kept between calls so a grid of samples allocates once
+    private struct sdf_work {
+        std::darray<f32x8>                          stack = default;
+        std::darray<std::modeling::sdf_frame>       frames = default;
+    }
+
+    // A field of one op
+    private std::modeling::sdf one_op(std::modeling::sdf_kind kind, std::span<f32> numbers) {
+        mut std::modeling::sdf out = std::modeling::sdf{};
+        mut std::darray<f32> list = default;
+        for (f32 n : numbers) { list.push(n); }
+        out.ops.push(std::modeling::sdf_op{ .kind = kind, .numbers = move list });
+        return out;
+    }
+
+    // `v` turned by the quaternion (x, y, z, w)
+    private std::math::vec3 turned(std::math::vec3 v, f32 x, f32 y, f32 z, f32 w) {
+        f32 tx = 2.0 * (y * v.z - z * v.y);
+        f32 ty = 2.0 * (z * v.x - x * v.z);
+        f32 tz = 2.0 * (x * v.y - y * v.x);
+        return std::math::vec3::make(v.x + w * tx + (y * tz - z * ty), v.y + w * ty + (z * tx - x * tz), v.z + w * tz + (x * ty - y * tx));
+    }
+
+    // (x, y, z) turned by the quaternion (qx, qy, qz, qw), eight points at once
+    private (f32x8, f32x8, f32x8) turned(f32x8 x, f32x8 y, f32x8 z, f32 qx, f32 qy, f32 qz, f32 qw) {
+        f32x8 two = f32x8::splat(2.0);
+        f32x8 a = f32x8::splat(qx);
+        f32x8 b = f32x8::splat(qy);
+        f32x8 c = f32x8::splat(qz);
+        f32x8 w = f32x8::splat(qw);
+        f32x8 tx = two * (b * z - c * y);
+        f32x8 ty = two * (c * x - a * z);
+        f32x8 tz = two * (a * y - b * x);
+        return (x + w * tx + (b * tz - c * ty), y + w * ty + (c * tx - a * tz), z + w * tz + (a * ty - b * tx));
+    }
+
+    private f32x8 length_of(f32x8 x, f32x8 y, f32x8 z) { return (x * x + y * y + z * z).sqrt(); }
+
+    // The distance of a shape op at eight points
+    private f32x8 shape_distance(std::modeling::sdf_op& op, f32x8 px, f32x8 py, f32x8 pz) {
+        std::span<f32> n = op.numbers.as_span();
+        f32x8 zero = default;
+        return match (op.kind) {
+            std::modeling::sdf_kind::sphere => std::modeling::length_of(px - f32x8::splat(n[0]), py - f32x8::splat(n[1]), pz - f32x8::splat(n[2]))
+                - f32x8::splat(n[3]),
+            std::modeling::sdf_kind::box => {
+                f32 r = n[6];
+                f32x8 qx = (px - f32x8::splat(n[0])).abs() - f32x8::splat(n[3] - r);
+                f32x8 qy = (py - f32x8::splat(n[1])).abs() - f32x8::splat(n[4] - r);
+                f32x8 qz = (pz - f32x8::splat(n[2])).abs() - f32x8::splat(n[5] - r);
+                f32x8 outside = std::modeling::length_of(qx.max(zero), qy.max(zero), qz.max(zero));
+                outside + qx.max(qy.max(qz)).min(zero) - f32x8::splat(r)
+            },
+            std::modeling::sdf_kind::capsule => {
+                f32 bax = n[3] - n[0];
+                f32 bay = n[4] - n[1];
+                f32 baz = n[5] - n[2];
+                f32x8 pax = px - f32x8::splat(n[0]);
+                f32x8 pay = py - f32x8::splat(n[1]);
+                f32x8 paz = pz - f32x8::splat(n[2]);
+                f32 along = bax * bax + bay * bay + baz * baz;
+                f32x8 h = if (along > 0.0) {
+                    ((pax * f32x8::splat(bax) + pay * f32x8::splat(bay) + paz * f32x8::splat(baz)) / f32x8::splat(along)).clamp(zero, f32x8::splat(1.0))
+                } else { zero };
+                std::modeling::length_of(pax - f32x8::splat(bax) * h, pay - f32x8::splat(bay) * h, paz - f32x8::splat(baz) * h) - f32x8::splat(n[6])
+            },
+            std::modeling::sdf_kind::torus => {
+                f32x8 dx = px - f32x8::splat(n[0]);
+                f32x8 dz = pz - f32x8::splat(n[2]);
+                f32x8 qx = (dx * dx + dz * dz).sqrt() - f32x8::splat(n[3]);
+                f32x8 qy = py - f32x8::splat(n[1]);
+                (qx * qx + qy * qy).sqrt() - f32x8::splat(n[4])
+            },
+            std::modeling::sdf_kind::cylinder => {
+                f32x8 dx = px - f32x8::splat(n[0]);
+                f32x8 dz = pz - f32x8::splat(n[2]);
+                f32x8 rb = f32x8::splat(n[5]);
+                f32x8 a = (dx * dx + dz * dz).sqrt() - f32x8::splat(n[3]) + rb;
+                f32x8 b = (py - f32x8::splat(n[1])).abs() - f32x8::splat(n[4]) + rb;
+                f32x8 ao = a.max(zero);
+                f32x8 bo = b.max(zero);
+                a.max(b).min(zero) + (ao * ao + bo * bo).sqrt() - rb
+            },
+            _ => zero,
+        };
+    }
+
+    // `a` and `b` combined by `op` (a boolean_op as its number) over `k` metres, eight lanes at once
+    private f32x8 combined(f32x8 a, f32x8 b, u32 op, f32 k) {
+        f32x8 zero = default;
+        f32x8 one = f32x8::splat(1.0);
+        f32x8 half = f32x8::splat(0.5);
+        f32x8 kk = f32x8::splat(k);
+        if (op == cast<u32>(cast<u8>(std::modeling::boolean_op::union))) {
+            if (k <= 0.0) { return a.min(b); }
+            f32x8 h = (half + half * (b - a) / kk).clamp(zero, one);
+            return b + (a - b) * h - kk * h * (one - h);
+        }
+        if (op == cast<u32>(cast<u8>(std::modeling::boolean_op::difference))) {
+            if (k <= 0.0) { return a.max(-b); }
+            f32x8 h = (half - half * (b + a) / kk).clamp(zero, one);
+            return a + (-b - a) * h + kk * h * (one - h);
+        }
+        if (k <= 0.0) { return a.max(b); }
+        f32x8 h = (half - half * (b - a) / kk).clamp(zero, one);
+        return b + (a - b) * h + kk * h * (one - h);
+    }
+
+    // The distances at eight points (x[k], y[k], z[k]), with `work`'s buffers
+    private f32x8 distances(std::modeling::sdf& s, f32x8 px, f32x8 py, f32x8 pz, mut std::modeling::sdf_work& work) {
+        work.stack.clear();
+        work.frames.clear();
+        mut f32x8 x = px;
+        mut f32x8 y = py;
+        mut f32x8 z = pz;
+        for (std::modeling::sdf_op& op : s.ops) {
+            match (op.kind) {
+                std::modeling::sdf_kind::combine => {
+                    if (work.stack.length() < 2) { continue; }
+                    f32x8 b = work.stack.pop().expect("two");
+                    f32x8 a = work.stack.pop().expect("two");
+                    work.stack.push(std::modeling::combined(a, b, cast::truncate<u32>(op.numbers[0]), op.numbers[1]));
+                },
+                std::modeling::sdf_kind::begin_move => {
+                    std::span<f32> n = op.numbers.as_span();
+                    work.frames.push(std::modeling::sdf_frame{ .x = x, .y = y, .z = z, .scale = n[7] });
+                    (f32x8 lx, f32x8 ly, f32x8 lz) = std::modeling::turned(x - f32x8::splat(n[0]), y - f32x8::splat(n[1]), z - f32x8::splat(n[2]),
+                        -n[3], -n[4], -n[5], n[6]);
+                    f32x8 inverse = f32x8::splat(1.0 / n[7]);
+                    x = lx * inverse;
+                    y = ly * inverse;
+                    z = lz * inverse;
+                },
+                std::modeling::sdf_kind::end_move => {
+                    match (work.frames.pop()) {
+                        std::some(f) => {
+                            x = f.x;
+                            y = f.y;
+                            z = f.z;
+                            if (!work.stack.is_empty()) {
+                                usize top = work.stack.length() - 1;
+                                work.stack[top] = work.stack[top] * f32x8::splat(f.scale);
+                            }
+                        },
+                        std::none => {},
+                    }
+                },
+                std::modeling::sdf_kind::noise => {
+                    if (work.stack.is_empty()) { continue; }
+                    std::span<f32> n = op.numbers.as_span();
+                    f32x8 scale = f32x8::splat(1.0 / n[1]);
+                    f32x8 bump = std::math::noise::fbm(x * scale, y * scale, z * scale, cast::truncate<u32>(n[2]), 2.0, 0.5, cast::truncate<u32>(n[3]))
+                        * f32x8::splat(n[0]);
+                    usize top = work.stack.length() - 1;
+                    work.stack[top] = work.stack[top] + bump;
+                },
+                _ => { work.stack.push(std::modeling::shape_distance(op, x, y, z)); },
+            }
+        }
+        return work.stack.pop().value_or(f32x8::splat(1.0e9));
+    }
+
+    // Lanes 0 to 7 counting up
+    private f32x8 lane_steps() { return [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]; }
+
+    // The field at nx x ny x nz points `step` apart from `origin`, x fastest: eight samples of a row at a time, with
+    // AVX2 where the CPU has it
+    @std::simd::multiversion{ .levels = [std::build::cpu::x86_64, std::build::cpu::x86_64_v3] }
+    private std::darray<f32> sample_grid(std::modeling::sdf& s, std::math::vec3 origin, f32 step, u32 nx, u32 ny, u32 nz) {
+        mut std::darray<f32> d = std::darray<f32>::with_capacity(cast<usize>(nx) * cast<usize>(ny) * cast<usize>(nz));
+        mut std::modeling::sdf_work work = std::modeling::sdf_work{};
+        f32x8 steps = std::modeling::lane_steps();
+        f32x8 cell_size = f32x8::splat(step);
+        for (u32 k : 0..nz) {
+            f32x8 z = f32x8::splat(origin.z + cast::round<f32>(k) * step);
+            for (u32 j : 0..ny) {
+                f32x8 y = f32x8::splat(origin.y + cast::round<f32>(j) * step);
+                mut u32 i = 0;
+                while (i < nx) {
+                    f32x8 x = f32x8::splat(origin.x) + (f32x8::splat(cast::round<f32>(i)) + steps) * cell_size;
+                    f32x8 got = std::modeling::distances(s, x, y, z, mut work);
+                    for (u32 lane : 0..(nx - i).min(8)) { d.push(got[cast<usize>(lane)]); }
+                    i += 8;
+                }
+            }
+        }
+        return d;
+    }
+
+    // The points' normals `normal` of `g` from the field's gradient (`h` either side): eight points at a time
+    @std::simd::multiversion{ .levels = [std::build::cpu::x86_64, std::build::cpu::x86_64_v3] }
+    private void field_normals(std::modeling::sdf& s, mut std::modeling::geometry& g, std::modeling::handle normal, f32 half) {
+        mut std::modeling::sdf_work work = std::modeling::sdf_work{};
+        f32x8 h = f32x8::splat(half);
+        u32 count = g.point_count();
+        mut u32 first = 0;
+        while (first < count) {
+            u32 lanes = (count - first).min(8);
+            mut f32x8 x = default;
+            mut f32x8 y = default;
+            mut f32x8 z = default;
+            for (u32 l : 0..lanes) {
+                std::math::vec3 at = g.positions[cast<usize>(first + l)];
+                x = x.with(cast<usize>(l), at.x);
+                y = y.with(cast<usize>(l), at.y);
+                z = z.with(cast<usize>(l), at.z);
+            }
+            f32x8 gx = std::modeling::distances(s, x + h, y, z, mut work) - std::modeling::distances(s, x - h, y, z, mut work);
+            f32x8 gy = std::modeling::distances(s, x, y + h, z, mut work) - std::modeling::distances(s, x, y - h, z, mut work);
+            f32x8 gz = std::modeling::distances(s, x, y, z + h, mut work) - std::modeling::distances(s, x, y, z - h, mut work);
+            for (u32 l : 0..lanes) {
+                usize at = cast<usize>(l);
+                std::math::vec3 grad = std::math::vec3::make(gx[at], gy[at], gz[at]);
+                f32 len = std::math::length(grad);
+                g.set_vec3(normal, first + l, if (len > 0.0) { grad * (1.0 / len) } else { std::math::vec3::make(0.0, 1.0, 0.0) });
+            }
+            first += 8;
+        }
+    }
+
+    // The box of a shape op
+    private std::math::aabb<f32> shape_bounds(std::modeling::sdf_op& op) {
+        std::span<f32> n = op.numbers.as_span();
+        return match (op.kind) {
+            std::modeling::sdf_kind::sphere => std::math::aabb<f32>::from_center_extents(std::math::vec3::make(n[0], n[1], n[2]),
+                std::math::vec3::make(n[3], n[3], n[3])),
+            std::modeling::sdf_kind::box => std::math::aabb<f32>::from_center_extents(std::math::vec3::make(n[0], n[1], n[2]),
+                std::math::vec3::make(n[3], n[4], n[5])),
+            std::modeling::sdf_kind::capsule => {
+                std::math::vec3 a = std::math::vec3::make(n[0], n[1], n[2]);
+                std::math::vec3 b = std::math::vec3::make(n[3], n[4], n[5]);
+                std::math::vec3 r = std::math::vec3::make(n[6], n[6], n[6]);
+                std::math::aabb<f32>{ .min = std::math::min(a, b) - r, .max = std::math::max(a, b) + r }
+            },
+            std::modeling::sdf_kind::torus => std::math::aabb<f32>::from_center_extents(std::math::vec3::make(n[0], n[1], n[2]),
+                std::math::vec3::make(n[3] + n[4], n[4], n[3] + n[4])),
+            std::modeling::sdf_kind::cylinder => std::math::aabb<f32>::from_center_extents(std::math::vec3::make(n[0], n[1], n[2]),
+                std::math::vec3::make(n[3], n[4], n[3])),
+            _ => std::math::aabb<f32>::empty(),
+        };
+    }
+
+    // `b` grown by `by` on every side
+    private std::math::aabb<f32> grown(std::math::aabb<f32> b, f32 by) {
+        std::math::vec3 d = std::math::vec3::make(by, by, by);
+        return std::math::aabb<f32>{ .min = b.min - d, .max = b.max + d };
+    }
+
+    // A field's text: its ops as "kind n n n;" ("sphere 0 0.6 0 1;")
+    private std::string sdf_text(std::modeling::sdf& s) {
+        mut std::string out = default;
+        for (std::modeling::sdf_op& op : s.ops) {
+            out.push_str(std::meta::name_of(op.kind));
+            for (f32 n : op.numbers) { out.push_str(std::format(f" {std::graph::number_text(cast<f64>(n)).as_str()}").as_str()); }
+            out.push_str(";");
+        }
+        return out;
+    }
+
+    std::modeling::sdf sdf_sphere(std::math::vec3 center, f32 radius) {
+        std::array<f32, 4> n = [center.x, center.y, center.z, radius];
+        return std::modeling::one_op(std::modeling::sdf_kind::sphere, n.as_span());
+    }
+
+    std::modeling::sdf sdf_box(std::math::vec3 center, std::math::vec3 half, f32 rounding) {
+        f32 r = rounding.max(0.0).min(half.x.min(half.y.min(half.z)));
+        std::array<f32, 7> n = [center.x, center.y, center.z, half.x, half.y, half.z, r];
+        return std::modeling::one_op(std::modeling::sdf_kind::box, n.as_span());
+    }
+
+    std::modeling::sdf sdf_capsule(std::math::vec3 from, std::math::vec3 to, f32 radius) {
+        std::array<f32, 7> n = [from.x, from.y, from.z, to.x, to.y, to.z, radius];
+        return std::modeling::one_op(std::modeling::sdf_kind::capsule, n.as_span());
+    }
+
+    std::modeling::sdf sdf_torus(std::math::vec3 center, f32 major, f32 minor) {
+        std::array<f32, 5> n = [center.x, center.y, center.z, major, minor];
+        return std::modeling::one_op(std::modeling::sdf_kind::torus, n.as_span());
+    }
+
+    std::modeling::sdf sdf_cylinder(std::math::vec3 center, f32 radius, f32 half_height, f32 rounding) {
+        f32 r = rounding.max(0.0).min(radius.min(half_height));
+        std::array<f32, 6> n = [center.x, center.y, center.z, radius, half_height, r];
+        return std::modeling::one_op(std::modeling::sdf_kind::cylinder, n.as_span());
+    }
+
+    std::modeling::sdf sdf_combine(std::modeling::sdf& a, std::modeling::sdf& b, std::modeling::boolean_op op, f32 smooth) {
+        mut std::modeling::sdf out = a.clone();
+        for (std::modeling::sdf_op& o : b.ops) { out.ops.push(o.clone()); }
+        mut std::darray<f32> n = default;
+        n.push(cast::round<f32>(cast<u8>(op)));
+        n.push(smooth.max(0.0));
+        out.ops.push(std::modeling::sdf_op{ .kind = std::modeling::sdf_kind::combine, .numbers = move n });
+        return out;
+    }
+
+    std::modeling::sdf sdf_moved(std::modeling::sdf& a, std::math::vec3 translate, std::math::vec3 rotate, f32 scale) {
+        std::math::quat q = std::math::quat::rotation_z(std::math::deg(rotate.z)) * std::math::quat::rotation_y(std::math::deg(rotate.y))
+            * std::math::quat::rotation_x(std::math::deg(rotate.x));
+        std::array<f32, 8> n = [translate.x, translate.y, translate.z, q.x, q.y, q.z, q.w, scale.max(0.0001)];
+        mut std::modeling::sdf out = std::modeling::one_op(std::modeling::sdf_kind::begin_move, n.as_span());
+        for (std::modeling::sdf_op& o : a.ops) { out.ops.push(o.clone()); }
+        out.ops.push(std::modeling::sdf_op{ .kind = std::modeling::sdf_kind::end_move });
+        return out;
+    }
+
+    std::modeling::sdf sdf_noisy(std::modeling::sdf& a, f32 amplitude, f32 size, u32 octaves, u32 seed) {
+        mut std::modeling::sdf out = a.clone();
+        mut std::darray<f32> n = default;
+        n.push(amplitude);
+        n.push(size.max(0.0001));
+        n.push(cast::round<f32>(octaves.clamp(1, 8)));
+        n.push(cast::round<f32>(seed % 16777216));
+        out.ops.push(std::modeling::sdf_op{ .kind = std::modeling::sdf_kind::noise, .numbers = move n });
+        return out;
+    }
+
+    f32 sdf_distance(std::modeling::sdf& s, std::math::vec3 p) {
+        mut std::modeling::sdf_work work = std::modeling::sdf_work{};
+        return std::modeling::distances(s, f32x8::splat(p.x), f32x8::splat(p.y), f32x8::splat(p.z), mut work)[0];
+    }
+
+    std::math::aabb<f32> sdf_bounds(std::modeling::sdf& s) {
+        mut std::darray<std::math::aabb<f32>> stack = default;
+        mut std::darray<std::darray<f32>> moves = default;
+        mut std::darray<usize> move_depth = default;
+        for (std::modeling::sdf_op& op : s.ops) {
+            match (op.kind) {
+                std::modeling::sdf_kind::combine => {
+                    if (stack.length() < 2) { continue; }
+                    std::math::aabb<f32> b = stack.pop().expect("two");
+                    std::math::aabb<f32> a = stack.pop().expect("two");
+                    u32 how = cast::truncate<u32>(op.numbers[0]);
+                    f32 k = op.numbers[1];
+                    stack.push(if (how == cast<u32>(cast<u8>(std::modeling::boolean_op::union))) { std::modeling::grown(std::math::merge(a, b), k) }
+                        else if (how == cast<u32>(cast<u8>(std::modeling::boolean_op::difference))) { std::modeling::grown(a, k) }
+                        else { std::modeling::grown(std::math::aabb<f32>{ .min = std::math::max(a.min, b.min), .max = std::math::min(a.max, b.max) }, k) });
+                },
+                std::modeling::sdf_kind::begin_move => {
+                    moves.push(op.numbers.clone());
+                    move_depth.push(stack.length());
+                },
+                std::modeling::sdf_kind::end_move => {
+                    std::option<std::darray<f32>> m = moves.pop();
+                    move_depth.pop();
+                    match (m) {
+                        std::some(n) => {
+                            if (stack.is_empty()) { continue; }
+                            std::math::aabb<f32> b = stack.pop().expect("one");
+                            mut std::math::aabb<f32> out = std::math::aabb<f32>::empty();
+                            for (u32 c : 0..8) {
+                                std::math::vec3 corner = std::math::vec3::make(if ((c & 1) == 0) { b.min.x } else { b.max.x },
+                                    if ((c & 2) == 0) { b.min.y } else { b.max.y }, if ((c & 4) == 0) { b.min.z } else { b.max.z });
+                                std::math::vec3 placed = std::modeling::turned(corner * n[7], n[3], n[4], n[5], n[6]) + std::math::vec3::make(n[0], n[1], n[2]);
+                                out = std::math::merge(out, placed);
+                            }
+                            stack.push(out);
+                        },
+                        std::none => {},
+                    }
+                },
+                std::modeling::sdf_kind::noise => {
+                    if (stack.is_empty()) { continue; }
+                    std::math::aabb<f32> b = stack.pop().expect("one");
+                    stack.push(std::modeling::grown(b, op.numbers[0].abs() * 1.5));
+                },
+                _ => { stack.push(std::modeling::shape_bounds(op)); },
+            }
+        }
+        return stack.pop().value_or(std::math::aabb<f32>::empty());
+    }
+
+    std::modeling::geometry mesh_sdf(std::modeling::sdf& s, f32 cell) {
+        mut std::modeling::geometry g = std::modeling::geometry{};
+        std::math::aabb<f32> box = sdf_bounds(s);
+        if (box.is_empty()) { return g; }
+        // the grid: two cells of room around the bounds, no more than sdf_max_samples along an axis
+        std::math::vec3 size = box.max - box.min;
+        f32 largest = size.x.max(size.y.max(size.z));
+        f32 step = cell.max(0.0001).max(largest / cast::round<f32>(std::modeling::sdf_max_samples - 5));
+        std::math::vec3 origin = box.min - std::math::vec3::make(step * 2.0, step * 2.0, step * 2.0);
+        u32 nx = cast::saturate<u32>(std::math::ceil(size.x / step)) + 5;
+        u32 ny = cast::saturate<u32>(std::math::ceil(size.y / step)) + 5;
+        u32 nz = cast::saturate<u32>(std::math::ceil(size.z / step)) + 5;
+        usize sx = cast<usize>(nx);
+        usize sxy = sx * cast<usize>(ny);
+        std::darray<f32> d = std::modeling::sample_grid(s, origin, step, nx, ny, nz);
+        // which samples are inside, as bytes: rows of them are compared sixteen at a time below to find the few cells and
+        // edges the surface passes
+        mut std::darray<u8> inside_at = std::darray<u8>::with_capacity(d.length());
+        for (f32 value : d) { inside_at.push(if (value < 0.0) { 1 } else { 0 }); }
+        std::span<u8> signs = inside_at.as_span();
+
+        // a point per cell the surface passes: where its edges cross the surface, on average
+        u32 none = 0xffffffff;
+        mut std::darray<u32> vertex_of = default;
+        for (usize c : 0..cast<usize>(nx - 1) * cast<usize>(ny - 1) * cast<usize>(nz - 1)) { vertex_of.push(none); }
+        std::array<u32, 24> edge_corners = [0, 1, 2, 3, 4, 5, 6, 7, 0, 2, 1, 3, 4, 6, 5, 7, 0, 4, 1, 5, 2, 6, 3, 7];
+        usize cells_x = cast<usize>(nx - 1);
+        u8x16 one = u8x16::splat(1);
+        for (u32 k : 0..nz - 1) {
+            for (u32 j : 0..ny - 1) {
+                usize r00 = cast<usize>(j) * sx + cast<usize>(k) * sxy;
+                usize r10 = r00 + sx;
+                usize r01 = r00 + sxy;
+                usize r11 = r01 + sx;
+                mut usize start = 0;
+                while (start < cells_x) {
+                    // the cells start .. start + 16 whose corners are not all inside or all outside, as bits
+                    mut u64 crossing = 0;
+                    if (start + 17 <= sx) {
+                        u8x16 a00 = u8x16::load(signs, r00 + start);
+                        u8x16 a10 = u8x16::load(signs, r10 + start);
+                        u8x16 a01 = u8x16::load(signs, r01 + start);
+                        u8x16 a11 = u8x16::load(signs, r11 + start);
+                        u8x16 b00 = u8x16::load(signs, r00 + start + 1);
+                        u8x16 b10 = u8x16::load(signs, r10 + start + 1);
+                        u8x16 b01 = u8x16::load(signs, r01 + start + 1);
+                        u8x16 b11 = u8x16::load(signs, r11 + start + 1);
+                        u8x16 all = a00 & a10 & a01 & a11 & b00 & b10 & b01 & b11;
+                        u8x16 any = a00 | a10 | a01 | a11 | b00 | b10 | b01 | b11;
+                        crossing = (any != all).bits();
+                    } else {
+                        for (usize c : start..cells_x) {
+                            u8 all = signs[r00 + c] & signs[r10 + c] & signs[r01 + c] & signs[r11 + c]
+                                & signs[r00 + c + 1] & signs[r10 + c + 1] & signs[r01 + c + 1] & signs[r11 + c + 1];
+                            u8 any = signs[r00 + c] | signs[r10 + c] | signs[r01 + c] | signs[r11 + c]
+                                | signs[r00 + c + 1] | signs[r10 + c + 1] | signs[r01 + c + 1] | signs[r11 + c + 1];
+                            if (any != all) { crossing |= cast<u64>(1) << cast::truncate<u64>(c - start); }
+                        }
+                    }
+                    while (crossing != 0) {
+                        u64 lowest = cast<u64>(std::trailing_zeros(crossing));
+                        crossing &= crossing - 1;
+                        u32 i = cast::truncate<u32>(start + cast::truncate<usize>(lowest));
+                        mut std::array<f32, 8> v = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+                        for (u32 c : 0..8) {
+                            usize at = cast<usize>(i + (c & 1)) + cast<usize>(j + ((c >> 1) & 1)) * sx + cast<usize>(k + ((c >> 2) & 1)) * sxy;
+                            v[cast<usize>(c)] = d[at];
+                        }
+                        mut std::math::vec3 sum = std::math::vec3::make(0.0, 0.0, 0.0);
+                        mut f32 crossings = 0.0;
+                        for (usize e : 0..12) {
+                            u32 a = edge_corners[e * 2];
+                            u32 b = edge_corners[e * 2 + 1];
+                            f32 da = v[cast<usize>(a)];
+                            f32 db = v[cast<usize>(b)];
+                            if ((da < 0.0) == (db < 0.0)) { continue; }
+                            f32 t = da / (da - db);
+                            std::math::vec3 pa = std::math::vec3::make(cast::round<f32>(a & 1), cast::round<f32>((a >> 1) & 1), cast::round<f32>((a >> 2) & 1));
+                            std::math::vec3 pb = std::math::vec3::make(cast::round<f32>(b & 1), cast::round<f32>((b >> 1) & 1), cast::round<f32>((b >> 2) & 1));
+                            sum = sum + pa + (pb - pa) * t;
+                            crossings += 1.0;
+                        }
+                        std::math::vec3 local = sum * (1.0 / crossings);
+                        std::math::vec3 p = origin + (std::math::vec3::make(cast::round<f32>(i), cast::round<f32>(j), cast::round<f32>(k)) + local) * step;
+                        vertex_of[cast<usize>(i) + cast<usize>(j) * cells_x + cast<usize>(k) * cells_x * cast<usize>(ny - 1)] = g.add_point(p);
+                    }
+                    start += 16;
+                }
+            }
+        }
+        // a quad per grid edge the surface crosses, around it through the four cells that share it, facing out
+        usize cx = cast<usize>(nx - 1);
+        usize cxy = cx * cast<usize>(ny - 1);
+        for (u32 k : 0..nz) {
+            for (u32 j : 0..ny) {
+                usize row = cast<usize>(j) * sx + cast<usize>(k) * sxy;
+                bool has_y = j + 1 < ny;
+                bool has_z = k + 1 < nz;
+                mut usize start = 0;
+                while (start < sx) {
+                    // the samples start .. start + 16 with a crossing edge to +x, +y or +z, as bits
+                    mut u64 along_x = 0;
+                    mut u64 along_y = 0;
+                    mut u64 along_z = 0;
+                    if (start + 17 <= sx) {
+                        u8x16 here = u8x16::load(signs, row + start);
+                        along_x = (here != u8x16::load(signs, row + start + 1)).bits();
+                        if (has_y) { along_y = (here != u8x16::load(signs, row + sx + start)).bits(); }
+                        if (has_z) { along_z = (here != u8x16::load(signs, row + sxy + start)).bits(); }
+                    } else {
+                        for (usize c : start..sx) {
+                            u64 bit = cast<u64>(1) << cast::truncate<u64>(c - start);
+                            if (c + 1 < sx && signs[row + c] != signs[row + c + 1]) { along_x |= bit; }
+                            if (has_y && signs[row + c] != signs[row + sx + c]) { along_y |= bit; }
+                            if (has_z && signs[row + c] != signs[row + sxy + c]) { along_z |= bit; }
+                        }
+                    }
+                    mut u64 any_edge = along_x | along_y | along_z;
+                    while (any_edge != 0) {
+                        u64 lowest = cast<u64>(std::trailing_zeros(any_edge));
+                        any_edge &= any_edge - 1;
+                        u64 bit = cast<u64>(1) << lowest;
+                        u32 i = cast::truncate<u32>(start + cast::truncate<usize>(lowest));
+                        bool here_inside = signs[row + cast<usize>(i)] == 1;
+                        for (u32 axis : 0..3) {
+                            u64 crossed = if (axis == 0) { along_x } else if (axis == 1) { along_y } else { along_z };
+                            if ((crossed & bit) == 0) { continue; }
+                            // the other two axes, in the order that makes (u, v, axis) right-handed
+                            bool ok = if (axis == 0) { j >= 1 && k >= 1 && j < ny - 1 && k < nz - 1 }
+                                else if (axis == 1) { k >= 1 && i >= 1 && k < nz - 1 && i < nx - 1 }
+                                else { i >= 1 && j >= 1 && i < nx - 1 && j < ny - 1 };
+                            if (!ok) { continue; }
+                            mut std::array<u32, 4> quad = [0, 0, 0, 0];
+                            std::array<i32, 8> around = [-1, -1, 0, -1, 0, 0, -1, 0];
+                            mut bool all = true;
+                            for (usize q : 0..4) {
+                                i32 du = around[q * 2];
+                                i32 dv = around[q * 2 + 1];
+                                i32 ci = cast::saturate<i32>(i) + if (axis == 1) { dv } else if (axis == 2) { du } else { 0 };
+                                i32 cj = cast::saturate<i32>(j) + if (axis == 0) { du } else if (axis == 2) { dv } else { 0 };
+                                i32 ck = cast::saturate<i32>(k) + if (axis == 0) { dv } else if (axis == 1) { du } else { 0 };
+                                u32 vtx = vertex_of[cast::truncate<usize>(ci) + cast::truncate<usize>(cj) * cx + cast::truncate<usize>(ck) * cxy];
+                                if (vtx == none) { all = false; }
+                                quad[q] = vtx;
+                            }
+                            if (!all) { continue; }
+                            if (here_inside) {
+                                g.add_polygon(quad.as_span());
+                            } else {
+                                std::array<u32, 4> back = [quad[3], quad[2], quad[1], quad[0]];
+                                g.add_polygon(back.as_span());
+                            }
+                        }
+                    }
+                    start += 16;
+                }
+            }
+        }
+        // the points' normals: the field's gradient
+        std::array<f32, 3> up = [0.0, 1.0, 0.0];
+        std::modeling::handle normal = g.add_attribute(std::modeling::owner::point, std::modeling::normal_name, 3, up.as_span());
+        std::modeling::field_normals(s, mut g, normal, step * 0.5);
+        return g;
+    }
+
+    std::modeling::geometry sdf_geometry(std::modeling::sdf& s) {
+        mut std::modeling::geometry g = std::modeling::geometry{};
+        std::modeling::handle h = g.add_text_attribute(std::modeling::owner::detail, std::modeling::sdf_name, "");
+        std::string text = std::modeling::sdf_text(s);
+        g.set_text(h, 0, text.as_str());
+        return g;
+    }
+
+    std::option<std::modeling::sdf> sdf_of(std::modeling::geometry& g) {
+        std::modeling::handle h = g.find(std::modeling::owner::detail, std::modeling::sdf_name);
+        if (!h.valid()) { return std::none; }
+        mut std::modeling::sdf out = std::modeling::sdf{};
+        for (std::str part : g.get_text(h, 0).split(';')) {
+            std::str t = part.trim();
+            if (t.is_empty()) { continue; }
+            mut std::option<std::modeling::sdf_kind> kind = std::none;
+            mut bool named = false;
+            mut std::darray<f32> numbers = default;
+            for (std::str word : t.split(' ')) {
+                if (word.is_empty()) { continue; }
+                if (!named) {
+                    kind = std::meta::from_name<std::modeling::sdf_kind>(word);
+                    named = true;
+                } else {
+                    {
+                        match (word.parse<f64>()) {
+                            std::some(v) => numbers.push(cast::round<f32>(v)),
+                            std::none => return std::none,
+                        }
+                    }
+                }
+            }
+            match (kind) {
+                std::some(k) => out.ops.push(std::modeling::sdf_op{ .kind = k, .numbers = move numbers }),
+                std::none => return std::none,
+            }
+        }
+        return std::some(move out);
+    }
+}

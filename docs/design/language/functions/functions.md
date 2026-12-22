@@ -31,6 +31,13 @@ mut u32 counter = 0;
 bump(mut counter);        // OK: you can see that counter may change
 bump(counter);            // ERROR: mutable reference needs 'mut' at the call site
 ```
+- The argument is a variable or a field. A value without a name can't be passed as `mut` (E4025): what the call changes
+  would be lost with it. The exception is a **view** made for the call, a value made of references: what the call changes
+  is what the view refers to, so it needs no name.
+  ```edax
+  run_hooks(mut engine::pass_context());    // OK: pass_context() returns a view struct of the engine's parts
+  fill(mut make_list());                    // ERROR: the filled list would be dropped
+  ```
 - Only the **receiver** of a method call (`obj.method()`) has no call-site marker. Whether the method is `mut` is checked against the variable (see [Classes](../user-types/classes.md)).
 - **One mutable reference at a time:** `f(mut a, a)` and `f(mut a, mut a)` are errors (see [Ownership, Copies, Moves and References](../memory/ownership-and-references.md)).
 - References may be returned only under the rules in [Ownership, Copies, Moves and References](../memory/ownership-and-references.md).

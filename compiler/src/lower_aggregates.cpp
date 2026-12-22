@@ -51,10 +51,12 @@ public:
     Lowering(llvm::Module& m, std::uint64_t limit) : m_(m), dl_(m.getDataLayout()), limit_(limit) {}
 
     void run() {
-        // Functions whose signature changes: Edax's own (local linkage); C and the runtime keep theirs.
+        // Functions whose signature changes: Edax's own (local linkage, or marked `edax-shared`: exported by a
+        // shared Edax library, or declared from one); C and the runtime keep theirs.
         std::vector<llvm::Function*> rewrite;
         for (llvm::Function& f : m_) {
-            if (f.hasLocalLinkage() && !f.isDeclaration() && changes(f.getFunctionType())) rewrite.push_back(&f);
+            bool own = f.hasFnAttribute("edax-shared") || (f.hasLocalLinkage() && !f.isDeclaration());
+            if (own && changes(f.getFunctionType())) rewrite.push_back(&f);
         }
         for (llvm::Function* f : rewrite) new_signature(f);
         for (llvm::Function& f : m_) {
@@ -129,7 +131,7 @@ private:
         llvm::SmallVector<std::pair<unsigned, llvm::MDNode*>> mds;
         f->getAllMetadata(mds);
         for (auto& [kind, node] : mds) nf->setMetadata(kind, node);
-        nf->splice(nf->begin(), f);
+        if (!f->isDeclaration()) nf->splice(nf->begin(), f);
         std::vector<llvm::Value*> addresses(ft->getNumParams(), nullptr);
         for (unsigned i = 0; i < ft->getNumParams(); ++i) {
             llvm::Argument* old_arg = f->getArg(i);
@@ -187,7 +189,7 @@ private:
             at = i->getNextNode();
             if (llvm::isa<llvm::PHINode>(i)) at = &*i->getParent()->getFirstInsertionPt();
         } else if (llvm::isa<llvm::Argument>(v)) {
-            at = &*fn_->getEntryBlock().getFirstInsertionPt();
+            at = s->getNextNode();   // the slot is the entry block's first instruction
         }
         llvm::IRBuilder<> b(at);
         b.CreateStore(v, s);

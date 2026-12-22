@@ -1,0 +1,12 @@
+import std;
+import core::api;
+namespace sound {
+    struct knob : api::part, api::shiny { u32 id() override { return 3; } u32 shine() override { return 9; } }
+
+    @std::plugin_entry
+    class plugin : api::factory {
+        static sound::plugin make() { return sound::plugin{}; }
+        std::static_str name() override { return "sound"; }
+        std::unique_ptr<api::part> make_part() mut override { return std::unique_ptr<sound::knob>::make(sound::knob{}); }
+    }
+}

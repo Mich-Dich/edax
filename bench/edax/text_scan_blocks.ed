@@ -1,0 +1,28 @@
+// An asset description read with std::text::scan: a text of 60k blocks (`material "name" { key =
+// value; ... }` with numbers, tuples, words and quoted texts, and comments between them) built in
+// memory and read into blocks eight times.
+import std;
+
+i32 main() {
+    mut std::string text = std::string{};
+    mut u32 seed = 1999;
+    for (u32 i : 0..60000) {
+        seed = seed *% 1664525 +% 1013904223;
+        u32 r = seed >> 8;
+        text.push_str(std::format(f"// block {i}\nmaterial \"rock_{r % 5000}\" {{\n    shader = lit;\n    roughness = 0.{r % 90 + 10};\n").as_str());
+        text.push_str(std::format(f"    tint = ({r % 255}, {(r >> 3) % 255}, {(r >> 6) % 255});\n    albedo = \"textures/rock_{r % 700}.png\";\n    layers = {r % 8};\n}}\n").as_str());
+    }
+    mut u64 blocks = 0;
+    mut u64 entries = 0;
+    mut u64 labels = 0;
+    for (u32 round : 0..8) {
+        std::darray<std::text::block> read = std::text::read_blocks(text.as_str()).expect("the blocks");
+        blocks += cast<u64>(read.length());
+        for (std::text::block& b : read) {
+            entries += cast<u64>(b.entries.length());
+            labels += cast<u64>(b.label.length());
+        }
+    }
+    std::println(f"{text.length()} {blocks} {entries} {labels}");
+    return 0;
+}

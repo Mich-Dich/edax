@@ -1,0 +1,9 @@
+import std;
+import core::core;
+
+i32 main() {
+    for (u32 pass : 0..3)
+        core::run_pass();
+    std::println(f"passes: {core::passes()}");
+    return 0;
+}

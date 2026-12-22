@@ -1,0 +1,20 @@
+// feature 12/17: what cast::dynamic gives refers to the object it was given, and borrows its place.
+import std;
+interface module { u32 id(); }
+interface looper { u32 run() mut; }
+struct manager { std::darray<std::unique_ptr<module>> modules = default; u32 count = 0; }
+singleton manager plugins;
+void unload() { plugins.modules.clear(); }
+
+void in_a_local(mut std::darray<loop> list) {
+    match (cast::dynamic<mut looper&>(mut as_module(mut list[0]))) {
+        std::some(l) => l.run(),
+        std::none => 0u32,
+    }
+    module& m = list[0];
+    std::option<looper&> l = cast::dynamic<looper&>(m);
+    list.clear();                          //~ error[E5022]: while 'l' borrows it
+    std::println(f"{l.is_some()}");
+}
+struct loop : module, looper { u32 id() override { return 1; } u32 run() mut override { return 1; } }
+mut module& as_module(mut loop& l) { return l; }

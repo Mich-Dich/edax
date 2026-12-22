@@ -1,0 +1,14 @@
+exit: 0
+--- stdout
+even numbers add up to 20
+counted down
+medium
+medium
+large
+many
+found 7
+left: false
+not positive
+not positive either
+only the first
+--- stderr

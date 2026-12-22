@@ -24,7 +24,7 @@ E2001  error    unexpected token
 E2002  error    expected an expression
 E2003  error    expected a type
 E2004  error    expected a declaration
-E2005  error    braces are required around this body
+E2005  error    this body needs braces
 E2006  error    assignment is a statement, not an expression
 E2007  error    Edax has no '++' or '--' operator
 E2008  error    comparison and range operators cannot be chained
@@ -60,6 +60,8 @@ E2037  error    implicit parameters come after every ordinary parameter
 E2038  error    a file annotation stands after the imports and before the first declaration
 E2039  error    'else' after something that isn't a call
 E2040  error    these string literals can't be joined
+E2041  error    '&x' is not an expression: a raw address is 'std::raw::address_of(x)'
+E2042  error    the indentation around a body without braces says something else than the code
 E3001  error    cannot find module
 E3002  error    import cycle
 E3003  error    module has no header and cannot be imported
@@ -185,6 +187,8 @@ E4230  error    a value that can't be moved to another thread
 E4231  error    a value that can't be shared between threads
 E4232  error    a thread-safety promise ('unsafe std::sendable') is not allowed here
 E4233  error    a plugin's singleton is used by code the program may run at any time
+E4234  error    an unchecked layout promise ('@std::never_zero') needs 'unsafe'
+E4235  error    a program, library or plugin touches shared state that another one holds while calling it
 E4240  error    an annotation's field has a type that compile-time code can't hold
 E4250  error    the type of an implicit parameter must implement std::implicit<T>
 E4251  error    an f-string hole can't change anything (it may never be evaluated)
@@ -217,4 +221,6 @@ W1001  warning  '/*' inside a block comment (block comments do not nest)
 W4001  warning  unreachable match arm
 W4002  warning  implicit allocation of std::string from a string literal
 W4210  warning  warning from a compile_time check
+W4232  warning  an 'unsafe' thread-safety promise the compiler can prove
+W4151  warning  '_ =' discards a result nothing requires to be used
 --- stderr

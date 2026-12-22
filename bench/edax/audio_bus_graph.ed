@@ -1,0 +1,60 @@
+// A game's audio mix: 64 voices (saw waves from phase counters) with gains, each sent to one of
+// eight buses; every bus runs a one-pole low-pass and goes to the master, which is soft-clipped.
+// 100 seconds at 48 kHz in blocks of 256 samples.
+import std;
+
+i32 main() {
+    usize voices = 64;
+    usize buses = 8;
+    usize block = 256;
+    mut std::darray<u32> phase = default;
+    mut std::darray<u32> step = default;
+    mut std::darray<f32> gain = default;
+    mut std::darray<usize> bus_of = default;
+    mut u32 seed = 440;
+    for (usize v : 0..voices) {
+        seed = seed *% 1664525 +% 1013904223;
+        phase.push(seed);
+        step.push(4000000 + (seed >> 8) % 60000000);
+        gain.push(0.02 + cast::round<f32>((seed >> 12) % 100) * 0.0008);
+        bus_of.push(v % buses);
+    }
+    mut std::darray<f32> bus = default;
+    bus.resize(buses * block, 0.0);
+    mut std::darray<f32> state = default;
+    state.resize(buses, 0.0);
+    mut std::darray<f32> master = default;
+    master.resize(block, 0.0);
+    mut i64 sum = 0;
+    for (u32 n : 0..18750) {
+        for (usize i : 0..buses * block) { bus[i] = 0.0; }
+        for (usize v : 0..voices) {
+            usize to = bus_of[v] * block;
+            mut u32 p = phase[v];
+            u32 s = step[v];
+            f32 g = gain[v];
+            for (usize i : 0..block) {
+                bus[to + i] += (cast::round<f32>(p >> 8) / 8388608.0 - 1.0) * g;
+                p = p +% s;
+            }
+            phase[v] = p;
+        }
+        for (usize i : 0..block) { master[i] = 0.0; }
+        for (usize b : 0..buses) {
+            f32 keep = 0.2 + cast::round<f32>(b) * 0.1;
+            mut f32 low = state[b];
+            for (usize i : 0..block) {
+                low += (bus[b * block + i] - low) * keep;
+                master[i] += low;
+            }
+            state[b] = low;
+        }
+        for (usize i : 0..block) {
+            f32 x = master[i];
+            f32 size = if (x < 0.0) { 0.0 - x } else { x };
+            sum += cast::truncate<i64>(x / (1.0 + size) * 32767.0);
+        }
+    }
+    std::println(f"{sum}");
+    return 0;
+}

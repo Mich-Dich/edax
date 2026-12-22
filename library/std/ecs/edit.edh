@@ -1,0 +1,88 @@
+// The Edax standard library: module std::ecs::edit (edit.md).
+//
+// Undo and redo for a world, without the code that changes it doing anything: the history watches the world. A tool
+// (the editor) calls `begin` before the user's tools run in a frame and `end` after them; every entity added, changed
+// or removed in between (any plugin's panel, gizmo, outliner, paste, delete…) is part of the step being made, and the
+// step is done when the user lets go (no mouse button held, a moment without changes). What the world does by itself
+// (systems, streaming, plugins between frames) is taken in silently, never undone.
+//
+// A step keeps each entity's components that can be saved (std::ecs::world::save_entities) from before and after it,
+// so undo and redo put back whole entities: what isn't saved (meshes made from components, a body in the physics) is
+// made again by whoever makes it. An entity removed and brought back by undo gets a new handle; later steps find it
+// through the history's renames.
+//
+//     std::ecs::edit::begin(mut world);
+//     ...the user's tools...
+//     std::ecs::edit::end(mut world, clock, mouse_held, true);
+//     std::ecs::edit::undo(mut world);              // in a frame, between begin and end
+//
+// A step is named after what it changed ("Change buoy 1", "Delete 3 entities"); a program whose entities have names
+// says how to read one with the `describer` resource.
+//
+// Loaded when a program names `std::ecs::edit`.
+import std;
+
+namespace std::ecs::edit {
+    // An entity before and after a step: what save_entities wrote of it (empty: it didn't exist)
+    struct entity_change {
+        std::ecs::entity                            entity = default;
+        std::darray<u8>                             before = default;
+        std::darray<u8>                             after = default;
+    }
+
+    // What one undo takes back
+    struct step {
+        std::string                                 label = default;        // "Change buoy 1", "Delete 3 entities"
+        std::darray<std::ecs::edit::entity_change>  changes = default;
+    }
+
+    // How a step names the one entity it changed: what the program calls it ("" when it has no name; the step then
+    // says "an entity"). A resource a program sets once per world; without it no entity has a name
+    @std::ecs::resource
+    struct describer {
+        std::fn_ptr<std::string(std::ecs::world&, std::ecs::entity)> name_of;
+    }
+
+    // A world's undo history, a resource of that world (begin makes it)
+    @std::ecs::resource
+    struct history {
+        std::darray<std::ecs::edit::step>           done = default;
+        std::darray<std::ecs::edit::step>           undone = default;
+        usize                                       limit = 200;            // the oldest steps go beyond it
+        std::hash_map<u64, std::darray<u8>>         known = default;        // each entity as it is now (by handle)
+        std::darray<std::ecs::edit::entity_change>  pending = default;      // the step being made
+        std::string                                 label = default;        // a name for it given by a tool (`name`)
+        f64                                         changed_at = 0.0;       // when it last grew
+        bool                                        started = false;        // `known` holds the whole world
+    }
+
+    // Before the user's tools run: what the world did by itself since the last frame is taken in silently
+    void begin(mut std::ecs::world& world);
+
+    // After the user's tools ran: what they changed joins the step being made, which is done once `held` is false and
+    // nothing changed for a moment (`clock` in seconds). `record` false takes the changes in silently (a world being
+    // filled by a test hook, a world just opened)
+    void end(mut std::ecs::world& world, f64 clock, bool held, bool record);
+
+    // Names the step being made (else it is named after what it changed)
+    void name(mut std::ecs::world& world, std::str label);
+
+    // Ends the step being made now, if there is one
+    void finish(mut std::ecs::world& world);
+
+    // Takes back the last step (between begin and end); its label, none when there is nothing to undo
+    std::option<std::string> undo(mut std::ecs::world& world);
+
+    // Does the last undone step again; its label, none when there is nothing to redo
+    std::option<std::string> redo(mut std::ecs::world& world);
+
+    // The label of what undo or redo would do next
+    std::option<std::string> next_undo(std::ecs::world& world);
+    std::option<std::string> next_redo(std::ecs::world& world);
+
+    // Forgets every step (a world opened, a session copied); the world as it is becomes the start
+    void forget(mut std::ecs::world& world);
+
+    // The entity a handle of the history is now (renamed when undo brought it back)
+    std::ecs::entity current(std::ecs::edit::history& h, std::ecs::entity e);
+}

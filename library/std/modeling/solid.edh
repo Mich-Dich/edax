@@ -1,0 +1,53 @@
+// The Edax standard library: module std::modeling::solid (geometry/modeling.md).
+//
+// Booleans of closed meshes: the union, the difference or the intersection of two shapes, exact (planar cuts, no
+// voxels). Each polygon of one shape is cut by the planes of the other through a BSP tree, the pieces inside (or
+// outside) are kept: the algorithm of csg.js by Evan Wallace (MIT, modeling/licenses/LICENSE-csg-js.txt), written anew in Edax.
+//
+// The shapes should be closed (every edge shared by two faces) and face outwards; open ones give holes where they
+// don't close. Kept are the positions, the texture coordinates (uv, vertex or point), each primitive's material and
+// colour (Cd) and whether it is a collider piece (the group `collider_group` and its attributes); a face the other
+// shape only passes by comes out whole, the pieces of a cut one are convex polygons, points in the same place are
+// fused. Cuts leave T-junctions (a point of one face lying on an edge of another): the mesh is closed in volume but
+// not edge by edge. Normals come after (std::modeling::normals).
+//
+// Loaded when a program names `std::modeling`.
+import std;
+
+namespace std::modeling {
+    // Which boolean
+    enum boolean_op : u8 {
+        intersect = 0,                              // what is inside both
+        union,                                      // what is inside either
+        difference,                                 // what is inside the first and not the second
+    }
+
+    // `a` op `b`. Closed meshes are solids, cut exactly. For a difference or an intersection each connected part of `a`
+    // (primitives sharing points) is cut on its own and the results put together, so `a` may be many solids merged, even
+    // overlapping (a shell with ribs through it), and so may `b`: a difference cuts its parts away one after another, an
+    // intersection keeps what is inside any of them. An open part of `a` (a surface: a floor, a sail) is only trimmed. An
+    // open part of `b` (a hull's skin, a floor, a plane) cuts like a knife: a difference throws away whatever lies behind it
+    // (the side its faces face away from, as the inside of a solid lies behind its faces), an intersection keeps only that;
+    // where it ends it is as if it went on, the nearest of its faces deciding the side. Cut solids aren't closed again where
+    // a surface cut them. A face the result can't hold where it lies (one of `b` outside `a`'s bounds, for an intersection
+    // one of `a` outside `b`'s) is dropped: a sliver the cut got wrong between faces that are nearly in one plane. A union
+    // takes `a` and `b` each as one closed solid
+    std::modeling::geometry boolean(std::modeling::geometry& a, std::modeling::geometry& b, std::modeling::boolean_op op);
+
+    // The convex hull of `points`: a closed mesh of triangles facing out; empty when they hold no volume (fewer than four,
+    // or all in a plane)
+    std::modeling::geometry convex_hull(std::span<std::math::vec3> points);
+
+    // The cutters `boolean_hulls` makes from `b` for `region`: each connected part of `b`, of it the bit inside `region`
+    // (its polygons clipped to the box, and the box's corners a closed part holds), as its convex hull
+    std::modeling::geometry hull_cutters(std::modeling::geometry& b, std::math::aabb<f32> region);
+
+    // `a` op `b` with `b` made into convex hulls for each part of `a`: of each connected part of `b`, the bit inside the
+    // part's bounds (grown by `margin`) as its convex hull (hull_cutters). A beam that meets another beam loses just
+    // where it meets it, a pipe through it takes a round hole, a U around it takes all it holds; two crossing ribs can
+    // cut each other (each the other's `b`). Open parts of `b` are made solid this way too
+    std::modeling::geometry boolean_hulls(std::modeling::geometry& a, std::modeling::geometry& b, std::modeling::boolean_op op, f32 margin);
+
+    // The volume a closed mesh holds (negative when it faces inwards)
+    f64 volume_of(std::modeling::geometry& g);
+}

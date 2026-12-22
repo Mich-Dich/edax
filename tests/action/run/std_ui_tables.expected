@@ -2,7 +2,7 @@ exit: 0
 --- stdout
 100 000 rows, 1621 vertices (only the rows in view), duplicates 0
 page: audio
-clicked row 76321: health 99.9 (the most)
+clicked row 17321: health 99.9 (the most)
 down: health 99.9 <= 99.9: true
 after Ctrl+Z: x 0.0, can redo true
 --- stderr

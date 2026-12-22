@@ -1,0 +1,66 @@
+// RUN: edaxc run %s
+// The body of if / else / for / while is a block or one statement (docs/design/language/basics/control-flow.md).
+import std;
+
+@std::check_result
+bool positive(i32 value) { return value > 0; }
+
+std::string size_of(u32 value) {
+    if (value < 10)
+        return std::string::from("small");
+    else if (value < 100)
+        return std::string::from("medium");
+    else
+        return std::string::from("large");
+}
+
+u32 sum_of_even(std::darray<u32>& values) {
+    mut u32 total = 0;
+    for (u32 value : values)
+        if (value % 2 == 0)
+            total += value;
+    return total;
+}
+
+i32 main() {
+    mut std::darray<u32> values = default;
+    for (u32 number : 0..10)
+        values.push(number);
+    std::println(f"even numbers add up to {sum_of_even(values)}");
+
+    mut u32 countdown = 3;
+    while (countdown > 0)
+        countdown -= 1;
+    if (countdown == 0) std::println("counted down");
+
+    for (u32 value : 98..101) std::println(size_of(value).as_str());
+
+    // a block and a single statement side by side
+    if (values.length() > 3) {
+        std::println("many");
+    } else
+        std::println("few");
+
+    // `is` with a pattern: the name lives in the one statement
+    mut std::option<u32> found = std::some(7);
+    if (found is std::some(number))
+        std::println(f"found {number}");
+    else
+        std::println("nothing");
+    while (found is std::some(number))
+        found = if (number > 8) { std::none } else { std::some(number + 1) };
+    std::println(f"left: {found.is_some()}");
+
+    // a call's own `else`
+    positive(-1) else std::println("not positive");
+    positive(-2) else
+        std::println("not positive either");
+
+    // an `else` belongs to the `if` it is lined up with
+    if (positive(1))
+        if (positive(-3))
+            std::println("both");
+        else
+            std::println("only the first");
+    return 0;
+}

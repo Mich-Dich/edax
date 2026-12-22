@@ -1,0 +1,74 @@
+// Terrain generation on a 768x768 height field: random heights smoothed by four blur passes, 40
+// rounds of thermal erosion (material slides to the lowest neighbour where the slope is too steep),
+// then a normal for every cell. The rows are taken as slices, so a cell's neighbours are read without
+// an index check each.
+import std;
+namespace m = std::math;
+
+i32 main() {
+    usize side = 768;
+    mut std::darray<f32> height = default;
+    height.resize(side * side, 0.0);
+    mut u32 seed = 1066;
+    for (usize i : 0..side * side) {
+        seed = seed *% 1664525 +% 1013904223;
+        height[i] = cast::round<f32>(seed >> 8) / 16777216.0 * 40.0;
+    }
+    mut std::darray<f32> other = default;
+    other.resize(side * side, 0.0);
+    for (u32 pass : 0..4) {
+        std::span<f32> cells = height.as_span();
+        for (usize r : 1..side - 1) {
+            std::span<f32> up = cells.slice((r - 1) * side, (r - 1) * side + side);
+            std::span<f32> mid = cells.slice(r * side, r * side + side);
+            std::span<f32> down = cells.slice((r + 1) * side, (r + 1) * side + side);
+            std::span<mut f32> out = other.as_mut_span().slice(r * side, r * side + side);
+            for (usize c : 1..side - 1) { out[c] = (mid[c] * 4.0 + mid[c - 1] + mid[c + 1] + up[c] + down[c]) * 0.125; }
+        }
+        for (usize r : 1..side - 1) {
+            for (usize c : 1..side - 1) { height[r * side + c] = other[r * side + c]; }
+        }
+    }
+    mut u64 slides = 0;
+    for (u32 round : 0..40) {
+        for (usize i : 0..side * side) { other[i] = 0.0; }
+        std::span<f32> cells = height.as_span();
+        for (usize r : 1..side - 1) {
+            std::span<f32> up = cells.slice((r - 1) * side, (r - 1) * side + side);
+            std::span<f32> mid = cells.slice(r * side, r * side + side);
+            std::span<f32> down = cells.slice((r + 1) * side, (r + 1) * side + side);
+            for (usize c : 1..side - 1) {
+                usize at = r * side + c;
+                f32 here = mid[c];
+                mut usize low = at - side;
+                mut f32 lowest = up[c];
+                if (down[c] < lowest) { low = at + side; lowest = down[c]; }
+                if (mid[c - 1] < lowest) { low = at - 1; lowest = mid[c - 1]; }
+                if (mid[c + 1] < lowest) { low = at + 1; lowest = mid[c + 1]; }
+                f32 drop = here - lowest;
+                if (drop > 0.6) {
+                    f32 moved = (drop - 0.6) * 0.25;
+                    other[at] -= moved;
+                    other[low] += moved;
+                    slides += 1;
+                }
+            }
+        }
+        for (usize i : 0..side * side) { height[i] += other[i]; }
+    }
+    mut i64 sum = 0;
+    std::span<f32> cells = height.as_span();
+    for (usize r : 1..side - 1) {
+        std::span<f32> up = cells.slice((r - 1) * side, (r - 1) * side + side);
+        std::span<f32> mid = cells.slice(r * side, r * side + side);
+        std::span<f32> down = cells.slice((r + 1) * side, (r + 1) * side + side);
+        for (usize c : 1..side - 1) {
+            f32 nx = mid[c - 1] - mid[c + 1];
+            f32 nz = up[c] - down[c];
+            f32 inv = 1.0 / m::sqrt(nx * nx + 4.0 + nz * nz);
+            sum += cast::truncate<i64>((nx * inv + 2.0 * inv) * 1000.0);
+        }
+    }
+    std::println(f"{slides} {sum}");
+    return 0;
+}

@@ -1,1 +1,4 @@
+exit: 0
+--- stdout
 edit history: all passed
+--- stderr

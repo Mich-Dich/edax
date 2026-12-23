@@ -12,7 +12,7 @@ Edax has one owning string type (with a variant for other allocators) and two no
 | `std::str` | No | `view` (see [Ownership, Copies, Moves and References](../../language/memory/ownership-and-references.md)) | Parameters and borrowed text |
 | `std::static_str` | No (static memory) | Normal value | Type of string literals; can be stored anywhere |
 
-All three hold UTF-8.
+All three hold UTF-8. `std::is_utf8(bytes)` says whether bytes from outside are (no overlong forms, no surrogates, nothing above U+10FFFF).
 
 ### Conversions
 | From → To | How |

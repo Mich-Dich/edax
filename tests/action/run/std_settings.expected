@@ -1,3 +1,5 @@
+exit: 0
+--- stdout
 before registering: 2000.0 version 0
 from the file: 2000.0 false high #FF8000FF version 1
 entry [Renderer] note [How the world is drawn] window [game] fields 5
@@ -20,3 +22,4 @@ render_settings.name = near
 tool_settings.grid = 8
 read again: 800.0 false low [near] #00FF0080
 forgotten: 1, left 0, defaults again: 2000.0
+--- stderr

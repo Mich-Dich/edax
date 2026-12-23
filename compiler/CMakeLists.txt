@@ -18,6 +18,7 @@ add_library(edax STATIC
     src/eir_ranges.cpp
     src/llvm_backend.cpp
     src/llvm_runtime.cpp
+    src/flatten_lanes.cpp
     src/lower_aggregates.cpp
     src/hot_image.cpp
     src/thin_lto.cpp
@@ -156,7 +157,7 @@ if(NOT EDAX_LLVM_LTO)
     message(FATAL_ERROR "edaxc needs LLVM's LTO library (libLLVMLTO) from ${LLVM_LIBRARY_DIR}")
 endif()
 # LLVM's LTO headers don't compile as C++26.
-set_source_files_properties(src/thin_lto.cpp PROPERTIES COMPILE_OPTIONS "-std=c++20;-Wno-null-dereference")
+set_source_files_properties(src/thin_lto.cpp src/flatten_lanes.cpp PROPERTIES COMPILE_OPTIONS "-std=c++20;-Wno-null-dereference")
 # GCC's -Wnull-dereference fires inside LLVM's inlined ilist/CallBase code (false positives that
 # -isystem can't silence once inlined). Keep it for every other source file.
 if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
@@ -165,7 +166,7 @@ endif()
 target_link_libraries(edax PRIVATE ${EDAX_LLVM_LTO} ${EDAX_LLVM_EXTENSIONS} ${EDAX_LLVM_LIBS})
 
 # edaxc: the command-line driver.
-add_executable(edaxc driver/main.cpp)
+add_executable(edaxc driver/main.cpp driver/allocator.cpp)
 target_link_libraries(edaxc PRIVATE edax)
 
 # `cmake --install build` (add `--prefix ~/.local` to install for one user): edaxc in bin, and in

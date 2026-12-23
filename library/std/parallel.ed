@@ -22,42 +22,132 @@ namespace std::parallel {
         return shared_elements<T>{ .data = std::raw::address_of(mut items[0]) };
     }
 
-    // The chunks are sorted in parallel, then the whole span once more: that last pass meets
-    // long sorted runs (and for sort_by_key it is the stable merge sort).
+    // Below this many elements a sort on the calling thread is done before the other threads have started.
+    private compile_time usize small_sort = 16384;
+
+    // A sample sort: a sample of the elements gives the borders between `parts` ranges of values about equally
+    // full; every element is moved into the range it belongs to, the ranges are sorted on their own (`sort_part`,
+    // each small enough for a core's cache), and go back in order. All three steps run on every thread, and
+    // elements that compare equal keep their order up to `sort_part`: a stable one makes the whole sort stable.
+    private template<type T, type F : std::shareable, type S : std::shareable>
+    void sample_sort(std::thread_pool& pool, std::span<mut T>& items, F less, S sort_part) {
+        usize n = items.length();
+        mut usize depth = 3;                                     // two ranges for each step down the tree of borders
+        while (depth < 8 && (1usize << depth) < pool.thread_count() * 4) { depth += 1; }
+        usize parts = 1usize << depth;
+        shared_elements<T> e = elements_of(items);
+        unsafe {
+            // The borders, as a search tree: those of node k are at 2k and 2k + 1. Copies of the bits, only looked at.
+            std::raw_ptr<mut T> tree = std::raw::allocate<T>(parts);
+            {
+                usize picks = parts * 32;
+                usize stride = n / picks;
+                mut std::darray<usize> sample = std::darray<usize>::with_capacity(picks);
+                mut u64 random = 88172645463325252;
+                for (usize i : 0..picks) {
+                    random ^= random << 13;
+                    random ^= random >> 7;
+                    random ^= random << 17;
+                    sample.push(i * stride + cast::truncate<usize>(random % cast<u64>(stride)));
+                }
+                sample.sort_by([e, &less](usize& a, usize& b) { unsafe { return less(*e.data.offset(a), *e.data.offset(b)); } });
+                mut usize row = 1;                               // the nodes row..2 * row are as deep as each other
+                while (row < parts) {
+                    for (usize k : 0..row) {
+                        std::raw::copy(tree.offset(row + k), e.data.offset(sample[(2 * k + 1) * (picks / (2 * row))]), 1);
+                    }
+                    row *= 2;
+                }
+            }
+            // Every element's range, and how many elements of each chunk go into each
+            usize chunk = chunk_for(pool, n);
+            usize chunks = (n + chunk - 1) / chunk;
+            shared_elements<u8> range = shared_elements<u8>{ .data = std::raw::allocate<u8>(n) };
+            shared_elements<usize> to = shared_elements<usize>{ .data = std::raw::allocate<usize>(chunks * parts) };
+            shared_elements<T> borders = shared_elements<T>{ .data = tree };
+            pool.for_index_chunks(n, chunk, [e, borders, range, to, chunk, parts, depth, &less](usize from, usize end) {
+                unsafe {
+                    std::raw_ptr<mut usize> counts = to.data.offset(from / chunk * parts);
+                    for (usize r : 0..parts) { *counts.offset(r) = 0; }
+                    for (usize i : from..end) {
+                        mut usize k = 1;
+                        for (usize step : 0..depth) { k = k * 2 + (if (less(*e.data.offset(i), *borders.data.offset(k))) { 0 } else { 1 }); }
+                        *range.data.offset(i) = cast::truncate<u8>(k - parts);
+                        *counts.offset(k - parts) += 1;
+                    }
+                }
+            });
+            // Where each chunk's elements of each range start: the ranges one after another, in each the chunks in order
+            mut std::darray<usize> starts = std::darray<usize>::with_capacity(parts + 1);
+            mut usize at = 0;
+            for (usize r : 0..parts) {
+                starts.push(at);
+                for (usize c : 0..chunks) {
+                    usize count = *to.data.offset(c * parts + r);
+                    *to.data.offset(c * parts + r) = at;
+                    at += count;
+                }
+            }
+            starts.push(at);
+            shared_elements<T> moved = shared_elements<T>{ .data = std::raw::allocate<T>(n) };
+            pool.for_index_chunks(n, chunk, [e, moved, range, to, chunk, parts](usize from, usize end) {
+                unsafe {
+                    std::raw_ptr<mut usize> next = to.data.offset(from / chunk * parts);
+                    for (usize i : from..end) {
+                        usize r = cast<usize>(*range.data.offset(i));
+                        std::raw::copy(moved.data.offset(*next.offset(r)), e.data.offset(i), 1);
+                        *next.offset(r) += 1;
+                    }
+                }
+            });
+            pool.for_index_chunks(parts, 1, [e, moved, &starts, &sort_part](usize from, usize end) {
+                for (usize r : from..end) {
+                    usize first = starts[r];
+                    usize count = starts[r + 1] - first;
+                    unsafe {
+                        if (count > 1) { sort_part(std::span_mut<T>::from_raw(moved.data.offset(first), count)); }
+                        std::raw::copy(e.data.offset(first), moved.data.offset(first), count);
+                    }
+                }
+            });
+            std::raw::free(moved.data);
+            std::raw::free(to.data);
+            std::raw::free(range.data);
+            std::raw::free(tree);
+        }
+    }
+
     template<type T>
     void sort(std::thread_pool& pool, std::span<mut T> items) {
-        usize n = items.length();
-        if (n >= small) {
-            shared_elements<T> e = elements_of(items);
-            pool.for_index_chunks(n, chunk_for(pool, n), [e](usize from, usize to) {
-                unsafe { std::span_mut<T>::from_raw(e.data.offset(from), to - from).sort(); }
-            });
+        if (items.length() < small_sort || pool.thread_count() < 2) {
+            items.sort();
+            return;
         }
-        items.sort();
+        sample_sort(pool, items, [](T& a, T& b) { return a < b; }, [](std::span<mut T> part) { part.sort(); });
     }
 
     template<type T, type F : std::shareable>
     void sort_by(std::thread_pool& pool, std::span<mut T> items, F less) {
-        usize n = items.length();
-        if (n >= small) {
-            shared_elements<T> e = elements_of(items);
-            pool.for_index_chunks(n, chunk_for(pool, n), [e, &less](usize from, usize to) {
-                unsafe { std::span_mut<T>::from_raw(e.data.offset(from), to - from).sort_by(less); }
-            });
+        if (items.length() < small_sort || pool.thread_count() < 2) {
+            items.sort_by(less);
+            return;
         }
-        items.sort_by(less);
+        sample_sort(pool, items, [&less](T& a, T& b) { return less(a, b); }, [&less](std::span<mut T> part) { part.sort_by(less); });
     }
 
     template<type T, type F : std::shareable>
     void sort_by_key(std::thread_pool& pool, std::span<mut T> items, std::sort_order order, F key) {
-        usize n = items.length();
-        if (n >= small) {
-            shared_elements<T> e = elements_of(items);
-            pool.for_index_chunks(n, chunk_for(pool, n), [e, &key, order](usize from, usize to) {
-                unsafe { std::span_mut<T>::from_raw(e.data.offset(from), to - from).sort_by_key(order, key); }
-            });
+        if (items.length() < small_sort || pool.thread_count() < 2) {
+            items.sort_by_key(order, key);
+            return;
         }
-        items.sort_by_key(order, key);
+        if (order == std::sort_order::ascending) {
+            sample_sort(pool, items, [&key](T& a, T& b) { return key(a) < key(b); },
+                        [&key](std::span<mut T> part) { part.sort_by_key(std::sort_order::ascending, key); });
+        } else {
+            sample_sort(pool, items, [&key](T& a, T& b) { return key(b) < key(a); },
+                        [&key](std::span<mut T> part) { part.sort_by_key(std::sort_order::descending, key); });
+        }
     }
 
     template<type T, type F : std::shareable>

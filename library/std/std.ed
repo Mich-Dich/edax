@@ -288,15 +288,17 @@ namespace std {
 
     private struct arena_block {
         std::raw_ptr<mut u8> base = nullptr;
-        usize size = 0;
-        usize used = 0;
+        usize next = 0;         // the address of the first free byte
+        usize end = 0;          // the address after the last byte
     }
 
     class arena {
         static arena make(usize size) {
             unsafe {
                 std::raw_ptr<mut arena_block> block = std::raw::allocate<arena_block>(1);
-                std::raw::write(block, arena_block{ .base = std::raw::allocate<u8>(size), .size = size });
+                std::raw_ptr<mut u8> base = std::raw::allocate<u8>(size);
+                usize start = cast::reinterpret<usize>(base);
+                std::raw::write(block, arena_block{ .base = base, .next = start, .end = start + size });
                 return arena{ .block = block };
             }
         }
@@ -304,15 +306,15 @@ namespace std {
         arena_allocator allocator() { return arena_allocator{ .source = this }; }
 
         usize used() {
-            unsafe { return (*this.block).used; }
+            unsafe { return (*this.block).next - cast::reinterpret<usize>((*this.block).base); }
         }
 
         usize capacity() {
-            unsafe { return (*this.block).size; }
+            unsafe { return (*this.block).end - cast::reinterpret<usize>((*this.block).base); }
         }
 
         void reset() mut {
-            unsafe { (*this.block).used = 0; }
+            unsafe { (*this.block).next = cast::reinterpret<usize>((*this.block).base); }
         }
 
         ~arena() {
@@ -328,13 +330,12 @@ namespace std {
         std::raw_ptr<mut u8> take(usize size, usize alignment) {
             unsafe {
                 std::raw_ptr<mut arena_block> b = this.block;
-                usize taken = (*b).used;
-                usize address = cast::reinterpret<usize>((*b).base) +% taken;
-                // (alignments are powers of two; `start` can't wrap: used <= size, the padding is below the alignment)
-                usize start = taken +% ((0 -% address) & (alignment -% 1));
-                if (start > (*b).size || size > (*b).size - start) { return nullptr; }
-                (*b).used = start +% size;
-                return (*b).base.offset(start);
+                // One addition and a mask from the last allocation's end to this one's start: each waits for the one
+                // before. (Alignments are powers of two; an address plus one can't wrap.)
+                usize start = ((*b).next +% (alignment -% 1)) & ~(alignment -% 1);
+                if (start > (*b).end || size > (*b).end -% start) { return nullptr; }
+                (*b).next = start +% size;
+                return (*b).base.offset(start -% cast::reinterpret<usize>((*b).base));
             }
         }
     }
@@ -1632,6 +1633,61 @@ namespace std {
         A alloc = default;
     }
 
+    // The next (up to) 8 bytes from `i` on in a word, the first one lowest; zeros behind the end
+    @std::inline_always
+    private u64 text_word(std::span<u8>& bytes, usize i) {
+        usize n = bytes.length();
+        std::raw_ptr<u8> p = bytes.as_ptr();
+        mut u64 low = 0;
+        mut u64 high = 0;
+        unsafe {
+            if (n - i >= 8) {
+                std::raw::copy(cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut low)), p.offset(i), 8);
+                return low;
+            }
+            usize done = (8 - (n - i)) * 8;
+            if (n >= 8) {   // the last 8 bytes, without the ones seen before
+                std::raw::copy(cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut low)), p.offset(n - 8), 8);
+                return low >> done;
+            }
+            if (n >= 4) {   // two halves that overlap
+                std::raw::copy(cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut low)), p, 4);
+                std::raw::copy(cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut high)), p.offset(n - 4), 4);
+                return (low | (high << ((n - 4) * 8))) >> (i * 8);
+            }
+            for (usize k : i..n) { low |= cast<u64>(*p.offset(k)) << ((k - i) * 8); }
+        }
+        return low;
+    }
+
+    bool is_utf8(std::span<u8> bytes) {
+        mut usize i = 0;
+        usize n = bytes.length();
+        while (i < n) {
+            u64 beyond_ascii = text_word(bytes, i) & 0x8080808080808080;
+            if (beyond_ascii == 0) {
+                if (n - i <= 8) { return true; }
+                i += 8;
+                continue;
+            }
+            i += cast<usize>(std::trailing_zeros(beyond_ascii) / 8);
+            // One character of several bytes after another, until the next ASCII one.
+            while (i < n && bytes[i] >= 0x80) {
+                u8 b = bytes[i];
+                usize extra = if (b >= 0xc2 && b <= 0xdf) { 1 } else if (b >= 0xe0 && b <= 0xef) { 2 } else if (b >= 0xf0 && b <= 0xf4) { 3 } else { 0 };
+                if (extra == 0 || n - i <= extra) { return false; }
+                for (usize k : 1..extra + 1) {
+                    if ((bytes[i + k] & 0xc0) != 0x80) { return false; }
+                }
+                u8 c = bytes[i + 1];
+                if ((b == 0xe0 && c < 0xa0) || (b == 0xed && c >= 0xa0)) { return false; }   // overlong; a surrogate
+                if ((b == 0xf0 && c < 0x90) || (b == 0xf4 && c >= 0x90)) { return false; }   // overlong; above U+10FFFF
+                i += extra + 1;
+            }
+        }
+        return true;
+    }
+
     // --- string: small-string optimization ---------------------------------------------------------
     // The 24 bytes of a string are three words. On the heap: [data, length, capacity | 1 << 63]. Inline
     // (up to 23 bytes): the text in bytes 0..23 and its length in byte 23. Byte 23 is the top byte of
@@ -1675,6 +1731,72 @@ namespace std {
 
         void push(char c) mut {
             u32 code = cast<u32>(c);
+            u64 last = this.word(2);
+            if (code < 0x80 && last < (23u64 << 56)) {   // a letter into an inline string with room: one or two moves
+                usize at = cast::truncate<usize>(last >> 56);
+                if (at < 16) {
+                    unsafe { std::raw::write(this.bytes_mut().offset(at), cast::truncate<u8>(code)); }
+                    this.set_word(2, last +% (1u64 << 56));
+                } else {   // in the word of the length: set together, so the next read of it is of one write
+                    u64 shift = cast<u64>((at & 7) * 8);
+                    this.set_word(2, ((last & ~(0xFFu64 << shift)) | (cast<u64>(code) << shift)) +% (1u64 << 56));
+                }
+                return;
+            }
+            if (code < 0x80 && this.on_heap() && this.word(1) < (last & ~string_heap_bit)) {   // into a heap buffer with room
+                u64 at = this.word(1);
+                unsafe { std::raw::write(this.heap_data().offset(cast::truncate<usize>(at)), cast::truncate<u8>(code)); }
+                this.set_word(1, at +% 1);
+                return;
+            }
+            this.push_any(c);
+        }
+
+        void clear() mut { this.set_len(0); }
+
+        void reserve(usize n) mut {
+            usize cap = this.capacity();
+            if (n <= cap) { return; }
+            mut usize next = cap * 2;
+            if (next < 32) { next = 32; }
+            if (next < n) { next = n; }
+            this.grow_to(next);
+        }
+
+        usize capacity() {
+            if (this.on_heap()) { return cast::truncate<usize>(this.word(2) & ~string_heap_bit); }
+            return string_inline;
+        }
+
+        string clone() {
+            if (this.on_heap()) { return string::from(this.as_str()); }
+            return string{ .repr = this.repr };     // inline: its three words are the text
+        }
+
+        bool operator==(string& other) { return this.as_str() == other.as_str(); }
+
+        std::ordering operator<=>(string& other) {
+            std::str a = this.as_str();
+            std::str b = other.as_str();
+            mut usize n = a.length();
+            if (b.length() < n) { n = b.length(); }
+            mut i32 c = 0;
+            unsafe { c = memcmp(a.as_ptr(), b.as_ptr(), n); }
+            if (c < 0) { return std::ordering::less; }
+            if (c > 0) { return std::ordering::greater; }
+            return a.length() <=> b.length();
+        }
+
+        ~string() {
+            if (this.on_heap()) {
+                unsafe { std::raw::free(this.heap_data()); }
+            }
+        }
+
+        // `push` for what its short ways don't cover: a character of several bytes, or no room.
+        @std::inline_never
+        void push_any(char c) mut {
+            u32 code = cast<u32>(c);
             usize used = this.length();
             mut usize size = 4;
             if (code < 0x80) { size = 1; } else if (code < 0x800) { size = 2; } else if (code < 0x10000) { size = 3; }
@@ -1700,44 +1822,6 @@ namespace std {
                     std::raw::write(at.offset(3), cast::truncate<u8>(0x80 | (code & 0x3F)));
                     this.set_len(used + 4);
                 }
-            }
-        }
-
-        void clear() mut { this.set_len(0); }
-
-        void reserve(usize n) mut {
-            usize cap = this.capacity();
-            if (n <= cap) { return; }
-            mut usize next = cap * 2;
-            if (next < 32) { next = 32; }
-            if (next < n) { next = n; }
-            this.grow_to(next);
-        }
-
-        usize capacity() {
-            if (this.on_heap()) { return cast::truncate<usize>(this.word(2) & ~string_heap_bit); }
-            return string_inline;
-        }
-
-        string clone() { return string::from(this.as_str()); }
-
-        bool operator==(string& other) { return this.as_str() == other.as_str(); }
-
-        std::ordering operator<=>(string& other) {
-            std::str a = this.as_str();
-            std::str b = other.as_str();
-            mut usize n = a.length();
-            if (b.length() < n) { n = b.length(); }
-            mut i32 c = 0;
-            unsafe { c = memcmp(a.as_ptr(), b.as_ptr(), n); }
-            if (c < 0) { return std::ordering::less; }
-            if (c > 0) { return std::ordering::greater; }
-            return a.length() <=> b.length();
-        }
-
-        ~string() {
-            if (this.on_heap()) {
-                unsafe { std::raw::free(this.heap_data()); }
             }
         }
 
@@ -2313,48 +2397,6 @@ namespace std {
         std::raw_ptr<mut u8> realloc(std::raw_ptr<mut u8> p, usize size);
     }
 
-    // Whether `b` is well-formed UTF-8 (no overlong forms, surrogates or values above 0x10FFFF).
-    private bool valid_utf8(std::darray<u8>& b) {
-        mut usize i = 0;
-        usize n = b.length();
-        while (i < n) {
-            u8 c = b[i];
-            if (c < 0x80) {
-                i += 1;
-                continue;
-            }
-            mut usize extra = 0;
-            mut u32 value = 0;
-            mut u32 least = 0;
-            if (c >= 0xC2 && c <= 0xDF) {
-                extra = 1;
-                value = cast<u32>(c & 0x1F);
-                least = 0x80;
-            } else if (c >= 0xE0 && c <= 0xEF) {
-                extra = 2;
-                value = cast<u32>(c & 0x0F);
-                least = 0x800;
-            } else if (c >= 0xF0 && c <= 0xF4) {
-                extra = 3;
-                value = cast<u32>(c & 0x07);
-                least = 0x10000;
-            } else {
-                return false;
-            }
-            if (i + extra >= n) { return false; }
-            mut usize k = 1;
-            while (k <= extra) {
-                u8 next = b[i + k];
-                if ((next & 0xC0) != 0x80) { return false; }
-                value = (value << 6) | cast<u32>(next & 0x3F);
-                k += 1;
-            }
-            if (value < least || value > 0x10FFFF || (value >= 0xD800 && value <= 0xDFFF)) { return false; }
-            i += extra + 1;
-        }
-        return true;
-    }
-
     class output {
         std::result<usize, io_error> write(std::str text) mut override {
             // C's buffered stdout (std::println) first, so the order on the screen is kept.
@@ -2455,7 +2497,7 @@ namespace std {
 
         std::result<std::string, io_error> read_all() mut {
             std::darray<u8> bytes = this.read_bytes()?;
-            if (!valid_utf8(bytes)) { return std::error(io_error::invalid_data); }
+            if (!std::is_utf8(bytes.as_span())) { return std::error(io_error::invalid_data); }
             unsafe {
                 if (bytes.is_empty()) { return std::ok(std::string{}); }
                 return std::ok(std::string::from(std::raw::str_from(cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(bytes[0])), bytes.length())));
@@ -4586,14 +4628,21 @@ namespace std {
         return std::raw::atomic_compare_exchange(word, std::raw::address_of(mut expected), 1, std::memory_order::acquire, std::memory_order::relaxed, false);
     }
 
-    private unsafe void lock_word(std::raw_ptr<u32> word) {
-        if (try_lock_word(word)) { return; }
-        mut u32 spins = 0;
-        while (spins < 100) {   // a short spin: the holder may be about to unlock
-            if (std::raw::atomic_load(word, std::memory_order::relaxed) == 0 && try_lock_word(word)) { return; }
-            std::raw::spin_hint();
-            spins += 1;
+    // Waits a little for a lock that is held (its holder may be about to unlock) and tries again: whether it
+    // got the lock. The looks at the word are twice as far apart each time. Every look takes the cache line
+    // from the holder, so a waiter that looks all the time slows down the very code it waits for.
+    private unsafe bool spin_for_word(std::raw_ptr<u32> word) {
+        mut u32 pause = 1;
+        while (pause <= 64) {
+            for (u32 i : 0..pause) { std::raw::spin_hint(); }
+            if (std::raw::atomic_load(word, std::memory_order::relaxed) == 0 && try_lock_word(word)) { return true; }
+            pause *= 2;
         }
+        return false;
+    }
+
+    private unsafe void lock_word(std::raw_ptr<u32> word) {
+        if (try_lock_word(word) || spin_for_word(word)) { return; }
         while (std::raw::atomic_exchange(word, 2, std::memory_order::acquire) != 0) {
             std::raw::futex_wait(word, 2);
         }
@@ -4601,13 +4650,7 @@ namespace std {
 
     // Like lock_word, but gives up at `deadline` (an instant's nanoseconds): whether it locked.
     private unsafe bool lock_word_until(std::raw_ptr<u32> word, u64 deadline) {
-        if (try_lock_word(word)) { return true; }
-        mut u32 spins = 0;
-        while (spins < 100) {
-            if (std::raw::atomic_load(word, std::memory_order::relaxed) == 0 && try_lock_word(word)) { return true; }
-            std::raw::spin_hint();
-            spins += 1;
-        }
+        if (try_lock_word(word) || spin_for_word(word)) { return true; }
         while (std::raw::atomic_exchange(word, 2, std::memory_order::acquire) != 0) {
             u64 now = std::time::instant::now().nanos;
             if (now >= deadline) { return false; }
@@ -4923,7 +4966,8 @@ namespace std {
     struct channel_state {
         std::atomic<usize>                      handles = default;   // the channel object and all ends
         std::atomic<usize>                      senders = default;   // the senders and the channel object
-        std::atomic<u32>                        closed = default;
+        // Read by every send and receive, so not on the line that making and dropping ends writes to
+        std::cache_aligned<std::atomic<u32>>    closed = std::cache_aligned<std::atomic<u32>>::make(default);
         bool                                    bounded = false;
         usize                                   capacity = 0;
         std::raw_ptr<mut usize>                 turns = nullptr;     // bounded: the turn of each slot
@@ -4950,15 +4994,6 @@ namespace std {
     private unsafe void wake_one(std::raw_ptr<u32> word) {
         std::raw::atomic_fetch_add(word, 1, std::memory_order::sequentially_consistent);
         std::raw::futex_wake(word, 1);
-    }
-
-    // After a send or a receive on an unbounded channel: wakes one sleeper, touching the futex word
-    // only when there is one. The fence pairs with the sleeper's count increment (it re-tries after
-    // it), so either this sees the sleeper or the sleeper's re-try sees the change. (Bounded
-    // channels pair with their compare-exchange instead and need no fence.)
-    private unsafe void notify(std::raw_ptr<u32> word, std::raw_ptr<u32> waiting) {
-        std::raw::atomic_fence(std::memory_order::sequentially_consistent);
-        if (std::raw::atomic_load(waiting, std::memory_order::relaxed) != 0) { wake_one(word); }
     }
 
     // A sleeper counted itself in and found nothing: whether a value is on its way anyway (a
@@ -5000,7 +5035,7 @@ namespace std {
 
     private unsafe template<type T>
     void close_channel(std::raw_ptr<mut channel_state<T>> s) {
-        if ((*s).closed.exchange(1, std::memory_order::sequentially_consistent) == 0) {
+        if ((*(*s).closed).exchange(1, std::memory_order::sequentially_consistent) == 0) {
             signal(std::raw::address_of((*s).items.value), std::raw::address_of((*s).waiting_items.value), 0x7FFFFFFF);
             signal(std::raw::address_of((*s).room.value), std::raw::address_of((*s).waiting_room.value), 0x7FFFFFFF);
         }
@@ -5034,19 +5069,22 @@ namespace std {
         return pos % cap;
     }
 
-    // Puts `value` in if there is room: `none` when it did, otherwise the value comes back.
+    // Moves the value of `from` in if there is room; false, and it stays where it is, when there is none.
     @std::inline_always
     private unsafe template<type T>
-    std::option<T> put_value(std::raw_ptr<mut channel_state<T>> s, T value) {
+    bool put_value(std::raw_ptr<mut channel_state<T>> s, mut std::option<T>& from) {
         if (!(*s).bounded) {
             lock_word(std::raw::address_of((*s).lock));
             if ((*s).count == (*s).capacity) { grow_ring(s); }
-            usize at = ((*s).first + (*s).count) % (*s).capacity;
-            std::raw::write((*s).values.offset(at), move value);
+            usize at = ((*s).first +% (*s).count) & ((*s).capacity -% 1);
+            std::raw::write((*s).values.offset(at), std::take(mut from).expect("a value to send"));
             (*s).count += 1;
+            // A receiver going to sleep counts itself in and then looks once more under the lock: it either finds
+            // this value there, or locked before this did and is seen here.
+            u32 sleepers = std::raw::atomic_load(std::raw::address_of((*s).waiting_items.value), std::memory_order::relaxed);
             unlock_word(std::raw::address_of((*s).lock));
-            notify(std::raw::address_of((*s).items.value), std::raw::address_of((*s).waiting_items.value));
-            return std::none;
+            if (sleepers != 0) { wake_one(std::raw::address_of((*s).items.value)); }
+            return true;
         }
         usize cap = (*s).capacity;
         mut usize pos = (*(*s).send_at).load(std::memory_order::relaxed);
@@ -5059,20 +5097,20 @@ namespace std {
                 match ((*(*s).send_at).compare_exchange_weak(pos, pos + 1, std::memory_order::sequentially_consistent, std::memory_order::relaxed)) {
                     std::ok(_) => {
                         u32 sleepers = std::raw::atomic_load(std::raw::address_of((*s).waiting_items.value), std::memory_order::sequentially_consistent);
-                        std::raw::write((*s).values.offset(ring_slot(pos, cap)), move value);
+                        std::raw::write((*s).values.offset(ring_slot(pos, cap)), std::take(mut from).expect("a value to send"));
                         std::raw::atomic_store(turn, 2 * pos + 1, std::memory_order::release);
                         if (sleepers != 0) { wake_one(std::raw::address_of((*s).items.value)); }
-                        return std::none;
+                        return true;
                     },
                     std::error(now) => { pos = now; },
                 }
             } else if (t < 2 * pos) {   // still holds the value of the previous round: full
-                return std::some(move value);
+                return false;
             } else {
                 pos = (*(*s).send_at).load(std::memory_order::relaxed);
             }
         }
-        return std::none;
+        return false;
     }
 
     // Takes the next value out, or `none` when the queue is empty.
@@ -5086,11 +5124,10 @@ namespace std {
                 return std::none;
             }
             T out = std::raw::read((*s).values.offset((*s).first));
-            (*s).first = ((*s).first + 1) % (*s).capacity;
+            (*s).first = ((*s).first +% 1) & ((*s).capacity -% 1);
             (*s).count -= 1;
             unlock_word(std::raw::address_of((*s).lock));
-            notify(std::raw::address_of((*s).room.value), std::raw::address_of((*s).waiting_room.value));
-            return std::some(move out);
+            return std::some(move out);     // nobody waits for room in an unbounded channel
         }
         usize cap = (*s).capacity;
         mut usize pos = (*(*s).receive_at).load(std::memory_order::relaxed);
@@ -5117,18 +5154,18 @@ namespace std {
         return std::none;
     }
 
-    // The unbounded ring is full: twice the room, values kept in order (called under the lock).
+    // The unbounded ring is full: twice the room, values kept in order (called under the lock). Its capacity
+    // is always a power of two, so its positions wrap with a mask.
     private unsafe template<type T>
     void grow_ring(std::raw_ptr<mut channel_state<T>> s) {
         usize old = (*s).capacity;
         mut usize next = old * 2;
         if (next < 16) { next = 16; }
         std::raw_ptr<mut T> moved = std::raw::allocate<T>(next);
-        mut usize i = 0;
-        while (i < (*s).count) {
-            std::raw::write(moved.offset(i), std::raw::read((*s).values.offset(((*s).first + i) % old)));
-            i += 1;
-        }
+        usize to_end = old - (*s).first;
+        usize run = if ((*s).count < to_end) { (*s).count } else { to_end };
+        if (run > 0) { std::raw::copy(moved, (*s).values.offset((*s).first), run); }
+        if (run < (*s).count) { std::raw::copy(moved.offset(run), (*s).values, (*s).count - run); }
         if ((*s).values) { std::raw::free((*s).values); }
         (*s).values   = moved;
         (*s).capacity = next;
@@ -5179,16 +5216,13 @@ namespace std {
     template<type T>
     class channel_sender {
         std::result<void, T> send(T value) {
-            mut T pending = move value;
+            mut std::option<T> pending = std::some(move value);
             unsafe {
                 std::raw_ptr<mut channel_state<T>> s = this.state;
                 mut u32 tries = 0;
                 while (true) {
-                    if ((*s).closed.load(std::memory_order::acquire) != 0) { return std::error(move pending); }
-                    match (put_value(s, move pending)) {
-                        std::none => { return std::ok(); },
-                        std::some(back) => { pending = move back; },
-                    }
+                    if ((*(*s).closed).load(std::memory_order::acquire) != 0) { return std::error(std::take(mut pending).expect("a value to send")); }
+                    if (put_value(s, mut pending)) { return std::ok(); }
                     if (tries < channel_spins) {   // full: a receive is usually close, spin a little first
                         tries += 1;
                         std::raw::spin_hint();
@@ -5197,29 +5231,25 @@ namespace std {
                     // Sleep: count in as a sleeper, then try once more (see `notify`)
                     u32 seen = std::raw::atomic_load(std::raw::address_of((*s).room.value), std::memory_order::sequentially_consistent);
                     std::raw::atomic_fetch_add(std::raw::address_of((*s).waiting_room.value), 1, std::memory_order::sequentially_consistent);
-                    match (put_value(s, move pending)) {
-                        std::none => {
-                            std::raw::atomic_fetch_sub(std::raw::address_of((*s).waiting_room.value), 1, std::memory_order::relaxed);
-                            return std::ok();
-                        },
-                        std::some(back) => { pending = move back; },
+                    if (put_value(s, mut pending)) {
+                        std::raw::atomic_fetch_sub(std::raw::address_of((*s).waiting_room.value), 1, std::memory_order::relaxed);
+                        return std::ok();
                     }
-                    if ((*s).closed.load(std::memory_order::sequentially_consistent) == 0 && !room_coming(s)) { std::raw::futex_wait(std::raw::address_of((*s).room.value), seen); }
+                    if ((*(*s).closed).load(std::memory_order::sequentially_consistent) == 0 && !room_coming(s)) { std::raw::futex_wait(std::raw::address_of((*s).room.value), seen); }
                     std::raw::atomic_fetch_sub(std::raw::address_of((*s).waiting_room.value), 1, std::memory_order::relaxed);
                     tries = 0;
                 }
             }
-            return std::error(move pending);
+            return std::error(std::take(mut pending).expect("a value to send"));
         }
 
         std::result<void, std::send_error<T>> try_send(T value) {
             unsafe {
                 std::raw_ptr<mut channel_state<T>> s = this.state;
-                if ((*s).closed.load(std::memory_order::acquire) != 0) { return std::error(std::send_error<T>::closed(move value)); }
-                match (put_value(s, move value)) {
-                    std::none => { return std::ok(); },
-                    std::some(back) => { return std::error(std::send_error<T>::full(move back)); },
-                }
+                if ((*(*s).closed).load(std::memory_order::acquire) != 0) { return std::error(std::send_error<T>::closed(move value)); }
+                mut std::option<T> pending = std::some(move value);
+                if (put_value(s, mut pending)) { return std::ok(); }
+                return std::error(std::send_error<T>::full(std::take(mut pending).expect("a value to send")));
             }
         }
 
@@ -5258,18 +5288,21 @@ namespace std {
                     }
                     return n;
                 }
+                // Nothing there: seen without the lock, so a receiver that asks all the time doesn't hold up senders
+                if (std::raw::atomic_load(std::raw::address_of((*s).count), std::memory_order::acquire) == 0) { return 0; }
                 lock_word(std::raw::address_of((*s).lock));
                 usize n = (*s).count;
                 into.reserve(into.length() + n);
-                mut usize i = 0;
-                while (i < n) {
-                    into.push(std::raw::read((*s).values.offset(((*s).first + i) % (*s).capacity)));
-                    i += 1;
+                if (n > 0) {   // moved as they lie in the ring: up to its end, then the rest from its start
+                    usize to_end = (*s).capacity - (*s).first;
+                    usize run = if (n < to_end) { n } else { to_end };
+                    std::raw::copy(into.data.offset(into.count), (*s).values.offset((*s).first), run);
+                    if (run < n) { std::raw::copy(into.data.offset(into.count + run), (*s).values, n - run); }
+                    into.count += n;
                 }
                 (*s).first = 0;
                 (*s).count = 0;
                 unlock_word(std::raw::address_of((*s).lock));
-                if (n > 0) { notify(std::raw::address_of((*s).room.value), std::raw::address_of((*s).waiting_room.value)); }
                 return n;
             }
         }
@@ -5281,7 +5314,7 @@ namespace std {
                 while (true) {
                     std::option<T> got = take_value(s);
                     if (got.is_some()) { return got; }
-                    if ((*s).closed.load(std::memory_order::acquire) != 0) {
+                    if ((*(*s).closed).load(std::memory_order::acquire) != 0) {
                         // Closed: what was sent before the close is still delivered.
                         return take_value(s);
                     }
@@ -5297,7 +5330,7 @@ namespace std {
                         std::raw::atomic_fetch_sub(std::raw::address_of((*s).waiting_items.value), 1, std::memory_order::relaxed);
                         return late;
                     }
-                    if ((*s).closed.load(std::memory_order::sequentially_consistent) == 0 && !value_coming(s)) { std::raw::futex_wait(std::raw::address_of((*s).items.value), seen); }
+                    if ((*(*s).closed).load(std::memory_order::sequentially_consistent) == 0 && !value_coming(s)) { std::raw::futex_wait(std::raw::address_of((*s).items.value), seen); }
                     std::raw::atomic_fetch_sub(std::raw::address_of((*s).waiting_items.value), 1, std::memory_order::relaxed);
                     tries = 0;
                 }
@@ -5314,7 +5347,7 @@ namespace std {
                     },
                     std::none => { },
                 }
-                if ((*s).closed.load(std::memory_order::acquire) != 0) { return std::error(std::receive_error::closed); }
+                if ((*(*s).closed).load(std::memory_order::acquire) != 0) { return std::error(std::receive_error::closed); }
             }
             return std::error(std::receive_error::empty);
         }
@@ -5330,7 +5363,7 @@ namespace std {
                         },
                         std::none => { },
                     }
-                    if ((*s).closed.load(std::memory_order::acquire) != 0) {
+                    if ((*(*s).closed).load(std::memory_order::acquire) != 0) {
                         match (take_value(s)) {
                             std::some(v) => { return std::ok(move v); },
                             std::none => { return std::error(std::receive_error::closed); },
@@ -5347,7 +5380,7 @@ namespace std {
                         },
                         std::none => { },
                     }
-                    if ((*s).closed.load(std::memory_order::sequentially_consistent) == 0 && !value_coming(s)) { std::raw::futex_wait_for(std::raw::address_of((*s).items.value), seen, deadline - now); }
+                    if ((*(*s).closed).load(std::memory_order::sequentially_consistent) == 0 && !value_coming(s)) { std::raw::futex_wait_for(std::raw::address_of((*s).items.value), seen, deadline - now); }
                     std::raw::atomic_fetch_sub(std::raw::address_of((*s).waiting_items.value), 1, std::memory_order::relaxed);
                 }
             }

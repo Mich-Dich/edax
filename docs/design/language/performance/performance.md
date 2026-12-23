@@ -94,7 +94,7 @@ error[E6004]: 1 run-time check is left in a '@std::no_checks_left' function
 | `@std::optimize{ .level = ... };` after the imports of a `.ed` file | One file | Every function, method and lambda of the file at that level, in every program that compiles the file (a hot module says so itself, where it is written) |
 | `@std::optimize{ .level = ... }` | One function | The same for a single function |
 
-- **Which one wins:** a function's own `@std::optimize`, then its file's, then `g.optimize_files`, then the mode (`std_optimization()` for the standard library). A file annotation is only allowed in a `.ed` file (E3073 in a header), after the imports and before the first declaration (E2038).
+- **Which one wins:** a function's own `@std::optimize`, then its file's, then `g.optimize_files`, then the mode (`std_optimization()` for the standard library). A function's file is the one its body is in, not the header that declares it. A file annotation is only allowed in a `.ed` file (E3073 in a header), after the imports and before the first declaration (E2038).
 - Functions at `none` are compiled as written (no inlining into or out of them), whatever the rest of the build does.
 - Cross-module inlining needs nothing: a program is compiled as one unit, so a small function of another module inlines like a local one.
 

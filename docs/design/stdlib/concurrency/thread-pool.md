@@ -79,7 +79,8 @@ Ready-made algorithms built on a pool. Each takes the pool as its first argument
 | `std::parallel::transform(pool, input, output, f)` | `output[i] = f(input[i])` for spans of equal length |
 
 - `pool` is a `std::thread_pool&`. Predicates, keys and `f` must be `std::shareable`, as for `for_chunks`.
-- Small inputs (below a few thousand elements) run on the calling thread alone.
+- Small inputs (below a few thousand elements; 16384 for the sorts) run on the calling thread alone.
+- The sorts need room for a second copy of the elements, and one byte for each, while they run.
 - They're free functions in `std::parallel`, not methods of the pool, so the pool's own API stays small: tasks, loops, reductions.
 
 ## Examples

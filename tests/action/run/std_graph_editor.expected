@@ -1,3 +1,5 @@
+exit: 0
+--- stdout
 snap 20.0, the same colour twice: true
 three frames, changed: false, nodes 2
 titles: On start, greeting
@@ -7,3 +9,4 @@ redo true: 1 node
 undo true, nothing more to undo: true
 pasted 2: 4 nodes, 2 steps
 fits: true, false
+--- stderr

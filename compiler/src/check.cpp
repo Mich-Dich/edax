@@ -21,6 +21,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <span>
 #include <set>
 
 namespace edax {
@@ -9241,7 +9242,7 @@ private:
 
     Decl* reparse(const Decl& src, bool defer = false) {
         const SourceFile& file    = sources_.file(src.span.file);
-        std::vector<Token> tokens = tokens_of(file, src.span.file, src.span.begin, src.span.end);
+        std::span<const Token> tokens = tokens_of(file, src.span.file, src.span.begin, src.span.end);
         program_.instance_files.push_back(defer ? parse_deferring_bodies(file, src.span.file, tokens, diags_)
                                                 : parse(file, src.span.file, tokens, diags_));
         ast::File& parsed = program_.instance_files.back();
@@ -9249,9 +9250,9 @@ private:
         return parsed.decls.front().get();
     }
 
-    // The tokens of `file` between the byte offsets `begin` and `end`, and an end-of-file token:
-    // the file is lexed once and its tokens are reused for every instance of its templates.
-    std::vector<Token> tokens_of(const SourceFile& file, FileId id, std::size_t begin, std::size_t end) {
+    // The tokens of `file` between the byte offsets `begin` and `end`: the file is lexed once and its
+    // tokens are reused for every instance of its templates.
+    std::span<const Token> tokens_of(const SourceFile& file, FileId id, std::size_t begin, std::size_t end) {
         auto it = program_.file_tokens.find(id);
         if (it == program_.file_tokens.end()) {
             DiagnosticEngine quiet;   // reported when the file was loaded
@@ -9259,13 +9260,8 @@ private:
         }
         const std::vector<Token>& all = it->second;
         auto first = std::lower_bound(all.begin(), all.end(), begin, [](const Token& t, std::size_t at) { return t.span.begin < at; });
-        std::vector<Token> out;
-        for (auto t = first; t != all.end() && t->kind != TokenKind::eof && t->span.end <= end; ++t) out.push_back(*t);
-        Token eof;
-        eof.kind = TokenKind::eof;
-        eof.span = Span{id, static_cast<std::uint32_t>(end), static_cast<std::uint32_t>(end)};
-        out.push_back(std::move(eof));
-        return out;
+        auto last = std::partition_point(first, all.end(), [&](const Token& t) { return t.kind != TokenKind::eof && t.span.end <= end; });
+        return {first, last};
     }
 
     // A class template split into a header and a source block (spec 09) becomes one declaration
@@ -9310,7 +9306,7 @@ public:
         Span at          = fn.deferred_body;
         fn.deferred_body = Span{};
         const SourceFile& file = sources_.file(at.file);
-        std::vector<Token> tokens = tokens_of(file, at.file, at.begin, at.end);
+        std::span<const Token> tokens = tokens_of(file, at.file, at.begin, at.end);
         if (BlockPtr body = parse_body(file, at.file, tokens, diags_)) {
             fn.body = std::move(body);
             resolve_library_body(program_, diags_, s, self, fn);
@@ -9323,7 +9319,7 @@ public:
         Span at          = fn.deferred_body;
         fn.deferred_body = Span{};
         const SourceFile& file = sources_.file(at.file);
-        std::vector<Token> tokens = tokens_of(file, at.file, at.begin, at.end);
+        std::span<const Token> tokens = tokens_of(file, at.file, at.begin, at.end);
         fn.body = parse_body(file, at.file, tokens, diags_);
         if (fn.body) resolve_instance_body(program_, diags_, inst->template_of, inst, fn);
     }

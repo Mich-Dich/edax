@@ -1,0 +1,55 @@
+// RUN: edaxc run --mode=release %s
+// std::parallel::sort, sort_by and sort_by_key at sizes around their limits: random, sorted, falling, equal and
+// few different values, elements with destructors, and stability of sort_by_key in both directions.
+import std;
+
+struct item { u32 key = 0; u32 at = 0; }
+
+u32 value(u32 kind, u32 i, u32 n, mut u32& x) {
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    return match (kind) { 0 => x, 1 => i, 2 => n - i, 3 => 7, 4 => x % 5, _ => if (i % 1000 == 0) { x } else { i / 64 }, };
+}
+
+i32 main() {
+    std::thread_pool pool = std::thread_pool::make(std::thread_pool::options{ .threads = 3 });
+    std::array<u32, 6> sizes = [0, 1, 5000, 16383, 16384, 150001];
+    mut u32 x = 2463534242;
+    mut u32 wrong = 0;
+    for (u32 n : sizes) {
+        for (u32 kind : 0..6) {
+            mut std::darray<u32> a = default;
+            mut std::darray<f64> f = default;
+            mut std::darray<item> up = default;
+            mut std::darray<item> down = default;
+            for (u32 i : 0..n) {
+                u32 v = value(kind, i, n, mut x);
+                a.push(v);
+                f.push(cast<f64>(v) * 0.5);
+                up.push(item{ .key = v, .at = i });
+                down.push(item{ .key = v, .at = i });
+            }
+            mut std::darray<u32> expected = a.clone();
+            expected.sort();
+            std::parallel::sort(pool, a.as_mut_span());
+            std::parallel::sort_by(pool, f.as_mut_span(), [](f64& p, f64& q) { return p > q; });
+            std::parallel::sort_by_key(pool, up.as_mut_span(), std::sort_order::ascending, [](item& i) { return cast<f64>(i.key); });
+            std::parallel::sort_by_key(pool, down.as_mut_span(), std::sort_order::descending, [](item& i) { return i.key; });
+            for (usize i : 0..a.length()) {
+                usize back = a.length() - 1 - i;
+                if (a[i] != expected[i] || f[back] != cast<f64>(expected[i]) * 0.5 || up[i].key != expected[i] || down[back].key != expected[i]) { wrong += 1; }
+                if (i > 0 && up[i - 1].key == up[i].key && up[i - 1].at >= up[i].at) { wrong += 1; }
+                if (i > 0 && down[i - 1].key == down[i].key && down[i - 1].at >= down[i].at) { wrong += 1; }
+            }
+        }
+    }
+    std::println(f"{wrong} wrong");
+    mut std::darray<std::string> names = default;
+    for (u32 i : 0..40000) { names.push(std::format(f"name number {(i *% 7919) % 40000} of a list that is long")); }
+    std::parallel::sort(pool, names.as_mut_span());
+    mut u32 unordered = 0;
+    for (usize i : 1..names.length()) { if (names[i] < names[i - 1]) { unordered += 1; } }
+    std::println(f"{unordered} unordered names, first '{names[0]}', last '{names[39999]}'");
+    return 0;
+}

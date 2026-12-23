@@ -544,17 +544,8 @@ struct Evaluator::Impl {
         case ExprKind::call: return call(e.as<CallExpr>());
         case ExprKind::member: return member(e.as<MemberExpr>());
         case ExprKind::index: {
-            const auto& ix = e.as<IndexExpr>();
-            Value       whole = eval(*ix.object);
-            Value       i  = eval(*ix.index);
-            const Value& o = elements_of(whole);   // a std::array: its items
-            if (o.kind != Value::Kind::list) not_constant(e.span, "only lists can be indexed at compile time");
-            if (i.integer >= o.elements.size()) {
-                failed(ix.index->span, std::format("index {} is out of bounds for a list of {} elements", edax::to_string(i.integer),
-                                                   o.elements.size()),
-                       "out of bounds");
-            }
-            return o.elements[static_cast<std::size_t>(i.integer)];
+            Value holder;
+            return element(e.as<IndexExpr>(), holder);
         }
         case ExprKind::cast: return cast(e.as<CastExpr>());
         case ExprKind::bit: {
@@ -594,17 +585,15 @@ struct Evaluator::Impl {
         case ExprKind::default_: return default_of(type_of(e), e.span);
         case ExprKind::block: return block(e.as<BlockExpr>());
         case ExprKind::if_: return if_value(e.as<IfExpr>());
-        case ExprKind::match: return match_value(e.as<MatchExpr>());
+        case ExprKind::match: return eval(matching_arm(e.as<MatchExpr>()));
         case ExprKind::while_: {
             const auto& w = e.as<WhileExpr>();
-            while (truth(eval(*w.condition))) {
-                Flow f = run_block(*w.body);
-                if (f == Flow::break_) break;
-                if (f == Flow::return_) throw f;
-            }
+            if (Flow f = while_loop(w); f == Flow::return_) throw f;
             return Value{};
         }
-        case ExprKind::for_: return for_loop(e.as<ForExpr>());
+        case ExprKind::for_:
+            if (Flow f = for_loop(e.as<ForExpr>()); f == Flow::return_) throw f;
+            return Value{};
         case ExprKind::return_: {
             const auto& r = e.as<ReturnExpr>();
             returned      = r.value ? eval(*r.value) : Value{};
@@ -652,6 +641,68 @@ struct Evaluator::Impl {
         if (v.kind == Value::Kind::boolean) return v.boolean;
         if (v.kind == Value::Kind::integer) return v.integer != 0;
         unknown();
+    }
+
+    // Reading a part of a value (`table[i]`, `p.x`) without copying the whole: a table of a few thousand
+    // elements read in a loop is otherwise copied each time.
+
+    // Where the value of `e` is stored; null when it has to be computed.
+    const Value* stored(const Expr& e) {
+        if (e.conversion == Expr::Conversion::distinct_value) return nullptr;
+        if (e.constant) return e.constant.get();
+        if (e.kind == ExprKind::this_) return !frames.empty() && frames.back().self ? &*frames.back().self : nullptr;
+        if (e.kind == ExprKind::path) {
+            const Symbol* s = e.as<PathExpr>().symbol;
+            if (!s) return nullptr;
+            if (s->kind == SymbolKind::local && !frames.empty()) {
+                if (auto it = frames.back().locals.find(s); it != frames.back().locals.end()) return &it->second;
+            }
+            return s->kind == SymbolKind::global ? s->ct_value.get() : nullptr;
+        }
+        if (e.kind == ExprKind::member) {
+            const auto&  me = e.as<MemberExpr>();
+            const Value* o  = stored(*me.object);
+            if (!o || o->kind != Value::Kind::aggregate || !o->type || types::strip_ref(o->type)->is(Kind::tuple)) return nullptr;
+            return &o->elements.at(field_index(o->type, me.name.segments.back().name, me.span));
+        }
+        return nullptr;
+    }
+
+    // Whether `e` names a place: a variable, or a field or an element of one.
+    static bool names_place(const Expr& e) {
+        if (e.kind == ExprKind::member) return names_place(*e.as<MemberExpr>().object);
+        if (e.kind == ExprKind::index) return names_place(*e.as<IndexExpr>().object);
+        return e.kind == ExprKind::path || e.kind == ExprKind::this_;
+    }
+
+    // The value of `e`: where it is stored, or computed into `holder`. Good until more code runs.
+    const Value& view(const Expr& e, Value& holder) {
+        if (const Value* v = stored(e)) {
+            step(e.span);
+            return *v;
+        }
+        if (e.kind == ExprKind::index && !e.constant && e.conversion != Expr::Conversion::distinct_value) {
+            step(e.span);
+            return element(e.as<IndexExpr>(), holder);
+        }
+        holder = eval(e);
+        return holder;
+    }
+
+    // `ix.object[ix.index]`, as view.
+    const Value& element(const IndexExpr& ix, Value& holder) {
+        bool in_place = names_place(*ix.object);   // read after the index is known: computing that may run code
+        if (!in_place) holder = eval(*ix.object);
+        Value        i     = eval(*ix.index);
+        const Value& whole = in_place ? view(*ix.object, holder) : holder;
+        const Value& o     = elements_of(whole);   // a std::array: its items
+        if (o.kind != Value::Kind::list) not_constant(ix.span, "only lists can be indexed at compile time");
+        if (i.integer >= o.elements.size()) {
+            failed(ix.index->span, std::format("index {} is out of bounds for a list of {} elements", edax::to_string(i.integer),
+                                               o.elements.size()),
+                   "out of bounds");
+        }
+        return o.elements[static_cast<std::size_t>(i.integer)];
     }
 
     Value path_value(const PathExpr& pe) {
@@ -1258,7 +1309,8 @@ struct Evaluator::Impl {
     }
 
     Value member(const MemberExpr& me) {
-        Value              o    = eval(*me.object);
+        Value              holder;
+        const Value&       o    = view(*me.object, holder);
         const std::string& name = me.name.segments.back().name;
         if (o.kind == Value::Kind::aggregate && o.type && types::strip_ref(o.type)->is(Kind::tuple)) {   // `t.0`
             std::size_t i = static_cast<std::size_t>(std::stoull(name));
@@ -1396,8 +1448,10 @@ struct Evaluator::Impl {
                 Value self = eval(*me.object);
                 return run(dispatch(me.symbol, self), std::move(self), c);
             }
-            Value o = eval(*me.object);
-            return method(o, name, c);
+            Value holder;
+            if (c.args.empty()) return method(view(*me.object, holder), name, c);   // no argument's code runs before it reads
+            holder = eval(*me.object);
+            return method(holder, name, c);
         }
         not_constant(c.span, "this call cannot run at compile time");
     }
@@ -4077,9 +4131,13 @@ struct Evaluator::Impl {
     // --- blocks and control flow -------------------------------------------------------
 
     // Runs a block as a statement. A tail value is left in `returned` only for function bodies.
+    // `break`, `continue` and `return` come back as the result; out of the middle of an expression
+    // they arrive as an exception, which is slow (loops do this thousands of times).
     Flow run_block(const BlockExpr& b) {
         try {
-            for (const StmtPtr& s : b.statements) statement(*s);
+            for (const StmtPtr& s : b.statements) {
+                if (Flow f = statement(*s); f != Flow::normal) return f;
+            }
             if (b.tail) returned = eval(*b.tail);
         } catch (Flow f) {
             return f;
@@ -4087,8 +4145,55 @@ struct Evaluator::Impl {
         return Flow::normal;
     }
 
+    // Runs an expression whose value nobody uses.
+    Flow run_unused(const Expr& e) {
+        if (e.constant) return Flow::normal;
+        switch (e.kind) {
+        case ExprKind::return_: {
+            step(e.span);
+            const auto& r = e.as<ReturnExpr>();
+            returned      = r.value ? eval(*r.value) : Value{};
+            return Flow::return_;
+        }
+        case ExprKind::break_: step(e.span); return Flow::break_;
+        case ExprKind::continue_: step(e.span); return Flow::continue_;
+        case ExprKind::block: {
+            step(e.span);
+            const auto& b = e.as<BlockExpr>();
+            for (const StmtPtr& s : b.statements) {
+                if (Flow f = statement(*s); f != Flow::normal) return f;
+            }
+            return b.tail ? run_unused(*b.tail) : Flow::normal;
+        }
+        case ExprKind::if_: {
+            step(e.span);
+            const auto& i = e.as<IfExpr>();
+            if (i.is_compile_time && i.taken == 2) return Flow::normal;
+            bool take_then = i.is_compile_time && i.taken >= 0 ? i.taken == 0 : truth(eval(*i.condition));
+            if (take_then) return run_unused(*i.then_block);
+            return i.else_branch ? run_unused(*i.else_branch) : Flow::normal;
+        }
+        case ExprKind::while_: step(e.span); return while_loop(e.as<WhileExpr>());
+        case ExprKind::for_: step(e.span); return for_loop(e.as<ForExpr>());
+        case ExprKind::match: step(e.span); return run_unused(matching_arm(e.as<MatchExpr>()));
+        default: eval(e); return Flow::normal;
+        }
+    }
+
+    // The loops: Flow::return_ when the body returned from the function.
+    Flow while_loop(const WhileExpr& w) {
+        while (truth(eval(*w.condition))) {
+            Flow f = run_block(*w.body);
+            if (f == Flow::break_) break;
+            if (f == Flow::return_) return f;
+        }
+        return Flow::normal;
+    }
+
     Value block(const BlockExpr& b) {
-        for (const StmtPtr& s : b.statements) statement(*s);
+        for (const StmtPtr& s : b.statements) {
+            if (Flow f = statement(*s); f != Flow::normal) throw f;
+        }
         return b.tail ? eval(*b.tail) : Value{};
     }
 
@@ -4099,7 +4204,7 @@ struct Evaluator::Impl {
         frames.back().locals[s] = std::move(v);
     }
 
-    void statement(const Stmt& s) {
+    Flow statement(const Stmt& s) {
         step(s.span);
         switch (s.kind) {
         case StmtKind::destructure: {
@@ -4109,17 +4214,17 @@ struct Evaluator::Impl {
             for (std::size_t i = 0; i < d.bindings.size(); ++i) {
                 if (d.bindings[i].symbol) bind(d.bindings[i].symbol, v.elements[i]);
             }
-            return;
+            return Flow::normal;
         }
         case StmtKind::variable: {
             const auto& v = s.as<VariableStmt>();
             if (!v.symbol) unknown();
             if (v.storage == Storage::compile_time && v.symbol->ct_value) {
                 bind(v.symbol, *v.symbol->ct_value);
-                return;
+                return Flow::normal;
             }
             bind(v.symbol, v.init ? eval(*v.init) : default_of(lower(*v.type), v.span));
-            return;
+            return Flow::normal;
         }
         case StmtKind::assign: {
             const auto& a      = s.as<AssignStmt>();
@@ -4152,12 +4257,13 @@ struct Evaluator::Impl {
                     target = apply(op, target, value, a.span, a.value->span);
                 }
             }
-            return;
+            return Flow::normal;
         }
-        case StmtKind::discard: eval(*s.as<DiscardStmt>().value); return;
-        case StmtKind::expression: eval(*s.as<ExprStmt>().expr); return;
-        case StmtKind::check: run_check(s.as<CheckStmt>().check, s.span); return;
+        case StmtKind::discard: eval(*s.as<DiscardStmt>().value); return Flow::normal;
+        case StmtKind::expression: return run_unused(*s.as<ExprStmt>().expr);
+        case StmtKind::check: run_check(s.as<CheckStmt>().check, s.span); return Flow::normal;
         }
+        return Flow::normal;
     }
 
     // The storage a compile-time assignment target denotes.
@@ -4200,54 +4306,69 @@ struct Evaluator::Impl {
         return i.else_branch ? eval(*i.else_branch) : Value{};
     }
 
-    Value for_loop(const ForExpr& f) {
+    Flow for_loop(const ForExpr& f) {
         if (f.is_compile_time) {
             for (const BlockPtr& copy : f.copies) {
                 Flow flow = run_block(*copy);
                 if (flow == Flow::break_) break;
-                if (flow == Flow::return_) throw flow;
+                if (flow == Flow::return_) return flow;
             }
-            return Value{};
+            return Flow::normal;
         }
-        std::optional<std::vector<Value>> items = items_of(*f.iterable);
-        for (Value& v : *items) {
+        Flow ended = Flow::normal;
+        auto round = [&](const Value& v) {   // false: the loop ends
             bind(f.symbol, v);
             Flow flow = run_block(*f.body);
-            if (flow == Flow::break_) break;
-            if (flow == Flow::return_) throw flow;
+            if (flow == Flow::return_) ended = flow;
+            return flow != Flow::break_ && flow != Flow::return_;
+        };
+        if (f.iterable->kind == ExprKind::range) {
+            each_of(f.iterable->as<RangeExpr>(), round);
+        } else {
+            for (const Value& v : items_of(*f.iterable)) {
+                if (!round(v)) break;
+            }
         }
-        return Value{};
+        return ended;
     }
 
-    std::optional<std::vector<Value>> items_of(const Expr& iterable) {
+    // Calls `use` with every value of the range, until it returns false.
+    template <typename F>
+    void each_of(const RangeExpr& r, F&& use) {
+        Value lo = eval(*r.lo);
+        Value hi = eval(*r.hi);
+        if (lo.kind != Value::Kind::integer) unknown();
+        bool sgn = lo.type->is_signed;
+        for (Value v = lo;; v = integer(v.integer + 1, v.type)) {
+            bool below = sgn ? v.as_signed() < hi.as_signed() : v.integer < hi.integer;
+            bool equal_hi = v.integer == hi.integer;
+            if (!(below || (r.inclusive && equal_hi))) break;
+            step(r.span);
+            if (!use(v) || equal_hi) break;
+        }
+    }
+
+    std::vector<Value> items_of(const Expr& iterable) {
         std::vector<Value> out;
         if (iterable.kind == ExprKind::range) {
-            const auto& r  = iterable.as<RangeExpr>();
-            Value       lo = eval(*r.lo);
-            Value       hi = eval(*r.hi);
-            if (lo.kind != Value::Kind::integer) unknown();
-            bool sgn = lo.type->is_signed;
-            for (Value v = lo;; v = integer(v.integer + 1, v.type)) {
-                bool below = sgn ? v.as_signed() < hi.as_signed() : v.integer < hi.integer;
-                bool equal_hi = v.integer == hi.integer;
-                if (!(below || (r.inclusive && equal_hi))) break;
+            each_of(iterable.as<RangeExpr>(), [&](const Value& v) {
                 out.push_back(v);
-                step(iterable.span);
-                if (equal_hi) break;
-            }
+                return true;
+            });
             return out;
         }
         Value v = eval(iterable);
         if (v.kind != Value::Kind::list) not_constant(iterable.span, "a compile-time loop needs a list or a range");
-        return v.elements;
+        return std::move(v.elements);
     }
 
-    Value match_value(const MatchExpr& m) {
+    // The body of the arm that takes the value.
+    const Expr& matching_arm(const MatchExpr& m) {
         Value s = eval(*m.scrutinee);
         for (const MatchArm& arm : m.arms) {
             if (!matches(*arm.pattern, s)) continue;
             if (arm.guard && !truth(eval(*arm.guard))) continue;
-            return eval(*arm.body);
+            return *arm.body;
         }
         failed(m.span, std::format("no match arm matches {} at compile time", to_string(s)), "no arm matches");
     }

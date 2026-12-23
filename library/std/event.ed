@@ -4,18 +4,24 @@ import std;
 namespace std::event {
     // ---- type-erased events --------------------------------------------------------------------
 
-    // An event whose type is erased: its value on the heap, its type's identity, and how to drop
-    // and copy it (code of the program that made the parcel). Sendable: `pack` takes only sendable
-    // events where a parcel may cross threads.
-    private struct parcel : unsafe std::sendable, unsafe std::shareable {
+    // What a parcel's event is: its type's identity, and how to drop and copy it (code of the program that
+    // made the parcel).
+    private struct parcel_kind {
         u64                                                 key = 0;
         u64                                                 layout = 0;
         bool                                                request = false;
         bool                                                in_place = false;   // `data` is the event itself (pack_routed): nothing to copy or free
         std::static_str                                     name = "";       // the type's, for messages
-        std::raw_ptr<mut u8>                                data = nullptr;
         std::fn_ptr<void(std::raw_ptr<mut u8>)>             drop;
         std::fn_ptr<std::raw_ptr<mut u8>(std::raw_ptr<u8>)> copy;       // only called for cloneable events (routers)
+    }
+
+    // An event whose type is erased: its value on the heap (or the value itself, see pack_routed) and what
+    // it is. Two words, since every event is copied into a queue per inbox: the rest is asked from `kind`.
+    // Sendable: `pack` takes only sendable events where a parcel may cross threads.
+    private struct parcel : unsafe std::sendable, unsafe std::shareable {
+        std::fn_ptr<std::event::parcel_kind()>              kind;
+        std::raw_ptr<mut u8>                                data = nullptr;
     }
 
     private template<type E>
@@ -24,30 +30,31 @@ namespace std::event {
         unsafe {
             std::raw_ptr<mut E> p = std::raw::allocate<E>(1);
             std::raw::write(p, move event);
-            return std::event::parcel{
-                .key     = std::meta::type_id<E>(),
-                .layout  = std::meta::layout_hash<E>(),
-                .request = std::meta::has_annotation<std::event::request, E>(),
-                .name    = std::type_name<E>(),
-                .data    = cast::reinterpret<std::raw_ptr<mut u8>>(p),
-                .drop    = [](std::raw_ptr<mut u8> d) -> void {
-                    unsafe {
-                        std::raw::drop(cast::reinterpret<std::raw_ptr<mut E>>(d));
-                        std::raw::free(d);
-                    }
-                },
-                .copy    = [](std::raw_ptr<u8> d) -> std::raw_ptr<mut u8> {
-                    if compile_time (std::implements<E, std::cloneable>()) {
+            return std::event::parcel{ .kind = []() -> std::event::parcel_kind {
+                return std::event::parcel_kind{
+                    .key     = std::meta::type_id<E>(),
+                    .layout  = std::meta::layout_hash<E>(),
+                    .request = std::meta::has_annotation<std::event::request, E>(),
+                    .name    = std::type_name<E>(),
+                    .drop    = [](std::raw_ptr<mut u8> d) -> void {
                         unsafe {
-                            std::raw_ptr<mut E> c = std::raw::allocate<E>(1);
-                            std::raw::write(c, (*cast::reinterpret<std::raw_ptr<E>>(d)).clone());
-                            return cast::reinterpret<std::raw_ptr<mut u8>>(c);
+                            std::raw::drop(cast::reinterpret<std::raw_ptr<mut E>>(d));
+                            std::raw::free(d);
                         }
-                    } else {
-                        std::panic(f"std::event: '{std::type_name<E>()}' can't be copied");
-                    }
-                },
-            };
+                    },
+                    .copy    = [](std::raw_ptr<u8> d) -> std::raw_ptr<mut u8> {
+                        if compile_time (std::implements<E, std::cloneable>()) {
+                            unsafe {
+                                std::raw_ptr<mut E> c = std::raw::allocate<E>(1);
+                                std::raw::write(c, (*cast::reinterpret<std::raw_ptr<E>>(d)).clone());
+                                return cast::reinterpret<std::raw_ptr<mut u8>>(c);
+                            }
+                        } else {
+                            std::panic(f"std::event: '{std::type_name<E>()}' can't be copied");
+                        }
+                    },
+                };
+            }, .data = cast::reinterpret<std::raw_ptr<mut u8>>(p) };
         }
     }
 
@@ -81,18 +88,19 @@ namespace std::event {
         if compile_time (std::event::in_parcel<E>()) {
             mut usize bits = 0;
             unsafe { std::raw::write(cast::reinterpret<std::raw_ptr<mut E>>(std::raw::address_of(mut bits)), move event); }
-            return std::event::parcel{
-                .key     = std::meta::type_id<E>(),
-                .layout  = std::meta::layout_hash<E>(),
-                .request = std::meta::has_annotation<std::event::request, E>(),
-                .in_place = true,
-                .name    = std::type_name<E>(),
-                .data    = unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(bits) },
-                .drop    = [](std::raw_ptr<mut u8> d) -> void { },
-                .copy    = [](std::raw_ptr<u8> d) -> std::raw_ptr<mut u8> {
-                    unsafe { return cast::reinterpret<std::raw_ptr<mut u8>>(cast::reinterpret<usize>(d)); }
-                },
-            };
+            return std::event::parcel{ .kind = []() -> std::event::parcel_kind {
+                return std::event::parcel_kind{
+                    .key     = std::meta::type_id<E>(),
+                    .layout  = std::meta::layout_hash<E>(),
+                    .request = std::meta::has_annotation<std::event::request, E>(),
+                    .in_place = true,
+                    .name    = std::type_name<E>(),
+                    .drop    = [](std::raw_ptr<mut u8> d) -> void { },
+                    .copy    = [](std::raw_ptr<u8> d) -> std::raw_ptr<mut u8> {
+                        unsafe { return cast::reinterpret<std::raw_ptr<mut u8>>(cast::reinterpret<usize>(d)); }
+                    },
+                };
+            }, .data = unsafe { cast::reinterpret<std::raw_ptr<mut u8>>(bits) } };
         } else {
             return std::event::pack<E>(move event);
         }
@@ -114,7 +122,7 @@ namespace std::event {
 
     // Destroys a parcel with the code of the program that made it.
     private void discard(std::event::parcel p) {
-        p.drop(p.data);
+        p.kind().drop(p.data);
     }
 
     // ---- subscriptions -------------------------------------------------------------------------
@@ -227,7 +235,7 @@ namespace std::event {
             mut usize count = 0;
             for (std::event::parcel p : batch) {
                 mut std::darray<std::event::parcel> followups = default;
-                _ = this.deliver(mut context, p.key, p.data, mut followups);
+                _ = this.deliver(mut context, p.kind().key, p.data, mut followups);
                 std::event::discard(p);
                 this.run_followups(mut context, mut followups);
                 count += 1;
@@ -296,7 +304,7 @@ namespace std::event {
                     cascade += 1;
                     run_time check (cascade <= this.settings.max_cascade)
                         else f"std::event::bus: more than {this.settings.max_cascade} follow-ups in one send (an event loop?)";
-                    this.deliver(mut context, p.key, p.data, mut followups);
+                    this.deliver(mut context, p.kind().key, p.data, mut followups);
                     std::event::discard(p);
                 }
             }
@@ -457,10 +465,17 @@ namespace std::event {
         std::darray<std::event::sink> sinks = default;
     }
 
+    // A route found before, by the address of its parcels' `kind` (0: none).
+    private struct known_route {
+        usize                                   kind = 0;
+        std::raw_ptr<mut std::event::route>     to = nullptr;
+        bool                                    in_place = false;
+    }
+
     // Hands `p` to every inbox of the route `r`, copies for all but the last. False when no inbox
-    // is left on the route: `p` is then still the caller's.
-    private bool hand_out(mut std::event::route& r, std::event::parcel& p) {
-        if (p.in_place) {   // nothing to copy or free: one pass over the inboxes
+    // is left on the route: `p` is then still the caller's. `in_place`: what `p`'s kind says.
+    private bool hand_out(mut std::event::route& r, std::event::parcel& p, bool in_place) {
+        if (in_place) {   // nothing to copy or free: one pass over the inboxes
             mut bool gone = false;
             mut bool taken = false;
             for (mut std::event::sink& s : r.sinks) {
@@ -483,7 +498,7 @@ namespace std::event {
         if (count == 0) { return false; }
         for (usize i : 0..count) {
             mut std::event::parcel one = p;
-            if (i + 1 < count) { one.data = p.copy(p.data); }   // the last inbox gets the original
+            if (i + 1 < count) { one.data = p.kind().copy(p.data); }   // the last inbox gets the original
             if (!r.sinks[i].to.push(one)) {
                 r.sinks[i].drops->fetch_wrapping_add(1, std::memory_order::relaxed);
                 std::event::discard(one);
@@ -541,21 +556,11 @@ namespace std::event {
         std::event::poster poster() { return std::event::poster{ .to = this.inbound.sender() }; }
 
         usize deliver() mut {
-            mut usize count = 0;
-            for (usize i : 0..this.local.length()) {
-                std::event::parcel p = this.local[i];
-                this.route_one(p);
-                count += 1;
-            }
-            this.local.clear();
+            this.known = default;
+            mut usize count = this.route_local();
             std::channel_receiver<std::event::parcel> input = this.inbound.receiver();
             input.receive_all(mut this.local);
-            for (usize i : 0..this.local.length()) {
-                std::event::parcel p = this.local[i];
-                this.route_one(p);
-                count += 1;
-            }
-            this.local.clear();
+            count += this.route_local();
             return count;
         }
 
@@ -587,15 +592,15 @@ namespace std::event {
         std::hash_map<u64, std::event::route>       routes = default;      // by type id
         u64                                         unclaimed_count = 0;
         u64                                         rejected_count = 0;
-        // The routes last delivered to (by four bits of the type's key), so the usual few event
-        // types are looked up once; null after a change of `routes`, which may move them.
-        std::array<u64, 4>                                 last_keys = default;
-        std::array<std::raw_ptr<mut std::event::route>, 4> last_routes = default;
+        // The routes last delivered to (by a parcel's `kind`), so the usual few event types are looked up
+        // once per `deliver`; forgotten after a change of `routes`, which may move them, and by the next
+        // `deliver`, before which a plugin's code may have made place for another's.
+        std::array<std::event::known_route, 4>      known = default;
 
         // The route of `E`, made with this program's layout of `E` when it is new.
         template<type E>
         mut std::event::route& route_of() mut {
-            this.last_routes = default;
+            this.known = default;
             return this.routes.get_or_insert(std::meta::type_id<E>(), std::event::route{ .layout = std::meta::layout_hash<E>(), .name = std::string::from(std::type_name<E>()) });
         }
 
@@ -614,37 +619,51 @@ namespace std::event {
             return std::event::inbox<E>{ .input = move input, .alive = move alive, .drops = move drops, .connected = same };
         }
 
+        // Hands the events in `local` out, in order, and empties it. How many there were.
+        usize route_local() mut {
+            std::darray<std::event::parcel> posted = std::take(mut this.local);     // its memory is kept for the next round
+            for (std::event::parcel& p : posted) {
+                usize kind = unsafe { cast::reinterpret<usize>(p.kind) };
+                std::event::known_route& k = this.known[(kind >> 4) & 3];
+                if (k.kind == kind) {
+                    std::raw_ptr<mut std::event::route> r = k.to;
+                    unsafe {
+                        if (std::event::hand_out(mut *r, p, k.in_place)) { continue; }
+                    }
+                }
+                this.route_one(p);
+            }
+            usize count = posted.length();
+            this.local = move posted;
+            this.local.clear();
+            return count;
+        }
+
         // Hands one posted event to every inbox of its type: copies for all but the last.
         void route_one(std::event::parcel& p) mut {
-            usize remembered = cast::truncate<usize>(p.key >> 7) & 3;
-            if (this.last_routes[remembered] != nullptr && this.last_keys[remembered] == p.key) {
-                unsafe {
-                    std::raw_ptr<mut std::event::route> r = this.last_routes[remembered];
-                    if ((*r).layout == p.layout && std::event::hand_out(mut *r, p)) { return; }
-                }
-            }
+            std::event::parcel_kind what = p.kind();
             mut bool nobody = false;
             mut std::string name = default;
-            match (this.routes.get_mut(p.key)) {
+            match (this.routes.get_mut(what.key)) {
                 std::some(r) => {
-                    if (r.layout != p.layout) {
+                    if (r.layout != what.layout) {
                         this.rejected_count += 1;
                         std::event::discard(p);
                         return;
                     }
-                    this.last_keys[remembered] = p.key;       // the next event of this type finds its route here
-                    unsafe { this.last_routes[remembered] = std::raw::address_of(mut r); }
-                    if (std::event::hand_out(mut r, p)) { return; }
+                    usize kind = unsafe { cast::reinterpret<usize>(p.kind) };    // the next event of this type finds its route here
+                    this.known[(kind >> 4) & 3] = std::event::known_route{ .kind = kind, .to = unsafe { std::raw::address_of(mut r) }, .in_place = what.in_place };
+                    if (std::event::hand_out(mut r, p, what.in_place)) { return; }
                     nobody = true;
                     name = r.name.clone();
                 },
                 std::none => {
                     nobody = true;
-                    name = std::string::from(p.name);
+                    name = std::string::from(what.name);
                 },
             }
             if (!nobody) { return; }
-            if (p.request) {
+            if (what.request) {
                 this.unclaimed_count += 1;
                 std::log::error(f"std::event::router: the request [{name.as_str()}] was delivered, but no inbox claimed it");
             }

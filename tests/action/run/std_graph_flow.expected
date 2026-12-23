@@ -1,1 +1,4 @@
+exit: 0
+--- stdout
 std_graph_flow: everything passed
+--- stderr

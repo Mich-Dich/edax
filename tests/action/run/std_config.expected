@@ -1,3 +1,5 @@
+exit: 0
+--- stdout
 4 keys in 8 lines
 width [1700] title [My program = the best] missing [?] has vsync: true
 as numbers: 1700 7 2.5 true high
@@ -27,3 +29,4 @@ name = Storm Keeper
 world = sea.world
 in text: two false
 <a><b><c>
+--- stderr

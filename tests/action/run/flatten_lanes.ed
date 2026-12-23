@@ -1,0 +1,87 @@
+// RUN: edaxc run --mode=release %s
+// Loops over structs of two to four equal numbers, which optimized builds turn into loops over the numbers: the same
+// results when every lane does the same, when one doesn't, for lists that are the same list, and for odd counts.
+import std;
+
+struct vec2 { f64 x = 0.0; f64 y = 0.0; }
+struct vec3 { f32 x = 0.0; f32 y = 0.0; f32 z = 0.0; }
+struct quad { i32 a = 0; i32 b = 0; i32 c = 0; i32 d = 0; }
+
+@std::inline_never
+void step(mut std::darray<vec3>& position, std::darray<vec3>& velocity, f32 dt) {
+    for (usize i : 0..position.length()) {
+        position[i].x += velocity[i].x * dt;
+        position[i].y += velocity[i].y * dt;
+        position[i].z += velocity[i].z * dt;
+    }
+}
+
+@std::inline_never
+void fall(mut std::darray<vec3>& position, f32 dt) {   // one lane differs
+    for (mut vec3& p : position) {
+        p.x = p.x * 0.5 + 1.0;
+        p.y = p.y * 0.5 - dt;
+        p.z = p.z * 0.5 + 1.0;
+    }
+}
+
+@std::inline_never
+void shift(mut std::darray<vec2>& list) {   // each element from the one before: must not run several at once
+    for (usize i : 1..list.length()) {
+        list[i].x = list[i - 1].x + list[i].x;
+        list[i].y = list[i - 1].y + list[i].y;
+    }
+}
+
+@std::inline_never
+void swizzle(mut std::darray<vec3>& list) {   // lanes that read each other
+    for (mut vec3& v : list) {
+        vec3 old = vec3{ .x = v.x, .y = v.y, .z = v.z };
+        v.x = old.y + 1.0;
+        v.y = old.z + 1.0;
+        v.z = old.x + 1.0;
+    }
+}
+
+@std::inline_never
+void mix(mut std::darray<quad>& out, std::darray<quad>& a, std::darray<quad>& b) {
+    for (usize i : 0..out.length()) {
+        out[i].a = a[i].a *% 3 ^ b[i].a;
+        out[i].b = a[i].b *% 3 ^ b[i].b;
+        out[i].c = a[i].c *% 3 ^ b[i].c;
+        out[i].d = a[i].d *% 3 ^ b[i].d;
+    }
+}
+
+i32 main() {
+    std::array<usize, 7> counts = [0, 1, 2, 3, 7, 8, 37];
+    for (usize n : counts) {
+        mut std::darray<vec3> p = default;
+        mut std::darray<vec3> v = default;
+        mut std::darray<vec2> w = default;
+        mut std::darray<quad> q = default;
+        mut std::darray<quad> r = default;
+        for (usize i : 0..n) {
+            f32 k = cast::round<f32>(i);
+            p.push(vec3{ .x = k, .y = k * 2.0, .z = -k });
+            v.push(vec3{ .x = 1.0, .y = k, .z = 0.5 });
+            w.push(vec2{ .x = 1.0, .y = cast::round<f64>(i) });
+            i32 m = cast::truncate<i32>(i);
+            q.push(quad{ .a = m, .b = m + 1, .c = -m, .d = 7 });
+            r.push(quad{});
+        }
+        step(mut p, v, 0.5);
+        fall(mut p, 0.25);
+        swizzle(mut p);
+        shift(mut w);
+        mix(mut r, q, q);
+        mut f64 x = 0.0;
+        mut f64 y = 0.0;
+        mut f64 z = 0.0;
+        for (vec3& e : p) { x += cast<f64>(e.x); y += cast<f64>(e.y); z += cast<f64>(e.z); }
+        mut i64 s = 0;
+        for (quad& e : r) { s += cast<i64>(e.a) + cast<i64>(e.b) * 2 + cast<i64>(e.c) * 3 + cast<i64>(e.d) * 5; }
+        std::println(f"{n}: {x} {y} {z}, {if (n > 0) { w[n - 1].x } else { 0.0 }} {if (n > 0) { w[n - 1].y } else { 0.0 }}, {s}");
+    }
+    return 0;
+}

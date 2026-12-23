@@ -1,3 +1,6 @@
+exit: 0
+--- stdout
 worker [files]
 posted: true
 ran 51 jobs, in order: true, last 1000, on [files]
+--- stderr

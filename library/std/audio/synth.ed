@@ -15,6 +15,41 @@ namespace std::audio {
         return 0.0;
     }
 
+    // `shape` of the phases from `t` on, `step` apart; returns the phase after the last. A turn is a loop
+    // of its own: the next phase then waits for one addition only.
+    template<type F>
+    private f64 fill_turns(std::span<mut f32> out, f64 from, f64 step, F shape) {
+        mut std::span<mut f32> into = out;
+        mut f64 t = from;
+        mut usize i = 0;
+        while (i < into.length()) {
+            while (i < into.length() && t < 1.0) {
+                into[i] = shape(t);
+                t += step;
+                i += 1;
+            }
+            if (t >= 1.0) { t -= 1.0; }
+        }
+        return t;
+    }
+
+    // The sine of `t` turns (0 to 1), exact for an f32: folded into a quarter turn, then the series
+    @std::inline_always
+    private f64 sine_of_turn(f64 t) {
+        f64 half = 0.5 - t;                                          // sin(2 pi t) = sin(2 pi (0.5 - t))
+        f64 folded = 0.25 - (half.abs() - 0.25).abs();               // 0 to a quarter
+        f64 x = (if (half < 0.0) { -folded } else { folded }) * 6.283185307179586;
+        f64 q = x * x;
+        return x * (1.0 + q * (-1.6666666666666666e-1 + q * (8.333333333333333e-3 + q * (-1.984126984126984e-4
+            + q * (2.7557319223985893e-6 + q * (-2.505210838544172e-8 + q * 1.6059043836821613e-10))))));
+    }
+
+    // `count` samples from `from` on, to change; `all` itself stays usable
+    private std::span<mut f32> part(std::span<mut f32>& all, usize from, usize count) {
+        if (from + count > all.length()) { std::panic("std::audio: a block longer than its samples"); }
+        unsafe { return std::span_mut<f32>::from_raw(all.as_mut_ptr().offset(from), count); }
+    }
+
     struct noise {
         static noise make(u32 seed) { return noise{ .state = if (seed == 0) { 22222 } else { seed } }; }
 
@@ -72,6 +107,27 @@ namespace std::audio {
             this.phase = next_phase;
             return out;
         }
+
+        void fill(std::span<mut f32> out, f64 step) mut {
+            // One loop for each shape, so that the shape is looked at once and the loops stay small.
+            f64 from = this.phase;
+            match (this.shape) {
+                waveform::sine => { this.phase = fill_turns(out, from, step, [](f64 t) -> f32 { return cast::round<f32>(sine_of_turn(t)); }); },
+                waveform::triangle => { this.phase = fill_turns(out, from, step, [](f64 t) -> f32 { return cast::round<f32>(1.0 - 4.0 * (t - 0.5).abs()); }); },
+                waveform::saw => { this.phase = fill_turns(out, from, step, [step](f64 t) -> f32 { return cast::round<f32>(2.0 * t - 1.0) - blep(t, step); }); },
+                waveform::square => {
+                    f64 pw = cast<f64>(this.pulse_width.clamp(0.01, 0.99));
+                    this.phase = fill_turns(out, from, step, [pw, step](f64 t) -> f32 {
+                        f32 v = if (t < pw) { 1.0 } else { -1.0 };
+                        f64 shifted = t + 1.0 - pw;
+                        return v + blep(t, step) - blep(if (shifted >= 1.0) { shifted - 1.0 } else { shifted }, step);
+                    });
+                },
+                _ => {   // the noises
+                    for (mut f32& o : out) { o = this.next_step(step); }
+                },
+            }
+        }
     }
 
     struct envelope {
@@ -116,6 +172,18 @@ namespace std::audio {
                 },
             }
             return this.level;
+        }
+
+        void apply(std::span<mut f32> samples, u32 rate) mut {
+            mut usize at = 0;
+            while (at < samples.length() && this.stage != envelope_stage::sustain) {
+                samples[at] *= this.next(rate);
+                at += 1;
+            }
+            if (at < samples.length()) {
+                f32 held = this.next(rate);   // the level of the rest: `sustain` changes nothing by itself
+                for (mut f32& s : samples.slice(at, samples.length())) { s *= held; }
+            }
         }
 
         bool done() { return this.stage == envelope_stage::idle; }
@@ -167,7 +235,12 @@ namespace std::audio {
         bool generate(std::span<mut f32> samples, block_info b) mut override {
             u32 rate = this.sample_rate;
             u64 stop_at = if (this.length > 0.0) { cast::truncate<u64>(this.length * cast::round<f32>(rate)) } else { 0 };
-            for (usize f : 0..cast<usize>(b.frames)) {
+            // In runs over which every control stands still (one frame long while one moves).
+            mut std::array<f32, 64> other = default;
+            mut usize f = 0;
+            while (f < cast<usize>(b.frames)) {
+                mut usize n = (cast<usize>(b.frames) - f).min(other.length());
+                if (this.frequency.moving() || this.detune.moving() || this.gate.moving() || this.volume.moving()) { n = 1; }
                 f32 hz = this.frequency.next();
                 f32 cents = this.detune.next();
                 f32 g = this.gate.next();
@@ -176,23 +249,28 @@ namespace std::audio {
                     this.released = true;
                     this.loudness.gate(false);
                 }
+                if (!this.released && stop_at > 0) { n = cast::truncate<usize>(cast<u64>(n).min(stop_at - this.elapsed)); }
                 // The steps and the detune ratio only when pitch or detune moved, not per frame.
                 if (hz != this.step_hertz) {
                     this.step_hertz = hz;
                     this.first_step = std::audio::oscillator::step(hz, rate);
                     this.detune_cents = -1.0;
                 }
-                mut f32 x = this.first.next_step(this.first_step);
+                this.first.fill(part(samples, f, n), this.first_step);
                 if (cents > 0.0) {
                     if (cents != this.detune_cents) {
                         this.detune_cents = cents;
                         this.detune_ratio = (cents * 0.000577623).exp();
                         this.second_step = std::audio::oscillator::step(hz * this.detune_ratio, rate);
                     }
-                    x = 0.5 * (x + this.second.next_step(this.second_step));
+                    unsafe { this.second.fill(std::span_mut<f32>::from_raw(cast::reinterpret<std::raw_ptr<mut f32>>(std::raw::address_of(mut other)), n), this.second_step); }
+                    mut std::span<mut f32> run = part(samples, f, n);
+                    for (usize i : 0..n) { run[i] = 0.5 * (run[i] + other[i]); }
                 }
-                samples[f] = x * this.loudness.next(rate) * v;
-                this.elapsed += 1;
+                this.loudness.apply(part(samples, f, n), rate);
+                for (mut f32& s : part(samples, f, n)) { s *= v; }
+                this.elapsed += cast<u64>(n);
+                f += n;
             }
             // the filter follows its controls a block at a time (it smooths them itself)
             this.filter.set(0, this.cutoff.value, b.frames);

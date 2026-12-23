@@ -284,15 +284,19 @@ namespace std::thread {
             std::channel<std::thread::job> jobs = std::channel<std::thread::job>::unbounded();
             std::channel_receiver<std::thread::job> input = jobs.receiver();
             std::thread::handle<void> running = std::thread::spawn(std::thread::options{ .name = name }, [move input]() {
-                for (std::thread::job work : input) { work(); }                 // until the queue is closed and drained
+                mut std::darray<std::thread::job> waiting = default;
+                while (input.receive() is std::some(first)) {                   // until the queue is closed and drained
+                    first();
+                    // What came in meanwhile, taken in one go: one lock for all of it, not one per job
+                    input.receive_all(mut waiting);
+                    for (std::thread::job work : std::take(mut waiting).drain()) { work(); }
+                }
             });
-            return std::thread::worker{ .label = name, .queue = move jobs, .thread = move running };
+            std::channel_sender<std::thread::job> to = jobs.sender();
+            return std::thread::worker{ .label = name, .queue = move jobs, .to = move to, .thread = move running };
         }
 
-        bool post(std::thread::job work) {
-            std::channel_sender<std::thread::job> sender = queue.sender();
-            return sender.send(move work).is_ok();
-        }
+        bool post(std::thread::job work) { return to.send(move work).is_ok(); }
 
         std::channel_sender<std::thread::job> poster() { return queue.sender(); }
 
@@ -304,6 +308,7 @@ namespace std::thread {
 
         std::static_str                         label = "";
         std::channel<std::thread::job>          queue = std::channel<std::thread::job>::unbounded();
+        std::channel_sender<std::thread::job>   to;
         std::thread::handle<void>               thread;                    // joined when destroyed
     }
 }

@@ -10,28 +10,28 @@
 #include "edax/diagnostics.hpp"
 #include "edax/token.hpp"
 
-#include <vector>
+#include <span>
 
 namespace edax {
 
 // Parses a whole file. `tokens` must end with eof (as produced by tokenize()).
-ast::File parse(const SourceFile& file, FileId id, const std::vector<Token>& tokens,
+ast::File parse(const SourceFile& file, FileId id, std::span<const Token> tokens,
                 DiagnosticEngine& diags);
 
 // Parses a whole file of the copy of a template (spec 14) whose class and struct methods that can
 // wait for their first use (ast::body_on_demand) keep only the span of their body. `tokens`
 // were parsed before without errors.
-ast::File parse_deferring_bodies(const SourceFile& file, FileId id, const std::vector<Token>& tokens, DiagnosticEngine& diags);
+ast::File parse_deferring_bodies(const SourceFile& file, FileId id, std::span<const Token> tokens, DiagnosticEngine& diags);
 
 // Parses a file of the standard library: its functions and methods that can wait for their first
 // use (ast::body_on_demand, and no annotations) keep the span of their body and an empty one.
-ast::File parse_library(const SourceFile& file, FileId id, const std::vector<Token>& tokens, DiagnosticEngine& diags);
+ast::File parse_library(const SourceFile& file, FileId id, std::span<const Token> tokens, DiagnosticEngine& diags);
 
 // Parses a function body, `{ ... }`: one that parse_deferring_bodies or parse_library skipped.
-ast::BlockPtr parse_body(const SourceFile& file, FileId id, const std::vector<Token>& tokens, DiagnosticEngine& diags);
+ast::BlockPtr parse_body(const SourceFile& file, FileId id, std::span<const Token> tokens, DiagnosticEngine& diags);
 
 // Parses a single expression (unit tests). Reports an error if tokens remain.
-ast::ExprPtr parse_expression(const SourceFile& file, FileId id, const std::vector<Token>& tokens,
+ast::ExprPtr parse_expression(const SourceFile& file, FileId id, std::span<const Token> tokens,
                               DiagnosticEngine& diags);
 
 } // namespace edax

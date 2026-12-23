@@ -1,3 +1,5 @@
+exit: 0
+--- stdout
 3 nodes, 2 links, 1 steps, 1 comments
 1 parameters, 1 variables
 node 2: set_procedural_mesh, recipe "boat/boat.gpgraph"
@@ -15,3 +17,4 @@ wave of 1, first 3
 a cycle is refused
 key of a text is its stable hash: true
 mixing keeps the order: true
+--- stderr

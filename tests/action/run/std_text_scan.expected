@@ -1,3 +1,5 @@
+exit: 0
+--- stdout
 kind material on line 3
   blend: the word masked
   cutoff: the number 0.5
@@ -41,3 +43,4 @@ read again: 3 blocks, label [Drive the boat], 3 entries
 next] plain: [plain]
 <node> <3> <number> <at> <(0, 120)> <called> <"the hull"> <split> <(o0)> 
 true false true true
+--- stderr

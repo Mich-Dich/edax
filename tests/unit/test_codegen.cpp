@@ -1,4 +1,5 @@
 #include "project.hpp"
+#include "edax/compile_time.hpp"
 #include "edax/driver.hpp"
 #include "edax/llvm_backend.hpp"
 #include "edax_test.hpp"
@@ -389,6 +390,50 @@ TEST_CASE("codegen: the optimized standard library has line 0, which debuggers s
     // std_optimization() == none: the library's lines, to step through it.
     std::string plain = debug_ir(program, "none");
     CHECK(std::regex_search(plain, push_with_line));
+}
+
+// --- per-file optimization (spec 34) -------------------------------------------------------------
+
+namespace {
+
+// The value of the function attribute `name` of the function whose mangled name ends in `function`, "" without it.
+std::string function_attribute(const std::string& ir, const std::string& function, const std::string& name) {
+    std::smatch defined;
+    if (!std::regex_search(ir, defined, std::regex("define [^\\n]*@\\S*" + function + "\\([^\\n]*#(\\d+)"))) return "<no such function>";
+    std::smatch group;
+    if (!std::regex_search(ir, group, std::regex("attributes #" + defined[1].str() + " = \\{([^\\n]*)\\}"))) return "<no attributes>";
+    std::string attributes = group[1].str();
+    std::smatch value;
+    return std::regex_search(attributes, value, std::regex("\"" + name + "\"=\"([^\"]*)\"")) ? value[1].str() : std::string();
+}
+
+}   // namespace
+
+TEST_CASE("codegen: a file's optimization reaches the functions whose bodies are in it, declared in a header or not") {
+    // g.optimize_files(t, "math/*.ed", speed): the declaration of mix is in math/sum.edh, its code in math/sum.ed.
+    Project p({{"main.ed", "import std;\nimport math::sum;\nimport other::work;\n"
+                           "u64 main_helper(u64 n) { return n + 2; }\n"
+                           "u32 main() { return cast::truncate<u32>(math::mix(10) + other::twice(4) + main_helper(1)); }\n"},
+               {"math/sum.edh", "namespace math {\n    u64 mix(u64 n);\n}\n"},
+               {"math/sum.ed", "namespace math {\n    u64 mix(u64 n) {\n        return n + 1;\n    }\n}\n"},
+               // a file annotation, which is only written in the .ed file
+               {"other/work.edh", "namespace other {\n    u64 twice(u64 n);\n}\n"},
+               {"other/work.ed", "import std;\n\n@std::optimize{ .level = std::build::optimization::size };\n\n"
+                                 "namespace other {\n    u64 twice(u64 n) {\n        return n * 2;\n    }\n}\n"}});
+    REQUIRE_EQ(p.codes(), std::string());
+    edax::sema::Symbol speed;
+    speed.name = "speed";
+    auto level = std::make_shared<edax::ct::Value>();
+    level->symbol = &speed;
+    edax::sema::FileSetting math_files;
+    math_files.name  = "std::build::optimization";
+    math_files.value = level;
+    math_files.files.push_back(std::filesystem::weakly_canonical(p.root / "math/sum.ed").generic_string());
+    p.program.file_settings.push_back(math_files);
+    std::string ir = edax::generate_llvm_ir(p.program, p.sources, p.diags);
+    CHECK_EQ(function_attribute(ir, "3mix", "edax-optimize"), "speed");
+    CHECK_EQ(function_attribute(ir, "5twice", "edax-optimize"), "size");
+    CHECK_EQ(function_attribute(ir, "11main_helper", "edax-optimize"), "");
 }
 
 // --- aliasing facts of spans and lambdas (spec 34 §1) --------------------------------------------

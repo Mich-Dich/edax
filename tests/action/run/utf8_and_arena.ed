@@ -1,0 +1,51 @@
+// RUN: edaxc run %s
+// Bytes and memory: a bump arena's bookkeeping, and std::is_utf8 with every kind of right and wrong sequence, at every distance from the start and the end of the bytes.
+import std;
+
+bool wrapped(std::span<u8> middle, usize before, usize after) {
+    mut std::darray<u8> all = default;
+    for (usize i : 0..before) { all.push(97 + cast::truncate<u8>(i)); }
+    for (u8 b : middle) { all.push(b); }
+    for (usize i : 0..after) { all.push(65); }
+    return std::is_utf8(all.as_span());
+}
+
+void test(std::static_str what, std::span<u8> bytes, bool expected) {
+    mut u32 wrong = 0;
+    for (usize before : 0..20) {
+        for (usize after : 0..20) {
+            if (wrapped(bytes, before, after) != expected) { wrong += 1; }
+        }
+    }
+    std::println(f"{what}: {expected}, {wrong} wrong");
+}
+
+i32 main() {
+    test("nothing", std::darray<u8>::from([]).as_span(), true);
+    test("two bytes", std::darray<u8>::from([0xC3, 0xA4]).as_span(), true);
+    test("three bytes", std::darray<u8>::from([0xE2, 0x82, 0xAC]).as_span(), true);
+    test("four bytes", std::darray<u8>::from([0xF0, 0x9F, 0x8E, 0xAE]).as_span(), true);
+    test("the last character", std::darray<u8>::from([0xF4, 0x8F, 0xBF, 0xBF]).as_span(), true);
+    test("mixed", std::darray<u8>::from([0xC3, 0xA4, 0x61, 0xE2, 0x82, 0xAC, 0x62, 0x63, 0xC3, 0xB6]).as_span(), true);
+    test("a lone continuation", std::darray<u8>::from([0x80]).as_span(), false);
+    test("overlong slash", std::darray<u8>::from([0xC0, 0xAF]).as_span(), false);
+    test("overlong three", std::darray<u8>::from([0xE0, 0x9F, 0xBF]).as_span(), false);
+    test("overlong four", std::darray<u8>::from([0xF0, 0x8F, 0xBF, 0xBF]).as_span(), false);
+    test("a surrogate", std::darray<u8>::from([0xED, 0xA0, 0x80]).as_span(), false);
+    test("above the last", std::darray<u8>::from([0xF4, 0x90, 0x80, 0x80]).as_span(), false);
+    test("cut off", std::darray<u8>::from([0xE2, 0x82]).as_span(), false);
+    test("0xFF", std::darray<u8>::from([0xFF]).as_span(), false);
+    mut std::arena a = std::arena::make(64);
+    {
+        mut std::arena_allocator from = a.allocator();
+        usize p = unsafe { cast::reinterpret<usize>(from.allocate(3, 1)) };
+        usize q = unsafe { cast::reinterpret<usize>(from.allocate(8, 8)) };
+        std::println(f"arena: {a.used()} of {a.capacity()}, aligned {q % 8 == 0}, apart {q - p}");
+        bool full = from.allocate(49, 1) == nullptr;
+        bool rest = from.allocate(48, 1) != nullptr;
+        std::println(f"too much: {full}, just enough: {rest}, used {a.used()}");
+    }
+    a.reset();
+    std::println(f"after reset: {a.used()}");
+    return 0;
+}

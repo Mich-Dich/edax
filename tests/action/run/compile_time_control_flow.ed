@@ -1,0 +1,64 @@
+// RUN: edaxc run %s
+// return, break and continue out of nested ifs, loops, matches and blocks of compile-time functions, and reading
+// elements of tables kept in variables, fields and lists of lists.
+import std;
+
+struct table {
+    std::array<u32, 8> items = default;
+    u32 bias = 3;
+    compile_time run_time u32 at(usize i) { return this.items[i] + this.bias; }
+}
+
+compile_time run_time u32 first_over(u32 limit) {
+    mut u32 n = 0;
+    while (true) {
+        n += 1;
+        if (n % 2 == 0) { continue; }
+        match (n % 3) {
+            0 => { continue; },
+            1 => { if (n * n > limit) { return n; } },
+            _ => {},
+        }
+        if (n > 1000) { break; }
+    }
+    return 0;
+}
+
+compile_time run_time u32 pairs() {
+    mut u32 found = 0;
+    for (u32 a : 0..10) {
+        for (u32 b : 0..10) {
+            if (b > a) { break; }
+            if ((a + b) % 4 != 0) { continue; }
+            { if (a == 9) { return found * 100 + a; } }
+            found += 1;
+        }
+    }
+    return found;
+}
+
+compile_time run_time u32 pick(u32 k) {
+    u32 v = if (k == 0) { return 77; } else { k * 2 };
+    return v + 1;
+}
+
+compile_time run_time u32 tables() {
+    mut std::array<std::array<u32, 4>, 3> grid = default;
+    mut table t = table{};
+    for (usize r : 0..3) {
+        for (usize c : 0..4) { grid[r][c] = cast::truncate<u32>(r * 10 + c); }
+    }
+    for (usize i : 0..8) { t.items[i] = grid[i % 3][i % 4] + (if (i > 0) { t.items[i - 1] } else { 0 }); }
+    return t.items[7] * 1000 + t.at(2);
+}
+
+compile_time u32 A = first_over(500);
+compile_time u32 B = pairs();
+compile_time u32 C = pick(0) * 1000 + pick(4);
+compile_time u32 D = tables();
+
+i32 main() {
+    std::println(f"{A} {B} {C} {D}");
+    std::println(f"{A == first_over(500)} {B == pairs()} {C == pick(0) * 1000 + pick(4)} {D == tables()}");
+    return 0;
+}

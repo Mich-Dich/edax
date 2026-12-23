@@ -3,6 +3,39 @@
 Written straight into `~/workspace/edax`. Nothing was committed. **Rebuild and install edaxc, then rebuild programs and
 plugins:** the layout of vtables and interface tables changed (plugins of an older edaxc are refused when loaded).
 
+- **Optimization pass over the benchmark list** (22:23 run). Edax ÷ C++ on the cloud machine (2 cores), before → after:
+  particles 1.38 → 0.43, ecs 1.36 → 0.91, event_queue_deferred 1.61 → 0.62, mutex_contention 1.47 → 0.68, synth_oscillators
+  1.49 → 1.02, small_strings 1.17 → 0.75, parallel_sort 1.72 s → 1.0 s. In detail:
+  - *Compiler, generated code:* loops over structs of 2 to 4 equal numbers become loops over the numbers (new pass
+    `flatten_lanes.cpp`); what two separate `darray`s hold is known not to overlap also when references reuse a stack slot
+    (`llvm_backend.cpp`). A `std::fn_ptr` cast to `usize` was an internal compiler error.
+  - *Compiler, its own speed:* small blocks come from lists of their size (`driver/allocator.cpp`, only edaxc, Linux), the
+    parser refers to tokens instead of copying them, comparisons (`i < n`) are no longer parsed speculatively as template
+    arguments (an exception each), and compile-time code returns, breaks and continues without exceptions and reads
+    `table[i]` without copying the table. Cold hello world 0.31 → 0.25 s, compile_time_eval 0.53 → 0.28 s, checking all
+    of std 0.49 → 0.33 s, incremental rebuild 0.76 → 0.54 s, a cold build of Gluttony's launcher 32.6 → 25.6 s
+    (peak memory +3 %).
+  - *`std::parallel::sort`, `sort_by`, `sort_by_key`:* a sample sort. Before, one thread sorted everything once more at the
+    end. It needs room for a copy of the elements and one byte each while it runs.
+  - *Strings:* short text is copied with fixed-size moves, `push` of an ASCII letter is one or two stores.
+  - *Locks and channels:* waiting threads back off; an empty channel is seen without its lock; a value is moved into the
+    channel once. `std::thread::worker` takes all waiting jobs under one lock.
+  - *`std::ecs`, `std::event`:* a structural change walks the columns once; a queued event is two words.
+  - *Audio:* `oscillator::fill` and `envelope::apply` work on blocks (new), `synth_voice` uses them; every biquad
+    computes its next state in an order the next sample waits less for.
+  - *`std::is_utf8(bytes)`* is new in `std`: the check that `std::archive` and file reading each had a copy of, 8 bytes at a time.
+  - Tests: `action/run/flatten_lanes`, `compile_time_control_flow`, `parallel_sort`, `utf8_and_arena`. The `.expected` files of
+    today's std tests (`std_config`, `std_settings`, `std_ecs_edit`, `std_graph*`, ...) were in the wrong form.
+- **Per-file optimization reached almost nothing: fixed** (`llvm_backend.cpp`). `g.optimize_files(t, "src/**/*.ed", level)`
+  and a file's `@std::optimize{ ... };` looked a function up by the file of its *declaration*. A function declared in a
+  header (`.edh`) was therefore never found under `*.ed`, and the file annotation (only allowed in a `.ed`) never
+  reached it either: only private functions and methods written in the `.ed` alone were optimized. Now the file of the
+  function's body counts. Measured on a loop over a million floats in a debug build: 4.7 ms a pass before, 0.66 ms
+  with the fix (release: 0.67 ms). For Gluttony this means the plugins that ask for `speed` in their build.ed really
+  get it in debug builds now (the engine's full debug build took 5 m 02 s instead of about 3 m 30 s on the cloud's two
+  cores, because that code is now optimized). Test: `unit/test_codegen.cpp` ("a file's optimization reaches the
+  functions whose bodies are in it"), which fails without the fix; `docs/design/build/build-system.md`,
+  `performance.md` and `spec-34-status.md` say which file counts.
 - **A body of one statement needs no braces** (`parser.cpp`; `docs/design/language/basics/control-flow.md`, "Bodies without
   braces"): `if`, `else`, `for`, `while` and the `else` after a call take a block or one statement, on the same line or
   on the next. `match`, function bodies and an `if` used as a value keep their braces. What mandatory braces protected

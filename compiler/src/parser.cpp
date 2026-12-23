@@ -11,6 +11,7 @@
 #include <format>
 #include <mutex>
 #include <optional>
+#include <span>
 
 namespace edax {
 
@@ -171,26 +172,28 @@ bool is_block_like(const Expr& e) {
 
 class Parser {
 public:
-    Parser(const SourceFile& file, FileId id, const std::vector<Token>& tokens, DiagnosticEngine& diags)
+    // `tokens` must outlive the parser. An end-of-file token is added when they have none.
+    Parser(const SourceFile& file, FileId id, std::span<const Token> tokens, DiagnosticEngine& diags)
         : file_(file), id_(id), diags_(diags) {
         std::string pending_doc;
+        tokens_.reserve(tokens.size() + 1);
         for (const Token& t : tokens) {
             if (t.is(TokenKind::doc_comment)) {
                 pending_doc += (pending_doc.empty() ? "" : "\n") + t.value;
                 continue;
             }
-            tokens_.push_back(t);
-            docs_.push_back(std::move(pending_doc));
-            pending_doc.clear();
+            if (!pending_doc.empty()) docs_.emplace_back(tokens_.size(), std::exchange(pending_doc, {}));
+            tokens_.push_back(&t);
         }
-        if (tokens_.empty() || !tokens_.back().is(TokenKind::eof)) {
-            Token eof;
-            eof.span = Span{id, static_cast<std::uint32_t>(file.text().size()),
-                            static_cast<std::uint32_t>(file.text().size())};
-            tokens_.push_back(eof);
-            docs_.emplace_back();
+        if (tokens_.empty() || !tokens_.back()->is(TokenKind::eof)) {
+            auto end  = tokens_.empty() ? static_cast<std::uint32_t>(file.text().size()) : tokens_.back()->span.end;
+            eof_.span = Span{id, end, end};
+            tokens_.push_back(&eof_);
         }
     }
+
+    Parser(const Parser&)            = delete;   // `tokens_` may point to `eof_`
+    Parser& operator=(const Parser&) = delete;
 
     File parse_file() {
         File f;
@@ -246,19 +249,20 @@ private:
 
     // Numbers the hidden names of destructuring assignments.
     std::size_t hidden_names_ = 0;
-    const Token& cur() const { return split_ ? split_token_ : tokens_[pos_]; }
+    const Token& cur() const { return split_ ? split_token_ : *tokens_[pos_]; }
     // A contextual keyword: an identifier spelled `word` (`open`, `view`, `check`).
     static bool is_word(const Token& t, std::string_view word) { return t.kind == TokenKind::identifier && t.text == word; }
     const Token& peek(std::size_t n) const {
         if (n == 0) {
             return cur();
         }
-        return tokens_[std::min(pos_ + n, tokens_.size() - 1)];
+        return *tokens_[std::min(pos_ + n, tokens_.size() - 1)];
     }
     bool at(TokenKind k) const { return cur().kind == k; }
 
-    Token advance() {
-        Token t   = cur();
+    // The token passed: good until the next `>>` is split.
+    const Token& advance() {
+        const Token& t = cur();
         prev_span_ = t.span;
         if (split_) {
             split_ = false;
@@ -281,7 +285,11 @@ private:
         return Span{id_, start.begin, std::max(start.begin, prev_span_.end)};
     }
 
-    std::string take_doc() const { return split_ ? std::string() : docs_[pos_]; }
+    std::string take_doc() const {
+        if (split_) return {};
+        auto it = std::lower_bound(docs_.begin(), docs_.end(), pos_, [](const auto& d, std::size_t at) { return d.first < at; });
+        return it != docs_.end() && it->first == pos_ ? it->second : std::string();
+    }
 
     // --- diagnostics ----------------------------------------------------------------------
 
@@ -342,7 +350,7 @@ private:
         return cur().span;
     }
 
-    Token expect(TokenKind k, std::string_view context = {}) {
+    const Token& expect(TokenKind k, std::string_view context = {}) {
         if (at(k)) {
             return advance();
         }
@@ -355,10 +363,9 @@ private:
                 // Missing ';' at the end of a line: report it and carry on as if it were there,
                 // so the next line is parsed normally instead of being skipped.
                 report(DiagCode::E2001, where, msg, std::format("expected {} here", want));
-                Token virtual_semicolon;
-                virtual_semicolon.kind = TokenKind::semicolon;
-                virtual_semicolon.span = where;
-                return virtual_semicolon;
+                missing_semicolon_.kind = TokenKind::semicolon;
+                missing_semicolon_.span = where;
+                return missing_semicolon_;
             }
             fail(DiagCode::E2001, where, msg,
                  where.size() == 0 ? std::format("expected {} here", want) : "unexpected here");
@@ -657,7 +664,7 @@ private:
             while (!at(TokenKind::r_paren) && !at(TokenKind::eof) && !at(TokenKind::semicolon)) {
                 path += std::string(advance().text);
             }
-            Span where{first.file, first.begin, pos_ > 0 ? tokens_[pos_ - 1].span.end : first.end};
+            Span where{first.file, first.begin, pos_ > 0 ? tokens_[pos_ - 1]->span.end : first.end};
             if (path == "std::build::language::c" || path == "std::build::language::cpp") {
                 m.abi = path.substr(path.rfind(':') + 1);
             } else if (path == "c" || path == "cpp") {
@@ -2077,6 +2084,36 @@ private:
         return args;
     }
 
+    // Whether the `<` here could open template arguments: false for what is certainly a comparison (`i < n;`).
+    // Only looks at the brackets, so that the many comparisons need no speculation (exceptions are slow).
+    bool may_open_template_args() const {
+        int angles = 0;
+        int others = 0;
+        for (std::size_t i = pos_; i < tokens_.size(); ++i) {
+            switch (tokens_[i]->kind) {
+            case TokenKind::l_paren: case TokenKind::l_bracket: case TokenKind::l_brace: ++others; continue;
+            case TokenKind::r_paren: case TokenKind::r_bracket: case TokenKind::r_brace:
+                if (--others < 0) return false;
+                continue;
+            case TokenKind::eof: return false;
+            case TokenKind::semicolon: case TokenKind::amp_amp: case TokenKind::pipe_pipe: case TokenKind::eq_eq:
+            case TokenKind::bang_eq: case TokenKind::less_eq: case TokenKind::fat_arrow:
+                if (others == 0) return false;
+                continue;
+            case TokenKind::less:
+                if (others == 0) ++angles;
+                continue;
+            case TokenKind::greater: case TokenKind::shr:
+                if (others > 0) continue;
+                angles -= tokens_[i]->kind == TokenKind::shr ? 2 : 1;
+                if (angles <= 0) return true;
+                continue;
+            default: continue;
+            }
+        }
+        return false;
+    }
+
     TemplateArg parse_template_arg() {
         TemplateArg arg;
         Span        start = cur().span;
@@ -2259,7 +2296,7 @@ private:
     void parse_statement(BlockExpr& block) {
         Span start = cur().span;
         if (at(TokenKind::semicolon)) {
-            bool after_brace = pos_ > 0 && tokens_[pos_ - 1].is(TokenKind::r_brace);
+            bool after_brace = pos_ > 0 && tokens_[pos_ - 1]->is(TokenKind::r_brace);
             report(DiagCode::E2009, cur().span,
                    after_brace ? "unnecessary ';' after '}'" : "empty statement", "remove this ';'");
             advance();
@@ -2435,14 +2472,14 @@ private:
         std::size_t i     = pos_;
         int         depth = 0;
         for (; i < tokens_.size(); ++i) {
-            TokenKind k = tokens_[i].kind;
+            TokenKind k = tokens_[i]->kind;
             if (k == TokenKind::l_bracket || k == TokenKind::l_paren || k == TokenKind::l_brace) ++depth;
             if (k == TokenKind::r_bracket || k == TokenKind::r_paren || k == TokenKind::r_brace) {
                 if (--depth == 0) break;
             }
             if (k == TokenKind::eof) return false;
         }
-        return i + 1 < tokens_.size() && tokens_[i].kind == TokenKind::r_bracket && tokens_[i + 1].kind == TokenKind::l_paren;
+        return i + 1 < tokens_.size() && tokens_[i]->kind == TokenKind::r_bracket && tokens_[i + 1]->kind == TokenKind::l_paren;
     }
 
     // `[a, b, c]` (or `[]`): a list literal.
@@ -3050,7 +3087,7 @@ private:
                 fail_unexpected(member ? "a member name" : "a name");
             }
             seg.name = std::string(advance().text);
-            if (at(TokenKind::less)) {
+            if (at(TokenKind::less) && may_open_template_args()) {
                 std::vector<TemplateArg> args;
                 bool ok = speculate([&] {
                     args = parse_template_args();
@@ -3776,8 +3813,10 @@ private:
     const SourceFile&        file_;
     FileId                   id_;
     DiagnosticEngine&        diags_;
-    std::vector<Token>       tokens_;
-    std::vector<std::string> docs_;
+    std::vector<const Token*> tokens_;        // without the doc comments
+    Token                    eof_;
+    Token                    missing_semicolon_;   // stands in for the last one that wasn't there (expect)
+    std::vector<std::pair<std::size_t, std::string>> docs_;   // doc comments, with the index of the token after each
     std::size_t              pos_         = 0;
     bool                     split_       = false;
     Token                    split_token_;
@@ -3817,7 +3856,7 @@ TokenKind opener_of(TokenKind k) {
     return k == TokenKind::r_brace ? TokenKind::l_brace : k == TokenKind::r_paren ? TokenKind::l_paren : TokenKind::l_bracket;
 }
 
-bool balanced(const std::vector<Token>& tokens) {
+bool balanced(std::span<const Token> tokens) {
     std::vector<TokenKind> stack;
     for (const Token& t : tokens) {
         if (is_opener(t.kind)) stack.push_back(t.kind);
@@ -3829,8 +3868,7 @@ bool balanced(const std::vector<Token>& tokens) {
     return stack.empty();
 }
 
-std::vector<Token> repair_delimiters(const SourceFile& file, FileId id, const std::vector<Token>& tokens, DiagnosticEngine& diags) {
-    if (balanced(tokens)) return tokens;
+std::vector<Token> repair_delimiters(const SourceFile& file, FileId id, std::span<const Token> tokens, DiagnosticEngine& diags) {
     auto line_of = [&](const Token& t) { return file.line_col(t.span.begin).line; };
     auto indent_of = [&](std::uint32_t line) {
         std::uint32_t n = 0;
@@ -3975,8 +4013,9 @@ std::vector<Token> repair_delimiters(const SourceFile& file, FileId id, const st
 
 } // namespace
 
-ast::File parse(const SourceFile& file, FileId id, const std::vector<Token>& tokens,
+ast::File parse(const SourceFile& file, FileId id, std::span<const Token> tokens,
                 DiagnosticEngine& diags) {
+    if (balanced(tokens)) return Parser(file, id, tokens, diags).parse_file();
     std::size_t errors_before = diags.error_count();
     std::vector<Token> repaired = repair_delimiters(file, id, tokens, diags);
     if (diags.error_count() == errors_before) return Parser(file, id, tokens, diags).parse_file();
@@ -4005,23 +4044,23 @@ ast::File parse(const SourceFile& file, FileId id, const std::vector<Token>& tok
     return parsed;
 }
 
-ast::File parse_deferring_bodies(const SourceFile& file, FileId id, const std::vector<Token>& tokens, DiagnosticEngine& diags) {
+ast::File parse_deferring_bodies(const SourceFile& file, FileId id, std::span<const Token> tokens, DiagnosticEngine& diags) {
     Parser p(file, id, tokens, diags);
     p.defer_member_bodies();
     return p.parse_file();
 }
 
-ast::File parse_library(const SourceFile& file, FileId id, const std::vector<Token>& tokens, DiagnosticEngine& diags) {
+ast::File parse_library(const SourceFile& file, FileId id, std::span<const Token> tokens, DiagnosticEngine& diags) {
     Parser p(file, id, tokens, diags);
     p.defer_library_bodies();
     return p.parse_file();
 }
 
-ast::BlockPtr parse_body(const SourceFile& file, FileId id, const std::vector<Token>& tokens, DiagnosticEngine& diags) {
+ast::BlockPtr parse_body(const SourceFile& file, FileId id, std::span<const Token> tokens, DiagnosticEngine& diags) {
     return Parser(file, id, tokens, diags).parse_single_block();
 }
 
-ast::ExprPtr parse_expression(const SourceFile& file, FileId id, const std::vector<Token>& tokens,
+ast::ExprPtr parse_expression(const SourceFile& file, FileId id, std::span<const Token> tokens,
                               DiagnosticEngine& diags) {
     return Parser(file, id, tokens, diags).parse_single_expression();
 }

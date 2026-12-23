@@ -1,6 +1,8 @@
 #include "edax/lexer.hpp"
 
 #include <array>
+#include <bit>
+#include <cstdint>
 #include <format>
 
 namespace edax {
@@ -51,6 +53,14 @@ constexpr std::array punctuation = {
 #define EDAX_PUNCT(name, spelling) Punct{spelling, TokenKind::name},
 #include "edax/token_kinds.def"
 };
+
+// For every byte: the spellings that start with it, as a mask over `punctuation`
+constexpr auto spellings_of = [] {
+    static_assert(punctuation.size() <= 64);
+    std::array<std::uint64_t, 128> out{};
+    for (std::size_t i = 0; i < punctuation.size(); ++i) out[static_cast<unsigned char>(punctuation[i].spelling[0])] |= std::uint64_t{1} << i;
+    return out;
+}();
 
 std::string describe_char(char32_t cp) {
     std::string printable;
@@ -564,15 +574,14 @@ Token Lexer::lex_string(std::size_t begin, TokenKind kind) {
 // --- punctuation and garbage ----------------------------------------------------------------
 
 Token Lexer::lex_punctuation(std::size_t begin) {
-    // The longest spelling that starts here: one pass over the table, and the first character
-    // rules out nearly every entry before any comparison.
+    // The longest spelling that starts here.
     std::string_view rest  = text_.substr(pos_, 3);
-    const char       first = rest[0];
     const Punct*     best  = nullptr;
-    for (const Punct& p : punctuation) {
-        if (p.spelling[0] != first || p.spelling.size() > rest.size()) continue;
+    auto             first = static_cast<unsigned char>(rest[0]);
+    for (std::uint64_t left = first < 128 ? spellings_of[first] : 0; left != 0; left &= left - 1) {
+        const Punct& p = punctuation[static_cast<std::size_t>(std::countr_zero(left))];
         if (best && p.spelling.size() <= best->spelling.size()) continue;
-        if (rest.substr(0, p.spelling.size()) == p.spelling) best = &p;
+        if (rest.starts_with(p.spelling)) best = &p;
     }
     if (best) {
         pos_ += best->spelling.size();

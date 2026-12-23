@@ -1000,13 +1000,14 @@ namespace std::ecs {
             }
             std::ecs::entity e = this.new_entity();
             usize row = this.place(e, t);
+            if (t != 0) { this.records[cast<usize>(e.index)].touched = this.now; }
             for compile_time (C c : values) {
                 u32 col = column_index(this.tables[cast<usize>(t)], this.component<C>());
                 unsafe {
                     std::raw_ptr<mut u8> at = this.cell(t, col, row);
                     std::raw::write(cast::reinterpret<std::raw_ptr<mut C>>(at), move c);
                 }
-                this.stamp(t, col, row, true);
+                this.stamp_column(t, col, row, true);
             }
             return e;
         }
@@ -1084,14 +1085,15 @@ namespace std::ecs {
                     std::raw::drop(at);
                     std::raw::write(at, move value);
                 }
-                this.stamp(r.table, col, cast<usize>(r.row), false);
+                this.records[cast<usize>(e.index)].touched = this.now;
+                this.stamp_column(r.table, col, cast<usize>(r.row), false);
                 return;
             }
             u32 to = this.table_with(r.table, c);
             usize row = this.move_to(e, to, no_index);
             u32 at_col = column_index(this.tables[cast<usize>(to)], c);
             unsafe { std::raw::write(cast::reinterpret<std::raw_ptr<mut C>>(this.cell(to, at_col, row)), move value); }
-            this.stamp(to, at_col, row, true);
+            this.stamp_column(to, at_col, row, true);
         }
 
         template<type C>
@@ -1994,6 +1996,11 @@ namespace std::ecs {
         void stamp(u32 t, u32 col, usize row, bool added) mut {
             u32 index = this.tables[cast<usize>(t)].entities[row].index;
             this.records[cast<usize>(index)].touched = this.now;
+            this.stamp_column(t, col, row, added);
+        }
+
+        // stamp without the entity's own tick, for a caller that sets it.
+        void stamp_column(u32 t, u32 col, usize row, bool added) mut {
             mut column& c = this.tables[cast<usize>(t)].columns[cast<usize>(col)];
             if (!c.tracked) { return; }
             c.latest = this.now;
@@ -2163,28 +2170,47 @@ namespace std::ecs {
         }
 
         // Moves the entity's values to table `to`; the value of component `dropped` was dropped
-        // already (no_index: none). Its new row.
+        // already (no_index: none). Its new row. The last row of the old table moves into the entity's
+        // place in the same walk over the columns (what unplace does alone).
         usize move_to(std::ecs::entity e, u32 to, u32 dropped) mut {
             record r = this.records[cast<usize>(e.index)];
             usize from_row = cast<usize>(r.row);
             usize row = this.place(e, to);
-            table& source = this.tables[cast<usize>(r.table)];
+            this.records[cast<usize>(e.index)].touched = this.now;
             mut table& target = this.tables[cast<usize>(to)];
+            usize others = target.columns.length();
+            std::raw_ptr<mut column> theirs = if (others > 0) { std::raw::address_of(mut target.columns[0]) } else { nullptr };
+            mut table& source = this.tables[cast<usize>(r.table)];
+            usize last = source.entities.length() - 1;
+            mut usize at = 0;   // both tables have their columns by ascending component
             for (column& c : source.columns) {
-                if (c.component == dropped) { continue; }
-                u32 dst = column_index(target, c.component);
-                if (dst == no_index) { continue; }
-                mut column& d = target.columns[cast<usize>(dst)];
-                d.latest = d.latest.max(c.latest);
+                usize size = c.size;
                 unsafe {
-                    move_value(d.values.data.offset(row * c.size), c.values.data.offset(from_row * c.size), c.size);
-                    if (c.tracked) {
-                        move_value(d.added.data.offset(row * 4), c.added.data.offset(from_row * 4), 4);
-                        move_value(d.changed.data.offset(row * 4), c.changed.data.offset(from_row * 4), 4);
+                    std::raw_ptr<mut u8> from = c.values.data.offset(from_row *% size);
+                    while (at < others && (*theirs.offset(at)).component < c.component) { at += 1; }
+                    if (c.component != dropped && at < others && (*theirs.offset(at)).component == c.component) {
+                        mut column& d = *theirs.offset(at);
+                        move_value(d.values.data.offset(row *% size), from, size);
+                        if (c.tracked) {
+                            d.latest = d.latest.max(c.latest);
+                            move_value(d.added.data.offset(row *% 4), c.added.data.offset(from_row *% 4), 4);
+                            move_value(d.changed.data.offset(row *% 4), c.changed.data.offset(from_row *% 4), 4);
+                        }
+                    }
+                    if (from_row != last) {
+                        move_value(from, c.values.data.offset(last *% size), size);
+                        if (c.tracked) {
+                            move_value(c.added.data.offset(from_row *% 4), c.added.data.offset(last *% 4), 4);
+                            move_value(c.changed.data.offset(from_row *% 4), c.changed.data.offset(last *% 4), 4);
+                        }
                     }
                 }
             }
-            this.unplace(r.table, from_row);
+            std::ecs::entity moved = source.entities.pop().expect("the entity's row");
+            if (from_row != last) {
+                source.entities[from_row] = moved;
+                this.records[cast<usize>(moved.index)].row = cast::truncate<u32>(from_row);
+            }
             return row;
         }
 

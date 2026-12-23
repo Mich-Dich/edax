@@ -48,6 +48,24 @@ namespace std::archive {
             unsafe { std::raw::copy(std::raw::address_of(mut this.data[at]), cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(size)), 8); }
         }
 
+        // A field of a number: its id, its length and the number, as write_u64, begin_section and end_section
+        // make them, but with one look at the room.
+        template<type T>
+        @std::inline_always
+        void write_number_field(u64 id, T value) mut {
+            usize at = this.data.length();
+            usize wanted = at + 16 + std::size_of<T>();
+            if (wanted > this.data.capacity()) { this.data.reserve(wanted.max(this.data.capacity() * 2)); }
+            u64 size = cast<u64>(std::size_of<T>());
+            unsafe {
+                std::raw_ptr<mut u8> into = this.data.as_mut_ptr().offset(at);
+                std::raw::copy(into, cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(id)), 8);
+                std::raw::copy(into.offset(8), cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(size)), 8);
+                std::raw::copy(into.offset(16), cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(value)), std::size_of<T>());
+                this.data.set_length(wanted);
+            }
+        }
+
         void patch_u32(usize at, u32 value) mut {
             if (at + 4 > this.data.length()) { std::panic("std::archive::writer::patch_u32: past the end"); }
             unsafe { std::raw::copy(std::raw::address_of(mut this.data[at]), cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(value)), 4); }
@@ -102,7 +120,7 @@ namespace std::archive {
             u64 length = this.read_u64()?;
             if (cast<u64>(this.remaining()) < length) { return std::error(std::archive::error::truncated); }
             std::span<u8> bytes = this.read_bytes(cast::truncate<usize>(length))?;
-            if (!std::archive::valid_utf8(bytes)) { return std::error(std::archive::error::malformed); }
+            if (!std::is_utf8(bytes)) { return std::error(std::archive::error::malformed); }
             if (bytes.is_empty()) {
                 std::str nothing = "";
                 return std::ok(nothing);
@@ -136,30 +154,6 @@ namespace std::archive {
     std::result<void, std::archive::error> load(std::span<u8> bytes, mut T& into) {
         mut std::archive::reader in = std::archive::reader::of(bytes);
         return in.read(mut into);
-    }
-
-    // Whether `bytes` are UTF-8 (no overlong forms, no surrogates, nothing above U+10FFFF).
-    private bool valid_utf8(std::span<u8> bytes) {
-        mut usize i = 0;
-        usize n = bytes.length();
-        while (i < n) {
-            u8 b = bytes[i];
-            usize extra = if (b < 0x80) { 0 } else if (b >= 0xc2 && b <= 0xdf) { 1 } else if (b >= 0xe0 && b <= 0xef) { 2 } else if (b >= 0xf0 && b <= 0xf4) { 3 } else { 9 };
-            if (extra == 9 || (extra > 0 && i + extra >= n)) { return false; }
-            for (usize k : 1..extra + 1) {
-                if ((bytes[i + k] & 0xc0) != 0x80) { return false; }
-            }
-            if (extra == 2) {
-                u8 c = bytes[i + 1];
-                if ((b == 0xe0 && c < 0xa0) || (b == 0xed && c >= 0xa0)) { return false; }
-            }
-            if (extra == 3) {
-                u8 c = bytes[i + 1];
-                if ((b == 0xf0 && c < 0x90) || (b == 0xf4 && c >= 0x90)) { return false; }
-            }
-            i += extra + 1;
-        }
-        return true;
     }
 
     template<type T>
@@ -284,6 +278,10 @@ namespace std::archive {
                     compile_time type ft = f.type;
                     if compile_time (!std::archive::supports<ft>()) {
                         std::compile_error(f"std::archive can't save the field '{f.name}' of '{std::type_name<T>()}': '{std::type_name<ft>()}' has no bytes of its own (views, references, raw pointers, classes without std::archive::archivable); mark the field @std::archive::skip, or give its type std::archive::archivable");
+                    } else if compile_time (std::is_integer<ft>() || std::is_float<ft>() || std::is_same<ft, char>()) {
+                        compile_time u64 id = std::archive::name_hash(f.name);
+                        out.write_number_field(id, f.get(value));
+                        count += 1;
                     } else {
                         compile_time u64 id = std::archive::name_hash(f.name);
                         out.write_u64(id);
@@ -348,6 +346,8 @@ namespace std::archive {
             compile_time type E = std::meta::template_args<T>()[0];
             u64 count = in.read_u64()?;
             into.clear();
+            // Room for all, as far as the bytes left make the count believable (a broken file may claim anything).
+            into.reserve(cast::truncate<usize>(count.min(cast<u64>(in.remaining() * 4 / std::size_of<E>().max(1) + 1))));
             for (u64 i : 0..count) {
                 mut E item = std::archive::fresh<E>();
                 std::archive::read_value(mut in, mut item)?;

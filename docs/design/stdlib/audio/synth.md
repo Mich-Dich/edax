@@ -9,7 +9,7 @@ Engines, wind and UI sounds made from numbers instead of files: oscillators, noi
 |---|---|
 | `oscillator::make(waveform)`, `o.next(hertz, rate)` | A waveform at any frequency, one sample at a time: `sine`, `square` (`pulse_width`), `saw` and `triangle`. Square and saw are band-limited with PolyBLEP: a 4.3 kHz square has more than 20 dB less aliasing than a naive one (measured). A triangle's harmonics fall fast enough without. Also `white_noise` and `pink_noise` |
 | `noise::make(seed)`, `n.white()`, `n.pink()` | Uniform white noise in -1..1 (xorshift32), and pink noise falling 3 dB an octave (Paul Kellett's filter; measured 12 dB over four octaves). The same seed gives the same noise |
-| `envelope::make(attack, decay, sustain, release)`, `e.gate(on)`, `e.next(rate)`, `e.done()` | ADSR with straight segments. `release` is the time from full to silence, so from a lower level it takes less |
+| `envelope::make(attack, decay, sustain, release)`, `e.gate(on)`, `e.next(rate)`, `e.apply(samples, rate)`, `e.done()` | ADSR with straight segments. `release` is the time from full to silence, so from a lower level it takes less |
 
 ### Generators
 ```edax

@@ -212,16 +212,17 @@ namespace std::audio {
         f32 run_at(f32 x, mut std::darray<f64>& state, usize at) {
             f64 v = cast<f64>(x);
             f64 y = this.b0 * v + state[at];
-            state[at] = this.b1 * v - this.a1 * y + state[at + 1];
+            state[at] = this.b1 * v + state[at + 1] - this.a1 * y;
             state[at + 1] = this.b2 * v - this.a2 * y;
             return cast::round<f32>(y);
         }
 
-        // One sample through, with its state (transposed direct form II)
+        // One sample through, with its state (transposed direct form II). The output comes last in `z1`: the
+        // next output waits for that sum, and what doesn't depend on this one is ready by then.
         f32 run(f32 x, mut f64& z1, mut f64& z2) {
             f64 v = cast<f64>(x);
             f64 y = this.b0 * v + z1;
-            z1 = this.b1 * v - this.a1 * y + z2;
+            z1 = this.b1 * v + z2 - this.a1 * y;
             z2 = this.b2 * v - this.a2 * y;
             return cast::round<f32>(y);
         }
@@ -231,7 +232,7 @@ namespace std::audio {
     private f32 section(coefficients k, f32 x, mut std::array<f64, 18>& z, usize at) {
         f64 v = cast<f64>(x);
         f64 y = k.b0 * v + z[at];
-        z[at] = k.b1 * v - k.a1 * y + z[at + 1];
+        z[at] = k.b1 * v + z[at + 1] - k.a1 * y;
         z[at + 1] = k.b2 * v - k.a2 * y;
         return cast::round<f32>(y);
     }
@@ -253,7 +254,7 @@ namespace std::audio {
         // sections, as `section` does)
         f64x2 run(f64x2 x, mut std::array<f64x2, 18>& z, usize at) {
             f64x2 y = this.b0 * x + z[at];
-            z[at] = this.b1 * x - this.a1 * y + z[at + 1];
+            z[at] = this.b1 * x + z[at + 1] - this.a1 * y;
             z[at + 1] = this.b2 * x - this.a2 * y;
             return cast<f64x2>(cast::round<f32x2>(y));
         }
@@ -809,10 +810,10 @@ namespace std::audio {
                         // shelf, in transposed direct form II), then the lines are mixed (Hadamard)
                         f32x8 x0 = unsafe { f32x8::gather_unchecked(ring.as_span(), reads) };
                         f32x8 y0 = vlb0 * x0 + lz1;
-                        lz1 = vlb1 * x0 - vla1 * y0 + lz2;
+                        lz1 = vlb1 * x0 + lz2 - vla1 * y0;
                         lz2 = vlb2 * x0 - vla2 * y0;
                         f32x8 y1 = vhb0 * y0 + hz1;
-                        hz1 = vhb1 * y0 - vha1 * y1 + hz2;
+                        hz1 = vhb1 * y0 + hz2 - vha1 * y1;
                         hz2 = vhb2 * y0 - vha2 * y1;
                         mut f32x8 v = y1 * decay;
                         // left in the even lanes, right in the odd ones: the reflections and the

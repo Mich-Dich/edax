@@ -1,6 +1,7 @@
 #include "edax/simd_intrinsics.hpp"
 #include "edax/llvm_backend.hpp"
 #include "edax/hot_image.hpp"
+#include "edax/flatten_lanes.hpp"
 #include "edax/lower_aggregates.hpp"
 #include "edax/jobs.hpp"
 #include "edax/thin_lto.hpp"
@@ -1507,9 +1508,10 @@ private:
                 fn->addFnAttr(llvm::Attribute::NoInline);
             }
         }
-        {   // @std::optimize, or g.optimize_files (spec 34): the build step reads this attribute
+        {   // @std::optimize, or g.optimize_files (spec 34): the build step reads this attribute. The file that counts
+            // is the one the function's body is in (its declaration may be in a header: `src/**/*.ed` means its code)
             const Symbol* own = s->version_of ? s->version_of : annotated;
-            std::string   level = own->optimize_level.empty() ? file_optimization(s->span) : own->optimize_level;
+            std::string   level = own->optimize_level.empty() ? file_optimization(f->span) : own->optimize_level;
             // The standard library's code (spec 34): the mode's std_optimization(), unless build.ed
             // or an annotation says otherwise.
             if (level.empty() && is_std_function(s)) level = mode_setting("std_optimization");
@@ -1782,6 +1784,40 @@ private:
         return true;
     }
 
+    // What a load from a local slot reads: the value of the store that reaches it, looked for backwards in
+    // its block and the blocks that are the only way into it. A slot is reused by later references of its
+    // type, so "stored exactly once" says too little. Null when the slot's address is used otherwise, the
+    // paths join before a store is found, or it is too far away.
+    static llvm::Value* reaching_value(llvm::LoadInst* ld) {
+        auto* slot = llvm::dyn_cast<llvm::AllocaInst>(ld->getPointerOperand());
+        if (!slot) return nullptr;
+        llvm::StoreInst* only = nullptr;
+        unsigned         stores = 0;
+        for (llvm::User* u : slot->users()) {
+            if (auto* st = llvm::dyn_cast<llvm::StoreInst>(u)) {
+                if (st->getPointerOperand() != slot) return nullptr;
+                only = st;
+                ++stores;
+            } else if (!llvm::isa<llvm::LoadInst>(u) && !llvm::isa<llvm::DbgInfoIntrinsic>(u)) {
+                return nullptr;
+            }
+        }
+        if (stores == 1) return only->getValueOperand();
+        llvm::Instruction* at = ld;
+        for (unsigned steps = 0; steps < 400; ++steps) {
+            if (llvm::Instruction* before = at->getPrevNode()) {
+                at = before;
+            } else {
+                llvm::BasicBlock* from = at->getParent()->getSinglePredecessor();
+                if (!from || from == ld->getParent()) return nullptr;
+                at = from->getTerminator();
+                if (!at) return nullptr;
+            }
+            if (auto* st = llvm::dyn_cast<llvm::StoreInst>(at); st && st->getPointerOperand() == slot) return st->getValueOperand();
+        }
+        return nullptr;
+    }
+
     // The aliasing rule reaches what a reference owns (spec 34 §1): two `mut T&` parameters are
     // different objects with different heap buffers, so `a[i]` and `b[j]` never overlap. LLVM's
     // `noalias` only covers the bytes of the object itself; the loads and stores of the function
@@ -1832,20 +1868,8 @@ private:
             } else if (auto* g = llvm::dyn_cast<llvm::GetElementPtrInst>(v)) {
                 out = root(g->getPointerOperand(), depth + 1);
             } else if (auto* ld = llvm::dyn_cast<llvm::LoadInst>(v)) {
-                // A parameter's or local reference's slot: an alloca stored exactly once.
-                if (auto* slot = llvm::dyn_cast<llvm::AllocaInst>(ld->getPointerOperand()); slot && ld->getType()->isPointerTy()) {
-                    llvm::StoreInst* only = nullptr;
-                    bool             ok   = true;
-                    for (llvm::User* u : slot->users()) {
-                        if (auto* st = llvm::dyn_cast<llvm::StoreInst>(u)) {
-                            if (st->getPointerOperand() != slot || only) ok = false;
-                            else only = st;
-                        } else if (!llvm::isa<llvm::LoadInst>(u) && !llvm::isa<llvm::DbgInfoIntrinsic>(u)) {
-                            ok = false;
-                        }
-                    }
-                    if (ok && only) out = root(only->getValueOperand(), depth + 1);
-                }
+                // A parameter's or local reference's slot.
+                if (ld->getType()->isPointerTy()) out = root(reaching_value(ld), depth + 1);
             } else if (auto* call = llvm::dyn_cast<llvm::CallInst>(v)) {
                 llvm::Function* callee = call->getCalledFunction();
                 if (callee && callee->hasFnAttribute("edax-borrows-this") && call->arg_size() > 0) out = root(call->getArgOperand(0), depth + 1);
@@ -7789,6 +7813,8 @@ private:
         }
         if (variant == "reinterpret") {
             if (v->getType()->isPointerTy() && lower_type(to)->isPointerTy()) return v;   // raw and function pointers
+            if (v->getType()->isPointerTy() && lower_type(to)->isIntegerTy()) return b_.CreatePtrToInt(v, lower_type(to));   // a function's address
+            if (v->getType()->isIntegerTy() && lower_type(to)->isPointerTy()) return b_.CreateIntToPtr(v, lower_type(to));
             if (to->is(Kind::pointer) || from->is(Kind::pointer)) return convert(v, from, to);
             return b_.CreateBitCast(v, lower_type(to));
         }
@@ -11016,6 +11042,7 @@ void register_edax_passes(llvm::PassBuilder& pb) {
         fpm.addPass(llvm::InstCombinePass());
         fpm.addPass(llvm::LoopSimplifyPass());
         fpm.addPass(LoopCheckVersioning());
+        add_flatten_lanes(fpm);
     });
 }
 

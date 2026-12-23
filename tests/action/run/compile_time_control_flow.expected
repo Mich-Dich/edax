@@ -1,0 +1,5 @@
+exit: 0
+--- stdout
+25 1309 77009 82036
+true true true true
+--- stderr

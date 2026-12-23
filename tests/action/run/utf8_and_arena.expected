@@ -1,0 +1,20 @@
+exit: 0
+--- stdout
+nothing: true, 0 wrong
+two bytes: true, 0 wrong
+three bytes: true, 0 wrong
+four bytes: true, 0 wrong
+the last character: true, 0 wrong
+mixed: true, 0 wrong
+a lone continuation: false, 0 wrong
+overlong slash: false, 0 wrong
+overlong three: false, 0 wrong
+overlong four: false, 0 wrong
+a surrogate: false, 0 wrong
+above the last: false, 0 wrong
+cut off: false, 0 wrong
+0xFF: false, 0 wrong
+arena: 16 of 64, aligned true, apart 8
+too much: true, just enough: true, used 64
+after reset: 0
+--- stderr

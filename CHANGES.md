@@ -1,3 +1,38 @@
+# Edax changes (2026-12-24)
+
+Written straight into `~/workspace/edax`. Nothing was committed. **Rebuild and install edaxc** (the standard library
+is part of it), then rebuild programs and plugins. No change to the language or the compiler.
+
+All of it is for tools that design widgets (Gluttony's widget editor and design editor), in `std::ui::retained`
+(`library/std/ui/retained.*`, `docs/design/stdlib/ui/retained.md`) and one function in `std::ui`:
+
+- **A widget file in a widget:** `widget.file` names a file whose widgets become the widget's children.
+  `tree::unplaced()` lists the widgets to fill, `tree::place(widget, part)` fills one with a copy of another tree
+  (named `<widget>/<their name>`), `tree::is_placed(id)` says a widget came that way, `tree::forget_placed()` asks
+  for all of them again. A tree reads no files itself, and `write()` leaves what was placed out.
+- **For designers:** `tree::widget_at(point)` (the topmost shown widget under a point, any kind),
+  `tree::pose(id, hover, press, focus)` and `unpose(id)` (a widget held in a state, to show a look's states side by
+  side), `tree::rename(id, name)` (names are what a tree finds widgets by, so they are not changed through
+  `change()`), `tree::design_changed()` (the design given to `update()` was edited: lay out again).
+- **`design.text_scale`** and `design::set_text_scale(scale)`: a design file's `text_scale` was applied when read
+  and lost when written. It is kept now.
+- **Files are written plainer:** whole numbers without a fraction (`gap = 14;`, `width = 460px;`), a parent's name
+  without quotes where it is one word (`in = card;`). What was written before still reads.
+- **`std::ui::draw_list::add_scaled(other, scale, offset)`** (`library/std/ui.*`): draws another list scaled and
+  moved inside the clip of this one, with its boxes, outlines, shadows and texts scaled along: a screen laid out at
+  its own size shown smaller in a panel.
+- Test `tests/action/run/std_ui_retained.ed` covers all of it (new file `std_ui_retained_data/badge.widget`).
+- **Four needless `_ =` in std** (`ui/immediate.ed`: `icon_label_button`; `ui/plot.ed`: three in the gauge's texts): a
+  program got them as W4151 warnings the first time it used those functions (Gluttony's editor did, with the widget
+  editor's "Add an animation" button).
+
+Later the same day, for the Profiler of Gluttony's editor (it catches frames that take too long; **build edaxc again**):
+
+- **`std::trace::capture` takes records from elsewhere** (`library/std/trace/capture.*`,
+  `docs/design/stdlib/system/tracing.md`): `take_in()` puts what it was handed through `std::trace::reader`'s functions
+  into its lanes, without draining the recorder and without letting old data go; `tell_names(reader)` tells another
+  collector the threads and sites it knows, as the recorder tells each of them only once. Test: `std_trace`.
+
 # Edax changes (2026-12-23)
 
 Written straight into `~/workspace/edax`. Nothing was committed. **Rebuild and install edaxc, then rebuild programs and

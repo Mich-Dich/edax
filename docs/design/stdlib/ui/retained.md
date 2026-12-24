@@ -83,9 +83,27 @@ look "button.danger" {
 }
 ```
 
-`tree.write()` and `design.write()` give the files back; a tree writes only what differs from a widget's defaults. A wrong file is a `std::text::problem` with its line.
+`tree.write()` and `design.write()` give the files back; a tree writes only what differs from a widget's defaults, whole numbers without a fraction (`gap = 14;`) and names without quotes where they are one word. A wrong file is a `std::text::problem` with its line. Comments are not kept.
+
+### A widget file in a widget
+- A widget can name a file: `file = "ui/health_bar.gwidget";`. That file's widgets become its children: a piece made once and used in many screens.
+- **A tree reads no files.** `tree.unplaced()` lists the widgets whose file is not what they are filled with (named and never filled, named anew, or no longer named); the program reads the file as a tree of its own and calls `tree.place(widget, part)`. What an earlier `place()` put there goes first, so an empty tree empties the widget.
+- The copies are named `<widget's name>/<their name>`, are laid out, drawn and found like any widget, and belong to their file: `tree.is_placed(id)` is true for them and `write()` leaves them out.
+- `tree.forget_placed()` lists every widget with a file as unplaced again: for when the files changed.
+
+### For tools
+What a designer needs and a game does not:
+
+| | |
+|---|---|
+| `tree.widget_at(point)` | The topmost shown widget under a point (any kind, not only buttons): what a click picks |
+| `tree.pose(id, hover, press, focus)`, `unpose(id)` | Holds a widget in a state whatever the pointer does: a look's states side by side |
+| `tree.rename(id, name)` | Another name; false when it is another widget's. Names are not changed through `change()` |
+| `tree.design_changed()` | The design given to `update()` was edited: lay out again |
+| `design.set_text_scale(scale)`, `design.text_scale` | Every text size times `scale`; written to the file as `text_scale` |
+| `draw_list::add_scaled(other, scale, offset)` (`std::ui`) | A list drawn smaller or larger inside the clip of another: a screen laid out at 1920 x 1080 shown in a panel |
 
 ## Not in yet
-Text input, slider, toggle, scroll areas and lists; focus that moves by direction (gamepads); a widget file placed in another; rotation.
+Text input, slider, toggle, scroll areas and lists; focus that moves by direction (gamepads); values of its own for a placed file; rotation; a blur of what is behind a box.
 
 The module is loaded when a program names `std::ui::retained`. Test: `tests/action/run/std_ui_retained.ed`.

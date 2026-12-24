@@ -119,6 +119,21 @@ namespace std::trace {
             this.dropped_before = std::trace::dropped();
         }
 
+        void take_in() mut {
+            this.prepare();
+            for (usize i : 0..this.lanes_list.length()) { this.settle(i, u64::max); }
+        }
+
+        void tell_names(mut std::trace::reader& r) {
+            for (std::map_entry<u64, u32> known : this.site_of.entries()) {
+                site_info& s = this.site_list[cast<usize>(known.value)];
+                r.on_site(known.key, s.name.as_str(), s.function.as_str(), s.file.as_str(), s.line);
+            }
+            for (lane& l : this.lanes_list) {
+                if (!l.gpu) { r.on_thread(l.id, l.name.as_str()); }
+            }
+        }
+
         std::span<lane> lanes() { return this.lanes_list.as_span(); }
         std::span<frame_mark> frames() { return this.frame_list.as_span(); }
         std::span<counter_series> counters() { return this.counter_list.as_span(); }

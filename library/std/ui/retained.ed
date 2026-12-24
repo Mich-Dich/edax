@@ -2,7 +2,24 @@
 import std;
 
 namespace std::ui::retained {
-    // ---- reading values ----------------------------------------------------------------------------------------
+    // ---- reading and writing values -----------------------------------------------------------------------------
+    // A number as files have it: without a fraction when it has none ("14", not "14.0")
+    private std::string plain_number(f32 number) {
+        if (number == number.round() && number.abs() < 1.0e9) { return std::format(f"{cast::truncate<i64>(number)}"); }
+        return std::format(f"{number}");
+    }
+
+    // A widget's name as files have it: as it is when it is one word, in quotes otherwise
+    private std::string plain_name(std::str name) {
+        mut bool word = !name.is_empty();
+        for (usize at : 0..name.length()) {
+            u8 letter = name.byte(at);
+            bool plain = (letter >= 97 && letter <= 122) || (letter >= 65 && letter <= 90) || (letter >= 48 && letter <= 57) || letter == 95;
+            if (!plain) { word = false; }
+        }
+        return if (word) { std::string::from(name) } else { std::text::quoted(name) };
+    }
+
 
     // The number `text` is and nothing more, none for anything else
     private std::option<f32> number_in(std::str text) {
@@ -59,10 +76,10 @@ namespace std::ui::retained {
 
     private std::string length_text(std::ui::length& size) {
         return match (size.kind) {
-            std::ui::length_kind::px => std::format(f"{size.value}px"),
+            std::ui::length_kind::px => std::format(f"{std::ui::retained::plain_number(size.value).as_str()}px"),
             std::ui::length_kind::fit => std::string::from("fit"),
-            std::ui::length_kind::fill => if (size.value == 1.0) { std::string::from("fill") } else { std::format(f"fill {size.value}") },
-            std::ui::length_kind::percent => std::format(f"{size.value}%"),
+            std::ui::length_kind::fill => if (size.value == 1.0) { std::string::from("fill") } else { std::format(f"fill {std::ui::retained::plain_number(size.value).as_str()}") },
+            std::ui::length_kind::percent => std::format(f"{std::ui::retained::plain_number(size.value).as_str()}%"),
         };
     }
 
@@ -115,10 +132,10 @@ namespace std::ui::retained {
 
         std::string to_text() {
             if (this.left == this.right && this.top == this.bottom) {
-                if (this.left == this.top) { return std::format(f"{this.left}"); }
-                return std::format(f"{this.left} {this.top}");
+                if (this.left == this.top) { return std::format(f"{std::ui::retained::plain_number(this.left).as_str()}"); }
+                return std::format(f"{std::ui::retained::plain_number(this.left).as_str()} {std::ui::retained::plain_number(this.top).as_str()}");
             }
-            return std::format(f"{this.left} {this.top} {this.right} {this.bottom}");
+            return std::format(f"{std::ui::retained::plain_number(this.left).as_str()} {std::ui::retained::plain_number(this.top).as_str()} {std::ui::retained::plain_number(this.right).as_str()} {std::ui::retained::plain_number(this.bottom).as_str()}");
         }
     }
 
@@ -197,7 +214,7 @@ namespace std::ui::retained {
             if (this.role == color_role::unset) { return std::string::from("none"); }
             std::string written = if (this.role == color_role::fixed) { this.fixed.to_text() } else { std::string::from(std::meta::name_of(this.role)) };
             if (this.alpha == 1.0) { return written; }
-            return std::format(f"{written.as_str()} {this.alpha}");
+            return std::format(f"{written.as_str()} {std::ui::retained::plain_number(this.alpha).as_str()}");
         }
     }
 
@@ -238,8 +255,8 @@ namespace std::ui::retained {
         }
 
         std::string to_text() {
-            mut std::string written = std::format(f"{this.name.as_str()} {std::meta::name_of(this.what)} from {this.from} to {this.to} over {this.duration}");
-            if (this.delay != 0.0) { written.push_str(std::format(f" after {this.delay}").as_str()); }
+            mut std::string written = std::format(f"{this.name.as_str()} {std::meta::name_of(this.what)} from {std::ui::retained::plain_number(this.from).as_str()} to {std::ui::retained::plain_number(this.to).as_str()} over {std::ui::retained::plain_number(this.duration).as_str()}");
+            if (this.delay != 0.0) { written.push_str(std::format(f" after {std::ui::retained::plain_number(this.delay).as_str()}").as_str()); }
             if (this.again != repeat::once) { written.push_str(std::format(f" {std::meta::name_of(this.again)}").as_str()); }
             if (this.curve != easing::in_out_sine) { written.push_str(std::format(f" {std::meta::name_of(this.curve)}").as_str()); }
             if (!this.on_show) { written.push_str(" on_call"); }
@@ -296,15 +313,15 @@ namespace std::ui::retained {
         if (!(box.fill == base.fill)) { entries.push(std::text::entry{ .key = std::format(f"{prefix}fill"), .value = box.fill.to_text() }); }
         if (!(box.fill_end == base.fill_end)) { entries.push(std::text::entry{ .key = std::format(f"{prefix}fill_end"), .value = box.fill_end.to_text() }); }
         if (!(box.border == base.border)) { entries.push(std::text::entry{ .key = std::format(f"{prefix}border"), .value = box.border.to_text() }); }
-        if (box.border_width != base.border_width) { entries.push(std::text::entry{ .key = std::format(f"{prefix}border_width"), .value = std::format(f"{box.border_width}") }); }
-        if (box.radius != base.radius) { entries.push(std::text::entry{ .key = std::format(f"{prefix}radius"), .value = std::format(f"{box.radius}") }); }
+        if (box.border_width != base.border_width) { entries.push(std::text::entry{ .key = std::format(f"{prefix}border_width"), .value = std::format(f"{std::ui::retained::plain_number(box.border_width).as_str()}") }); }
+        if (box.radius != base.radius) { entries.push(std::text::entry{ .key = std::format(f"{prefix}radius"), .value = std::format(f"{std::ui::retained::plain_number(box.radius).as_str()}") }); }
         if (box.shadow != base.shadow) { entries.push(std::text::entry{ .key = std::format(f"{prefix}shadow"), .value = std::format(f"{box.shadow}") }); }
         if (!(box.glow == base.glow)) { entries.push(std::text::entry{ .key = std::format(f"{prefix}glow"), .value = box.glow.to_text() }); }
-        if (box.glow_size != base.glow_size) { entries.push(std::text::entry{ .key = std::format(f"{prefix}glow_size"), .value = std::format(f"{box.glow_size}") }); }
+        if (box.glow_size != base.glow_size) { entries.push(std::text::entry{ .key = std::format(f"{prefix}glow_size"), .value = std::format(f"{std::ui::retained::plain_number(box.glow_size).as_str()}") }); }
         if (!(box.text == base.text)) { entries.push(std::text::entry{ .key = std::format(f"{prefix}text"), .value = box.text.to_text() }); }
-        if (box.opacity != base.opacity) { entries.push(std::text::entry{ .key = std::format(f"{prefix}opacity"), .value = std::format(f"{box.opacity}") }); }
-        if (box.scale != base.scale) { entries.push(std::text::entry{ .key = std::format(f"{prefix}scale"), .value = std::format(f"{box.scale}") }); }
-        if (!(box.offset == base.offset)) { entries.push(std::text::entry{ .key = std::format(f"{prefix}offset"), .value = std::format(f"({box.offset.x}, {box.offset.y})") }); }
+        if (box.opacity != base.opacity) { entries.push(std::text::entry{ .key = std::format(f"{prefix}opacity"), .value = std::format(f"{std::ui::retained::plain_number(box.opacity).as_str()}") }); }
+        if (box.scale != base.scale) { entries.push(std::text::entry{ .key = std::format(f"{prefix}scale"), .value = std::format(f"{std::ui::retained::plain_number(box.scale).as_str()}") }); }
+        if (!(box.offset == base.offset)) { entries.push(std::text::entry{ .key = std::format(f"{prefix}offset"), .value = std::format(f"({std::ui::retained::plain_number(box.offset.x).as_str()}, {std::ui::retained::plain_number(box.offset.y).as_str()})") }); }
     }
 
     // A `look "name" { }` block on top of `start` (the design's look of that name, or an empty one). The entries of a
@@ -563,6 +580,7 @@ namespace std::ui::retained {
                     }
                 }
             }
+            mut f32 text_scale = 1.0;
             for (std::text::block& block : blocks) {
                 if (block.word.as_str() != "theme") { continue; }
                 for (std::text::entry& entry : block.entries) {
@@ -577,14 +595,8 @@ namespace std::ui::retained {
                         tokens.radius.medium = number;
                         tokens.radius.large = number * 1.5;
                     } else if (key == "text_scale") {
-                        tokens.typography.caption.size *= number;
-                        tokens.typography.body.size *= number;
-                        tokens.typography.label.size *= number;
-                        tokens.typography.title.size *= number;
-                        tokens.typography.heading.size *= number;
-                        tokens.typography.display.size *= number;
-                        tokens.typography.code.size *= number;
-                        tokens.typography.overline.size *= number;
+                        if (number <= 0.0) { return std::error(std::ui::retained::unreadable(entry, "a number above 0")); }
+                        text_scale = number;
                     } else {
                         return std::error(std::text::problem::at(entry.line, std::format(f"a tokens has no '{key}' (density, radius, text_scale)").as_str()));
                     }
@@ -592,6 +604,7 @@ namespace std::ui::retained {
             }
 
             mut design read = design::standard(move tokens);
+            read.set_text_scale(text_scale);
             for (std::text::block& block : blocks) {
                 std::str word = block.word.as_str();
                 if (word == "palette" || word == "theme") { continue; }
@@ -625,8 +638,9 @@ namespace std::ui::retained {
             blocks.push(move palette);
 
             mut std::text::block numbers = std::text::block{ .word = std::string::from("theme") };
-            numbers.entries.push(std::text::entry{ .key = std::string::from("density"), .value = std::format(f"{this.theme.density}") });
-            numbers.entries.push(std::text::entry{ .key = std::string::from("radius"), .value = std::format(f"{this.theme.radius.medium}") });
+            numbers.entries.push(std::text::entry{ .key = std::string::from("density"), .value = std::format(f"{std::ui::retained::plain_number(this.theme.density).as_str()}") });
+            numbers.entries.push(std::text::entry{ .key = std::string::from("radius"), .value = std::format(f"{std::ui::retained::plain_number(this.theme.radius.medium).as_str()}") });
+            if (this.text_scale != 1.0) { numbers.entries.push(std::text::entry{ .key = std::string::from("text_scale"), .value = std::format(f"{std::ui::retained::plain_number(this.text_scale).as_str()}") }); }
             blocks.push(move numbers);
 
             box_look plain = default;
@@ -634,13 +648,13 @@ namespace std::ui::retained {
             for (look& one : this.looks) {
                 mut std::text::block block = std::text::block{ .word = std::string::from("look"), .label = one.name.clone() };
                 std::ui::retained::write_box_entries(mut block.entries, "", one.normal, plain);
-                if (one.transition != unset.transition) { block.entries.push(std::text::entry{ .key = std::string::from("transition"), .value = std::format(f"{one.transition}") }); }
+                if (one.transition != unset.transition) { block.entries.push(std::text::entry{ .key = std::string::from("transition"), .value = std::format(f"{std::ui::retained::plain_number(one.transition).as_str()}") }); }
                 if (one.text_role != unset.text_role) { block.entries.push(std::text::entry{ .key = std::string::from("text_role"), .value = std::string::from(std::meta::name_of(one.text_role)) }); }
-                if (one.text_size != 0.0) { block.entries.push(std::text::entry{ .key = std::string::from("text_size"), .value = std::format(f"{one.text_size}") }); }
+                if (one.text_size != 0.0) { block.entries.push(std::text::entry{ .key = std::string::from("text_size"), .value = std::format(f"{std::ui::retained::plain_number(one.text_size).as_str()}") }); }
                 if (!(one.padding == unset.padding)) { block.entries.push(std::text::entry{ .key = std::string::from("padding"), .value = one.padding.to_text() }); }
-                if (one.gap != 0.0) { block.entries.push(std::text::entry{ .key = std::string::from("gap"), .value = std::format(f"{one.gap}") }); }
-                if (one.min_width != 0.0) { block.entries.push(std::text::entry{ .key = std::string::from("min_width"), .value = std::format(f"{one.min_width}") }); }
-                if (one.min_height != 0.0) { block.entries.push(std::text::entry{ .key = std::string::from("min_height"), .value = std::format(f"{one.min_height}") }); }
+                if (one.gap != 0.0) { block.entries.push(std::text::entry{ .key = std::string::from("gap"), .value = std::format(f"{std::ui::retained::plain_number(one.gap).as_str()}") }); }
+                if (one.min_width != 0.0) { block.entries.push(std::text::entry{ .key = std::string::from("min_width"), .value = std::format(f"{std::ui::retained::plain_number(one.min_width).as_str()}") }); }
+                if (one.min_height != 0.0) { block.entries.push(std::text::entry{ .key = std::string::from("min_height"), .value = std::format(f"{std::ui::retained::plain_number(one.min_height).as_str()}") }); }
                 if (one.hovered is std::some(state)) { std::ui::retained::write_box_entries(mut block.entries, "hovered_", state, one.normal); }
                 if (one.pressed is std::some(state)) { std::ui::retained::write_box_entries(mut block.entries, "pressed_", state, one.hovered.value_or(one.normal)); }
                 if (one.focused is std::some(state)) { std::ui::retained::write_box_entries(mut block.entries, "focused_", state, one.normal); }
@@ -665,6 +679,20 @@ namespace std::ui::retained {
                 }
             }
             this.looks.push(move changed);
+        }
+
+        void set_text_scale(f32 scale) mut {
+            if (scale <= 0.0) { return; }
+            f32 by = scale / this.text_scale;
+            this.theme.typography.caption.size *= by;
+            this.theme.typography.body.size *= by;
+            this.theme.typography.label.size *= by;
+            this.theme.typography.title.size *= by;
+            this.theme.typography.heading.size *= by;
+            this.theme.typography.display.size *= by;
+            this.theme.typography.code.size *= by;
+            this.theme.typography.overline.size *= by;
+            this.text_scale = scale;
         }
     }
 }
@@ -711,6 +739,13 @@ namespace std::ui::retained {
         f32                                         animated_glow = 1.0;
         std::ui::vec2                               animated_offset = default;
         f32                                         turned = 0.0;               // seconds a spinner or a busy bar is shown
+        bool                                        placed = false;             // it came from a placed file
+        bool                                        filled = false;             // its file's widgets are in it (place())
+        std::string                                 filled_from = default;      // the file they came from
+        bool                                        posed = false;              // held in a state (pose())
+        f32                                         posed_hover = 0.0;
+        f32                                         posed_press = 0.0;
+        f32                                         posed_focus = 0.0;
     }
 
     // A box of a look with its colours chosen, to mix between states and to draw
@@ -902,9 +937,10 @@ namespace std::ui::retained {
         std::str key = written.key.as_str();
         std::str value = written.value.as_str();
 
-        if (key == "look" || key == "text" || key == "image" || key == "visible_when" || key == "action" || key == "value") {
+        if (key == "look" || key == "text" || key == "image" || key == "visible_when" || key == "action" || key == "value" || key == "file") {
             std::string text = std::text::unquoted(value);
             if (key == "look") { described.look = move text; }
+            else if (key == "file") { described.file = move text; }
             else if (key == "text") { described.text = move text; }
             else if (key == "image") { described.image = move text; }
             else if (key == "visible_when") { described.visible_when = move text; }
@@ -1020,19 +1056,19 @@ namespace std::ui::retained {
         if (!described.look.is_empty()) { entries.push(std::text::entry{ .key = std::string::from("look"), .value = std::text::quoted(described.look.as_str()) }); }
         if (described.width.kind != plain.width.kind || described.width.value != plain.width.value) { entries.push(std::text::entry{ .key = std::string::from("width"), .value = std::ui::retained::length_text(described.width) }); }
         if (described.height.kind != plain.height.kind || described.height.value != plain.height.value) { entries.push(std::text::entry{ .key = std::string::from("height"), .value = std::ui::retained::length_text(described.height) }); }
-        if (described.min_width != 0.0) { entries.push(std::text::entry{ .key = std::string::from("min_width"), .value = std::format(f"{described.min_width}") }); }
-        if (described.min_height != 0.0) { entries.push(std::text::entry{ .key = std::string::from("min_height"), .value = std::format(f"{described.min_height}") }); }
+        if (described.min_width != 0.0) { entries.push(std::text::entry{ .key = std::string::from("min_width"), .value = std::format(f"{std::ui::retained::plain_number(described.min_width).as_str()}") }); }
+        if (described.min_height != 0.0) { entries.push(std::text::entry{ .key = std::string::from("min_height"), .value = std::format(f"{std::ui::retained::plain_number(described.min_height).as_str()}") }); }
         if (!(described.margin == plain.margin)) { entries.push(std::text::entry{ .key = std::string::from("margin"), .value = described.margin.to_text() }); }
         if (described.align_x != plain.align_x) { entries.push(std::text::entry{ .key = std::string::from("align_x"), .value = std::string::from(std::meta::name_of(described.align_x)) }); }
         if (described.align_y != plain.align_y) { entries.push(std::text::entry{ .key = std::string::from("align_y"), .value = std::string::from(std::meta::name_of(described.align_y)) }); }
         if (!(described.anchor == plain.anchor)) {
             entries.push(std::text::entry{ .key = std::string::from("anchor"),
-                .value = std::format(f"({described.anchor.x}, {described.anchor.y}, {described.anchor.width}, {described.anchor.height})") });
+                .value = std::format(f"({std::ui::retained::plain_number(described.anchor.x).as_str()}, {std::ui::retained::plain_number(described.anchor.y).as_str()}, {std::ui::retained::plain_number(described.anchor.width).as_str()}, {std::ui::retained::plain_number(described.anchor.height).as_str()})") });
         }
-        if (!(described.offset == plain.offset)) { entries.push(std::text::entry{ .key = std::string::from("offset"), .value = std::format(f"({described.offset.x}, {described.offset.y})") }); }
+        if (!(described.offset == plain.offset)) { entries.push(std::text::entry{ .key = std::string::from("offset"), .value = std::format(f"({std::ui::retained::plain_number(described.offset.x).as_str()}, {std::ui::retained::plain_number(described.offset.y).as_str()})") }); }
         if (described.flow != plain.flow) { entries.push(std::text::entry{ .key = std::string::from("flow"), .value = std::string::from(std::meta::name_of(described.flow)) }); }
         if (described.padding.left >= 0.0) { entries.push(std::text::entry{ .key = std::string::from("padding"), .value = described.padding.to_text() }); }
-        if (described.gap >= 0.0) { entries.push(std::text::entry{ .key = std::string::from("gap"), .value = std::format(f"{described.gap}") }); }
+        if (described.gap >= 0.0) { entries.push(std::text::entry{ .key = std::string::from("gap"), .value = std::format(f"{std::ui::retained::plain_number(described.gap).as_str()}") }); }
         if (described.columns != plain.columns) { entries.push(std::text::entry{ .key = std::string::from("columns"), .value = std::format(f"{described.columns}") }); }
         if (described.spread != plain.spread) { entries.push(std::text::entry{ .key = std::string::from("spread"), .value = std::string::from(std::meta::name_of(described.spread)) }); }
         if (described.clip) { entries.push(std::text::entry{ .key = std::string::from("clip"), .value = std::string::from("true") }); }
@@ -1040,18 +1076,18 @@ namespace std::ui::retained {
         if (described.fill_end.is_set()) { entries.push(std::text::entry{ .key = std::string::from("fill_end"), .value = described.fill_end.to_text() }); }
         if (described.border.is_set()) { entries.push(std::text::entry{ .key = std::string::from("border"), .value = described.border.to_text() }); }
         if (described.glow.is_set()) { entries.push(std::text::entry{ .key = std::string::from("glow"), .value = described.glow.to_text() }); }
-        if (described.glow_size >= 0.0) { entries.push(std::text::entry{ .key = std::string::from("glow_size"), .value = std::format(f"{described.glow_size}") }); }
-        if (described.radius >= 0.0) { entries.push(std::text::entry{ .key = std::string::from("radius"), .value = std::format(f"{described.radius}") }); }
-        if (described.opacity != 1.0) { entries.push(std::text::entry{ .key = std::string::from("opacity"), .value = std::format(f"{described.opacity}") }); }
+        if (described.glow_size >= 0.0) { entries.push(std::text::entry{ .key = std::string::from("glow_size"), .value = std::format(f"{std::ui::retained::plain_number(described.glow_size).as_str()}") }); }
+        if (described.radius >= 0.0) { entries.push(std::text::entry{ .key = std::string::from("radius"), .value = std::format(f"{std::ui::retained::plain_number(described.radius).as_str()}") }); }
+        if (described.opacity != 1.0) { entries.push(std::text::entry{ .key = std::string::from("opacity"), .value = std::format(f"{std::ui::retained::plain_number(described.opacity).as_str()}") }); }
         if (!described.text.is_empty()) { entries.push(std::text::entry{ .key = std::string::from("text"), .value = std::text::quoted(described.text.as_str()) }); }
         if (described.text_role is std::some(role)) { entries.push(std::text::entry{ .key = std::string::from("text_role"), .value = std::string::from(std::meta::name_of(role)) }); }
-        if (described.text_size != 0.0) { entries.push(std::text::entry{ .key = std::string::from("text_size"), .value = std::format(f"{described.text_size}") }); }
+        if (described.text_size != 0.0) { entries.push(std::text::entry{ .key = std::string::from("text_size"), .value = std::format(f"{std::ui::retained::plain_number(described.text_size).as_str()}") }); }
         if (described.text_color.is_set()) { entries.push(std::text::entry{ .key = std::string::from("text_color"), .value = described.text_color.to_text() }); }
         if (described.text_align != plain.text_align) { entries.push(std::text::entry{ .key = std::string::from("text_align"), .value = std::string::from(std::meta::name_of(described.text_align)) }); }
         if (described.wrap) { entries.push(std::text::entry{ .key = std::string::from("wrap"), .value = std::string::from("true") }); }
         if (!described.image.is_empty()) { entries.push(std::text::entry{ .key = std::string::from("image"), .value = std::text::quoted(described.image.as_str()) }); }
         if (described.image_fit != plain.image_fit) { entries.push(std::text::entry{ .key = std::string::from("image_fit"), .value = std::string::from(std::meta::name_of(described.image_fit)) }); }
-        if (!(described.image_size == plain.image_size)) { entries.push(std::text::entry{ .key = std::string::from("image_size"), .value = std::format(f"({described.image_size.x}, {described.image_size.y})") }); }
+        if (!(described.image_size == plain.image_size)) { entries.push(std::text::entry{ .key = std::string::from("image_size"), .value = std::format(f"({std::ui::retained::plain_number(described.image_size.x).as_str()}, {std::ui::retained::plain_number(described.image_size.y).as_str()})") }); }
         if (described.tint.is_set()) { entries.push(std::text::entry{ .key = std::string::from("tint"), .value = described.tint.to_text() }); }
         if (described.image_place != plain.image_place) { entries.push(std::text::entry{ .key = std::string::from("image_place"), .value = std::string::from(std::meta::name_of(described.image_place)) }); }
         if (!described.visible) { entries.push(std::text::entry{ .key = std::string::from("visible"), .value = std::string::from("false") }); }
@@ -1059,7 +1095,8 @@ namespace std::ui::retained {
         if (!described.visible_when.is_empty()) { entries.push(std::text::entry{ .key = std::string::from("visible_when"), .value = std::text::quoted(described.visible_when.as_str()) }); }
         if (!described.action.is_empty()) { entries.push(std::text::entry{ .key = std::string::from("action"), .value = std::text::quoted(described.action.as_str()) }); }
         if (!described.value.is_empty()) { entries.push(std::text::entry{ .key = std::string::from("value"), .value = std::text::quoted(described.value.as_str()) }); }
-        if (described.amount != 0.0) { entries.push(std::text::entry{ .key = std::string::from("amount"), .value = std::format(f"{described.amount}") }); }
+        if (described.amount != 0.0) { entries.push(std::text::entry{ .key = std::string::from("amount"), .value = std::format(f"{std::ui::retained::plain_number(described.amount).as_str()}") }); }
+        if (!described.file.is_empty()) { entries.push(std::text::entry{ .key = std::string::from("file"), .value = std::text::quoted(described.file.as_str()) }); }
         for (animation& moving : described.animations) { entries.push(std::text::entry{ .key = std::string::from("animate"), .value = moving.to_text() }); }
     }
 }
@@ -1125,10 +1162,11 @@ namespace std::ui::retained {
             }
             while (waiting.pop() is std::some(next)) {
                 usize index = cast<usize>(next.slot - 1);
+                if (this.states[index].placed) { continue; }
                 mut std::text::block block = std::text::block{ .word = std::string::from("widget"), .label = this.widgets[index].name.clone() };
                 widget_id parent = this.states[index].parent;
                 if (!parent.is_none()) {
-                    block.entries.push(std::text::entry{ .key = std::string::from("in"), .value = std::text::quoted(this.widgets[cast<usize>(parent.slot - 1)].name.as_str()) });
+                    block.entries.push(std::text::entry{ .key = std::string::from("in"), .value = std::ui::retained::plain_name(this.widgets[cast<usize>(parent.slot - 1)].name.as_str()) });
                 }
                 std::ui::retained::write_widget_entries(mut block.entries, this.widgets[index]);
                 blocks.push(move block);
@@ -1223,6 +1261,19 @@ namespace std::ui::retained {
             if (new_parent.is_none()) { this.top = move listed; } else { this.states[cast<usize>(new_parent.slot - 1)].children = move listed; }
             this.states[cast<usize>(which.slot - 1)].parent = new_parent;
             this.stale = true;
+        }
+
+        bool rename(widget_id which, std::str name) mut {
+            if (!this.has(which) || name.is_empty()) { return false; }
+            usize index = cast<usize>(which.slot - 1);
+            std::string wanted = std::string::from(name);
+            if (this.widgets[index].name == wanted) { return true; }
+            if (this.names.contains(wanted)) { return false; }
+            this.names.remove(this.widgets[index].name);
+            this.names.insert(wanted.clone(), which);
+            this.widgets[index].name = move wanted;
+            this.states[index].filled = false;
+            return true;
         }
 
         std::option<widget_id> find(std::str name) {
@@ -1450,16 +1501,16 @@ namespace std::ui::retained {
                 if (struck.key == std::ui::key::tab) {
                     std::darray<widget_id> buttons = this.buttons_in_order();
                     if (buttons.is_empty()) { continue; }
-                    mut usize place = buttons.length();
+                    mut usize listed_at = buttons.length();
                     for (usize listed : 0..buttons.length()) {
-                        if (buttons[listed] == this.keyboard) { place = listed; }
+                        if (buttons[listed] == this.keyboard) { listed_at = listed; }
                     }
-                    usize next = if (place == buttons.length()) {
+                    usize next = if (listed_at == buttons.length()) {
                         if (struck.shift) { buttons.length() - 1 } else { 0 }
                     } else if (struck.shift) {
-                        (place + buttons.length() - 1) % buttons.length()
+                        (listed_at + buttons.length() - 1) % buttons.length()
                     } else {
-                        (place + 1) % buttons.length()
+                        (listed_at + 1) % buttons.length()
                     };
                     this.focus(buttons[next]);
                 } else if ((struck.key == std::ui::key::enter || struck.key == std::ui::key::space) && this.has(this.keyboard)) {
@@ -1483,9 +1534,15 @@ namespace std::ui::retained {
                 f32 press_to = if (this.held == which && this.hot == which && !disabled) { 1.0 } else { 0.0 };
                 f32 focus_to = if (this.keyboard == which && !disabled) { 1.0 } else { 0.0 };
                 f32 disable_to = if (disabled) { 1.0 } else { 0.0 };
-                this.states[index].hover += (hover_to - this.states[index].hover).clamp(-step, step);
-                this.states[index].press += (press_to - this.states[index].press).clamp(-step, step);
-                this.states[index].focus += (focus_to - this.states[index].focus).clamp(-step, step);
+                if (this.states[index].posed) {
+                    this.states[index].hover = this.states[index].posed_hover;
+                    this.states[index].press = this.states[index].posed_press;
+                    this.states[index].focus = this.states[index].posed_focus;
+                } else {
+                    this.states[index].hover += (hover_to - this.states[index].hover).clamp(-step, step);
+                    this.states[index].press += (press_to - this.states[index].press).clamp(-step, step);
+                    this.states[index].focus += (focus_to - this.states[index].focus).clamp(-step, step);
+                }
                 this.states[index].disable += (disable_to - this.states[index].disable).clamp(-step, step);
             }
 
@@ -1548,6 +1605,102 @@ namespace std::ui::retained {
             for (usize which_one : 0..this.widgets[index].animations.length().min(this.states[index].runs.length())) {
                 if (this.widgets[index].animations[which_one].name.as_str() == name) { this.states[index].runs[which_one] = animation_run{}; }
             }
+        }
+
+        void design_changed() mut {
+            this.stale = true;
+        }
+
+        void place(widget_id into, tree& part) mut {
+            if (!this.has(into)) { return; }
+            usize into_index = cast<usize>(into.slot - 1);
+            // what an earlier place() put there goes first
+            mut std::darray<widget_id> old = default;
+            for (widget_id child : this.states[into_index].children) {
+                if (this.states[cast<usize>(child.slot - 1)].placed) { old.push(child); }
+            }
+            for (widget_id child : old) { this.remove(child); }
+
+            // part's widgets in its drawing order, each under the copy of its parent
+            std::string prefix = this.widgets[into_index].name.clone();
+            mut std::darray<(widget_id, widget_id)> waiting = default;
+            mut usize from_last = part.top.length();
+            while (from_last > 0) {
+                from_last -= 1;
+                waiting.push((part.top[from_last], into));
+            }
+            while (waiting.pop() is std::some(next)) {
+                (widget_id source, widget_id under) = next;
+                usize source_index = cast<usize>(source.slot - 1);
+                mut std::ui::retained::widget copied = part.widgets[source_index].clone();
+                copied.name = std::format(f"{prefix.as_str()}/{copied.name.as_str()}");
+                widget_id made = this.add(under, move copied);
+                this.states[cast<usize>(made.slot - 1)].placed = true;
+                mut usize child = part.states[source_index].children.length();
+                while (child > 0) {
+                    child -= 1;
+                    waiting.push((part.states[source_index].children[child], made));
+                }
+            }
+            this.states[into_index].filled = !this.widgets[into_index].file.is_empty();
+            this.states[into_index].filled_from = this.widgets[into_index].file.clone();
+            this.stale = true;
+        }
+
+        std::darray<widget_id> unplaced() {
+            mut std::darray<widget_id> unfilled = default;
+            for (usize index : 0..this.widgets.length()) {
+                if (!this.states[index].alive) { continue; }
+                bool named = !this.widgets[index].file.is_empty();
+                bool as_filled = this.states[index].filled && this.states[index].filled_from == this.widgets[index].file;
+                if ((named && as_filled) || (!named && !this.states[index].filled)) { continue; }
+                unfilled.push(widget_id{ .slot = cast::truncate<u32>(index + 1), .generation = this.states[index].generation });
+            }
+            return unfilled;
+        }
+
+        void forget_placed() mut {
+            for (usize index : 0..this.states.length()) {
+                if (this.states[index].alive && !this.widgets[index].file.is_empty()) { this.states[index].filled = false; }
+            }
+        }
+
+        bool is_placed(widget_id which) {
+            return this.has(which) && this.states[cast<usize>(which.slot - 1)].placed;
+        }
+
+        widget_id widget_at(std::ui::vec2 point) {
+            mut widget_id found = default;
+            mut std::darray<widget_id> waiting = default;
+            mut usize from_last = this.top.length();
+            while (from_last > 0) {
+                from_last -= 1;
+                waiting.push(this.top[from_last]);
+            }
+            while (waiting.pop() is std::some(next)) {
+                usize index = cast<usize>(next.slot - 1);
+                if (!this.states[index].shown) { continue; }
+                if (this.states[index].on_screen.contains(point)) { found = next; }
+                mut usize child = this.states[index].children.length();
+                while (child > 0) {
+                    child -= 1;
+                    waiting.push(this.states[index].children[child]);
+                }
+            }
+            return found;
+        }
+
+        void pose(widget_id which, f32 hover_share, f32 press_share, f32 focus_share) mut {
+            if (!this.has(which)) { return; }
+            usize index = cast<usize>(which.slot - 1);
+            this.states[index].posed = true;
+            this.states[index].posed_hover = hover_share.clamp(0.0, 1.0);
+            this.states[index].posed_press = press_share.clamp(0.0, 1.0);
+            this.states[index].posed_focus = focus_share.clamp(0.0, 1.0);
+        }
+
+        void unpose(widget_id which) mut {
+            if (this.has(which)) { this.states[cast<usize>(which.slot - 1)].posed = false; }
         }
 
         std::ui::rect box_of(widget_id which) {
@@ -1684,7 +1837,7 @@ namespace std::ui::retained {
             flow way = this.widgets[index].flow;
             std::ui::length width = this.widgets[index].width;
             std::ui::length height = this.widgets[index].height;
-            image_place place = this.widgets[index].image_place;
+            image_place picture_side = this.widgets[index].image_place;
             u32 columns = this.widgets[index].columns.max(1);
             f32 own_limit = if (width.kind == std::ui::length_kind::px) { width.value } else { limit - this.widgets[index].margin.width() };
             f32 inner_limit = (own_limit - sizes.padding.width()).max(0.0);
@@ -1696,8 +1849,8 @@ namespace std::ui::retained {
                 std::ui::texture known = this.images[this.widgets[index].image];
                 picture = std::ui::vec2{ .x = cast::round<f32>(known.width), .y = cast::round<f32>(known.height) };
             }
-            bool sideways = pictured && (place == image_place::before || place == image_place::after);
-            bool stacked = pictured && (place == image_place::above || place == image_place::below);
+            bool sideways = pictured && (picture_side == image_place::before || picture_side == image_place::after);
+            bool stacked = pictured && (picture_side == image_place::above || picture_side == image_place::below);
             std::ui::text_style lettering = std::ui::retained::text_style_of(sizes, style, std::ui::color::white(), 1.0);
             f32 line_limit = if (this.widgets[index].wrap) { (inner_limit - if (sideways) { picture.x + std::ui::retained::image_gap } else { 0.0 }).max(1.0) } else { 0.0 };
             std::ui::vec2 words = std::ui::retained::text_extent(mut faces, this.states[index].shown_text.as_str(), lettering, line_limit);
@@ -1990,9 +2143,9 @@ namespace std::ui::retained {
                     picture_size = std::ui::vec2{ .x = cast::round<f32>(picture.width) * scale, .y = cast::round<f32>(picture.height) * scale };
                 }
                 f32 gap = std::ui::retained::image_gap * scale;
-                image_place place = described.image_place;
-                bool sideways = pictured && (place == image_place::before || place == image_place::after);
-                bool stacked = pictured && (place == image_place::above || place == image_place::below);
+                image_place picture_side = described.image_place;
+                bool sideways = pictured && (picture_side == image_place::before || picture_side == image_place::after);
+                bool stacked = pictured && (picture_side == image_place::above || picture_side == image_place::below);
 
                 mut std::darray<std::ui::text_line> lines = default;
                 if (!words.is_empty()) {
@@ -2016,7 +2169,7 @@ namespace std::ui::retained {
                 mut std::ui::rect picture_box = own;
                 mut std::ui::rect words_box = std::ui::rect{ .x = block_left, .y = block_top, .width = block.x, .height = block.y };
                 if (sideways) {
-                    bool first = place == image_place::before;
+                    bool first = picture_side == image_place::before;
                     picture_box = std::ui::rect{
                         .x = if (first) { block_left } else { block_left + block.x - picture_size.x },
                         .y = block_top + (block.y - picture_size.y) * 0.5,
@@ -2030,7 +2183,7 @@ namespace std::ui::retained {
                         .height = words_height,
                     };
                 } else if (stacked) {
-                    bool first = place == image_place::above;
+                    bool first = picture_side == image_place::above;
                     picture_box = std::ui::rect{
                         .x = block_left + (block.x - picture_size.x) * 0.5,
                         .y = if (first) { block_top } else { block_top + block.y - picture_size.y },

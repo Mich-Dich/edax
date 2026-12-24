@@ -1,3 +1,5 @@
+exit: 0
+--- stdout
 file: 8 widgets, 1 root
   screen: 0.0 0.0 640.0 x 360.0
   bar: 20.0 58.0 600.0 x 6.0
@@ -29,7 +31,7 @@ keyboard: on quit true
   pressed quit [quit]
   released quit [quit]
   clicked quit [quit]
-after 0.5 s more:
+after <t> more:
 drawn: true (1 commands)
 hidden: 0 vertices
   hidden screen []
@@ -51,5 +53,19 @@ code:
   after remove and move: 4 widgets, story under health true, slots gone true
 design: background #101216FF, danger look hovered scale 0.8, pressed scale 0.95, 9 looks
   written and read: 9 looks, same text true
+text scale: read 1.5, body 1.5 times, set to 2: 2.0 times
+tools: under play's middle play, outside nothing true
+  held hovered without the pointer: drawn differently true
+  drawn at half size: true, halved true, inside the view true
+placed: waiting 1, names badge.widget
+  filled: waiting 0, 3 more widgets, label placed true, holder placed false
+  laid out: label inside the holder true
+  written: names the file true, none of its widgets true
+  renamed: true, a taken name refused true, found true, to place again 1
+  placed again: under the new name true, the old gone true
+  file taken away: to empty 1
+  emptied: 1 more widget, nothing waiting true
+  removed with its holder: true
 problem: line 1: 'width' needs a size (240px, fit, fill, fill 2, 50%), not 'wide'
 problem: line 1: 'nobody' isn't a widget above this one
+--- stderr

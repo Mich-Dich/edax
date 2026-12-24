@@ -1647,7 +1647,7 @@ namespace std::ui::plot {
             mut std::ui::painter p = this.painter();
             if (!label.is_empty()) {
                 std::string caps = label.to_upper();
-                _ = p.text(std::ui::vec2{ .x = r.x, .y = r.y }, caps.as_str(), over);
+                p.text(std::ui::vec2{ .x = r.x, .y = r.y }, caps.as_str(), over);
             }
             p.list.arc(c, radius, from, to, thick, t.colors.border);
             if (f > 0.0) {
@@ -1656,9 +1656,9 @@ namespace std::ui::plot {
                 p.list.arc(c, radius, from, end, thick, tint);
             }
             std::ui::vec2 v = p.measure(value, big);
-            _ = p.text(std::ui::vec2{ .x = (c.x - v.x * 0.5).round(), .y = (c.y - v.y * 0.62).round() }, value, big);
+            p.text(std::ui::vec2{ .x = (c.x - v.x * 0.5).round(), .y = (c.y - v.y * 0.62).round() }, value, big);
             std::ui::vec2 k = p.measure(caption, small);
-            _ = p.text(std::ui::vec2{ .x = (c.x - k.x * 0.5).round(), .y = (c.y + v.y * 0.42).round() }, caption, small);
+            p.text(std::ui::vec2{ .x = (c.x - k.x * 0.5).round(), .y = (c.y + v.y * 0.42).round() }, caption, small);
         }
 
         void stat(std::str label, f64 value, std::span<f32> trend, stat_options options, implicit compile_time std::call_site where) mut override {

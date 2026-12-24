@@ -19,4 +19,5 @@ heap counted: true
 json: true true true true
 dropped some: true, still recording: false
 cleared: 0 zones
+handed over: 2 zones, 2 from a file, names known true, 1 left for the first
 --- stderr

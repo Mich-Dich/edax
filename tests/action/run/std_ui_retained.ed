@@ -1,13 +1,15 @@
 // RUN: edaxc run %s
 // std::ui::retained without a window: a tree from a file and from code, its layout (free anchors, rows with fill
 // shares, columns, grids, texts broken into lines, an area of the window), values in texts and in visibility, the pointer and the keyboard as
-// events, animations, looks between their states, designs from files, and files written back.
+// events, animations, looks between their states, designs from files, files written back, what tools need (the widget
+// under a point, held states, a list drawn smaller) and widget files placed in widgets.
 import std;
 namespace ui = std::ui;
 namespace kept = std::ui::retained;
 
 compile_time std::static_str menu_file = std::embed_text("std_ui_retained_data/menu.widget");
 compile_time std::static_str design_file = std::embed_text("std_ui_retained_data/warm.design");
+compile_time std::static_str badge_file = std::embed_text("std_ui_retained_data/badge.widget");
 
 void print_box(std::str name, ui::rect box) {
     std::println(f"  {name}: {box.x} {box.y} {box.width} x {box.height}");
@@ -166,6 +168,69 @@ void main() {
     std::println(f"design: background {styled.theme.colors.background.to_text().as_str()}, danger look hovered scale {danger.hovered.value_or(danger.normal).fill.alpha}, pressed scale {danger.pressed.value_or(danger.normal).scale}, {styled.looks.length()} looks");
     kept::design reread = kept::design::parse(styled.write().as_str()).expect("the written design reads");
     std::println(f"  written and read: {reread.looks.length()} looks, same text {reread.write().as_str() == styled.write().as_str()}");
+
+    // a design's text scale is kept when it is written, and changed in place
+    mut kept::design larger = kept::design::parse("theme { text_scale = 1.5; }").expect("a design with a text scale reads");
+    f32 body_size = kept::design::standard(ui::theme::dark()).theme.typography.body.size;
+    kept::design larger_again = kept::design::parse(larger.write().as_str()).expect("the written text scale reads");
+    larger.set_text_scale(2.0);
+    std::println(f"text scale: read {larger_again.text_scale}, body {larger_again.theme.typography.body.size / body_size} times, set to 2: {larger.theme.typography.body.size / body_size} times");
+
+    // for tools: the widget under a point, a button held in a state, a list drawn smaller in a view
+    menu.update(in, size, mut faces, look);
+    std::println(f"tools: under play's middle {menu.at(menu.widget_at(menu.box_of(play).center())).name.as_str()}, outside nothing {!menu.has(menu.widget_at(ui::vec2{ .x = -5.0, .y = -5.0 }))}");
+    mut ui::draw_list resting = default;
+    resting.begin(size.size());
+    menu.draw(mut resting, mut faces, look);
+    menu.pose(play, 1.0, 0.0, 0.0);
+    menu.update(in, size, mut faces, look);
+    mut ui::draw_list hovered = default;
+    hovered.begin(size.size());
+    menu.draw(mut hovered, mut faces, look);
+    mut usize recoloured = 0;
+    for (usize corner_index : 0..resting.vertices.length().min(hovered.vertices.length())) {
+        if (resting.vertices[corner_index].color != hovered.vertices[corner_index].color) { recoloured += 1; }
+    }
+    menu.unpose(play);
+    std::println(f"  held hovered without the pointer: drawn differently {recoloured > 0}");
+    mut ui::draw_list view = default;
+    view.begin(size.size());
+    view.push_clip(ui::rect{ .x = 100.0, .y = 50.0, .width = 320.0, .height = 180.0 });
+    view.add_scaled(resting, 0.5, ui::vec2{ .x = 100.0, .y = 50.0 });
+    view.pop_clip();
+    bool halved = view.vertices[0].x == resting.vertices[0].x * 0.5 + 100.0 && view.vertices[0].half_width == resting.vertices[0].half_width * 0.5;
+    mut bool inside = true;
+    for (ui::draw_command& drawn : view.commands) {
+        if (drawn.clip.x < 100.0 || drawn.clip.y < 50.0 || drawn.clip.x + drawn.clip.width > 420.5 || drawn.clip.y + drawn.clip.height > 230.5) { inside = false; }
+    }
+    std::println(f"  drawn at half size: {view.vertices.length() == resting.vertices.length()}, halved {halved}, inside the view {inside}");
+
+    // a widget file placed in a widget: its widgets become children, belong to their file and are not written
+    kept::tree badge = kept::tree::parse(badge_file).expect("the badge file reads");
+    usize before_badge = menu.count();
+    kept::widget_id holder = menu.add(screen, kept::widget{ .name = std::string::from("level_badge"), .file = std::string::from("badge.widget") });
+    std::println(f"placed: waiting {menu.unplaced().length()}, names {menu.at(menu.unplaced()[0]).file.as_str()}");
+    menu.place(holder, badge);
+    menu.place(holder, badge);
+    menu.update(in, size, mut faces, look);
+    kept::widget_id badge_label = menu.find("level_badge/label").expect("level_badge/label");
+    std::println(f"  filled: waiting {menu.unplaced().length()}, {menu.count() - before_badge} more widgets, label placed {menu.is_placed(badge_label)}, holder placed {menu.is_placed(holder)}");
+    std::println(f"  laid out: label inside the holder {menu.box_of(holder).contains(menu.box_of(badge_label).center())}");
+    std::string with_badge = menu.write();
+    std::println(f"  written: names the file {with_badge.as_str().contains("file = \"badge.widget\"")}, none of its widgets {!with_badge.as_str().contains("level_badge/")}");
+    // another name for the holder: found by it, its file's widgets named after it once placed again
+    bool renamed = menu.rename(holder, "badge");
+    bool taken = menu.rename(holder, "play");
+    std::println(f"  renamed: {renamed}, a taken name refused {!taken}, found {menu.find("badge").value_or(kept::widget_id{}) == holder}, to place again {menu.unplaced().length()}");
+    menu.place(holder, badge);
+    std::println(f"  placed again: under the new name {menu.find("badge/label").is_some()}, the old gone {menu.find("level_badge/label").is_none()}");
+    // no file any more: what it held goes with an empty part
+    menu.change(holder).file = std::string{};
+    std::println(f"  file taken away: to empty {menu.unplaced().length()}");
+    menu.place(holder, kept::tree::make());
+    std::println(f"  emptied: {menu.count() - before_badge} more widget, nothing waiting {menu.unplaced().is_empty()}");
+    menu.remove(holder);
+    std::println(f"  removed with its holder: {menu.count() == before_badge}");
 
     // what a wrong file says
     match (kept::tree::parse("widget a { width = wide; }")) {

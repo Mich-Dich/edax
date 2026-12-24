@@ -105,5 +105,22 @@ std::exit_code main() {
     std::println(f"dropped some: {c.dropped() > 0}, still recording: {std::trace::enabled()}");
     c.clear();
     std::println(f"cleared: {c.zone_count()} zones");
+
+    // Records from somewhere else: a second capture learns the names of the first and is handed
+    // records; what this program recorded meanwhile stays for the first.
+    std::trace::enable();
+    by_function();
+    std::trace::disable();
+    mut std::trace::capture other = std::trace::capture::make(std::trace::capture_options{ .keep_seconds = 0.001 });
+    c.tell_names(mut other);
+    bool knows = other.sites().any([](std::trace::site_info& s) { return s.name.as_str() == "frame body"; });
+    other.on_site(1, "from a file", "", "", 0);
+    other.on_begin(5, 1000, 1);
+    other.on_begin(5, 2000, 1);
+    other.on_end(5, 3000);
+    other.on_end(5, 9000000000);
+    other.take_in();
+    c.collect();
+    std::println(f"handed over: {other.zone_count()} zones, {other.stats(0, 5000)[0].count} from a file, names known {knows}, {c.zone_count()} left for the first");
     return std::exit_code::success;
 }

@@ -477,6 +477,38 @@ namespace std::ui {
             this.screen = rect{ .width = size.x, .height = size.y };
         }
 
+        void add_scaled(draw_list& other, f32 scale, vec2 offset) mut {
+            u32 first_vertex = cast::truncate<u32>(this.vertices.length());
+            u32 first_index = cast::truncate<u32>(this.indices.length());
+            for (vertex& corner : other.vertices) {
+                mut vertex moved = corner;
+                moved.x = corner.x * scale + offset.x;
+                moved.y = corner.y * scale + offset.y;
+                moved.local_x = corner.local_x * scale;
+                moved.local_y = corner.local_y * scale;
+                moved.half_width = corner.half_width * scale;
+                moved.half_height = corner.half_height * scale;
+                moved.radius = corner.radius * scale;
+                moved.stroke = corner.stroke * scale;
+                moved.blur = corner.blur * scale;
+                this.vertices.push(moved);
+            }
+            for (u32 index : other.indices) { this.indices.push(index + first_vertex); }
+            rect inside = this.current_clip();
+            for (draw_command& drawn : other.commands) {
+                if (drawn.index_count == 0) { continue; }
+                rect clip = rect{
+                    .x = drawn.clip.x * scale + offset.x,
+                    .y = drawn.clip.y * scale + offset.y,
+                    .width = drawn.clip.width * scale,
+                    .height = drawn.clip.height * scale,
+                }.intersection(inside);
+                this.commands.push(draw_command{ .clip = clip, .image = drawn.image, .first_index = drawn.first_index + first_index, .index_count = drawn.index_count });
+            }
+            // what follows starts a command of its own
+            this.texture_in_use = true;
+        }
+
         void push_clip(rect r) mut {
             rect inner = this.current_clip().intersection(r);
             this.clip_stack.push(inner);

@@ -106,6 +106,8 @@ std::filesystem::write_text(path, c.to_chrome_json());     // ui.perfetto.dev an
 - `stats(from, to)` gives count, total, own, shortest and longest per site, for the zones that start in the stretch. `frame_milliseconds(n)` gives the newest frame times.
 - `to_chrome_json()` writes Chrome's trace event format: complete events per thread (process "CPU") and GPU queue (process "GPU"), counters, frame marks and messages.
 
+A second collector (one that watches on a thread of its own, or reads a file) hands its records to a capture through the functions of `std::trace::reader` and then calls `c.take_in()` in place of `collect()`: nothing is drained, nothing old goes. The recorder tells the name of a thread or site only once, to whoever drains then, so such a collector starts with `c.tell_names(mut mine)`.
+
 ### Showing: `std::ui::profiler`
 ```edax
 mut std::ui::profiler::view_state v = default;

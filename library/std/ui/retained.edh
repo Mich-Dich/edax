@@ -253,6 +253,8 @@ namespace std::ui::retained {
     struct design {
         std::ui::theme                              theme = default;
         std::darray<look>                           looks = default;
+        // What the theme's text sizes were multiplied with (a design file's `text_scale`); set_text_scale() changes it
+        f32                                         text_scale = 1.0;
 
         // The looks every design starts with, in the colours of `tokens`: "screen" (the background), "panel", "card",
         // "button", "button.primary", "button.quiet", "progress", "tag"
@@ -269,6 +271,8 @@ namespace std::ui::retained {
         std::option<look&> find(std::str name);
         // Adds `changed`, in place of the look of its name when there is one
         void set(look changed) mut;
+        // Makes every text size of the theme `scale` times what it is at scale 1
+        void set_text_scale(f32 scale) mut;
     }
 
     // ---- animations ------------------------------------------------------------------------------------------
@@ -396,6 +400,10 @@ namespace std::ui::retained {
         std::string                                 value = default;
         f32                                         amount = 0.0;
 
+        // The widget file placed in this widget ("": none): its widgets become this widget's children. A tree reads no
+        // files itself; whoever does fills the widget with tree::place()
+        std::string                                 file = default;
+
         std::darray<animation>                      animations = default;
     }
 
@@ -440,7 +448,8 @@ namespace std::ui::retained {
         // `50%`, `fit`), `anchor = (0, 0, 1, 1);`, `padding = 12 8;`, `fill = primary 0.5;`, `text = "Play";`,
         // `animate = <animation>;` (one entry each). The problem names the line
         static std::result<tree, std::text::problem> parse(std::str text);
-        // The tree as a file parse() reads; only what differs from a widget's defaults is written
+        // The tree as a file parse() reads; only what differs from a widget's defaults is written, and nothing that
+        // came from a placed file
         std::string write();
 
         // ---- building --------------------------------------------------------------------------------------
@@ -453,6 +462,11 @@ namespace std::ui::retained {
         // Makes `which` a child of `parent` (none: a root), before the child that is `before` there now (past the
         // last: at the end). Nothing happens when `parent` is `which` or below it
         void place_under(widget_id which, widget_id parent, usize before) mut;
+
+        // Gives a widget another name; false (and nothing changes) when `name` is empty or another widget's. A name is
+        // never changed through change(): the tree finds widgets by it. What a placed file put in the widget is
+        // unplaced() again, to be named after it
+        bool rename(widget_id which, std::str name) mut;
 
         // The widget called `name`, none when there is none
         std::option<widget_id> find(std::str name);
@@ -488,6 +502,9 @@ namespace std::ui::retained {
         // time since the last update), and follows the pointer and the keyboard: tab and shift+tab move the keyboard
         // between buttons, enter and space click
         void update(std::ui::input& in, std::ui::rect area, mut std::ui::fonts& faces, design& style) mut;
+        // The design update() is given changed (a tool edits it): the next update() lays the tree out again. A tree
+        // doesn't look for that itself
+        void design_changed() mut;
         // Draws the tree as update() left it
         void draw(mut std::ui::draw_list& list, mut std::ui::fonts& faces, design& style);
         // What happened since the last call, in order
@@ -497,6 +514,30 @@ namespace std::ui::retained {
         // start has it
         void play(widget_id which, std::str name) mut;
         void stop(widget_id which, std::str name) mut;
+
+        // ---- widget files in widget files ----------------------------------------------------------------------
+
+        // Fills `into` with a copy of `part` (the tree of the file `into` names): part's roots become children of
+        // `into`, named `<into's name>/<their name>`. The copies are laid out and drawn like any widget but belong to
+        // their file: write() leaves them out, and a tool changes them there. What `into` held of an earlier place()
+        // goes first
+        void place(widget_id into, tree& part) mut;
+        // The widgets whose file is not what they are filled with: named and never filled, named anew, or no longer
+        // named while they still hold a file's widgets. place() them (with an empty tree for no file)
+        std::darray<widget_id> unplaced();
+        // Counts every widget as not filled, so unplaced() lists all that name a file: for when the files changed
+        void forget_placed() mut;
+        // Whether a widget came from a placed file
+        bool is_placed(widget_id which);
+
+        // ---- for tools -------------------------------------------------------------------------------------------
+
+        // The topmost shown widget under `point`, none when there is none: what a click picks in a designer
+        widget_id widget_at(std::ui::vec2 point);
+        // Holds `which` in a state whatever the pointer and the keyboard do: the shares it is hovered, pressed and
+        // focused by (0 to 1 each), to show a look's states side by side. unpose() lets it follow the pointer again
+        void pose(widget_id which, f32 hover_share, f32 press_share, f32 focus_share) mut;
+        void unpose(widget_id which) mut;
 
         // Where a widget was at the last update(), on screen (an empty box before the first)
         std::ui::rect box_of(widget_id which);

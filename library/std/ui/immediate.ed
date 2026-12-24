@@ -748,7 +748,7 @@ namespace std::ui::immediate {
                 ui::rect box = ui::rect{ .x = (r.x + padding).round(), .y = (r.y + (height - size) * 0.5).round(), .width = size, .height = size };
                 p.list.draw_icon(symbol, box, ink);
                 f32 line = p.faces.line_height(style);
-                _ = p.text(ui::vec2{ .x = box.right() + t.space.s, .y = (r.y + (height - line) * 0.5).round() }, label, style);
+                p.text(ui::vec2{ .x = box.right() + t.space.s, .y = (r.y + (height - line) * 0.5).round() }, label, style);
             }
             return resp.clicked;
         }

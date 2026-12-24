@@ -547,6 +547,10 @@ namespace std::ui {
         // Starts a list for a screen of `size` pixels.
         void begin(vec2 size) mut;
 
+        // Draws `other` at `scale` times its size, moved by `offset`, inside the clip of this list: a screen laid out at
+        // its own size shown smaller in a tool. Boxes, outlines, shadows and texts scale with it.
+        void add_scaled(draw_list& other, f32 scale, vec2 offset) mut;
+
         // Clips what follows to `r` (and the clip before it) until pop_clip().
         void push_clip(rect r) mut;
         // Clips what follows to `r` alone, ignoring the clip before it (a popup beside another), until pop_clip().

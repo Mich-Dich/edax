@@ -104,6 +104,13 @@ namespace std::trace {
         void collect() mut;
         // Forgets everything collected (the sites stay known).
         void clear() mut;
+        // Takes in the records it was handed through the functions of std::trace::reader, without
+        // draining the recorder: for records that somebody else drained, or that come from a file.
+        // Lets no old data go.
+        void take_in() mut;
+        // Tells `r` the threads and sites known here. The recorder tells each of them once, to
+        // whoever drains then: a second collector that takes over starts with this.
+        void tell_names(mut std::trace::reader& r);
 
         std::span<lane> lanes();
         std::span<frame_mark> frames();

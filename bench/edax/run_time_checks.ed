@@ -1,0 +1,37 @@
+// `run_time check` with formatted messages at the start of small functions: a grid of tiles read and written
+// 120M times through functions that check their arguments.
+import std;
+
+struct grid {
+    std::darray<u16> tiles = default;
+    u32 width = 0;
+    u32 height = 0;
+
+    u16 at(u32 x, u32 y) {
+        run_time check (x < width && y < height) else f"tile ({x}, {y}) is outside of {width} x {height}";
+        return tiles[cast<usize>(y * width + x)];
+    }
+
+    void put(u32 x, u32 y, u16 tile) mut {
+        run_time check (x < width && y < height) else f"tile ({x}, {y}) is outside of {width} x {height}";
+        run_time check (tile < 1000) else f"tile {tile} is not in the atlas";
+        tiles[cast<usize>(y * width + x)] = tile;
+    }
+}
+
+i32 main() {
+    mut grid g = grid{ .width = 512, .height = 512 };
+    g.tiles.resize(512 * 512, 1);
+    mut u64 sum = 0;
+    for (u32 pass : 0..150) {
+        for (u32 y : 1..511) {
+            for (u32 x : 1..511) {
+                u16 around = g.at(x - 1, y) + g.at(x, y - 1);
+                g.put(x, y, (around + cast::truncate<u16>(x + pass)) % 1000);
+            }
+        }
+        sum += cast<u64>(g.at(pass, 300));
+    }
+    std::println(f"{sum}");
+    return 0;
+}

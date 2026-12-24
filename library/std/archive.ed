@@ -184,7 +184,7 @@ namespace std::archive {
         } else if compile_time (std::meta::is_struct<T>()) {
             mut bool all = true;
             for compile_time (std::meta::field f : std::meta::fields<T>()) {
-                if compile_time (!f.has<std::archive::skip>()) {
+                if compile_time (!f.has<std::archive::skip>() && !f.has<std::serialize::skip>()) {
                     compile_time type ft = f.type;
                     all = all && std::archive::supports<ft>();
                 }
@@ -274,7 +274,7 @@ namespace std::archive {
             out.write_u32(0);
             mut u32 count = 0;
             for compile_time (std::meta::field f : std::meta::fields<T>()) {
-                if compile_time (!f.has<std::archive::skip>()) {
+                if compile_time (!f.has<std::archive::skip>() && !f.has<std::serialize::skip>()) {
                     compile_time type ft = f.type;
                     if compile_time (!std::archive::supports<ft>()) {
                         std::compile_error(f"std::archive can't save the field '{f.name}' of '{std::type_name<T>()}': '{std::type_name<ft>()}' has no bytes of its own (views, references, raw pointers, classes without std::archive::archivable); mark the field @std::archive::skip, or give its type std::archive::archivable");
@@ -396,13 +396,14 @@ namespace std::archive {
                 u64 stored = in.read_u64()?;
                 mut std::archive::reader field_in = in.read_section()?;
                 for compile_time (std::meta::field f : std::meta::fields<T>()) {
-                    if compile_time (!f.has<std::archive::skip>()) {
+                    if compile_time (!f.has<std::archive::skip>() && !f.has<std::serialize::skip>()) {
                         compile_time type ft = f.type;
                         if compile_time (!std::archive::supports<ft>()) {
                             std::compile_error(f"std::archive can't load the field '{f.name}' of '{std::type_name<T>()}': '{std::type_name<ft>()}' has no bytes of its own (views, references, raw pointers, classes without std::archive::archivable); mark the field @std::archive::skip, or give its type std::archive::archivable");
                         } else {
                             compile_time u64 id = std::archive::name_hash(f.name);
-                            compile_time u64 old_id = if (f.has<std::archive::renamed>()) { std::archive::name_hash(f.annotation<std::archive::renamed>().expect("renamed").from) } else { id };
+                            compile_time u64 old_id = if (f.has<std::archive::renamed>()) { std::archive::name_hash(f.annotation<std::archive::renamed>().expect("renamed").from) }
+                                else if (f.has<std::serialize::renamed>()) { std::archive::name_hash(f.annotation<std::serialize::renamed>().expect("renamed").from) } else { id };
                             if (stored == id || stored == old_id) {
                                 std::archive::read_value(mut field_in, mut f.get(mut into))?;
                             }

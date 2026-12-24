@@ -1,0 +1,37 @@
+// RUN: edaxc run --mode=release %s
+// std::simd::blocks: full blocks are ordinary loads and stores, the last one and a block whose mask was changed
+// by hand only touch their active lanes; a block past the end of a shorter span panics.
+import std;
+
+void add_one(std::span<i32> from, std::span<mut i32> to) {
+    for (std::simd::block<4> at : std::simd::blocks<4>(from.length())) { to.store(at, from.load(at) + i32x4::splat(1)); }
+}
+
+i32 main() {
+    std::darray<i32> from = std::darray<i32>::from([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    mut std::darray<i32> to = default;
+    to.resize(12, -1);
+    add_one(from.as_span(), to.as_mut_span());
+    for (i32 v : to) { std::print(f"{v} "); }
+    std::println("");
+    for (usize n : 0..6) {
+        mut u32 blocks = 0;
+        mut usize lanes = 0;
+        for (std::simd::block<4> at : std::simd::blocks<4>(n)) {
+            blocks += 1;
+            lanes += at.active.count();
+            if (at.is_full() != (at.length() == 4)) { std::println("wrong"); }
+        }
+        std::print(f"{n}: {blocks} {lanes}, ");
+    }
+    std::println("");
+    mut std::simd::block<4> odd = std::simd::block<4>{ .start = 4, .count = 4, .active = i32x4::iota() > i32x4::splat(1) };
+    std::println(f"{from.as_span().load(odd).reduce_add()}");       // 7 + 8
+    to.as_mut_span().store(odd, i32x4::splat(0));
+    std::println(f"{to[4]} {to[5]} {to[6]} {to[7]}");
+    mut std::darray<i32> short = default;
+    short.resize(6, 0);
+    add_one(from.as_span(), short.as_mut_span());
+    std::println("not reached");
+    return 0;
+}

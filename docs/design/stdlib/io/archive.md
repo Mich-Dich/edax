@@ -2,6 +2,8 @@
 
 `std::archive` turns values into bytes and back, written with reflection: a type needs no code to be saved, and data outlives the code that wrote it. Saved games, editor files, network snapshots, and the entities of a world region ([`std::ecs`](../ecs/ecs.md) saves components with it) all use it.
 
+For an object with functions that saves and loads with the same calls, by keys, into these bytes or into YAML, see [Serializers](serialize.md): `std::serialize::binary` writes what `std::archive::save` writes for a struct, and each reads the other's files.
+
 ## Rules
 
 ### Saving and loading
@@ -43,6 +45,7 @@ std::archive::load(bytes.as_span(), mut back)?;
 ```edax
 @std::archive::renamed{ .from = "volume" } f32 loudness = 1.0;
 ```
+`@std::serialize::skip` and `@std::serialize::renamed` mean the same as `@std::archive::skip` and `@std::archive::renamed`, for every serializer; `std::archive` honours both pairs.
 
 **What can't be saved is a compile error naming the field:** views, references and raw pointers have no bytes of their own, and a class's private fields are hidden from reflection.
 ```

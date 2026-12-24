@@ -110,6 +110,62 @@ declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
 // Buffers and padding -------------------------------------------------------------------------
 
 const char* kBuffers = R"IR(
+; The buffer of an f-string can start in the function's frame: its first bytes follow the struct (a pointer to
+; them is never one of the heap's).
+define internal i1 @edax_buf_in_frame(ptr %b, ptr %data) alwaysinline {
+entry:
+  %first = getelementptr i8, ptr %b, i64 24
+  %same = icmp eq ptr %data, %first
+  ret i1 %same
+}
+
+define internal void @edax_buf_free(ptr %b) {
+entry:
+  %data = load ptr, ptr %b
+  %in_frame = call i1 @edax_buf_in_frame(ptr %b, ptr %data)
+  br i1 %in_frame, label %done, label %heap
+heap:
+  call void @free(ptr %data)
+  br label %done
+done:
+  ret void
+}
+
+; Room for `need` bytes in the buffer (more than it has).
+define internal void @edax_buf_grow(ptr %b, i64 %need) cold noinline {
+entry:
+  %datap = getelementptr inbounds %edax_buf, ptr %b, i32 0, i32 0
+  %lenp = getelementptr inbounds %edax_buf, ptr %b, i32 0, i32 1
+  %capp = getelementptr inbounds %edax_buf, ptr %b, i32 0, i32 2
+  %cap = load i64, ptr %capp
+  %dbl = mul i64 %cap, 2
+  %small = icmp ult i64 %dbl, 128
+  %floor = select i1 %small, i64 128, i64 %dbl
+  %tooSmall = icmp ult i64 %floor, %need
+  %newcap = select i1 %tooSmall, i64 %need, i64 %floor
+  %old = load ptr, ptr %datap
+  %in_frame = call i1 @edax_buf_in_frame(ptr %b, ptr %old)
+  %from = select i1 %in_frame, ptr null, ptr %old
+  %new = call ptr @realloc(ptr %from, i64 %newcap)
+  %failed = icmp eq ptr %new, null
+  br i1 %failed, label %oom, label %store
+oom:
+  %err = load ptr, ptr @stderr
+  call i64 @fwrite(ptr @edax_oom, i64 20, i64 1, ptr %err)
+  call void @edax_abort()
+  unreachable
+store:
+  store ptr %new, ptr %datap
+  store i64 %newcap, ptr %capp
+  br i1 %in_frame, label %bring, label %done
+bring:
+  %len = load i64, ptr %lenp
+  call void @llvm.memcpy.p0.p0.i64(ptr %new, ptr %old, i64 %len, i1 false)
+  br label %done
+done:
+  ret void
+}
+
 define internal void @edax_buf_put(ptr %b, ptr %s, i64 %n) {
 entry:
   %datap = getelementptr inbounds %edax_buf, ptr %b, i32 0, i32 0
@@ -121,23 +177,7 @@ entry:
   %grow = icmp ugt i64 %need, %cap
   br i1 %grow, label %resize, label %copy
 resize:
-  %dbl = mul i64 %cap, 2
-  %small = icmp ult i64 %dbl, 128
-  %floor = select i1 %small, i64 128, i64 %dbl
-  %tooSmall = icmp ult i64 %floor, %need
-  %newcap = select i1 %tooSmall, i64 %need, i64 %floor
-  %old = load ptr, ptr %datap
-  %new = call ptr @realloc(ptr %old, i64 %newcap)
-  %failed = icmp eq ptr %new, null
-  br i1 %failed, label %oom, label %store
-oom:
-  %err = load ptr, ptr @stderr
-  call i64 @fwrite(ptr @edax_oom, i64 20, i64 1, ptr %err)
-  call void @edax_abort()
-  unreachable
-store:
-  store ptr %new, ptr %datap
-  store i64 %newcap, ptr %capp
+  call void @edax_buf_grow(ptr %b, i64 %need)
   br label %copy
 copy:
   %data = load ptr, ptr %datap
@@ -312,6 +352,34 @@ single:
   store i8 %ch, ptr %out
   br label %done
 done:
+  ret void
+}
+
+; `{x}` of an integer of at most 64 bits, without a format: the magnitude in decimal, with a '-' when `neg`,
+; written where it stays. Never inlined: its digit loop would take registers from the loops of the code around it.
+define internal void @edax_fmt_dec(ptr %b, i64 %v, i1 %neg) noinline {
+entry:
+  %datap = getelementptr inbounds %edax_buf, ptr %b, i32 0, i32 0
+  %lenp = getelementptr inbounds %edax_buf, ptr %b, i32 0, i32 1
+  %capp = getelementptr inbounds %edax_buf, ptr %b, i32 0, i32 2
+  %n = call i64 @edax_digit_count(i64 %v)
+  %sign = zext i1 %neg to i64
+  %len = load i64, ptr %lenp
+  %cap = load i64, ptr %capp
+  %from = add i64 %len, %sign
+  %need = add i64 %from, %n
+  %grow = icmp ugt i64 %need, %cap
+  br i1 %grow, label %resize, label %write
+resize:
+  call void @edax_buf_grow(ptr %b, i64 %need)
+  br label %write
+write:
+  %data = load ptr, ptr %datap
+  %at = getelementptr i8, ptr %data, i64 %len
+  store i8 45, ptr %at   ; without a sign the first digit overwrites it
+  %digits = getelementptr i8, ptr %data, i64 %from
+  call void @edax_put_digits(ptr %digits, i64 %v, i64 %n)
+  store i64 %need, ptr %lenp
   ret void
 }
 
@@ -1127,7 +1195,7 @@ out:
   call i64 @fwrite(ptr %data, i64 1, i64 %len, ptr %f)
   br label %release
 release:
-  call void @free(ptr %data)
+  call void @edax_buf_free(ptr %b)
   store ptr null, ptr %datap
   store i64 0, ptr %lenp
   store i64 0, ptr %capp

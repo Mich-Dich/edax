@@ -1,0 +1,41 @@
+// Packed structs: 3M 14-byte file records (u32, u16 and u64 at unaligned offsets) written, changed in place
+// and summed, 20 passes; an aligned copy of each is hashed.
+import std;
+
+@std::layout{ .packed = true }
+struct record {
+    u32 id;
+    u16 kind;
+    u64 size;
+}
+
+@std::layout{ .align = 32 }
+struct wide_record {
+    u32 id = 0;
+    u16 kind = 0;
+    u64 size = 0;
+}
+
+i32 main() {
+    mut std::darray<record> records = default;
+    mut u32 seed = 12345;
+    for (u32 i : 0..3000000) {
+        seed = seed *% 1664525 +% 1013904223;
+        records.push(record{ .id = i, .kind = cast::truncate<u16>(seed >> 9), .size = cast<u64>(seed) * 3 });
+    }
+    mut u64 total = 0;
+    mut u64 hash = 0;
+    for (u32 pass : 0..20) {
+        for (mut record& r : records) {
+            r.size += cast<u64>(r.kind);
+            r.kind = r.kind ^ cast::truncate<u16>(r.id);
+            total += r.size;
+        }
+        for (record r : records) {
+            wide_record w = wide_record{ .id = r.id, .kind = r.kind, .size = r.size };
+            hash = (hash ^ w.size ^ cast<u64>(w.kind) ^ cast<u64>(w.id)) *% 1099511628211;
+        }
+    }
+    std::println(f"{total} {hash} {std::size_of<record>()} {std::align_of<wide_record>()}");
+    return 0;
+}

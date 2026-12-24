@@ -1,0 +1,37 @@
+// Recursive generators: a tree of 111111 nodes (ten children each) walked by a generator that boxes the
+// generator of every child (std::boxed_generator), 50 times.
+import std;
+
+struct node {
+    u32 value = 0;
+    std::darray<node> children = default;
+}
+
+node build(u32 depth, u32 value) {
+    mut node n = node{ .value = value };
+    if (depth > 0) {
+        for (u32 k : 0..10) { n.children.push(build(depth - 1, value * 10 + k)); }
+    }
+    return n;
+}
+
+generator<u32> walk(node& n) {
+    yield n.value;
+    for (node& c : n.children) {
+        for (u32 v : std::boxed_generator<u32>::make(walk(c))) { yield v; }
+    }
+}
+
+i32 main() {
+    node tree = build(5, 1);
+    mut u64 sum = 0;
+    mut u64 count = 0;
+    for (u32 pass : 0..50) {
+        for (u32 v : walk(tree)) {
+            sum += cast<u64>(v);
+            count += 1;
+        }
+    }
+    std::println(f"{sum} {count}");
+    return 0;
+}

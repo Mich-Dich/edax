@@ -1,0 +1,40 @@
+// The Edax standard library: module std::serialize (serialize.md). Saving and loading through an object with
+// functions: the same calls write values into a file or read them back, which way is said once, when the object is
+// made. The object writes its file when it is closed or goes out of scope.
+//
+//     struct window_settings { u32 width = 1280; u32 height = 720; bool vsync = true; @std::serialize::skip u64 frames = 0; }
+//
+//     void settings_file(std::filesystem::path& file, std::serialize::direction way, mut window_settings& window, mut f32& volume) {
+//         mut std::serialize::yaml settings = std::serialize::yaml::open(file, way);
+//         settings.object(mut window);                // every field of the struct, by reflection
+//         settings.entry("volume", mut volume);       // one value, by its key
+//     }
+//
+// Two serializers have the same functions: std::serialize::yaml (text a person can read and edit, module
+// std::serialize::yaml) and std::serialize::binary (the bytes of std::archive, module std::serialize::binary).
+// This module has what they share. It is loaded for programs that name std::serialize or std::archive.
+import std;
+
+namespace std::serialize {
+    // On a field: no serializer saves it (std::serialize::yaml, std::serialize::binary, std::archive), and it
+    // keeps its value when its struct is loaded.
+    annotation(std::meta::target::field)
+    struct skip { }
+
+    // On a field: what was saved while the field had the name `from` is read into it too.
+    annotation(std::meta::target::field)
+    struct renamed {
+        std::static_str from = "";
+    }
+
+    // Which way a serializer goes: its calls save their values, or load them.
+    enum direction : u8 {
+        save,
+        load,
+    }
+
+    // The name `object` saves a T under: its type's name without the namespaces before it (`game::window_settings`
+    // is "window_settings").
+    template<type T>
+    std::str name_of();
+}

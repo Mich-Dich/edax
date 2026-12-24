@@ -1,0 +1,65 @@
+// An interface template with default methods: sources of numbers behind source<u64>&, whose `skip` and
+// `next_or` defaults call `next` through the table; a wrapping source reads another through a box.
+import std;
+
+template<type T>
+interface source {
+    std::option<T> next() mut;
+    T next_or(T fallback) mut { return next().value_or(fallback); }
+    void skip(u32 count) mut {
+        for (u32 i : 0..count) { next(); }
+    }
+}
+
+struct counter : source<u64> {
+    u64 at = 0;
+    u64 end = 0;
+    std::option<u64> next() mut override {
+        if (at == end) { return std::none; }
+        at += 1;
+        return std::some(at);
+    }
+}
+
+struct random : source<u64> {
+    u64 state = 1;
+    u32 left = 0;
+    std::option<u64> next() mut override {
+        if (left == 0) { return std::none; }
+        left -= 1;
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        return std::some(state & 1023);
+    }
+    void skip(u32 count) mut override { left = if (count > left) { 0 } else { left - count }; }
+}
+
+struct every_other : source<u64> {
+    std::unique_ptr<source<u64>> from;
+    std::option<u64> next() mut override {
+        from->skip(1);
+        return from->next();
+    }
+}
+
+u64 drain(mut source<u64>& s) {
+    mut u64 sum = 0;
+    s.skip(3);
+    sum += s.next_or(7);
+    while (s.next() is std::some(v)) { sum += v; }
+    return sum + s.next_or(5);
+}
+
+i32 main() {
+    mut u64 total = 0;
+    for (u64 round : 0..60) {
+        mut std::darray<std::unique_ptr<source<u64>>> all = default;
+        all.push(std::unique_ptr<counter>::make(counter{ .end = 400000 + round }));
+        all.push(std::unique_ptr<random>::make(random{ .state = round + 1, .left = 400000 }));
+        all.push(std::unique_ptr<every_other>::make(every_other{ .from = std::unique_ptr<counter>::make(counter{ .end = 600000 }) }));
+        for (mut std::unique_ptr<source<u64>>& s : all) { total += drain(mut *s); }
+    }
+    std::println(f"{total}");
+    return 0;
+}

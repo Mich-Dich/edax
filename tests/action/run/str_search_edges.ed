@@ -1,0 +1,33 @@
+// RUN: edaxc run %s
+// str::rfind, count, replace and replace_first at the edges: needles of one byte, overlapping matches, matches at
+// both ends, a needle as long as the text or longer, bytes of UTF-8 characters.
+import std;
+
+void show(std::str text, std::str needle) {
+    std::print(f"{text.count(needle)}");
+    match (text.rfind(needle)) {
+        std::some(at) => std::print(f"@{at}"),
+        std::none => std::print("@-"),
+    }
+    std::println(f" [{text.replace(needle, "<>")}] [{text.replace_first(needle, "")}]");
+}
+
+i32 main() {
+    show("aaaa", "a");
+    show("aaaaa", "aa");
+    show("abcab", "ab");
+    show("abc", "abc");
+    show("abc", "abcd");
+    show("", "a");
+    show("xay", "ya");
+    show("grün, grau, grün", "ü");
+    show("one two one two one, a longer text than fits inside", "one");
+    mut std::darray<u16> numbers = default;
+    numbers.resize(3, 7);
+    numbers.resize(5, 9);
+    numbers.resize(4, 1);
+    std::darray<u16> copy = numbers.clone();
+    for (u16 v : copy) { std::print(f"{v} "); }
+    std::println(f"{copy.length()} {std::darray<u16>{}.clone().length()}");
+    return 0;
+}

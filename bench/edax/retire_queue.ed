@@ -1,0 +1,25 @@
+// std::retire_queue: 10M buffers of a class with a destructor kept until a counter three frames later says
+// they are free, 2000 to a frame.
+import std;
+
+static std::atomic<u64> freed = default;
+
+class buffer {
+    u64 id = 0;
+    std::unique_ptr<u64> memory;
+    ~buffer() { freed.fetch_wrapping_add(*memory & 1, std::memory_order::relaxed); }
+}
+
+i32 main() {
+    mut std::retire_queue<buffer> queue = std::retire_queue<buffer>::make();
+    mut u64 released = 0;
+    mut u64 most = 0;
+    for (u64 frame : 0..5000) {
+        for (u64 i : 0..2000) { queue.retire(buffer{ .id = i, .memory = std::unique_ptr<u64>::make(frame + i) }, frame + 3); }
+        most = most.max(cast::truncate<u64>(queue.length()));
+        released += cast::truncate<u64>(queue.release(frame));
+    }
+    released += cast::truncate<u64>(queue.release_all());
+    std::println(f"{released} {most} {freed.load(std::memory_order::relaxed)}");
+    return 0;
+}

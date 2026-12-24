@@ -1,0 +1,47 @@
+// A registry found by reflection: std::meta::functions_with collects 12 annotated functions, a text is
+// matched against their words and the function called, 20M times.
+import std;
+
+annotation(std::meta::target::function)
+struct command { std::static_str word; }
+
+struct shell { u64 state = 1; u64 ran = 0; }
+
+namespace commands {
+    @command{ .word = "add" }     void add(mut shell& s) { s.state = s.state +% 3; }
+    @command{ .word = "double" }  void twice(mut shell& s) { s.state = s.state *% 2; }
+    @command{ .word = "halve" }   void halve(mut shell& s) { s.state = s.state / 2 + 1; }
+    @command{ .word = "invert" }  void invert(mut shell& s) { s.state = ~s.state; }
+    @command{ .word = "reset" }   void reset(mut shell& s) { s.state = 17; }
+    @command{ .word = "rotate" }  void rotate(mut shell& s) { s.state = std::rotate_left(s.state, 7); }
+    @command{ .word = "shift" }   void shift(mut shell& s) { s.state = s.state >> 3; }
+    @command{ .word = "mask" }    void mask(mut shell& s) { s.state = s.state & 0xFFFFFFFFFFFF; }
+    @command{ .word = "mix" }     void mix(mut shell& s) { s.state = (s.state ^ (s.state >> 9)) *% 0x9E3779B97F4A7C15; }
+    @command{ .word = "next" }    void next(mut shell& s) { s.state = s.state +% 1; }
+    @command{ .word = "negate" }  void negate(mut shell& s) { s.state = 0 -% s.state; }
+    @command{ .word = "spread" }  void spread(mut shell& s) { s.state = s.state | (s.state << 1); }
+}
+
+bool run(mut shell& s, std::str word) {
+    for compile_time (std::meta::function f : std::meta::functions_with<command>()) {
+        if (word == f.annotation<command>().expect("annotated").word) {
+            f.call(mut s);
+            s.ran += 1;
+            return true;
+        }
+    }
+    return false;
+}
+
+i32 main() {
+    std::array<std::static_str, 14> words = ["add", "double", "halve", "invert", "reset", "rotate", "shift", "mask", "mix", "next", "negate", "spread", "help", "rotat"];
+    mut shell s = shell{};
+    mut u32 seed = 12345;
+    mut u64 unknown = 0;
+    for (u32 i : 0..20000000) {
+        seed = seed *% 1664525 +% 1013904223;
+        if (!run(mut s, words[cast<usize>((seed >> 12) % 14)])) { unknown += 1; }
+    }
+    std::println(f"{s.state} {s.ran} {unknown}");
+    return 0;
+}

@@ -1,0 +1,64 @@
+// std::serialize::binary: one function that saves and loads a game's file with calls (an object, single entries, a
+// section, a list with a function per item), 100,000 items, saved to bytes and loaded back, 5 times.
+import std;
+import std::serialize;
+import std::serialize::binary;
+
+struct settings {
+    u32  width = 1280;
+    u32  height = 720;
+    bool vsync = true;
+    f32  brightness = 1.0;
+}
+
+struct item {
+    std::string name = default;
+    u32         count = 0;
+    f32         weight = 0.0;
+    u64         owner = 0;
+}
+
+struct game {
+    settings          window = default;
+    f32               volume = 0.8;
+    std::string       player = default;
+    std::darray<item> items = default;
+}
+
+void game_file(mut std::serialize::binary& file, mut game& g) {
+    file.object(mut g.window);
+    file.entry("volume", mut g.volume);
+    file.section("world", [mut &g](mut std::serialize::binary& inside) {
+        inside.entry("player", mut g.player);
+        inside.list("items", mut g.items, [](mut std::serialize::binary& one, mut item& i) {
+            one.entry("name", mut i.name);
+            one.entry("count", mut i.count);
+            one.entry("weight", mut i.weight);
+            one.entry("owner", mut i.owner);
+        });
+    });
+}
+
+i32 main() {
+    mut game saved = game{ .player = std::string::from("someone"), .volume = 0.25, .window = settings{ .width = 1920 } };
+    for (u32 i : 0..100000) {
+        saved.items.push(item{ .name = std::format(f"item {i % 5000}"), .count = i % 99, .weight = cast::round<f32>(i % 64) * 0.25, .owner = cast<u64>(i) * 7 });
+    }
+    mut u64 check = 0;
+    for (u32 round : 0..5) {
+        mut std::serialize::binary out = std::serialize::binary::save_bytes();
+        game_file(mut out, mut saved);
+        std::darray<u8> bytes = out.bytes();
+        mut game back = default;
+        mut std::serialize::binary in = std::serialize::binary::load_bytes(bytes.as_span());
+        game_file(mut in, mut back);
+        if (!in.problems().is_empty() || back.player != saved.player) {
+            std::println("wrong");
+            return 1;
+        }
+        check += cast<u64>(back.window.width) + cast::truncate<u64>(back.volume * 100.0);
+        for (item& i : back.items) { check += cast<u64>(i.name.length()) + cast<u64>(i.count) + cast::truncate<u64>(i.weight * 4.0) + i.owner; }
+    }
+    std::println(f"{check}");
+    return 0;
+}

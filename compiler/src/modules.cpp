@@ -263,7 +263,8 @@ private:
         if (name == "std::text::scan") {
             return {"std::text::scanner", "std::text::problem", "std::text::value", "std::text::block", "std::text::entry", "std::text::read_blocks",
                     "std::text::write_blocks", "std::text::uncommented", "std::text::quoted", "std::text::unquoted", "std::text::words",
-                    "std::text::is_word", "std::text::is_number_start", "std::graph::", "std::ui::retained", "ui::retained::"};
+                    "std::text::is_word", "std::text::is_number_start", "std::graph::", "std::ui::retained", "ui::retained::",
+                    "std::serialize::yaml", "std::serialize::binary", "std::yaml"};
         }
         // Where each thread's pass goes (lanes of named parts), for programs that name it.
         if (name == "std::timing") return {"std::timing"};
@@ -294,7 +295,12 @@ private:
         // Undo and redo for a world, for programs that name it.
         if (name == "std::ecs::edit") return {"std::ecs::edit"};
         // Values as bytes; std::ecs saves and loads entities with it.
-        if (name == "std::archive") return {"std::archive", "std::ecs", "std::asset", "std::settings", "std::graph::", "std::ui::files"};
+        if (name == "std::archive") return {"std::archive", "std::ecs", "std::asset", "std::settings", "std::graph::", "std::ui::files", "std::serialize", "std::yaml"};
+        // Serializers as objects with functions (std::serialize::yaml, std::serialize::binary). What they share (the
+        // annotations std::archive honours too) comes with std::archive; each serializer for programs that name it.
+        if (name == "std::serialize") return {"std::serialize", "std::yaml", "std::archive", "std::ecs", "std::asset", "std::settings", "std::graph::", "std::ui::files"};
+        if (name == "std::serialize::yaml") return {"std::serialize::yaml", "std::yaml"};
+        if (name == "std::serialize::binary") return {"std::serialize::binary"};
         // Assets as files (kinds, handlers, factories, the registry), for programs that name it.
         if (name == "std::asset") return {"std::asset"};
         // Events: the bus, inboxes and the router, for programs that name them.

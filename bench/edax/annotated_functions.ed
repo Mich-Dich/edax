@@ -1,0 +1,73 @@
+// Annotations that generate and wrap: a counter wrapped around two functions called 60M times, and a type
+// whose generated method checks the @limits of its fields 20M times.
+import std;
+
+singleton counters stats;
+struct counters { u64 calls = 0; u64 sum = 0; }
+
+annotation(std::meta::target::function)
+struct counted {
+    u64 weight = 1;
+    wrap {
+        stats.calls += annotation.weight;
+        auto result = std::meta::wrapped_body();
+        stats.sum += cast<u64>(result);
+        return result;
+    }
+}
+
+annotation(std::meta::target::field)
+struct limits { i64 min = 0; i64 max = 100; }
+
+annotation(std::meta::target::type)
+struct validated {
+    generate {
+        u32 broken_fields() {
+            mut u32 broken = 0;
+            for compile_time (std::meta::field f : std::meta::fields<annotated>()) {
+                if compile_time (f.has<limits>()) {
+                    compile_time limits l = f.annotation<limits>().expect("has");
+                    i64 v = cast<i64>(f.get(this));
+                    if (v < l.min || v > l.max) { broken += 1; }
+                }
+            }
+            return broken;
+        }
+    }
+}
+
+@validated
+struct motor {
+    @limits{ .min = -1000, .max = 1000 } i32 rpm = 0;
+    @limits{ .max = 90 } u8 duty = 0;
+    u32 serial = 0;
+    @limits{ .min = -40, .max = 80 } i16 temperature = 0;
+}
+
+@counted
+@std::inline_never
+u32 mix(u32 x) {
+    if (x % 16 == 0) { return x >> 3; }
+    return (x ^ (x >> 15)) & 1023;
+}
+
+@counted{ .weight = 2 }
+@std::inline_never
+u32 fold(u32 x, u32 y) { return (x +% y) & 511; }
+
+i32 main() {
+    mut u32 seed = 12345;
+    mut u64 total = 0;
+    mut u64 broken = 0;
+    for (u32 i : 0..30000000) {
+        seed = seed *% 1664525 +% 1013904223;
+        total += cast<u64>(mix(seed)) + cast<u64>(fold(seed, i));
+    }
+    for (u32 i : 0..20000000) {
+        seed = seed *% 1664525 +% 1013904223;
+        motor m = motor{ .rpm = cast::truncate<i32>(seed >> 20) - 2048, .duty = cast::truncate<u8>(seed >> 9), .serial = i, .temperature = cast::truncate<i16>((seed >> 5) & 127) };
+        broken += cast<u64>(m.broken_fields());
+    }
+    std::println(f"{total} {stats.calls} {stats.sum} {broken}");
+    return 0;
+}

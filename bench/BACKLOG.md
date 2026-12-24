@@ -85,7 +85,7 @@ Status: **done** (in `bench/edax` and `bench/cpp`, or `bench/compile` for the co
 | 74 | Concurrency | `condition_variable_pingpong` | wake-up latency between two threads | std::condition_variable | done | 0.79x (cloud) |  |
 | 75 | Concurrency | `fiber_scheduler` | 100k fibers yielding to each other | Boost.Fiber | done | 1.9x (cloud) | switching is level in instructions (100M against Boost.Context's 85M); the time is mmap, mprotect and munmap per fiber stack (guard page) where Boost's fixedsize_stack is a malloc |
 | 76 | Concurrency | `thread_spawn` | create and join threads | std::thread | done | 1.06x (cloud) |  |
-| 77 | I/O and system | `logging` | std::log to a file sink | Boost.Log, std::format + fwrite | done | 4.60x (cloud) | the log thread hands written texts back to the logging threads (no free across threads), channels index with a mask; was 5.54x (cloud). 0.40x against Boost.Log. Left: the command is copied about 13 times per record |
+| 77 | I/O and system | `logging` | std::log to a file sink | Boost.Log, std::format + fwrite | done | 1.61x (cloud) | the log thread hands written texts back to the logging threads (no free across threads), channels index with a mask; the pattern is read once per sink and short texts need no heap memory; was 5.54x (cloud). 0.31x against Boost.Log. Left: the command is copied about 13 times per record |
 | 78 | I/O and system | `archive` | std::archive save and load | hand-written, Boost.Serialization | done | 1.57x (cloud) | the reader's and writer's small functions are inlined (27 % fewer instructions); 0.88x against Boost.Serialization. The format writes a name hash per field |
 | 79 | I/O and system | `file_read_big` | read a 1 GB file | std::ifstream, fread | done | 1.15x (cloud) | read_bytes reads straight into the array (it pushed byte by byte); was 2.6x |
 | 80 | I/O and system | `file_write_many` | 10k small files | std::filesystem, fwrite | done | 0.87x (cloud) |  |
@@ -138,7 +138,7 @@ Status: **done** (in `bench/edax` and `bench/cpp`, or `bench/compile` for the co
 | 127 | Engine-shaped workloads | `event_queue_deferred` | queued and cross-thread events (std::event::router) | a mutex queue with deques, entt::dispatcher | done | 0.62x (cloud) | events of up to 8 plain bytes travel inside the parcel (no heap block per event and inbox), parcels are borrowed on the way to the inboxes, the routes of the last four types are kept; was 5.79x (cloud). Left: 64-byte parcels, an atomic load and store per inbox and event |
 | 128 | Engine-shaped workloads | `frame_simulation` | ECS update, culling, sorting, command recording | the same frame in plain C++ | done | 0.71x (cloud) |  |
 | 129 | Compiler-side | `compile_time_script` | bench/compile_time.py: cold and warm builds | - | done (separate script) |  |  |
-| 130 | Compiler-side | `compile_hello` | cold and warm compile of a tiny program | g++ -O0 | done | 6.5x (cloud) | cold debug build |
+| 130 | Compiler-side | `compile_hello` | cold and warm compile of a tiny program | g++ -O0 | done | 2.4x (cloud) | cold debug build; was 7.7x: half of std::string and std::darray was compiled for std::trace's start |
 | 131 | Compiler-side | `compile_template_heavy` | many template instantiations | g++ -O0 | done | 0.52x (cloud) |  |
 | 132 | Compiler-side | `compile_std_only` | import and check the full std library | - | done |  | Edax only (`edaxc check`) |
 | 133 | Compiler-side | `incremental_rebuild` | one file touched in a 100-file project | g++ -O0 as make does it | done | 1.33x (cloud) | one of 100 modules changed; C++: that file compiled again and everything linked |
@@ -219,9 +219,53 @@ Status: **done** (in `bench/edax` and `bench/cpp`, or `bench/compile` for the co
 | 208 | Audio | `audio_bus_graph` | 64 voices into eight buses with a low-pass each, master soft-clipped, 100 s of audio in blocks of 256 | hand-written C++ | done | 0.98x (cloud) |  |
 | 209 | I/O and system | `config_files` | std::config: a file of 60 lines read, asked, changed, written as text, 30k times |  | done |  | no C++ version yet |
 | 210 | Language features | `closure_comparators` | 600k records sorted four times with sort_by and a closure that captures | std::sort with lambdas | done | 1.23x (cloud) | was 1.47x: std's sort made 30 % more comparisons than std::sort on input sorted by another key (pivot from nine samples now). The closure is still called, not inlined (always inlined: 1.15x) |
-| 211 | Language features | `generic_containers_user_types` | darray, hash_map and option of a user type with a destructor: moves, drops, clones | std::vector, std::unordered_map | planned |  |  |
-| 212 | Language features | `match_on_text` | a match over 40 texts (command names) against a chain of compares | std::unordered_map, if chain | planned |  |  |
+| 211 | Language features | `generic_containers_user_types` | darray, hash_map and option of a user type with a destructor: moves, drops, clones | std::vector, std::unordered_map | done | 0.87x (cloud) | was planned; the ids are scattered on both sides (std::hash of an integer is the integer, which suits ids in a row) |
+| 212 | Language features | `match_on_text` | a match over 40 texts, 200k names looked up 40 times | std::unordered_map, an if chain | done | 0.71x (cloud) |  |
 | 213 | Engine-shaped workloads | `narrowphase_sat` | 20M pairs of turned boxes through the separating axis test in 2D, the smallest overlap kept | hand-written C++ | done | 0.55x (cloud) | C++ takes the boxes by reference, Edax by value: look at the generated code |
+| 214 | Language features | `wide_integers` | 40M products of two u64 in a u128 (checked), 6M u128 divisions and remainders, 20M steps of a 64.64 fixed-point filter in i128 | unsigned __int128 (no checks) | done | 1.06x (cloud) |  |
+| 215 | Language features | `explicit_overflow` | std::checked_add/mul with `?`, std::saturating_add/sub/mul on 16-bit samples, wrapping operators in a hash; 1M values, 60 passes | __builtin_*_overflow, clamping | done | 1.12x (cloud) |  |
+| 216 | Language features | `cast_conversions` | cast::saturate, cast::checked, cast::truncate, cast::round and widening over 1M values, 60 passes | std::clamp, static_cast | done | 0.28x (cloud) |  |
+| 217 | Language features | `bit_casts` | std::bit_cast between floats, integers and an RGBA struct, 4M values, 20 passes | std::bit_cast | done | 0.56x (cloud) |  |
+| 218 | Language features | `text_chars` | str::chars of 2 MB of mixed UTF-8, each char in a class by a match over char ranges, cast::checked<char>, 40 passes | UTF-8 decoded by hand | done | 1.50x (cloud) |  |
+| 219 | Language features | `nested_patterns` | tuple, struct, range and guard patterns over 2M payload events, `is` with a guard, 25 passes | std::variant, get_if | done | 0.99x (cloud) |  |
+| 220 | Language features | `unions` | 4M unions of u32, f32 and four bytes written and read by a tag, 20 passes | a C++ union | done | 0.84x (cloud) |  |
+| 221 | Language features | `packed_structs` | 3M packed 14-byte records changed in place, copied to a 32-byte aligned struct, 20 passes | __attribute__((packed)), alignas | done | 0.64x (cloud) |  |
+| 222 | Language features | `inline_functions` | std::inline_function with 32 bytes of captures: 20M calls, 2M replaced | std::function | done | 0.49x (cloud) |  |
+| 223 | Language features | `dispatch_hints` | @std::dispatch_hint on 160M interface calls, nine tenths of one type | virtual calls, a typeid compare by hand | done | 0.88x (cloud) |  |
+| 224 | Language features | `interface_queries` | cast::dynamic from one interface to two others, 200k objects of four types, 25 passes | dynamic_cast across bases | done | 0.28x (cloud) |  |
+| 225 | Language features | `interface_templates` | an interface template with default methods, called through source<u64>& | a class template with virtual functions | done | 0.88x (cloud) |  |
+| 226 | Language features | `associated_types` | a filter over a map over a source, generic over `type element`, 200M elements | templates with nested using | done | 1.21x (cloud) | found a compiler bug (E6001 for `type element = S::element;` of a wrapped implementer), fixed |
+| 227 | Language features | `operator_interfaces` | bezier curves constrained on std::addable and std::multipliable over f32, a vector and a distinct type; `implement` of an interface; 40M evaluations | C++20 concepts | done | 0.91x (cloud) |  |
+| 228 | Language features | `checked_distinct_types` | 100M casts to two distinct types with a check | classes whose constructors test | done | 1.09x (cloud) |  |
+| 229 | Language features | `value_packs` | tensor<f32, 16, 24, 32> indexed by walking `usize... N`, a 3D blur, 6000 rounds | a template over size_t... | done | 0.33x (cloud) | was 14x: the panics of three checked additions made the index function too big to inline |
+| 230 | Language features | `call_site_parameters` | 100M calls with `compile_time` and `implicit std::call_site` parameters | std::source_location | done | 0.54x (cloud) |  |
+| 231 | Language features | `singletons` | 40M calls of free functions changing the fields of two singletons | namespace-scope objects | done | 0.83x (cloud) |  |
+| 232 | Language features | `boxed_generators` | a recursive generator over a tree of 111111 nodes, std::boxed_generator per node, 50 walks | C++20 coroutines | done | 1.03x (cloud) |  |
+| 233 | Language features | `run_time_checks` | `run_time check` with formatted messages in small accessors of a tile grid, 117M calls | if and abort | done | 1.02x (cloud) |  |
+| 234 | Language features | `annotated_functions` | 60M calls of functions with a `wrap` annotation, a `generate`d validator over 20M structs | written out by hand | done | 0.62x (cloud) |  |
+| 235 | Language features | `simd_multiversion` | @std::simd::multiversion with std::simd::blocks: a gain and an integer sum over 4096 values, 200k times | target_clones | done | 1.44x (cloud) | was 5.5x: every block was loaded and stored with a mask |
+| 236 | Language features | `float_modes` | @std::float_mode: sum, dot product and variance of 1M f32 reordered, 300 rounds | -fassociative-math per function | done | 0.93x (cloud) |  |
+| 237 | Language features | `float_methods` | floor, ceil, trunc, min, max, clamp, abs, sqrt, copysign, is_finite over 1M f32, 40 rounds; 40M mul_add | <cmath> | done | 1.05x (cloud) |  |
+| 238 | Language features | `view_structs` | a tokenizer in a view struct handing out tokens that borrow the text, 14 MB, 8 passes | std::string_view | done | 1.01x (cloud) |  |
+| 239 | Language features | `mutable_captures` | two lambdas with `[mut state = ...]` over 100M samples, retain with a counting predicate | mutable lambdas | done | 1.01x (cloud) |  |
+| 240 | Language features | `tuple_references` | a method returning a tuple of two field references, `for (auto (a, b) : list)` over 1M tuples, 60 passes | std::tuple of references, structured bindings | done | 1.20x (cloud) |  |
+| 241 | Language features | `derive_ordered` | @std::derive::ordered on a four-field struct: 20M compares, a sort of 1M, tree_map keys | a defaulted operator<=> | done | 0.87x (cloud) |  |
+| 242 | Language features | `loop_forms` | inclusive ranges, nested loops with break and continue, while, a darray walked by reference and taken apart by `move` | for, while | done | 0.85x (cloud) |  |
+| 243 | Language features | `take_and_replace` | std::take, std::replace and std::swap on fields, 20M operations | std::exchange, std::swap | done | 0.91x (cloud) |  |
+| 244 | Language features | `prefetch_lookups` | darray::prefetch: 24M scattered reads from 128 MB | __builtin_prefetch | done | 0.88x (cloud) |  |
+| 245 | Language features | `consuming_methods` | a builder moved through five `move` methods 10M times, 20M @std::must_consume tickets | rvalue-qualified methods | done | 0.42x (cloud) |  |
+| 246 | Language features | `list_literals` | arrays, spans and SIMD vectors written as lists of run-time values, 30M times | std::array, SSE | done | 0.83x (cloud) |  |
+| 247 | Language features | `any_references` | std::any_ref and std::any_mut through a table of function pointers, 60M times | void* with a type_info | done | 0.72x (cloud) |  |
+| 248 | Language features | `enum_names` | std::meta::name_of 24M times and from_name 6M times over an enum of 24 keys | a switch, a chain of compares | done | 0.98x (cloud) |  |
+| 249 | Language features | `runtime_type_info` | std::meta::find_type, field by name, writing through the offset, 40M times | a table written by hand | done | 0.42x (cloud) |  |
+| 250 | Language features | `command_registry` | std::meta::functions_with: 20M texts matched against 12 annotated functions and the function called | a table of names and function pointers | done | 0.52x (cloud) |  |
+| 251 | Strings and text | `text_replace` | str::replace, replace_first, count and rfind on 100k paths and a 4 MB text, 20 rounds | std::string::find in a loop | done | 0.99x (cloud) | was 1.5x |
+| 252 | Containers and algorithms | `stable_hash` | std::stable_hash: 60M steps, 4M names, a 16 MB buffer | FNV-1a by hand | done | 1.04x (cloud) |  |
+| 253 | Memory and ownership | `retire_queue` | std::retire_queue: 10M values of a class with a destructor, 2000 a frame, freed three frames later | std::deque | done | 0.64x (cloud) | was 1.66x: every release built the queue again |
+| 254 | Compiler-side | `compile_second_program` | cold build of compile/time_eval.ed after another program was built: the objects of std are in the cache | g++ -O0 | done | 0.95x (cloud) | std was compiled again for every program: its units carried the program's name; was 1.44x before programs without zones and heap memory were built without std::trace |
+| 255 | Containers and algorithms | `small_list_growth` | many small darrays pushed one by one from empty, some alive together | std::vector | done | 0.61x (cloud) | was 0.85x: small blocks grow with malloc and free, which glibc serves per thread, instead of realloc |
+| 256 | I/O and system | `serialize_yaml` | std::serialize::yaml: a scene of 20k entities to YAML text and back | libyaml, hand-written | done | 0.28x against libyaml, 5.6x against a reader of this one shape (cloud) | a tree of nodes in between, as libyaml's |
+| 257 | I/O and system | `serialize_binary` | std::serialize::binary: 100k items, a call per field, a section and a list | the same format by hand | done | 0.88x (cloud) |  |
 
 ## Coverage
 
@@ -229,45 +273,50 @@ Every part of the language and of std, and the benchmarks that time it.
 
 | Language feature | Benchmarks |
 |---|---|
-| Integers, checked arithmetic, division | `checked_math`, `overflow_checks_cost`, `integer_division`, `bit_builtins` |
-| Floats: f16, f8, f32, f64, f128 | `small_floats`, `float128`, `generic_math`, `particles` |
-| Casts | everywhere (`cast::round`, `cast::truncate`), `generic_math` |
-| Control flow, loops, recursion | `recursion`, `pattern_match_dense`, `auto_vectorize` |
-| Tuples and destructuring | `tuples_destructure` |
-| Structs, classes, destructors | `destructors_raii`, `move_heavy`, `unique_ptr_tree` |
+| Integers, checked arithmetic, division | `checked_math`, `overflow_checks_cost`, `integer_division`, `bit_builtins`, `wide_integers` (i128, u128), `explicit_overflow` (checked_, saturating_, wrapping) |
+| Floats: f16, f8, f32, f64, f128, their methods, @std::float_mode | `small_floats`, `float128`, `generic_math`, `particles`, `float_methods`, `float_modes` |
+| Casts, std::bit_cast | `cast_conversions`, `bit_casts`, `class_inheritance` and `interface_queries` (cast::dynamic) |
+| `char` and text literals | `text_chars`, `match_on_text` |
+| Control flow, loops, recursion | `loop_forms`, `recursion`, `pattern_match_dense`, `auto_vectorize` |
+| Tuples, destructuring, list literals | `tuples_destructure`, `tuple_references`, `list_literals` |
+| Structs, classes, destructors | `destructors_raii`, `move_heavy`, `unique_ptr_tree`, `generic_containers_user_types` |
+| Memory layout: @std::layout, unions | `packed_structs`, `unions` |
 | Inheritance, virtual functions, cast::dynamic | `class_inheritance`, `virtual_calls` |
-| Interfaces, static dispatch | `interface_static_dispatch`, `virtual_calls`, `variant_calls` |
-| Enums with payloads, match | `enum_payloads`, `pattern_match_dense`, `errors` |
-| Operators on user types | `operator_overloading` |
-| Distinct types | `distinct_types` |
+| Interfaces: static and dynamic dispatch, templates, default methods, `implement`, @std::dispatch_hint | `interface_static_dispatch`, `virtual_calls`, `variant_calls`, `interface_templates`, `interface_queries`, `operator_interfaces`, `dispatch_hints` |
+| Enums with payloads, match, `is`, nested patterns, guards | `enum_payloads`, `pattern_match_dense`, `nested_patterns`, `match_on_text`, `errors` |
+| Operators on user types | `operator_overloading`, `derive_ordered` |
+| Distinct types, also with a check | `distinct_types`, `checked_distinct_types` |
 | Options and niches | `option_niches`, `optional_chains` |
-| Ownership, moves, references | `move_heavy`, `unique_ptr_tree`, `weak_pointers`, `shared_pointers` |
-| Spans and slices | `span_slicing`, `binary_search` |
+| Ownership, moves, references, consuming methods, @std::must_consume, views | `move_heavy`, `unique_ptr_tree`, `weak_pointers`, `shared_pointers`, `consuming_methods`, `take_and_replace`, `view_structs` |
+| Singletons | `singletons` |
+| Spans, slices, prefetching | `span_slicing`, `binary_search`, `prefetch_lookups` |
 | Raw pointers, unsafe | `raw_pointers` |
-| Lambdas, captures, std::fn_ptr | `closures_capture`, `callbacks`, `function_pointers` |
-| Templates, parameter packs | `generic_math`, `parameter_packs`, `compile_template_heavy` |
-| Compile-time evaluation, reflection, derive | `compile_time_tables`, `compile_time_eval`, `reflection`, `derive_hash`, `format_custom` |
-| Generators, resumables (await) | `generators`, `coroutine_pipeline`, `resumable_await` |
+| Lambdas, captures, std::fn_ptr, std::inline_function | `closures_capture`, `callbacks`, `function_pointers`, `mutable_captures`, `inline_functions`, `closure_comparators` |
+| `compile_time` and `implicit` parameters, std::call_site | `call_site_parameters` |
+| Templates: packs, value packs, associated types, constraints | `generic_math`, `parameter_packs`, `value_packs`, `associated_types`, `operator_interfaces`, `compile_template_heavy` |
+| Compile-time evaluation, reflection, derive | `compile_time_tables`, `compile_time_eval`, `reflection`, `derive_hash`, `derive_ordered`, `format_custom`, `enum_names`, `command_registry` (functions_with), `runtime_type_info` (@std::reflect), `ecs_soa` (generated fields) |
+| Annotations of your own (`wrap`, `generate`) | `annotated_functions` |
+| Generators, resumables (await) | `generators`, `coroutine_pipeline`, `boxed_generators`, `resumable_await` |
 | Fibers | `fibers`, `fiber_scheduler` |
 | Thread-local and global variables | `thread_locals_globals` |
-| SIMD | `simd_explicit`, `auto_vectorize` |
-| Bounds and overflow checks | `bounds_checks_cost`, `overflow_checks_cost` |
+| SIMD | `simd_explicit`, `simd_multiversion` (blocks, multiversion), `auto_vectorize` |
+| Bounds and overflow checks, `run_time check` | `bounds_checks_cost`, `overflow_checks_cost`, `run_time_checks` |
 | C interop: extern(c), std::c_library | `extern_c_calls`, `c_library_calls` |
 | Errors: result and ? | `errors`, `optional_chains` |
-| Modules, build | `incremental_rebuild`, `compile_hello`, `compile_std_only`, `binary_size`, `startup_time` |
+| Modules, build | `incremental_rebuild`, `compile_hello`, `compile_second_program`, `compile_std_only`, `binary_size`, `startup_time` |
 
 | std module | Benchmarks |
 |---|---|
-| darray, array, bitset, span | `vec_push_sum`, `darray_ops`, `small_vector`, `bitset_sieve`, `span_slicing` |
-| string, str, format | `string_build`, `small_strings`, `string_ops`, `string_find`, `string_split_join`, `case_convert`, `utf8_decode`, `format`, `format_custom`, `number_format`, `number_parse`, `text_parse` |
+| darray, array, bitset, span | `vec_push_sum`, `darray_ops`, `small_list_growth`, `small_vector`, `bitset_sieve`, `span_slicing` |
+| string, str, format | `string_build`, `small_strings`, `string_ops`, `string_find`, `string_split_join`, `case_convert`, `utf8_decode`, `format`, `format_custom`, `number_format`, `number_parse`, `text_parse`, `text_chars`, `text_replace` |
 | hash_map, tree_map | `hash_int`, `hash_words`, `hash_map_erase`, `hash_map_big_values`, `hash_set_strings`, `hash_map_iterate`, `derive_hash`, `tree_map`, `lru_cache` |
 | sort, sort_by_key, algorithms | `sort`, `sort_by_key`, `stable_sort_records`, `sort_strings`, `top_k`, `set_operations`, `binary_search`, `select_median` |
-| handle_pool, versioned, uuid | `handles`, `versioned_reads`, `uuid_ops` |
+| handle_pool, retire_queue, versioned, uuid, any_ref, stable_hash | `handles`, `retire_queue`, `versioned_reads`, `uuid_ops`, `any_references`, `stable_hash` |
 | Allocators, arena, smart pointers | `arena_alloc`, `frame_alloc`, `pool_alloc`, `shared_pointers`, `weak_pointers`, `unique_ptr_tree` |
 | thread, atomic, mutex, rw_mutex, condition, channel, thread_pool, parallel | `atomic_counter`, `mutex_contention`, `rw_lock`, `condition_variable_pingpong`, `channels`, `mpmc_queue`, `spsc_ring`, `thread_spawn`, `thread_pool`, `parallel_for`, `parallel_reduce`, `parallel_sort`, `parallel_algorithms`, `task_graph` |
 | fiber | `fibers`, `fiber_scheduler` |
 | filesystem, process, env, time | `file_read_big`, `file_write_many`, `directory_walk`, `mmap_read`, `path_ops`, `path_normalize`, `process_spawn`, `env_and_time`, `time_zones_civil` |
-| args, archive, log, trace | `arguments`, `archive`, `logging`, `trace_zones` |
+| args, archive, serialize, log, trace | `arguments`, `archive`, `serialize_yaml`, `serialize_binary`, `logging`, `trace_zones` |
 | asset, event, fsm, ecs | `asset_load`, `events`, `event_queue_deferred`, `fsm_dispatch`, `ecs`, `ecs_soa`, `ecs_world`, `ecs_queries_mixed`, `ecs_structural_changes`, `frame_simulation` |
 | math, math::noise, math::ease, math::pack, math::random | `math_scene`, `matrix_multiply`, `quaternion_slerp`, `ray_triangle`, `frustum_culling`, `noise_generation`, `easing_curves`, `pack_unpack`, `random`, `bvh_build_and_query`, `collision_broadphase`, `mesh_processing`, `scene_graph_update` |
 | geometry | `geometry_bounds`, `depth_pyramid` |
@@ -298,7 +347,7 @@ The language is meant for engines and games, so every row here should have a ben
 | World generation | `tilemap_caves_flood`, `noise_generation`, `modeling_boolean`, `modeling_sdf_mesh`, `terrain_erosion` |
 | Networking | `network_snapshot_delta`, `pack_unpack` |
 | Scripting and tools | `graph_expressions`, `pattern_match_dense`, `ui_layout`, `ui_nodes`; planned `graph_flow_run`, `ecs_undo_history` |
-| Assets and saving | `asset_load`, `text_scan_blocks`, `archive`, `image_encode_png`, `qoi_encode_decode`; `name_interning`, `config_files`; planned `save_game_roundtrip` |
+| Assets and saving | `asset_load`, `text_scan_blocks`, `archive`, `serialize_yaml`, `serialize_binary`, `image_encode_png`, `qoi_encode_decode`; `name_interning`, `config_files`; planned `save_game_roundtrip` |
 | Frame and threads | `frame_simulation`, `frame_alloc`, `task_graph`, `thread_pool`, `worker_thread_jobs`, `fiber_scheduler`, `events`, `event_queue_deferred`; planned `frame_fork_join` |
 | Audio | `mixer_voices`, `effects_chain`, `spatial_audio`, `resample`, `audio_bus_graph` |
 

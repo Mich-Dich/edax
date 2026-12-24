@@ -1,0 +1,294 @@
+// The Edax standard library: module std::serialize::binary. Its interface is documented in the header.
+
+namespace std::serialize {
+    // The entries of one level of loaded bytes (a struct as std::archive stores it: how many fields, then for each
+    // the hash of its name, its length and its bytes): each entry's hash and where its bytes are
+    private struct binary_level {
+        std::darray<u64>                            names = default;
+        std::darray<usize>                          from = default;
+        std::darray<usize>                          to = default;
+    }
+
+    // The level that starts at `bytes[at]`, `at` moved behind it. None when the bytes end before it does
+    private std::option<std::serialize::binary_level> level_at(std::span<u8> bytes, mut usize& at) {
+        mut std::archive::reader in = std::archive::reader::of(bytes.slice(at, bytes.length()));
+        mut std::serialize::binary_level level = default;
+        u32 count = match (in.read_u32()) {
+            std::ok(stored) => stored,
+            std::error(_) => return std::none,
+        };
+        for (u32 number : 0..count) {
+            u64 name = match (in.read_u64()) {
+                std::ok(stored) => stored,
+                std::error(_) => return std::none,
+            };
+            u64 length = match (in.read_u64()) {
+                std::ok(stored) => stored,
+                std::error(_) => return std::none,
+            };
+            usize starts = at + (bytes.length() - at - in.remaining());
+            if (cast<u64>(in.remaining()) < length) { return std::none; }
+            match (in.read_bytes(cast::truncate<usize>(length))) {
+                std::ok(_) => { },
+                std::error(_) => return std::none,
+            }
+            level.names.push(name);
+            level.from.push(starts);
+            level.to.push(starts + cast::truncate<usize>(length));
+        }
+        at = bytes.length() - in.remaining();
+        return std::some(move level);
+    }
+
+    class binary {
+        static std::serialize::binary save(std::filesystem::path& file) {
+            mut std::serialize::binary made = std::serialize::binary{ .going = std::serialize::direction::save, .written_to = std::some(file.clone()) };
+            made.open_level();
+            return made;
+        }
+
+        static std::serialize::binary load(std::filesystem::path& file) {
+            mut std::serialize::binary made = std::serialize::binary{ .going = std::serialize::direction::load, .written_to = std::some(file.clone()) };
+            match (std::filesystem::read_bytes(file)) {
+                std::ok(stored) => { made.take_in(stored.as_span()); },
+                std::error(why) => {
+                    made.found.push(std::text::problem::at(0, std::format(f"{file.as_str()} can't be read: {why}").as_str()));
+                    made.levels.push(std::serialize::binary_level{});
+                },
+            }
+            return made;
+        }
+
+        static std::serialize::binary open(std::filesystem::path& file, std::serialize::direction way) {
+            return match (way) {
+                std::serialize::direction::save => std::serialize::binary::save(file),
+                std::serialize::direction::load => std::serialize::binary::load(file),
+            };
+        }
+
+        static std::serialize::binary save_bytes() {
+            mut std::serialize::binary made = std::serialize::binary{ .going = std::serialize::direction::save };
+            made.open_level();
+            return made;
+        }
+
+        static std::serialize::binary load_bytes(std::span<u8> stored) {
+            mut std::serialize::binary made = std::serialize::binary{ .going = std::serialize::direction::load };
+            made.take_in(stored);
+            return made;
+        }
+
+        bool saving() { return going == std::serialize::direction::save; }
+
+        template<type T>
+        void entry(std::str key, mut T& value) mut {
+            if (going == std::serialize::direction::save) {
+                out.write_u64(std::archive::name_hash(key));
+                usize at = out.begin_section();
+                out.write(value);
+                out.end_section(at);
+                counts[counts.length() - 1] += 1;
+                return;
+            }
+            match (this.find(key)) {
+                std::some(index) => {
+                    std::serialize::binary_level& level = levels[levels.length() - 1];
+                    if compile_time (std::is_integer<T>() || std::is_float<T>() || std::is_same<T, bool>() || std::is_same<T, char>()) {
+                        // (a number has its size: bytes of another length were saved as something else)
+                        if (level.to[index] - level.from[index] != std::size_of<T>()) {
+                            found.push(std::text::problem::at(0, std::format(f"{key}: the bytes are no {std::type_name<T>()} ([{level.to[index] - level.from[index]}] bytes, not [{std::size_of<T>()}])").as_str()));
+                            return;
+                        }
+                    }
+                    mut std::archive::reader in = std::archive::reader::of(loaded.as_span().slice(level.from[index], level.to[index]));
+                    match (in.read(mut value)) {
+                        std::ok(_) => { },
+                        std::error(why) => { found.push(std::text::problem::at(0, std::format(f"{key}: the bytes are no {std::type_name<T>()} ({why})").as_str())); },
+                    }
+                },
+                std::none => { },
+            }
+        }
+
+        template<type T>
+        void object(mut T& value) mut {
+            this.entry(std::serialize::name_of<T>(), mut value);
+        }
+
+        template<type T>
+        void fields(mut T& value) mut {
+            for compile_time (std::meta::field member : std::meta::fields<T>()) {
+                if compile_time (!member.has<std::serialize::skip>() && !member.has<std::archive::skip>()) {
+                    // (loading: found by its name, or by the name it had)
+                    compile_time std::static_str name_before = if (member.has<std::serialize::renamed>()) { member.annotation<std::serialize::renamed>().expect("renamed").from }
+                        else if (member.has<std::archive::renamed>()) { member.annotation<std::archive::renamed>().expect("renamed").from } else { member.name };
+                    if (going == std::serialize::direction::load && !this.has(member.name)) { this.entry(name_before, mut member.get(mut value)); }
+                    else { this.entry(member.name, mut member.get(mut value)); }
+                }
+            }
+        }
+
+        template<type F>
+        void section(std::str name, F inside) mut {
+            if (going == std::serialize::direction::save) {
+                out.write_u64(std::archive::name_hash(name));
+                usize at = out.begin_section();
+                this.open_level();
+                inside(mut this);
+                this.close_level();
+                out.end_section(at);
+                counts[counts.length() - 1] += 1;
+                return;
+            }
+            mut std::serialize::binary_level section_level = default;
+            match (this.find(name)) {
+                std::some(index) => {
+                    mut usize at = levels[levels.length() - 1].from[index];
+                    match (std::serialize::level_at(loaded.as_span().slice(0, levels[levels.length() - 1].to[index]), mut at)) {
+                        std::some(read) => { section_level = move read; },
+                        std::none => { found.push(std::text::problem::at(0, std::format(f"{name}: the bytes are no section (they end too early)").as_str())); },
+                    }
+                },
+                std::none => { },
+            }
+            levels.push(move section_level);
+            inside(mut this);
+            levels.pop();
+        }
+
+        template<type E, type F>
+        void list(std::str key, mut std::darray<E>& items, F each) mut {
+            if (going == std::serialize::direction::save) {
+                out.write_u64(std::archive::name_hash(key));
+                usize at = out.begin_section();
+                out.write_u64(cast<u64>(items.length()));
+                for (mut E& item : items) {
+                    this.open_level();
+                    each(mut this, mut item);
+                    this.close_level();
+                }
+                out.end_section(at);
+                counts[counts.length() - 1] += 1;
+                return;
+            }
+            match (this.find(key)) {
+                std::some(index) => {
+                    usize ends = levels[levels.length() - 1].to[index];
+                    mut usize at = levels[levels.length() - 1].from[index];
+                    mut std::archive::reader in = std::archive::reader::of(loaded.as_span().slice(at, ends));
+                    u64 count = match (in.read_u64()) {
+                        std::ok(stored) => stored,
+                        std::error(_) => {
+                            found.push(std::text::problem::at(0, std::format(f"{key}: the bytes are no list (they end too early)").as_str()));
+                            return;
+                        },
+                    };
+                    at += 8;
+                    items.clear();
+                    for (u64 number : 0..count) {
+                        match (std::serialize::level_at(loaded.as_span().slice(0, ends), mut at)) {
+                            std::some(read) => { levels.push(move read); },
+                            std::none => {
+                                found.push(std::text::problem::at(0, std::format(f"{key}: the list's bytes end at its item [{number}] of [{count}]").as_str()));
+                                return;
+                            },
+                        }
+                        mut E item = std::archive::fresh<E>();
+                        each(mut this, mut item);
+                        items.push(move item);
+                        levels.pop();
+                    }
+                },
+                std::none => { },
+            }
+        }
+
+        bool has(std::str key) { return this.find(key).is_some(); }
+
+        std::span<std::text::problem> problems() { return found.as_span(); }
+
+        std::darray<u8> bytes() {
+            if (going == std::serialize::direction::load) { return loaded.clone(); }
+            // (the counts of the levels still open are written into a copy: the serializer goes on after this)
+            mut std::darray<u8> so_far = std::darray<u8>::from(out.bytes());
+            for (usize level : 0..counts.length()) {
+                u32 count = counts[level];
+                unsafe { std::raw::copy(std::raw::address_of(mut so_far[counts_at[level]]), cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(count)), 4); }
+            }
+            return so_far;
+        }
+
+        std::result<void, std::text::problem> close() mut {
+            if (!closed && going == std::serialize::direction::save) {
+                match (written_to) {
+                    std::some(to) => {
+                        std::darray<u8> all = this.bytes();
+                        match (std::filesystem::write_bytes(to, all.as_span())) {
+                            std::ok(_) => { },
+                            std::error(why) => { found.push(std::text::problem::at(0, std::format(f"{to.as_str()} can't be written: {why}").as_str())); },
+                        }
+                    },
+                    std::none => { },
+                }
+            }
+            closed = true;
+            if (found.is_empty()) { return std::ok(); }
+            return std::error(std::text::problem::at(found[0].line, found[0].message.as_str()));
+        }
+
+        ~binary() {
+            if (!closed) { _ = this.close(); }
+        }
+
+        // (saving) A level starts: its count of entries, written when it closes
+        void open_level() mut {
+            counts_at.push(out.length());
+            counts.push(0);
+            out.write_u32(0);
+        }
+
+        void close_level() mut {
+            usize at = counts_at.pop().expect("the level that was opened");
+            out.patch_u32(at, counts.pop().expect("the level that was opened"));
+        }
+
+        // (loading) Where the entry `key` is in the level that is open; none without it
+        std::option<usize> find(std::str key) {
+            if (going == std::serialize::direction::save) { return std::none; }
+            u64 name = std::archive::name_hash(key);
+            std::serialize::binary_level& level = levels[levels.length() - 1];
+            for (usize index : 0..level.names.length()) {
+                if (level.names[index] == name) { return std::some(index); }
+            }
+            return std::none;
+        }
+
+        // `stored` becomes what is loaded from; bytes that are no entries leave nothing to load and a problem
+        void take_in(std::span<u8> stored) mut {
+            loaded = std::darray<u8>::from(stored);
+            mut usize at = 0;
+            if (!stored.is_empty()) {
+                match (std::serialize::level_at(loaded.as_span(), mut at)) {
+                    std::some(read) => {
+                        levels.push(move read);
+                        return;
+                    },
+                    std::none => { found.push(std::text::problem::at(0, "the bytes are not what std::serialize::binary or std::archive saved (they end too early)")); },
+                }
+            }
+            levels.push(std::serialize::binary_level{});
+        }
+
+        std::serialize::direction                   going = std::serialize::direction::save;
+        std::option<std::filesystem::path>          written_to = std::none;
+        // saving: the bytes so far, and for every level that is open where its count of entries stands and what it is
+        std::archive::writer                        out = std::archive::writer::make();
+        std::darray<usize>                          counts_at = default;
+        std::darray<u32>                            counts = default;
+        // loading: the file's bytes, and the entries of the level that is open and of the ones it is in
+        std::darray<u8>                             loaded = default;
+        std::darray<std::serialize::binary_level>   levels = default;
+        std::darray<std::text::problem>             found = default;
+        bool                                        closed = false;
+    }
+}

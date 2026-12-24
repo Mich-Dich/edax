@@ -1,0 +1,39 @@
+// RUN: edaxc run %s
+import std;
+
+// std::ui::fonts keeps what ASCII characters take (advance and kerning): the same numbers as asking the
+// fonts, for every pair and for characters outside ASCII.
+i32 main() {
+    std::ui::fonts kept = std::ui::fonts::make();
+    std::array<std::text::font, 3> asked = [std::text::font::default_sans(), std::text::font::default_sans_semibold(),
+        std::text::font::default_mono()];
+    std::array<std::ui::font_face, 3> faces = [std::ui::font_face::regular, std::ui::font_face::semibold, std::ui::font_face::mono];
+    mut std::darray<char> all = default;
+    for (u32 c : 32..127) { all.push(cast::checked<char>(c).value_or('?')); }
+    std::array<char, 4> beyond = ['ä', '·', '€', 'Ω'];
+    for (char c : beyond) { all.push(c); }
+    for (usize k : 0..3) {
+        mut u32 kerned = 0;
+        mut u32 wrong = 0;
+        for (char c : all) {
+            u16 glyph = asked[k].glyph_index(c);
+            if (kept.advance(faces[k], '\0', c, 13.0) != asked[k].advance(glyph) * 13.0) { wrong += 1; }
+            for (char before : all) {
+                f32 closer = asked[k].kerning(asked[k].glyph_index(before), glyph);
+                if (closer != 0.0) { kerned += 1; }
+                if (kept.advance(faces[k], before, c, 13.0) != (asked[k].advance(glyph) + closer) * 13.0) { wrong += 1; }
+            }
+        }
+        std::println(f"{faces[k]}: kerned pairs {kerned > 0}, wrong {wrong}");
+    }
+
+    // a list of plain values is copied in one piece, others one by one
+    std::darray<std::math::vec3> points = std::darray<std::math::vec3>::from([std::math::vec3::make(1.0, 2.0, 3.0), std::math::vec3::make(4.0, 5.0, 6.0)]);
+    mut std::darray<std::math::vec3> twice = points.clone();
+    twice.append(points.as_span());
+    mut std::darray<std::string> names = std::darray<std::string>::from([std::string::from("a"), std::string::from("b")]);
+    std::darray<std::string> more = names.clone();
+    names.append(more.as_span());
+    std::println(f"{twice.length()} points, the last ({twice[3].x}, {twice[3].y}, {twice[3].z}); {names.length()} names, the last {names[3].as_str()}");
+    return 0;
+}

@@ -1,0 +1,54 @@
+// Generic maths constrained on operators (std::addable, std::multipliable) and an interface added to a type
+// with `implement`: bezier curves over f32, a 2D vector and a distinct type, 40M evaluations each.
+import std;
+
+struct vec2 {
+    f32 x = 0.0;
+    f32 y = 0.0;
+    vec2 operator+(vec2& o) { return vec2{ .x = x + o.x, .y = y + o.y }; }
+    vec2 operator*(f32 k) { return vec2{ .x = x * k, .y = y * k }; }
+}
+
+@std::derive::arithmetic
+distinct type meters = f32;
+
+interface measured { f32 size(); }
+
+implement measured for vec2 {
+    f32 size() override { return this.x * this.x + this.y * this.y; }
+}
+
+template<type V : std::addable<V> & std::multipliable<f32>>
+V bezier(V a, V b, V c, V d, f32 t) {
+    f32 s = 1.0 - t;
+    return a * (s * s * s) + b * (3.0 * s * s * t) + c * (3.0 * s * t * t) + d * (t * t * t);
+}
+
+template<type M : measured>
+f32 total_size(std::span<M> items) {
+    mut f32 sum = 0.0;
+    for (M& m : items) { sum += m.size(); }
+    return sum;
+}
+
+i32 main() {
+    mut f32 plain = 0.0;
+    mut meters length = cast<meters>(0.0);
+    mut std::darray<vec2> points = std::darray<vec2>::with_capacity(1000);
+    mut f32 sizes = 0.0;
+    for (u32 round : 0..40000) {
+        f32 k = cast::round<f32>(round % 17);
+        points.clear();
+        for (u32 i : 0..1000) {
+            f32 t = cast::round<f32>(i) * 0.001;
+            plain += bezier(0.0f32, k, 2.0f32, 1.0f32, t);
+            length += bezier(cast<meters>(k), cast<meters>(3.0), cast<meters>(1.0), cast<meters>(2.0), t);
+            points.push(bezier(vec2{ .x = k }, vec2{ .x = 1.0, .y = 2.0 }, vec2{ .x = 3.0, .y = k }, vec2{ .x = 1.0, .y = 1.0 }, t));
+        }
+        sizes += total_size(points.as_span());
+        plain *= 0.5;
+        length *= 0.5;
+    }
+    std::println(f"{cast::truncate<i64>(plain * 100.0)} {cast::truncate<i64>(cast<f32>(length) * 100.0)} {cast::truncate<i64>(sizes)}");
+    return 0;
+}

@@ -1,0 +1,7 @@
+exit: 0
+--- stdout
+regular: kerned pairs true, wrong 0
+semibold: kerned pairs true, wrong 0
+mono: kerned pairs false, wrong 0
+4 points, the last (4.0, 5.0, 6.0); 4 names, the last b
+--- stderr

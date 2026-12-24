@@ -1,0 +1,11 @@
+exit: 0
+--- stdout
+0 0
+-1 -2 released 2, 4 left
+-3 -7 released 2, 4 left
+-4 -5 released 2, 2 left
+-6 -8 released 2, 0 left
+-9 released 1, 1 left
+-10 
+<no newline at end>
+--- stderr

@@ -1,0 +1,54 @@
+// Value packs: tensor<f32, 16, 24, 32> with offsets worked out by walking `usize... N`, a 3D blur over it
+// and a sum through three indexes, 6000 rounds.
+import std;
+
+template<usize... N>
+usize product() {
+    mut usize p = 1;
+    for compile_time (usize n : N) { p *= n; }
+    return p;
+}
+
+template<type T, usize... N>
+struct tensor {
+    std::darray<T> data = default;
+
+    void fill(T value) mut {
+        data.clear();
+        data.resize(product<N...>(), value);
+    }
+
+    usize offset(std::array<usize, 3>& at) {
+        mut usize out = 0;
+        mut usize k = 0;
+        for compile_time (usize n : N) {
+            out = out * n + at[k];
+            k += 1;
+        }
+        return out;
+    }
+}
+
+i32 main() {
+    mut tensor<f32, 16, 24, 32> a = tensor<f32, 16, 24, 32>{};
+    mut tensor<f32, 16, 24, 32> b = tensor<f32, 16, 24, 32>{};
+    a.fill(0.0);
+    b.fill(0.0);
+    for (usize i : 0..a.data.length()) { a.data[i] = cast::round<f32>(cast::truncate<u32>(i * 7919 % 1000)); }
+    mut f64 total = 0.0;
+    for (u32 round : 0..6000) {
+        for (usize z : 1..15) {
+            for (usize y : 1..23) {
+                for (usize x : 1..31) {
+                    f32 sum = a.data[a.offset([z, y, x])] * 0.4 + (a.data[a.offset([z - 1, y, x])] + a.data[a.offset([z + 1, y, x])]
+                        + a.data[a.offset([z, y - 1, x])] + a.data[a.offset([z, y + 1, x])] + a.data[a.offset([z, y, x - 1])] + a.data[a.offset([z, y, x + 1])]) * 0.1;
+                    b.data[b.offset([z, y, x])] = sum;
+                }
+            }
+        }
+        std::swap(mut a, mut b);
+        total += cast<f64>(a.data[a.offset([7, 11, 13])]);
+    }
+    std::println(f"{cast::truncate<i64>(total * 1000.0)}");
+    return 0;
+}

@@ -74,6 +74,7 @@ std::trace::frame();                                        // once per frame, a
   - the first copy makes the *hub* and announces it in `EDAX_TRACE_HUB` (pid, a stamp of the process image, address);
   - the others find it there, and a fork or exec doesn't take a stale one;
   - `enable()` in any copy switches every copy.
+  - a binary that has nothing to record (no zone, no heap memory it counts, no collector) is built without its copy: hello stays small.
 - **A plugin's records may point at its texts.** Unloading a plugin (`~std::plugin_library`) first copies the texts of records not yet drained (`std::trace::release_library`), and frees its threads' rings once drained.
 - **A thread that ends** leaves its ring to be drained, then freed.
 

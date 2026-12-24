@@ -1,0 +1,19 @@
+// std::stable_hash (FNV-1a, the same in every run): 60M integers in one step each, 100k names of 20 to 40
+// bytes 40 times, and one 16 MB buffer.
+import std;
+
+i32 main() {
+    mut u64 h = std::stable_hash::start;
+    for (u32 i : 0..60000000) { h = std::stable_hash::step(h, cast<u64>(i)); }
+    mut std::darray<std::string> names = default;
+    for (u32 i : 0..100000) { names.push(std::format(f"textures/deck_planks_{i * 7919}.ktx2")); }
+    for (u32 round : 0..40) {
+        for (std::string& n : names) { h ^= std::stable_hash::of_text(n); }
+    }
+    mut std::darray<u8> bytes = default;
+    bytes.resize(16000000, 7);
+    for (usize i : 0..bytes.length()) { bytes[i] = cast::truncate<u8>(i * 31); }
+    h = std::stable_hash::bytes(h, bytes.as_span());
+    std::println(f"{h:x}");
+    return 0;
+}

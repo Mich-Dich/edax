@@ -1,0 +1,48 @@
+// @std::dispatch_hint on calls through an interface: 1M entities in random order, nine tenths of one type,
+// 80 passes of two calls each.
+import std;
+
+interface component {
+    u64 update(u64 frame) mut;
+    u64 weight();
+}
+
+struct mover : component {
+    u64 at = 0;
+    u64 speed = 1;
+    u64 update(u64 frame) mut override { at = (at + speed * frame) & 0xFFFFF; return at; }
+    u64 weight() override { return at & 7; }
+}
+
+struct spinner : component {
+    u64 angle = 0;
+    u64 update(u64 frame) mut override { angle = (angle ^ frame) + 3; return angle & 255; }
+    u64 weight() override { return 2; }
+}
+
+struct timer : component {
+    u64 left = 1000;
+    u64 update(u64 frame) mut override { left = if (left == 0) { 1000 } else { left - 1 }; return left; }
+    u64 weight() override { return left % 3; }
+}
+
+i32 main() {
+    mut std::darray<std::unique_ptr<component>> all = default;
+    mut u32 seed = 12345;
+    for (u32 i : 0..1000000) {
+        seed = seed *% 1664525 +% 1013904223;
+        u32 r = (seed >> 12) % 20;
+        if (r == 0) { all.push(std::unique_ptr<spinner>::make(spinner{ .angle = cast<u64>(i) })); }
+        else if (r == 1) { all.push(std::unique_ptr<timer>::make(timer{ .left = cast<u64>(i % 1000) })); }
+        else { all.push(std::unique_ptr<mover>::make(mover{ .speed = cast<u64>(r) })); }
+    }
+    mut u64 total = 0;
+    for (u64 frame : 0..80) {
+        for (mut std::unique_ptr<component>& c : all) {
+            total += @std::dispatch_hint<mover> c->update(frame);
+            total += @std::dispatch_hint<mover> c->weight();
+        }
+    }
+    std::println(f"{total}");
+    return 0;
+}

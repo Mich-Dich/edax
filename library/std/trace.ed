@@ -290,23 +290,52 @@ namespace std::trace {
         }
     }
 
+    // The digits at `at` as a number; `at` is behind them then. Every program that allocates connects at
+    // its start, so the announcement is read and written without std::string's and parse's code.
+    private unsafe u64 read_number(std::raw_ptr<u8> text, mut usize& at) {
+        mut u64 value = 0;
+        while (true) {
+            u8 c = *text.offset(at);
+            if (c < 48 || c > 57) { return value; }
+            value = value *% 10 +% cast<u64>(c - 48);
+            at += 1;
+        }
+    }
+
+    // Writes `value` in decimal at `at`: the position behind it.
+    private unsafe usize write_number(std::raw_ptr<mut u8> text, usize at, u64 value) {
+        mut usize digits = 1;
+        mut u64 rest = value / 10;
+        while (rest != 0) {
+            digits += 1;
+            rest = rest / 10;
+        }
+        mut u64 left = value;
+        mut usize i = at + digits;
+        while (i > at) {
+            i -= 1;
+            std::raw::write(text.offset(i), cast::truncate<u8>(48 + left % 10));
+            left = left / 10;
+        }
+        return at + digits;
+    }
+
     // The hub another copy of std in this process image made: from EDAX_TRACE_HUB
     // ("<pid>:<image stamp>:<address>").
     private usize hub_from_environment() {
         unsafe {
-            std::raw_ptr<u8> value = getenv(c"EDAX_TRACE_HUB");
-            if (!value) { return 0; }
-            mut usize length = 0;
-            while (*value.offset(length) != 0 && length < 64) { length += 1; }
-            std::str text = std::raw::str_from(value, length);
-            std::darray<std::str> parts = text.split(':');
-            if (parts.length() != 3) { return 0; }
-            std::option<i64> pid = parts[0].parse<i64>();
-            std::option<u64> stamp = parts[1].parse<u64>();
-            std::option<u64> address = parts[2].parse<u64>();
-            if (pid.is_none() || stamp.is_none() || address.is_none()) { return 0; }
-            if (pid.expect("is_some") != cast<i64>(getpid()) || stamp.expect("is_some") != image_stamp()) { return 0; }
-            usize found = cast::truncate<usize>(address.expect("is_some"));
+            std::raw_ptr<u8> text = getenv(c"EDAX_TRACE_HUB");
+            if (!text) { return 0; }
+            mut usize at = 0;
+            u64 pid = read_number(text, mut at);
+            if (*text.offset(at) != 58) { return 0; }   // ':'
+            at += 1;
+            u64 stamp = read_number(text, mut at);
+            if (*text.offset(at) != 58) { return 0; }
+            at += 1;
+            usize found = cast::truncate<usize>(read_number(text, mut at));
+            if (*text.offset(at) != 0) { return 0; }
+            if (pid != cast::saturate<u64>(getpid()) || stamp != image_stamp()) { return 0; }
             if (found == 0 || (*hub_at(found)).magic != hub_magic) { return 0; }
             return found;
         }
@@ -325,10 +354,14 @@ namespace std::trace {
                 .texts = cast::reinterpret<std::raw_ptr<mut std::raw_ptr<mut trace_text>>>(calloc(1024, 8)),
             });
             usize address = cast::reinterpret<usize>(hub);
-            mut std::string text = std::format(f"{getpid()}:{image_stamp()}:{address}");
-            text.push('\0');
-            std::str value = text;
-            setenv(c"EDAX_TRACE_HUB", value.as_ptr(), 1);
+            mut std::array<u8, 64> buffer = default;   // three numbers of at most 20 digits, two ':' and the end
+            std::raw_ptr<mut u8> text = cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut buffer));
+            mut usize at = write_number(text, 0, cast::saturate<u64>(getpid()));
+            std::raw::write(text.offset(at), 58);   // ':'
+            at = write_number(text, at + 1, image_stamp());
+            std::raw::write(text.offset(at), 58);
+            write_number(text, at + 1, cast<u64>(address));
+            setenv(c"EDAX_TRACE_HUB", text, 1);
             return address;
         }
     }
@@ -341,9 +374,9 @@ namespace std::trace {
         mut usize found = hub_from_environment();
         if (found == 0) { found = make_hub(); }
         if (found == 0) { return 0; }
-        match (hub_address.compare_exchange(0, found, std::memory_order::acquire_release, std::memory_order::acquire)) {
-            std::ok(_) => {},
-            std::error(first) => { return first; },   // another thread of this copy connected first
+        mut usize first = 0;
+        if (!unsafe { std::raw::atomic_compare_exchange(cast::reinterpret<std::raw_ptr<mut usize>>(std::raw::address_of(hub_address)), std::raw::address_of(mut first), found, std::memory_order::acquire_release, std::memory_order::acquire, false) }) {
+            return first;   // another thread of this copy connected first
         }
         unsafe {
             std::raw_ptr<mut trace_hub> hub = hub_at(found);

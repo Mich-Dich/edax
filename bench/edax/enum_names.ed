@@ -1,0 +1,42 @@
+// Enums and their names: std::meta::name_of and from_name over an enum of 24 keys, and its tag,
+// 24M times each way.
+import std;
+
+enum key : u16 {
+    space = 32, comma = 44, minus = 45, enter = 257, tab, backspace, insert, delete_key, right, left, down, up,
+    page_up, page_down, home, end_key, caps_lock = 280, scroll_lock, num_lock, print_screen, pause, f1 = 290, f2, f3,
+}
+
+// The key with this tag, found by walking the enum's alternatives at compile time.
+std::option<key> key_of(u16 tag) {
+    for compile_time (std::meta::alternative a : std::meta::alternatives<key>()) {
+        if (cast<u16>(a.make()) == tag) { return std::some(a.make()); }
+    }
+    return std::none;
+}
+
+i32 main() {
+    mut std::darray<key> keys = default;
+    mut u32 seed = 12345;
+    while (keys.length() < 4096) {
+        seed = seed *% 1664525 +% 1013904223;
+        if (key_of(cast::truncate<u16>((seed >> 16) % 300)) is std::some(k)) { keys.push(k); }
+    }
+    mut u64 letters = 0;
+    mut u64 tags = 0;
+    mut u64 found = 0;
+    for (u32 pass : 0..6000) {
+        for (key k : keys) {
+            std::static_str name = std::meta::name_of(k);
+            letters += cast<u64>(cast::truncate<u32>(name.length()));
+            tags += cast<u64>(cast<u16>(k));
+        }
+        if (pass % 4 == 0) {
+            for (key k : keys) {
+                if (std::meta::from_name<key>(std::meta::name_of(k)) is std::some(back)) { found += cast<u64>(cast<u16>(back)); }
+            }
+        }
+    }
+    std::println(f"{letters} {tags} {found}");
+    return 0;
+}

@@ -31,7 +31,7 @@ python3 bench/run.py [--edaxc build/compiler/edaxc] [--runs 3] [filter...]
 - [BACKLOG.md](BACKLOG.md) lists every benchmark with its status, and its Coverage section maps each
   language feature and std module to the benchmarks that time it.
 
-Requirements: a C++20 compiler; optionally `libabsl-dev`, `libboost-dev`, `libjpeg-dev`, `zlib1g-dev`, EnTT (`libentt-dev`) and GLM
+Requirements: a C++20 compiler; optionally `libabsl-dev`, `libboost-dev`, `libjpeg-dev`, `zlib1g-dev`, `libyaml-dev`, EnTT (`libentt-dev`) and GLM
 (`libglm-dev`); for the last two, `EDAX_BENCH_INCLUDE` can name folders that have `entt/entt.hpp` and
 `glm/glm.hpp` instead.
 
@@ -41,6 +41,7 @@ Requirements: a C++20 compiler; optionally `libabsl-dev`, `libboost-dev`, `libjp
 | `hash_words` | `hash_map<string, u32>`: count 2M words drawn from 50k distinct ones |
 | `hash_text_lengths` | `std::hash` of text: 20M keys of 8 bytes, 8M of 24 and 2M of 200 (C++: `std::hash<std::string_view>`, another hash function: output not compared) |
 | `small_vector` | 200k lists of 0–12 `u32` (most within 8), built and summed, 20 rounds; Edax: an inline-storage list written in the benchmark (C++: `std::vector`, `boost::container::small_vector<_, 8>`, `absl::InlinedVector<_, 8>`) |
+| `small_list_growth` | 3M times a `darray` of 0–39 and one of 0–12 numbers pushed one by one from empty; 1M numbers pushed onto 50,000 lists that stay alive, 10 times (C++: `std::vector`) |
 | `deque_queue` | 30M pushes at the back, 2 of 3 followed by a pop at the front; Edax: a growable ring on a `darray` (C++: `std::deque`, `boost::circular_buffer_space_optimized`) |
 | `priority_queue` | Dijkstra on a 1000x1000 grid, weights 1–9, lazy deletion; Edax: a binary heap on a `darray` (C++: `std::priority_queue`, `boost::heap::d_ary_heap` with 4 children) |
 | `flat_map` | a sorted-array map: 30k random inserts, 10M lookups (half hits); Edax: two `darray`s with binary search (C++: the same on `std::vector` with `std::lower_bound`; `boost::container::flat_map`) |
@@ -56,6 +57,48 @@ Requirements: a C++20 compiler; optionally `libabsl-dev`, `libboost-dev`, `libjp
 | `handles` | `std::handle_pool`: 1M inserts, half removed, 500k more, 10M lookups (a third stale) (C++: a slot map written by hand) |
 | `lru_cache` | an LRU cache of 100k over 300k keys, 10M accesses; Edax: `hash_map` plus a list in arrays (C++: `std::list` + `std::unordered_map`; `boost::intrusive::list` + `boost::unordered_flat_map`) |
 | `gap_buffer` | 5M inserts and 1M deletes at a wandering cursor, the same gap buffer in both languages |
+| `wide_integers` | 40M products of two u64 in a u128 (checked), 6M u128 divisions and remainders, 20M steps of a 64.64 fixed-point filter in i128 (C++: unsigned __int128 (no checks)) |
+| `explicit_overflow` | std::checked_add/mul with `?`, std::saturating_add/sub/mul on 16-bit samples, wrapping operators in a hash; 1M values, 60 passes (C++: __builtin_*_overflow, clamping) |
+| `cast_conversions` | cast::saturate, cast::checked, cast::truncate, cast::round and widening over 1M values, 60 passes (C++: std::clamp, static_cast) |
+| `bit_casts` | std::bit_cast between floats, integers and an RGBA struct, 4M values, 20 passes (C++: std::bit_cast) |
+| `text_chars` | str::chars of 2 MB of mixed UTF-8, each char in a class by a match over char ranges, cast::checked<char>, 40 passes (C++: UTF-8 decoded by hand) |
+| `match_on_text` | a match over 40 texts, 200k names looked up 40 times (C++: std::unordered_map, an if chain) |
+| `nested_patterns` | tuple, struct, range and guard patterns over 2M payload events, `is` with a guard, 25 passes (C++: std::variant, get_if) |
+| `unions` | 4M unions of u32, f32 and four bytes written and read by a tag, 20 passes (C++: a C++ union) |
+| `packed_structs` | 3M packed 14-byte records changed in place, copied to a 32-byte aligned struct, 20 passes (C++: __attribute__((packed)), alignas) |
+| `inline_functions` | std::inline_function with 32 bytes of captures: 20M calls, 2M replaced (C++: std::function) |
+| `dispatch_hints` | @std::dispatch_hint on 160M interface calls, nine tenths of one type (C++: virtual calls, a typeid compare by hand) |
+| `interface_queries` | cast::dynamic from one interface to two others, 200k objects of four types, 25 passes (C++: dynamic_cast across bases) |
+| `interface_templates` | an interface template with default methods, called through source<u64>& (C++: a class template with virtual functions) |
+| `associated_types` | a filter over a map over a source, generic over `type element`, 200M elements (C++: templates with nested using) |
+| `operator_interfaces` | bezier curves constrained on std::addable and std::multipliable over f32, a vector and a distinct type; `implement` of an interface; 40M evaluations (C++: C++20 concepts) |
+| `checked_distinct_types` | 100M casts to two distinct types with a check (C++: classes whose constructors test) |
+| `value_packs` | tensor<f32, 16, 24, 32> indexed by walking `usize... N`, a 3D blur, 6000 rounds (C++: a template over size_t...) |
+| `call_site_parameters` | 100M calls with `compile_time` and `implicit std::call_site` parameters (C++: std::source_location) |
+| `singletons` | 40M calls of free functions changing the fields of two singletons (C++: namespace-scope objects) |
+| `boxed_generators` | a recursive generator over a tree of 111111 nodes, std::boxed_generator per node, 50 walks (C++: C++20 coroutines) |
+| `run_time_checks` | `run_time check` with formatted messages in small accessors of a tile grid, 117M calls (C++: if and abort) |
+| `annotated_functions` | 60M calls of functions with a `wrap` annotation, a `generate`d validator over 20M structs (C++: written out by hand) |
+| `simd_multiversion` | @std::simd::multiversion with std::simd::blocks: a gain and an integer sum over 4096 values, 200k times (C++: target_clones) |
+| `float_modes` | @std::float_mode: sum, dot product and variance of 1M f32 reordered, 300 rounds (C++: -fassociative-math per function) |
+| `float_methods` | floor, ceil, trunc, min, max, clamp, abs, sqrt, copysign, is_finite over 1M f32, 40 rounds; 40M mul_add (C++: <cmath>) |
+| `view_structs` | a tokenizer in a view struct handing out tokens that borrow the text, 14 MB, 8 passes (C++: std::string_view) |
+| `mutable_captures` | two lambdas with `[mut state = ...]` over 100M samples, retain with a counting predicate (C++: mutable lambdas) |
+| `tuple_references` | a method returning a tuple of two field references, `for (auto (a, b) : list)` over 1M tuples, 60 passes (C++: std::tuple of references, structured bindings) |
+| `derive_ordered` | @std::derive::ordered on a four-field struct: 20M compares, a sort of 1M, tree_map keys (C++: a defaulted operator<=>) |
+| `loop_forms` | inclusive ranges, nested loops with break and continue, while, a darray walked by reference and taken apart by `move` (C++: for, while) |
+| `take_and_replace` | std::take, std::replace and std::swap on fields, 20M operations (C++: std::exchange, std::swap) |
+| `prefetch_lookups` | darray::prefetch: 24M scattered reads from 128 MB (C++: __builtin_prefetch) |
+| `consuming_methods` | a builder moved through five `move` methods 10M times, 20M @std::must_consume tickets (C++: rvalue-qualified methods) |
+| `list_literals` | arrays, spans and SIMD vectors written as lists of run-time values, 30M times (C++: std::array, SSE) |
+| `any_references` | std::any_ref and std::any_mut through a table of function pointers, 60M times (C++: void* with a type_info) |
+| `enum_names` | std::meta::name_of 24M times and from_name 6M times over an enum of 24 keys (C++: a switch, a chain of compares) |
+| `runtime_type_info` | std::meta::find_type, field by name, writing through the offset, 40M times (C++: a table written by hand) |
+| `command_registry` | std::meta::functions_with: 20M texts matched against 12 annotated functions and the function called (C++: a table of names and function pointers) |
+| `text_replace` | str::replace, replace_first, count and rfind on 100k paths and a 4 MB text, 20 rounds (C++: std::string::find in a loop) |
+| `stable_hash` | std::stable_hash: 60M steps, 4M names, a 16 MB buffer (C++: FNV-1a by hand) |
+| `retire_queue` | std::retire_queue: 10M values of a class with a destructor, 2000 a frame, freed three frames later (C++: std::deque) |
+| `generic_containers_user_types` | 500k objects of a class with a destructor and a `clone()` pushed, moved into a `hash_map`, taken out, cloned and dropped, 6 rounds (C++: `std::vector`, `std::unordered_map`) |
 | `sort` | sort 2M pseudo-random `u32` |
 | `sort_by_key` | stable sort of 500k records by a key |
 | `string_build` | 5M appends, plus many short strings |
@@ -75,6 +118,8 @@ Requirements: a C++20 compiler; optionally `libabsl-dev`, `libboost-dev`, `libjp
 | `shared_pointers` | 1000 `std::shared_ptr<u64>`, each cloned and released 10000 times (C++: `std::shared_ptr`, `boost::shared_ptr`; both with a second thread started, so the counts are atomic) |
 | `events` | `std::event::bus` with 100 handlers, 1M events (C++: a vector of `std::function`; Boost.Signals2) |
 | `archive` | `std::archive`: 200k records with a string saved and loaded 5 times (C++: fields copied by hand; Boost.Serialization binary archive). Edax's archive is self-describing (field name hashes, so changed structs still load); the other two are not |
+| `serialize_yaml` | `std::serialize::yaml`: a scene of 20,000 entities saved as YAML text and loaded back, 5 times (C++: libyaml with its tree of nodes; by hand for this one shape, without a tree). |
+| `serialize_binary` | `std::serialize::binary`: 100,000 items saved with one call per field, in a section and a list, and loaded back, 5 times (C++: the same format by hand) |
 | `checked_math` | 10M `i32`, 10 passes of multiply, add, subtract with overflow checks (C++: `__builtin_*_overflow`; Boost.SafeNumerics `safe<int64_t>`; `unchecked`: plain C++ without checks, shown but not counted as the fastest) |
 | `thread_pool` | `std::thread_pool::reduce_chunks` over 50M `f64`, 10 times (C++: one `std::thread` per CPU; Boost.Asio `thread_pool`) |
 | `random` | 50M `f32` in [0, 1) from `std::math::random` (PCG32); C++ uses Mersenne Twister (`std::mt19937`, Boost.Random), so only the mean is compared |
@@ -212,6 +257,86 @@ The `ecs` row's gap to g++ (loops over `vec3` columns) depends on the size of th
 entities, where the arrays stay in the cache, the same three loops take 3.8 s in LLVM's code (Edax,
 clang++) and 11.4 s in g++'s for 100 000 frames; only with a million entities, when memory is the
 limit, g++ is ahead (1.2 s against 1.65 s for 400 frames).
+
+## Small programs built without tracing, formatting without the heap, growing small lists (2026-12-24)
+
+Cloud, 2 cores, GCC 14 `-O2`, LLVM 20, best of 7:
+
+| benchmark | Edax before | after | C++ | why it was slow |
+|---|---|---|---|---|
+| `compile_hello` | 0.285 | 0.080 | 0.033 | hello was built with std::trace's start, which used half of std::string, std::darray and `str::parse` |
+| `compile_second_program` | 0.140 | 0.099 | 0.105 | the same, and std's method templates were checked in every program |
+| `small_list_growth` (new) | 0.70 | 0.47 | 0.83 | glibc's `realloc` doesn't look at the blocks it keeps ready per thread |
+| `text_parse` | 0.092 | 0.077 | 0.18 | the same |
+| `string_split_join` | 0.60 | 0.50 | 0.66 | the same, and `std::format` |
+| `format` | 0.096 | 0.078 | 0.29 | every f-string took a block of the heap for its text and gave it back |
+| `number_format` | 0.047 | 0.042 | 0.087 | as `format` |
+| `logging` | 0.18 | 0.15 | 0.10 | as `format`; the log thread read the pattern's text again for every record |
+
+- **`std::trace` only starts in programs that have something to record** (`trace_start_` in `llvm_backend.cpp`): zones, heap
+  memory (its counters) or a collector. Hello has none of them. Its announcement in `EDAX_TRACE_HUB`, three numbers, is
+  written and read without `std::string`, `std::darray` and `str::parse` now, which every debug program had to compile
+  (`trace.ed`). Hello is 3 units instead of 29; other programs build about 0.08 s faster the first time.
+- **Std's method templates are not checked by themselves** (`check.cpp`, `defer_std`), only their instances, as std's other
+  templates already were. A method with a `std::call_site` is one. `edaxc check` of hello: 71 ms before, 55 ms now.
+- **An f-string's text starts in the function's frame** (168 bytes, `new_buffer`) in optimized code; only a longer one takes heap
+  memory. In unoptimized code every f-string would have a place of its own in the frame, so it stays on the heap there.
+- **`{x}` of an integer without a format** is written straight into the text (`edax_fmt_dec`), not into a buffer that is
+  padded and copied. It must stay a call: inlined, its loop took registers from the loops around it
+  (`explicit_overflow` 12 % slower).
+- **Blocks of up to 1024 bytes grow with a new block** (`resize_block` in `std.ed`), larger ones with `realloc`, which can
+  often extend them where they are.
+- **Channels** store the mask of a power-of-two capacity. The test for one is a single instruction only with
+  `popcnt`, which the default CPU level doesn't have; `mpmc_queue` runs 42 % fewer instructions. Its time is the cache
+  lines the threads fight over, and stays.
+- **`std::event::router`** finds the route of an event in four places by the address of its type. Two types with the same place threw
+  each other out for every event, in one build and not in the next. A type has two possible places now.
+- **`serialize_yaml`** (new) is 3.5x faster than libyaml, which makes the same tree. The hand-written C++ side knows only this one
+  shape and makes no tree (5.6x). **`serialize_binary`** (new) is level with the same format written by hand.
+- **Left:** cold `compile_hello` is 55 ms of reading and checking std and 20 ms of linking. 18 ms of that is checking destructors,
+  operators and overrides of std's types that hello never uses: code generation reaches them without a call the
+  checker sees, so they can only wait once the checker records which types a program uses.
+- **Callgrind counts of programs that poll are chance:** valgrind runs one thread at a time, and `event_queue_deferred` waits
+  for two others (0.5 to 42 billion instructions). `--fair-sched=yes` gives the same number every time.
+
+## Every language feature timed; small checked functions inlined, whole SIMD blocks, std's objects shared (2026-12-24)
+
+42 new benchmarks for what nothing timed: 128-bit integers, `checked_` and `saturating_` arithmetic, every cast,
+characters, text and nested patterns, unions, packed structs, interface templates and queries, associated types, value
+packs, distinct types with a check, call sites, singletons, annotations that wrap and generate, multiversion SIMD, float
+modes, views, consuming methods and more (the Coverage section of [BACKLOG.md](BACKLOG.md) has them all), and one for the
+compiler (`compile_second_program`). They found one compiler bug (below) and five parts far behind C++.
+
+Cloud, 2 cores, GCC 14 `-O2`, LLVM 20, old and new edaxc run in turns:
+
+| benchmark | Edax before | after | C++ | why it was slow |
+|---|---|---|---|---|
+| `value_packs` | 0.54 | 0.017 | 0.068 | an index function with three checked additions was a call |
+| `simd_multiversion` | 0.51 | 0.14 | 0.10 | every block of std::simd::blocks went through a mask, a branch per lane without AVX |
+| `text_replace` | 0.50 | 0.30 | 0.32 | no room asked for in advance, `rfind` compared at every place |
+| `retire_queue` | 0.31 | 0.18 | 0.21 | every release moved the whole queue |
+| `path_ops` | 0.19 | 0.12 | 0.50 | as `value_packs` |
+| `network_snapshot_delta` | 0.25 | 0.20 | 0.21 | as `value_packs` (0.63x the instructions) |
+| `closure_comparators` | 0.32 | 0.28 | 0.25 | the closure is inlined into the sort now (0.66x the instructions) |
+| `gap_buffer` | 0.14 | 0.13 | 0.11 | as `value_packs` (0.78x the instructions) |
+| `compile_second_program` | 0.31 | 0.15 | 0.13 | std was compiled again for every program (two small programs share 24 of 31 units; two large ones 12 of 74, as a unit holds just what the program uses) |
+
+- **Failure paths don't count for the size of a function** (`FailurePathsAreFree`, `llvm_backend.cpp`). Every checked
+  operation ends in a block that builds a panic. LLVM's inliner priced those calls like code that runs. They cost
+  nothing now for functions of up to 64 instructions. The price: release builds take about 15 % more CPU time and code
+  grows by 6 % (nine larger programs of this folder; debug and development builds don't change). A limit of 48 costs
+  10 % and 4 %, but then closures in sorts, `gap_buffer` and `view_structs` gain nothing.
+- **What that does to other functions:** a slow path that now fits is inlined too, and can push its caller over the
+  limit. `std::string::push_str` lost its place in loops that way (`string_build` 3.4x slower) until `grow_to` was
+  marked `@std::inline_never`, as `darray::grow` is. That is the thing to look for when a benchmark gets slower.
+- **Times on the cloud machine vary by 10 to 20 %.** Whether something changed was decided by the machine code (108 of 233
+  benchmarks compile to the same) and by instructions counted with callgrind.
+- **Not improved:** `logging` (it hands each record to another thread, the C++ side writes on one),
+  `ecs_structural_changes` (the C++ side flips a bit), `recursion`, `overflow_checks_cost`, `fixed_arrays_stencil`,
+  `boids_spatial_grid`, `flow_field_crowd`, `ray_triangle` (what is left are checks the language promises),
+  `compile_hello` (its cold build compiles the parts of std that `println` needs).
+- `std::hash` scatters ids that lie in a row, `std::unordered_map` keeps them in a row: with ids 0, 1, 2, ... in a large map
+  C++ was 2.5x faster in `generic_containers_user_types`. Both sides use scattered ids.
 
 ## More areas (2026-12-10): media, logging, arguments, concurrency, memory, errors
 

@@ -1,0 +1,47 @@
+// Singletons: free functions changing the fields of module-level objects (a counter table, a hash map and a
+// darray), 40M calls, and one function returning a reference into a field.
+import std;
+
+struct registry {
+    std::array<u64, 64> hits = default;
+    std::darray<u64>    order = default;
+    std::hash_map<u32, u64> sums = default;
+    u64 calls = 0;
+}
+
+struct settings {
+    u64 scale = 3;
+    usize limit = 1000;
+}
+
+singleton registry state;
+singleton settings config = settings{ .limit = 4096 };
+
+@std::inline_never
+void record(u32 key, u64 value) {
+    state.calls += 1;
+    state.hits[cast<usize>(key & 63)] += value * config.scale;
+    if (state.order.length() < config.limit) { state.order.push(value); }
+}
+
+mut u64& sum_of(u32 key) { return state.sums.get_or_insert(key, 0); }
+
+void retune(u64 round) { config.scale = 1 + round % 5; }
+
+i32 main() {
+    mut u32 seed = 12345;
+    for (u64 round : 0..40) {
+        retune(round);
+        for (u32 i : 0..1000000) {
+            seed = seed *% 1664525 +% 1013904223;
+            record(seed >> 20, cast<u64>(seed >> 25));
+            if (i % 8 == 0) { sum_of(seed >> 24) += 1; }
+        }
+    }
+    mut u64 total = state.calls;
+    for (u64 h : state.hits) { total = total *% 31 +% h; }
+    for (u64 v : state.order) { total += v; }
+    for (u32 k : 0..256) { total = total *% 31 +% sum_of(k); }
+    std::println(f"{total} {state.order.length()}");
+    return 0;
+}

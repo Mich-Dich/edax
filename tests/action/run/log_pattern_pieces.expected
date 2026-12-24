@@ -1,0 +1,18 @@
+exit: 0
+--- stdout
+ => ''
+plain => 'plain'
+{message} => 'text'
+{level}|{level:<7}|{level:>7}|{level:^7}|{level:7}|{level:2}|{level:}|{level:<} => 'WARN|WARN   |   WARN| WARN  |WARN   |WARN|WARN|WARN'
+{millis} {micros} {thread} {thread_id} {thread_id:>5} => '007 007008 worker 12    12'
+{target} {module} {namespace} {file} {file_name} {function} {function_name} {line}:{column} => 'game game::scene scene a/scene.ed scene.ed scene::load load 42:7'
+{color}x{/color} => 'x'
+{{{message}}} {{}} }} {{ => '{text} {} } {'
+a } b => 'a } b'
+{nothing}|{nothing:>4}| => '|    |'
+{message} {level => 'text {level'
+{message}{message:>10}{message:^11}end => 'text      text   text    end'
+1 first
+2   INFO second
+2   WARN third 3
+--- stderr

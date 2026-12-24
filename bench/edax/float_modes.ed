@@ -1,0 +1,42 @@
+// @std::float_mode: a sum, a dot product and a variance over 1M f32 with reordering and contraction allowed
+// in those three functions only, 300 rounds. The results are rounded: the order of the sums is free.
+import std;
+
+@std::float_mode{ .reassociate = true, .contract = true }
+f32 sum(std::span<f32> v) {
+    mut f32 s = 0.0;
+    for (f32 x : v) { s += x; }
+    return s;
+}
+
+@std::float_mode{ .reassociate = true, .contract = true }
+f32 dot(std::span<f32> a, std::span<f32> b) {
+    mut f32 s = 0.0;
+    for (usize i : 0..a.length()) { s += a[i] * b[i]; }
+    return s;
+}
+
+@std::float_mode{ .reassociate = true, .contract = true, .no_signed_zeros = true }
+f32 spread(std::span<f32> v, f32 mean) {
+    mut f32 s = 0.0;
+    for (f32 x : v) { s += (x - mean) * (x - mean); }
+    return s;
+}
+
+i32 main() {
+    mut std::darray<f32> a = default;
+    mut std::darray<f32> b = default;
+    mut u32 seed = 12345;
+    for (u32 i : 0..1000000) {
+        seed = seed *% 1664525 +% 1013904223;
+        a.push(cast::round<f32>((seed >> 16) % 8));
+        b.push(cast::round<f32>((seed >> 20) % 2));
+    }
+    mut f64 total = 0.0;
+    for (u32 round : 0..300) {
+        total += cast<f64>(sum(a.as_span())) + cast<f64>(dot(a.as_span(), b.as_span())) + cast<f64>(spread(a.as_span(), 3.5));
+        a[cast<usize>(round)] = 4.0;
+    }
+    std::println(f"{cast::truncate<i64>(total / 1000.0)}");
+    return 0;
+}

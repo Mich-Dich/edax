@@ -1,0 +1,49 @@
+// RUN: edaxc run --mode=release %s
+// Formatted texts around the size a format buffer holds in the function's frame (168 bytes), and
+// integers of every width at their limits, which are written straight into it.
+import std;
+
+struct point {
+    i32 x = 0;
+    i32 y = 0;
+}
+
+// The text of `n` times 'x', then a number: its length and whether it is right.
+void padded(usize n) {
+    std::string head = "x".repeat(n);
+    std::string text = std::format(f"{head}{n}|{-cast::truncate<i32>(n)}");
+    std::string wanted = head.clone();
+    mut std::string all = move wanted;
+    all.push_str(std::format(f"{n}").as_str());
+    all.push_str("|-");
+    all.push_str(std::format(f"{n}").as_str());
+    std::println(f"{n}: {text.length()} {text == all}");
+}
+
+i32 main() {
+    std::array<usize, 17> lengths = [1, 100, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 200, 335, 336, 337, 1000];
+    for (usize n : lengths) { padded(n); }
+    std::println(f"{0u8} {255u8} {-128i8} {127i8} {0u16} {65535u16} {-32768i16}");
+    std::println(f"{4294967295u32} {-2147483648i32} {2147483647i32}");
+    std::println(f"{18446744073709551615u64} {-9223372036854775808i64} {9223372036854775807i64}");
+    std::println(f"{340282366920938463463374607431768211455u128} {-1i128}");
+    i32 minus = -42;
+    std::println(f"[{minus:6}] [{minus:<6}] [{minus:06}] [{42i32:+}] [{255u32:x}] [{5u8:b}] [{minus:^7}]");
+    // every length of a number, at every place in the buffer
+    mut u64 sum = 0;
+    for (usize start : 0..180) {
+        std::string gap = "-".repeat(start);
+        mut u64 v = 1;
+        for (u32 digits : 1..20) {
+            std::string text = std::format(f"{gap}{v}!");
+            if (text.length() != start + cast<usize>(digits) + 1 || !text.ends_with("!")) { std::println(f"wrong at {start}, {digits}"); }
+            sum += cast<u64>(text.length());
+            v = v * 10;
+        }
+    }
+    std::println(f"{sum}");
+    // one text inside another's holes
+    std::println(f"a {std::format(f"b {std::format(f"c {1u32 + 1}")} d")} e {"y".repeat(170)} f {7u32}");
+    std::eprintln(f"{"z".repeat(180)}{180u32}");
+    return 0;
+}

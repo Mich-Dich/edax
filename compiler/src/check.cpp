@@ -1170,7 +1170,9 @@ public:
             Symbol* it = symbol_for(*d);
             if (!it) continue;
             for (DeclPtr& m : d->as<TypeDecl>().members) {
-                if (m->kind == DeclKind::function && !m->generated_by && on_demand_in_std(m->as<FunctionDecl>(), it)) {
+                if (m->kind != DeclKind::function || m->generated_by) continue;
+                // A method template waits for good: its instances are checked, itself it says nothing about the program.
+                if (on_demand_in_std(m->as<FunctionDecl>(), it) || (m->as<FunctionDecl>().is_template && m->as<FunctionDecl>().body)) {
                     program_.pending_methods[m.get()] = it;
                 }
             }
@@ -3614,6 +3616,22 @@ private:
                         pe.constant = std::make_shared<const ct::Value>(*v);
                         return set(pe, v->type);
                     }
+                }
+                // `S::element` as a value: the associated type of the type `S` stands for (`type element = S::element;`
+                // in a template that wraps another implementer, spec 34).
+                for (const auto& [param, arg] : subst_) {
+                    if (param->kind != SymbolKind::type_param || param->name != pe.path.segments[0].name || !arg) continue;
+                    Path written;
+                    written.span = pe.path.span;
+                    for (const PathSegment& part : pe.path.segments) {
+                        PathSegment& to = written.segments.emplace_back();
+                        to.name         = part.name;
+                        to.span         = part.span;
+                    }
+                    const Type* named = lower(NamedType(pe.span, std::move(written)));
+                    if (named->is_unknown()) break;
+                    pe.constant = std::make_shared<const ct::Value>(ct::Value::of_type(named, tc_.type_value()));
+                    return set(pe, tc_.type_value());
                 }
             }
             return set(pe, tc_.error());

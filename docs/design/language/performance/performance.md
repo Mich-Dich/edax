@@ -63,6 +63,8 @@ Bounds, overflow and shift checks stay in every safe mode. The compiler removes 
 - overflow of `i + 1` when `i < len`: the mid-level IR proves it (see [EIR](../../../compiler/eir.md#check-removal)), as it
   proves the index of `while (i < xs.length()) xs[i]` and `if (i < xs.length()) xs[i]`.
 
+What is left doesn't keep a small function from being inlined: the code that reports a failed check doesn't count for the size of a function of up to 64 instructions, so an index function with three checked additions is inlined like one without them, and the caller's facts can then remove its checks.
+
 A program can add facts:
 
 | Function | Safe? | Meaning |

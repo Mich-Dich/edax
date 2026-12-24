@@ -1,0 +1,58 @@
+// Generic code over associated types: a filter over a map over a source, each naming its element type
+// (`type element`), drained by a template constrained on the interface. 200M elements.
+import std;
+
+interface stream {
+    type element;
+    std::option<element> next() mut;
+}
+
+struct numbers : stream {
+    type element = u32;
+    u32 at = 0;
+    u32 end = 0;
+    std::option<u32> next() mut override {
+        if (at >= end) { return std::none; }
+        at += 1;
+        return std::some(at);
+    }
+}
+
+template<type S : stream>
+struct squares : stream {
+    type element = u64;
+    S from;
+    std::option<u64> next() mut override {
+        if (from.next() is std::some(v)) { return std::some(cast<u64>(v) *% cast<u64>(v)); }
+        return std::none;
+    }
+}
+
+template<type S : stream>
+struct odd_only : stream {
+    type element = S::element;
+    S from;
+    std::option<S::element> next() mut override {
+        while (from.next() is std::some(v)) {
+            if (v & 1) { return std::some(v); }
+        }
+        return std::none;
+    }
+}
+
+template<type S : stream>
+S::element fold(mut S& items, S::element start) {
+    mut S::element out = start;
+    while (items.next() is std::some(v)) { out = (out ^ v) *% 31; }
+    return out;
+}
+
+i32 main() {
+    mut u64 total = 0;
+    for (u32 round : 0..20) {
+        mut odd_only<squares<numbers>> s = odd_only<squares<numbers>>{ .from = squares<numbers>{ .from = numbers{ .end = 10000000 + round } } };
+        total = total *% 7 +% fold(mut s, 1u64);
+    }
+    std::println(f"{total}");
+    return 0;
+}

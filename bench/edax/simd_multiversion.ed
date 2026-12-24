@@ -1,0 +1,45 @@
+// @std::simd::multiversion: a gain-and-clamp kernel and a dot product compiled for three CPU levels, the best
+// one picked at run time. 4096 samples, 200k rounds of blocks as wide as the CPU's registers.
+import std;
+
+@std::simd::multiversion{ .levels = [std::build::cpu::x86_64_v2, std::build::cpu::x86_64_v3] }
+void gain(std::span<mut f32> samples, f32 by) {
+    compile_time usize w = std::simd::native_lanes<f32>();
+    std::simd::vec<f32, w> k = std::simd::vec<f32, w>::splat(by);
+    std::simd::vec<f32, w> top = std::simd::vec<f32, w>::splat(1.0);
+    for (std::simd::block<w> at : std::simd::blocks<w>(samples.length())) {
+        samples.store(at, (samples.load(at) * k).min(top));
+    }
+}
+
+@std::simd::multiversion{ .levels = [std::build::cpu::x86_64_v2, std::build::cpu::x86_64_v3] }
+i64 energy(std::span<i32> values) {
+    compile_time usize w = std::simd::native_lanes<i32>();
+    mut std::simd::vec<i32, w> sum = default;
+    for (std::simd::block<w> at : std::simd::blocks<w>(values.length())) {
+        std::simd::vec<i32, w> v = values.load(at);
+        sum = sum +% ((v ^ (v >> std::simd::vec<i32, w>::splat(3))) +% (v & std::simd::vec<i32, w>::splat(255)));
+    }
+    mut i32 out = 0;
+    for (usize k : 0..w) { out = out +% sum[k]; }
+    return cast<i64>(out);
+}
+
+i32 main() {
+    mut std::darray<f32> samples = default;
+    mut std::darray<i32> numbers = default;
+    mut u32 seed = 12345;
+    for (u32 i : 0..4096) {
+        seed = seed *% 1664525 +% 1013904223;
+        samples.push(cast::round<f32>(seed >> 16) / 65536.0);
+        numbers.push(cast::truncate<i32>(seed));
+    }
+    mut i64 total = 0;
+    for (u32 round : 0..200000) {
+        gain(samples.as_mut_span(), if (round % 2 == 0) { 1.25 } else { 0.8 });
+        numbers[cast<usize>(round & 4095)] = cast::truncate<i32>(round);
+        total += energy(numbers.as_span());
+    }
+    std::println(f"{cast::truncate<i64>(samples[17] * 1000.0)} {total}");
+    return 0;
+}

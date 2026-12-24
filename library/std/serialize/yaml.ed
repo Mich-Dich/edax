@@ -1,0 +1,1076 @@
+// The Edax standard library: module std::serialize::yaml. Its interface is documented in the header.
+
+namespace std::yaml {
+
+    private compile_time u8 byte_space = 32;
+    private compile_time u8 byte_tab = 9;
+    private compile_time u8 byte_return = 13;
+    private compile_time u8 byte_hash = 35;
+    private compile_time u8 byte_quote = 34;
+    private compile_time u8 byte_single_quote = 39;
+    private compile_time u8 byte_backslash = 92;
+    private compile_time u8 byte_colon = 58;
+    private compile_time u8 byte_comma = 44;
+    private compile_time u8 byte_dash = 45;
+    private compile_time u8 byte_open_list = 91;
+    private compile_time u8 byte_close_list = 93;
+    private compile_time u8 byte_open_map = 123;
+    private compile_time u8 byte_close_map = 125;
+
+    // The longest list or map that is written on one line because its items are plain values (a list of numbers);
+    // one marked `flow` is written on one line whatever its length
+    private compile_time usize longest_line = 100;
+
+    struct node {
+        static std::yaml::node of_scalar(std::str said) {
+            return std::yaml::node{ .kind = std::yaml::kind::scalar, .text = std::string::from(said) };
+        }
+
+        static std::yaml::node of_text(std::str said) {
+            return std::yaml::node{ .kind = std::yaml::kind::scalar, .text = std::string::from(said), .quoted = true };
+        }
+
+        static std::yaml::node of_list() {
+            return std::yaml::node{ .kind = std::yaml::kind::list };
+        }
+
+        static std::yaml::node of_map() {
+            return std::yaml::node{ .kind = std::yaml::kind::map };
+        }
+
+        std::option<usize> find(std::str key) {
+            for (usize index : 0..keys.length()) {
+                if (keys[index].as_str() == key) { return std::some(index); }
+            }
+            return std::none;
+        }
+
+        void set(std::str key, std::yaml::node value) mut {
+            this.kind = std::yaml::kind::map;
+            match (this.find(key)) {
+                std::some(index) => { items[index] = move value; },
+                std::none => {
+                    keys.push(std::string::from(key));
+                    items.push(move value);
+                },
+            }
+        }
+
+        void add(std::yaml::node item) mut {
+            this.kind = std::yaml::kind::list;
+            items.push(move item);
+        }
+    }
+
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // reading
+    // ---------------------------------------------------------------------------------------------------------------
+
+    // A line of the text that holds something: how far it is indented, what it says without its comment and the
+    // blanks around it, and its number in the text (from 1)
+    private struct text_line {
+        usize                                       indent = 0;
+        std::string                                 content = default;
+        u32                                         number = 0;
+    }
+
+    // A line's key: the key itself (quotes and escapes resolved) and where the rest of the line starts, after the
+    // colon. `found`: the line is a `key: value` or a `key:`
+    private struct key_of_line {
+        bool                                        found = false;
+        std::string                                 key = default;
+        usize                                       rest_from = 0;
+    }
+
+    // `raw` without a comment (a `#` at the line's start or after a blank, outside quotes) and without the blanks
+    // at its end
+    private std::str without_comment(std::str raw) {
+        mut usize at = 0;
+        mut u8 in_quotes = 0;
+        while (at < raw.length()) {
+            u8 here = raw.byte(at);
+            if (in_quotes == std::yaml::byte_quote) {
+                if (here == std::yaml::byte_backslash) { at += 1; }
+                else if (here == std::yaml::byte_quote) { in_quotes = 0; }
+            } else if (in_quotes == std::yaml::byte_single_quote) {
+                if (here == std::yaml::byte_single_quote) { in_quotes = 0; }
+            } else if (here == std::yaml::byte_quote || here == std::yaml::byte_single_quote) {
+                // (a quote in the middle of a plain value is a letter like any other: `it's`)
+                bool starts_a_value = at == 0 || raw.byte(at - 1) == std::yaml::byte_space || raw.byte(at - 1) == std::yaml::byte_open_list ||
+                    raw.byte(at - 1) == std::yaml::byte_open_map || raw.byte(at - 1) == std::yaml::byte_comma;
+                if (starts_a_value) { in_quotes = here; }
+            } else if (here == std::yaml::byte_hash && (at == 0 || raw.byte(at - 1) == std::yaml::byte_space || raw.byte(at - 1) == std::yaml::byte_tab)) {
+                break;
+            }
+            at += 1;
+        }
+        return raw.slice(0, at.min(raw.length())).trim();
+    }
+
+    // The quoted text that starts at `text[at]` (a `"` with escapes, or a `'` in which `''` is a quote), `at` moved
+    // behind its closing quote
+    private std::result<std::string, std::text::problem> quoted_at(std::str text, mut usize& at, u32 line) {
+        u8 quote = text.byte(at);
+        mut std::string out = default;
+        at += 1;
+        mut usize run = at;
+        while (at < text.length()) {
+            u8 here = text.byte(at);
+            if (here == quote) {
+                out.push_str(text.slice(run, at));
+                if (quote == std::yaml::byte_single_quote && at + 1 < text.length() && text.byte(at + 1) == quote) {
+                    out.push('\'');
+                    at += 2;
+                    run = at;
+                    continue;
+                }
+                at += 1;
+                return std::ok(move out);
+            }
+            if (here == std::yaml::byte_backslash && quote == std::yaml::byte_quote && at + 1 < text.length()) {
+                out.push_str(text.slice(run, at));
+                u8 escaped = text.byte(at + 1);
+                mut usize taken = 2;
+                if (escaped == 110) { out.push('\n'); }
+                else if (escaped == 116) { out.push('\t'); }
+                else if (escaped == 114) { out.push('\r'); }
+                else if (escaped == 48) { out.push('\0'); }
+                else if (escaped == 120 || escaped == 117) {
+                    // \xHH and \uHHHH: a character by its number
+                    usize digits = if (escaped == 120) { 2 } else { 4 };
+                    if (at + 2 + digits > text.length()) { return std::error(std::text::problem::at(line, "a \\x or \\u escape without its digits")); }
+                    mut u32 code = 0;
+                    for (usize digit : 0..digits) {
+                        u8 hex = text.byte(at + 2 + digit);
+                        u32 worth = if (hex >= 48 && hex <= 57) { cast<u32>(hex) - 48 }
+                            else if (hex >= 97 && hex <= 102) { cast<u32>(hex) - 87 }
+                            else if (hex >= 65 && hex <= 70) { cast<u32>(hex) - 55 }
+                            else { return std::error(std::text::problem::at(line, "a \\x or \\u escape with something that is no hex digit")) };
+                        code = code * 16 + worth;
+                    }
+                    out.push(cast::checked<char>(code).value_or('?'));
+                    taken = 2 + digits;
+                }
+                else { out.push_str(text.slice(at + 1, at + 2)); }
+                at += taken;
+                run = at;
+                continue;
+            }
+            at += 1;
+        }
+        return std::error(std::text::problem::at(line, "a quoted text without its closing quote"));
+    }
+
+    // Whether a plain value says "nothing"
+    private bool says_nothing(std::str plain) {
+        return plain.is_empty() || plain == "~" || plain == "null" || plain == "Null" || plain == "NULL";
+    }
+
+    // The key a line starts with, when it has one
+    private std::result<std::yaml::key_of_line, std::text::problem> key_of(std::str content, u32 line) {
+        if (content.is_empty()) { return std::ok(std::yaml::key_of_line{}); }
+        u8 first = content.byte(0);
+        if (first == std::yaml::byte_open_list || first == std::yaml::byte_open_map) { return std::ok(std::yaml::key_of_line{}); }
+        if (first == std::yaml::byte_quote || first == std::yaml::byte_single_quote) {
+            mut usize at = 0;
+            std::string key = std::yaml::quoted_at(content, mut at, line)?;
+            while (at < content.length() && content.byte(at) == std::yaml::byte_space) { at += 1; }
+            if (at < content.length() && content.byte(at) == std::yaml::byte_colon &&
+                (at + 1 == content.length() || content.byte(at + 1) == std::yaml::byte_space)) {
+                return std::ok(std::yaml::key_of_line{ .found = true, .key = move key, .rest_from = at + 1 });
+            }
+            return std::ok(std::yaml::key_of_line{});
+        }
+        for (usize at : 0..content.length()) {
+            if (content.byte(at) == std::yaml::byte_colon && (at + 1 == content.length() || content.byte(at + 1) == std::yaml::byte_space)) {
+                return std::ok(std::yaml::key_of_line{ .found = true, .key = std::string::from(content.slice(0, at).trim()), .rest_from = at + 1 });
+            }
+        }
+        return std::ok(std::yaml::key_of_line{});
+    }
+
+    // Whether a line is an item of a list: a dash alone or a dash and a blank
+    private bool is_item(std::str content) {
+        return !content.is_empty() && content.byte(0) == std::yaml::byte_dash &&
+            (content.length() == 1 || content.byte(1) == std::yaml::byte_space);
+    }
+
+    // The value written from `text[at]` on in a `[...]` or a `{...}`: another of those, a quoted text, or a plain
+    // value up to the next `,`, `]` or `}` (in a map's key: up to its `:`). `at` is moved behind it
+    private std::result<std::yaml::node, std::text::problem> flow_at(std::str text, mut usize& at, u32 line, bool as_key) {
+        while (at < text.length() && text.byte(at) == std::yaml::byte_space) { at += 1; }
+        if (at >= text.length()) { return std::error(std::text::problem::at(line, "a '[' or a '{' that is not closed")); }
+        u8 first = text.byte(at);
+        if (first == std::yaml::byte_open_list) {
+            mut std::yaml::node list = std::yaml::node{ .kind = std::yaml::kind::list, .flow = true, .line = line };
+            at += 1;
+            while (true) {
+                while (at < text.length() && text.byte(at) == std::yaml::byte_space) { at += 1; }
+                if (at >= text.length()) { return std::error(std::text::problem::at(line, "a '[' without its ']'")); }
+                if (text.byte(at) == std::yaml::byte_close_list) {
+                    at += 1;
+                    return std::ok(move list);
+                }
+                list.items.push(std::yaml::flow_at(text, mut at, line, false)?);
+                while (at < text.length() && text.byte(at) == std::yaml::byte_space) { at += 1; }
+                if (at < text.length() && text.byte(at) == std::yaml::byte_comma) { at += 1; }
+                else if (at >= text.length() || text.byte(at) != std::yaml::byte_close_list) {
+                    return std::error(std::text::problem::at(line, "expected ',' or ']' in a list"));
+                }
+            }
+        }
+        if (first == std::yaml::byte_open_map) {
+            mut std::yaml::node map = std::yaml::node{ .kind = std::yaml::kind::map, .flow = true, .line = line };
+            at += 1;
+            while (true) {
+                while (at < text.length() && text.byte(at) == std::yaml::byte_space) { at += 1; }
+                if (at >= text.length()) { return std::error(std::text::problem::at(line, "a '{' without its '}'")); }
+                if (text.byte(at) == std::yaml::byte_close_map) {
+                    at += 1;
+                    return std::ok(move map);
+                }
+                std::yaml::node key = std::yaml::flow_at(text, mut at, line, true)?;
+                while (at < text.length() && text.byte(at) == std::yaml::byte_space) { at += 1; }
+                if (at >= text.length() || text.byte(at) != std::yaml::byte_colon) {
+                    return std::error(std::text::problem::at(line, "expected ':' after a key in a '{...}'"));
+                }
+                at += 1;
+                map.keys.push(key.text.clone());
+                map.items.push(std::yaml::flow_at(text, mut at, line, false)?);
+                while (at < text.length() && text.byte(at) == std::yaml::byte_space) { at += 1; }
+                if (at < text.length() && text.byte(at) == std::yaml::byte_comma) { at += 1; }
+                else if (at >= text.length() || text.byte(at) != std::yaml::byte_close_map) {
+                    return std::error(std::text::problem::at(line, "expected ',' or '}' in a '{...}'"));
+                }
+            }
+        }
+        if (first == std::yaml::byte_quote || first == std::yaml::byte_single_quote) {
+            std::string text_read = std::yaml::quoted_at(text, mut at, line)?;
+            return std::ok(std::yaml::node{ .kind = std::yaml::kind::scalar, .text = move text_read, .quoted = true, .line = line });
+        }
+        usize from = at;
+        while (at < text.length()) {
+            u8 here = text.byte(at);
+            if (here == std::yaml::byte_comma || here == std::yaml::byte_close_list || here == std::yaml::byte_close_map) { break; }
+            if (here == std::yaml::byte_colon && (as_key || at + 1 == text.length() || text.byte(at + 1) == std::yaml::byte_space)) { break; }
+            at += 1;
+        }
+        std::str plain = text.slice(from, at).trim();
+        if (std::yaml::says_nothing(plain) && !as_key) { return std::ok(std::yaml::node{ .line = line }); }
+        return std::ok(std::yaml::node{ .kind = std::yaml::kind::scalar, .text = std::string::from(plain), .line = line });
+    }
+
+    // The value a line holds after its key or its dash (`lines[at]`'s content, which is not empty): a `[...]` or a
+    // `{...}` (which may go on over the next lines), a quoted text or a plain value. `at` is moved behind its lines
+    private std::result<std::yaml::node, std::text::problem> value_on_line(mut std::darray<std::yaml::text_line>& lines, mut usize& at) {
+        u32 line = lines[at].number;
+        mut std::string content = lines[at].content.clone();
+        at += 1;
+        u8 first = content.as_str().byte(0);
+        if (first == std::yaml::byte_open_list || first == std::yaml::byte_open_map) {
+            // (it goes on while more are opened than closed, outside quotes)
+            while (true) {
+                mut i64 open = 0;
+                mut u8 in_quotes = 0;
+                mut usize look = 0;
+                std::str so_far = content.as_str();
+                while (look < so_far.length()) {
+                    u8 here = so_far.byte(look);
+                    if (in_quotes != 0) {
+                        if (here == std::yaml::byte_backslash && in_quotes == std::yaml::byte_quote) { look += 1; }
+                        else if (here == in_quotes) { in_quotes = 0; }
+                    } else if (here == std::yaml::byte_quote || here == std::yaml::byte_single_quote) { in_quotes = here; }
+                    else if (here == std::yaml::byte_open_list || here == std::yaml::byte_open_map) { open += 1; }
+                    else if (here == std::yaml::byte_close_list || here == std::yaml::byte_close_map) { open -= 1; }
+                    look += 1;
+                }
+                if (open <= 0 || at >= lines.length()) { break; }
+                content.push(' ');
+                content.push_str(lines[at].content.as_str());
+                at += 1;
+            }
+            mut usize read_to = 0;
+            std::yaml::node value = std::yaml::flow_at(content.as_str(), mut read_to, line, false)?;
+            if (!content.as_str().slice(read_to, content.length()).trim().is_empty()) {
+                return std::error(std::text::problem::at(line, "something follows the closing ']' or '}'"));
+            }
+            return std::ok(move value);
+        }
+        if (first == std::yaml::byte_quote || first == std::yaml::byte_single_quote) {
+            mut usize read_to = 0;
+            std::string text_read = std::yaml::quoted_at(content.as_str(), mut read_to, line)?;
+            if (!content.as_str().slice(read_to, content.length()).trim().is_empty()) {
+                return std::error(std::text::problem::at(line, "something follows the closing quote"));
+            }
+            return std::ok(std::yaml::node{ .kind = std::yaml::kind::scalar, .text = move text_read, .quoted = true, .line = line });
+        }
+        if (first == 124 || first == 62) {
+            return std::error(std::text::problem::at(line, "texts over several lines ('|' and '>') are not read: write the text in quotes, with \\n for a line's end"));
+        }
+        if (first == 38 || first == 42 || first == 33) {
+            return std::error(std::text::problem::at(line, "anchors ('&'), aliases ('*') and tags ('!') are not read"));
+        }
+        if (std::yaml::says_nothing(content.as_str())) { return std::ok(std::yaml::node{ .line = line }); }
+        return std::ok(std::yaml::node{ .kind = std::yaml::kind::scalar, .text = move content, .line = line });
+    }
+
+    // What starts at `lines[at]`, whose lines are indented by `indent`: a list, a map or one value. `at` is moved
+    // behind it
+    private std::result<std::yaml::node, std::text::problem> block_at(mut std::darray<std::yaml::text_line>& lines, mut usize& at, usize indent) {
+        u32 line = lines[at].number;
+        if (std::yaml::is_item(lines[at].content.as_str())) {
+            mut std::yaml::node list = std::yaml::node{ .kind = std::yaml::kind::list, .line = line };
+            while (at < lines.length() && lines[at].indent == indent && std::yaml::is_item(lines[at].content.as_str())) {
+                // what follows the dash on its line starts the item: that line then counts as indented to there
+                mut usize after_dash = 1;
+                std::string content = lines[at].content.clone();
+                while (after_dash < content.length() && content.as_str().byte(after_dash) == std::yaml::byte_space) { after_dash += 1; }
+                if (after_dash >= content.length()) {
+                    u32 item_line = lines[at].number;
+                    at += 1;
+                    if (at < lines.length() && lines[at].indent > indent) { list.items.push(std::yaml::block_at(mut lines, mut at, lines[at].indent)?); }
+                    else { list.items.push(std::yaml::node{ .line = item_line }); }
+                    continue;
+                }
+                lines[at].indent = indent + after_dash;
+                lines[at].content = std::string::from(content.as_str().slice(after_dash, content.length()));
+                list.items.push(std::yaml::block_at(mut lines, mut at, indent + after_dash)?);
+            }
+            if (at < lines.length() && lines[at].indent > indent) {
+                return std::error(std::text::problem::at(lines[at].number, "this line is indented further than the list it follows"));
+            }
+            return std::ok(move list);
+        }
+        if (!std::yaml::key_of(lines[at].content.as_str(), line)?.found) { return std::yaml::value_on_line(mut lines, mut at); }
+        mut std::yaml::node map = std::yaml::node{ .kind = std::yaml::kind::map, .line = line };
+        while (at < lines.length() && lines[at].indent == indent) {
+            u32 key_line = lines[at].number;
+            std::string content = lines[at].content.clone();
+            std::yaml::key_of_line split = std::yaml::key_of(content.as_str(), key_line)?;
+            if (!split.found) { return std::error(std::text::problem::at(key_line, "expected 'key: value'")); }
+            if (map.find(split.key.as_str()).is_some()) {
+                return std::error(std::text::problem::at(key_line, std::format(f"the key '{split.key.as_str()}' is there twice").as_str()));
+            }
+            std::str rest = content.as_str().slice(split.rest_from, content.length()).trim();
+            map.keys.push(split.key.clone());
+            if (!rest.is_empty()) {
+                lines[at].content = std::string::from(rest);
+                map.items.push(std::yaml::value_on_line(mut lines, mut at)?);
+                continue;
+            }
+            at += 1;
+            // the value is what follows further in, or a list whose dashes stand under the key
+            if (at < lines.length() && (lines[at].indent > indent || (lines[at].indent == indent && std::yaml::is_item(lines[at].content.as_str())))) {
+                map.items.push(std::yaml::block_at(mut lines, mut at, lines[at].indent)?);
+            } else {
+                map.items.push(std::yaml::node{ .line = key_line });
+            }
+        }
+        if (at < lines.length() && lines[at].indent > indent) {
+            return std::error(std::text::problem::at(lines[at].number, "this line is indented further than the lines before it"));
+        }
+        return std::ok(move map);
+    }
+
+    std::result<std::yaml::node, std::text::problem> parse(std::str text) {
+        mut std::darray<std::yaml::text_line> lines = default;
+        mut u32 number = 0;
+        mut bool started = false;
+        for (std::str raw : text.split('\n')) {
+            number += 1;
+            std::str unended = if (raw.ends_with("\r")) { raw.slice(0, raw.length() - 1) } else { raw };
+            mut usize indent = 0;
+            while (indent < unended.length() && unended.byte(indent) == std::yaml::byte_space) { indent += 1; }
+            std::str content = std::yaml::without_comment(unended.slice(indent, unended.length()));
+            if (content.is_empty()) { continue; }
+            if (unended.byte(indent) == std::yaml::byte_tab) {
+                return std::error(std::text::problem::at(number, "a tab indents this line: indent with spaces"));
+            }
+            // (a text is one document: `---` may start it, a second one or `...` ends what is read)
+            if (indent == 0 && content == "---") {
+                if (started) { break; }
+                continue;
+            }
+            if (indent == 0 && content == "...") { break; }
+            if (content.byte(0) == 37 && !started) { continue; }
+            started = true;
+            lines.push(std::yaml::text_line{ .indent = indent, .content = std::string::from(content), .number = number });
+        }
+        if (lines.is_empty()) { return std::ok(std::yaml::node{}); }
+        mut usize at = 0;
+        usize indent = lines[0].indent;
+        std::yaml::node root = std::yaml::block_at(mut lines, mut at, indent)?;
+        if (at < lines.length()) {
+            return std::error(std::text::problem::at(lines[at].number, "this line belongs to nothing before it (its indentation fits none of the lines above)"));
+        }
+        return std::ok(move root);
+    }
+
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // writing
+    // ---------------------------------------------------------------------------------------------------------------
+
+    // Whether `text`, written without quotes, would be read as something else than this text: as nothing, as a
+    // number or a bool by a reader that guesses, as a key, a comment, a list
+    private bool needs_quotes(std::str text) {
+        if (text.is_empty() || std::yaml::says_nothing(text)) { return true; }
+        if (text == "true" || text == "false" || text == "True" || text == "False" || text == "yes" || text == "no" || text == "on" || text == "off") { return true; }
+        u8 first = text.byte(0);
+        u8 last = text.byte(text.length() - 1);
+        if (first == std::yaml::byte_space || last == std::yaml::byte_space || last == std::yaml::byte_colon) { return true; }
+        // what starts a list, a map, a comment, a quoted text, an anchor, a tag, a block text, a directive
+        std::str starters = "-?:,[]{}#&*!|>'\"%@`.";
+        for (usize index : 0..starters.length()) {
+            if (first == starters.byte(index) && (first != std::yaml::byte_dash || text.length() == 1 || text.byte(1) == std::yaml::byte_space ||
+                (text.byte(1) >= 48 && text.byte(1) <= 57) || text.byte(1) == 46)) { return true; }
+        }
+        if (first >= 48 && first <= 57) {
+            // (a text of digits would come back as a number to a reader that guesses)
+            if (text.parse<f64>().is_some()) { return true; }
+        }
+        for (usize at : 0..text.length()) {
+            u8 here = text.byte(at);
+            if (here < 32 || here == std::yaml::byte_comma || here == std::yaml::byte_open_list || here == std::yaml::byte_close_list ||
+                here == std::yaml::byte_open_map || here == std::yaml::byte_close_map) { return true; }
+            if (here == std::yaml::byte_colon && at + 1 < text.length() && text.byte(at + 1) == std::yaml::byte_space) { return true; }
+            if (here == std::yaml::byte_hash && at > 0 && text.byte(at - 1) == std::yaml::byte_space) { return true; }
+        }
+        return false;
+    }
+
+    // `text` in double quotes, with escapes for what a line can't hold
+    private void push_quoted(mut std::string& out, std::str text) {
+        out.push('"');
+        mut usize run = 0;
+        for (usize at : 0..text.length()) {
+            u8 here = text.byte(at);
+            if (here >= 32 && here != std::yaml::byte_quote && here != std::yaml::byte_backslash) { continue; }
+            out.push_str(text.slice(run, at));
+            run = at + 1;
+            if (here == std::yaml::byte_quote) { out.push_str("\\\""); }
+            else if (here == std::yaml::byte_backslash) { out.push_str("\\\\"); }
+            else if (here == 10) { out.push_str("\\n"); }
+            else if (here == 9) { out.push_str("\\t"); }
+            else if (here == 13) { out.push_str("\\r"); }
+            else {
+                std::str hex = "0123456789abcdef";
+                out.push_str("\\x");
+                out.push_str(hex.slice(cast<usize>(here / 16), cast<usize>(here / 16) + 1));
+                out.push_str(hex.slice(cast<usize>(here % 16), cast<usize>(here % 16) + 1));
+            }
+        }
+        out.push_str(text.slice(run, text.length()));
+        out.push('"');
+    }
+
+    // A key or a text as a line holds it: as it is, or in quotes when it has to be
+    private void push_text(mut std::string& out, std::str text) {
+        if (std::yaml::needs_quotes(text)) { std::yaml::push_quoted(mut out, text); }
+        else { out.push_str(text); }
+    }
+
+    // `value` on one line: nothing, a value, an empty list or map, a list or map marked `flow`, or a list of plain
+    // values that fits on a line. None when it needs lines of its own
+    private std::option<std::string> on_one_line(std::yaml::node& value, bool inside_flow) {
+        mut std::string out = default;
+        match (value.kind) {
+            std::yaml::kind::nothing => { out.push_str("null"); },
+            std::yaml::kind::scalar => {
+                if (value.quoted) { std::yaml::push_text(mut out, value.text.as_str()); }
+                else if (value.text.is_empty()) { out.push_str("\"\""); }
+                else { out.push_str(value.text.as_str()); }
+            },
+            std::yaml::kind::list => {
+                mut bool plain = true;
+                for (std::yaml::node& item : value.items) {
+                    plain = plain && (item.kind == std::yaml::kind::scalar || item.kind == std::yaml::kind::nothing);
+                }
+                if (!value.items.is_empty() && !value.flow && !inside_flow && !plain) { return std::none; }
+                out.push('[');
+                for (usize index : 0..value.items.length()) {
+                    if (index > 0) { out.push_str(", "); }
+                    match (std::yaml::on_one_line(value.items[index], true)) {
+                        std::some(item) => { out.push_str(item.as_str()); },
+                        std::none => return std::none,
+                    }
+                }
+                out.push(']');
+                if (!value.flow && !inside_flow && out.length() > std::yaml::longest_line) { return std::none; }
+            },
+            std::yaml::kind::map => {
+                if (!value.items.is_empty() && !value.flow && !inside_flow) { return std::none; }
+                out.push('{');
+                for (usize index : 0..value.items.length()) {
+                    if (index > 0) { out.push_str(", "); }
+                    std::yaml::push_text(mut out, value.keys[index].as_str());
+                    out.push_str(": ");
+                    match (std::yaml::on_one_line(value.items[index], true)) {
+                        std::some(item) => { out.push_str(item.as_str()); },
+                        std::none => return std::none,
+                    }
+                }
+                out.push('}');
+            },
+        }
+        return std::some(move out);
+    }
+
+    // A list or a map over lines of its own, each indented by `indent` spaces. `first_is_indented`: the first line's
+    // indentation is there already (a map that starts on the line of its list's dash)
+    private void push_lines(mut std::string& out, std::yaml::node& value, usize indent, bool first_is_indented) {
+        for (usize index : 0..value.items.length()) {
+            if (index > 0 || !first_is_indented) {
+                for (usize space : 0..indent) { out.push(' '); }
+            }
+            std::yaml::node& item = value.items[index];
+            if (value.kind == std::yaml::kind::map) {
+                std::yaml::push_text(mut out, value.keys[index].as_str());
+                out.push(':');
+            } else {
+                out.push('-');
+            }
+            match (std::yaml::on_one_line(item, false)) {
+                std::some(line) => {
+                    out.push(' ');
+                    out.push_str(line.as_str());
+                    out.push('\n');
+                },
+                std::none => {
+                    // (a map in a list starts on the line of its dash)
+                    if (value.kind == std::yaml::kind::list && item.kind == std::yaml::kind::map) {
+                        out.push(' ');
+                        std::yaml::push_lines(mut out, item, indent + 2, true);
+                    } else {
+                        out.push('\n');
+                        std::yaml::push_lines(mut out, item, indent + 2, false);
+                    }
+                },
+            }
+        }
+    }
+
+    std::string write(std::yaml::node& root) {
+        mut std::string out = default;
+        match (std::yaml::on_one_line(root, false)) {
+            std::some(line) => {
+                out.push_str(line.as_str());
+                out.push('\n');
+            },
+            std::none => { std::yaml::push_lines(mut out, root, 0, false); },
+        }
+        return out;
+    }
+
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // values and nodes
+    // ---------------------------------------------------------------------------------------------------------------
+
+    template<type T>
+    compile_time bool supports() {
+        compile_time std::static_str made_from = std::meta::template_name<T>();
+        if compile_time (std::implements<T, std::yaml::convertible>()) {
+            return true;
+        } else if compile_time (std::is_same<T, bool>() || std::is_integer<T>() || std::is_float<T>() || std::is_same<T, char>() || std::is_same<T, std::string>() ||
+            std::is_same<T, std::filesystem::path>()) {
+            return true;
+        } else if compile_time (made_from == "std::option" || made_from == "std::darray" || made_from == "std::array" || made_from == "std::shared_ptr" || made_from == "std::unique_ptr") {
+            compile_time type inner = std::meta::template_args<T>()[0];
+            return std::yaml::supports<inner>();
+        } else if compile_time (made_from == "std::hash_map" || made_from == "std::tree_map") {
+            compile_time type key_type = std::meta::template_args<T>()[0];
+            compile_time type value_type = std::meta::template_args<T>()[1];
+            return std::yaml::supports<key_type>() && std::yaml::supports<value_type>();
+        } else if compile_time (made_from == "std::result") {
+            return false;
+        } else if compile_time (std::meta::is_enum<T>()) {
+            mut bool all = true;
+            for compile_time (std::meta::alternative choice : std::meta::alternatives<T>()) {
+                if compile_time (choice.has_payload) {
+                    compile_time type payload_type = choice.payload;
+                    all = all && std::yaml::supports<payload_type>();
+                }
+            }
+            return all;
+        } else if compile_time (std::meta::is_struct<T>()) {
+            mut bool all = true;
+            for compile_time (std::meta::field member : std::meta::fields<T>()) {
+                if compile_time (!member.has<std::serialize::skip>() && !member.has<std::archive::skip>()) {
+                    compile_time type member_type = member.type;
+                    all = all && std::yaml::supports<member_type>();
+                }
+            }
+            return all;
+        } else {
+            return false;
+        }
+    }
+
+    // Whether a T is a few numbers that read best on one line: a struct of up to four fields that are all numbers
+    // or bools (a vector, a color, a size)
+    private template<type T>
+    compile_time bool few_numbers() {
+        if compile_time (!std::meta::is_struct<T>() || std::is_same<T, std::string>()) {
+            return false;
+        } else {
+            mut usize count = 0;
+            mut bool all = true;
+            for compile_time (std::meta::field member : std::meta::fields<T>()) {
+                if compile_time (!member.has<std::serialize::skip>() && !member.has<std::archive::skip>()) {
+                    compile_time type member_type = member.type;
+                    all = all && (std::is_integer<member_type>() || std::is_float<member_type>() || std::is_same<member_type, bool>());
+                    count += 1;
+                }
+            }
+            return all && count >= 1 && count <= 4;
+        }
+    }
+
+    template<type T>
+    std::yaml::node node_of(T& value) {
+        compile_time std::static_str made_from = std::meta::template_name<T>();
+        if compile_time (std::implements<T, std::yaml::convertible>()) {
+            return value.to_yaml();
+        } else if compile_time (std::is_same<T, bool>()) {
+            return std::yaml::node::of_scalar(if (value) { "true" } else { "false" });
+        } else if compile_time (std::is_float<T>()) {
+            if (value != value) { return std::yaml::node::of_scalar(".nan"); }
+            if (value > 0.0 && value * 0.5 == value) { return std::yaml::node::of_scalar(".inf"); }
+            if (value < 0.0 && value * 0.5 == value) { return std::yaml::node::of_scalar("-.inf"); }
+            return std::yaml::node::of_scalar(std::format(f"{value}").as_str());
+        } else if compile_time (std::is_integer<T>()) {
+            return std::yaml::node::of_scalar(std::format(f"{value}").as_str());
+        } else if compile_time (std::is_same<T, char>()) {
+            return std::yaml::node::of_text(std::format(f"{value}").as_str());
+        } else if compile_time (std::is_same<T, std::string>()) {
+            return std::yaml::node::of_text(value.as_str());
+        } else if compile_time (std::is_same<T, std::str>() || std::is_same<T, std::static_str>()) {
+            return std::yaml::node::of_text(value);
+        } else if compile_time (std::is_same<T, std::filesystem::path>()) {
+            return std::yaml::node::of_text(value.as_str());
+        } else if compile_time (made_from == "std::option") {
+            match (value) {
+                std::some(inner) => return std::yaml::node_of(inner),
+                std::none => return std::yaml::node{},
+            }
+        } else if compile_time (std::meta::is_enum<T>() && made_from != "std::result") {
+            for compile_time (std::meta::alternative choice : std::meta::alternatives<T>()) {
+                if (choice.is(value)) {
+                    if compile_time (choice.has_payload) {
+                        // an alternative with a value of its own: a map of one, its name and that value
+                        mut std::yaml::node named = std::yaml::node::of_map();
+                        match (choice.get(value)) {
+                            std::some(payload) => { named.set(choice.name, std::yaml::node_of(payload)); },
+                            std::none => { },
+                        }
+                        return named;
+                    } else {
+                        return std::yaml::node::of_scalar(choice.name);
+                    }
+                }
+            }
+            return std::yaml::node{};
+        } else if compile_time (made_from == "std::darray" || made_from == "std::array" || made_from == "std::span") {
+            compile_time type inner = std::meta::template_args<T>()[0];
+            mut std::yaml::node list = std::yaml::node::of_list();
+            for (inner& item : value.as_span()) { list.items.push(std::yaml::node_of(item)); }
+            return list;
+        } else if compile_time (made_from == "std::shared_ptr" || made_from == "std::unique_ptr") {
+            return std::yaml::node_of(*value);
+        } else if compile_time (made_from == "std::hash_map" || made_from == "std::tree_map") {
+            compile_time type key_type = std::meta::template_args<T>()[0];
+            compile_time type value_type = std::meta::template_args<T>()[1];
+            // a map of what its keys are as text, sorted by them (a hash map has no order of its own: a file should
+            // not change because the same things were put in another way)
+            mut std::darray<std::string> names = default;
+            mut std::darray<std::yaml::node> values = default;
+            for (std::map_entry<key_type, value_type> entry : value.entries()) {
+                std::yaml::node key = std::yaml::node_of(entry.key);
+                mut usize before = 0;
+                while (before < names.length() && names[before].as_str() < key.text.as_str()) { before += 1; }
+                names.insert(before, key.text.clone());
+                values.insert(before, std::yaml::node_of(entry.value));
+            }
+            return std::yaml::node{ .kind = std::yaml::kind::map, .keys = move names, .items = move values };
+        } else if compile_time (std::meta::is_struct<T>()) {
+            mut std::yaml::node map = std::yaml::node::of_map();
+            map.flow = std::yaml::few_numbers<T>();
+            for compile_time (std::meta::field member : std::meta::fields<T>()) {
+                if compile_time (!member.has<std::serialize::skip>() && !member.has<std::archive::skip>()) {
+                    compile_time type member_type = member.type;
+                    if compile_time (!std::yaml::supports<member_type>()) {
+                        std::compile_error(f"std::yaml can't write the field '{member.name}' of '{std::type_name<T>()}': a '{std::type_name<member_type>()}' has no text of its own (views, references, raw pointers, classes without std::yaml::convertible); mark the field @std::serialize::skip, or give its type std::yaml::convertible");
+                    } else {
+                        map.keys.push(std::string::from(member.name));
+                        map.items.push(std::yaml::node_of(member.get(value)));
+                    }
+                }
+            }
+            return map;
+        } else {
+            std::compile_error(f"std::yaml can't write a '{std::type_name<T>()}': give it std::yaml::convertible, or mark the field @std::serialize::skip (views, references and raw pointers are never saved; classes hide their fields from reflection)");
+        }
+    }
+
+    template<type T>
+    void read(std::yaml::node& from, mut T& into, std::str what, mut std::darray<std::text::problem>& problems) {
+        compile_time std::static_str made_from = std::meta::template_name<T>();
+        if compile_time (std::implements<T, std::yaml::convertible>()) {
+            into.from_yaml(from, what, mut problems);
+        } else if compile_time (made_from == "std::option") {
+            compile_time type inner = std::meta::template_args<T>()[0];
+            if (from.kind == std::yaml::kind::nothing) {
+                into = std::none;
+                return;
+            }
+            mut inner held = std::archive::fresh<inner>();
+            std::yaml::read(from, mut held, what, mut problems);
+            into = std::some(move held);
+        } else if compile_time (std::is_same<T, bool>() || std::is_integer<T>() || std::is_float<T>() || std::is_same<T, char>() || std::is_same<T, std::string>() ||
+            std::is_same<T, std::filesystem::path>() || (std::meta::is_enum<T>() && made_from != "std::result")) {
+            if compile_time (std::is_same<T, std::string>()) {
+                // (a key without a value is an empty text)
+                if (from.kind == std::yaml::kind::nothing) {
+                    into = std::string{};
+                    return;
+                }
+            }
+            if compile_time (std::meta::is_enum<T>()) {
+                // an alternative with a value of its own is a map of one: its name and that value
+                if (from.kind == std::yaml::kind::map && from.keys.length() == 1) {
+                    for compile_time (std::meta::alternative choice : std::meta::alternatives<T>()) {
+                        if compile_time (choice.has_payload) {
+                            if (from.keys[0].as_str() == choice.name) {
+                                compile_time type payload_type = choice.payload;
+                                mut payload_type payload = std::archive::fresh<payload_type>();
+                                std::yaml::read(from.items[0], mut payload, what, mut problems);
+                                into = choice.make(move payload);
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+            if (from.kind != std::yaml::kind::scalar) {
+                problems.push(std::text::problem::at(from.line, std::format(f"{what}: expected a {std::type_name<T>()}, there is {std::yaml::said_as(from.kind)}").as_str()));
+                return;
+            }
+            std::str text = from.text.as_str();
+            if compile_time (std::is_same<T, bool>()) {
+                if (text == "true") { into = true; }
+                else if (text == "false") { into = false; }
+                else { problems.push(std::text::problem::at(from.line, std::format(f"{what}: '{text}' is neither true nor false").as_str())); }
+            } else if compile_time (std::is_same<T, std::string>()) {
+                into = std::string::from(text);
+            } else if compile_time (std::is_same<T, std::filesystem::path>()) {
+                into = std::filesystem::path::from(text);
+            } else if compile_time (std::is_same<T, char>()) {
+                for (char first : text.chars()) {
+                    into = first;
+                    return;
+                }
+                problems.push(std::text::problem::at(from.line, std::format(f"{what}: expected a character, the text is empty").as_str()));
+            } else if compile_time (std::meta::is_enum<T>()) {
+                for compile_time (std::meta::alternative choice : std::meta::alternatives<T>()) {
+                    if compile_time (!choice.has_payload) {
+                        if (text == choice.name) {
+                            into = choice.make();
+                            return;
+                        }
+                    }
+                }
+                problems.push(std::text::problem::at(from.line, std::format(f"{what}: '{text}' is no {std::type_name<T>()}").as_str()));
+            } else {
+                if compile_time (std::is_float<T>()) {
+                    if (text == ".nan" || text == ".NaN" || text == ".inf" || text == "+.inf" || text == "-.inf") {
+                        T zero = 0.0;
+                        T one = 1.0;
+                        into = if (text == ".inf" || text == "+.inf") { one / zero } else if (text == "-.inf") { -one / zero } else { zero / zero };
+                        return;
+                    }
+                }
+                match (text.parse<T>()) {
+                    std::some(number) => { into = number; },
+                    std::none => { problems.push(std::text::problem::at(from.line, std::format(f"{what}: '{text}' is no {std::type_name<T>()}").as_str())); },
+                }
+            }
+        } else if compile_time (made_from == "std::darray") {
+            compile_time type inner = std::meta::template_args<T>()[0];
+            if (from.kind == std::yaml::kind::nothing) {
+                into.clear();
+                return;
+            }
+            if (from.kind != std::yaml::kind::list) {
+                problems.push(std::text::problem::at(from.line, std::format(f"{what}: expected a list, there is {std::yaml::said_as(from.kind)}").as_str()));
+                return;
+            }
+            into.clear();
+            for (usize index : 0..from.items.length()) {
+                mut inner item = std::archive::fresh<inner>();
+                std::yaml::read(from.items[index], mut item, std::format(f"{what}[{index}]").as_str(), mut problems);
+                into.push(move item);
+            }
+        } else if compile_time (made_from == "std::array") {
+            if (from.kind != std::yaml::kind::list) {
+                problems.push(std::text::problem::at(from.line, std::format(f"{what}: expected a list, there is {std::yaml::said_as(from.kind)}").as_str()));
+                return;
+            }
+            // (a list with more items than the array has: the rest is left out)
+            for (usize index : 0..from.items.length().min(into.length())) {
+                std::yaml::read(from.items[index], mut into[index], std::format(f"{what}[{index}]").as_str(), mut problems);
+            }
+        } else if compile_time (made_from == "std::shared_ptr") {
+            compile_time type inner = std::meta::template_args<T>()[0];
+            mut inner held = std::archive::fresh<inner>();
+            std::yaml::read(from, mut held, what, mut problems);
+            into = std::shared_ptr<inner>::make(move held);
+        } else if compile_time (made_from == "std::unique_ptr") {
+            compile_time type inner = std::meta::template_args<T>()[0];
+            mut inner held = std::archive::fresh<inner>();
+            std::yaml::read(from, mut held, what, mut problems);
+            into = std::unique_ptr<inner>::make(move held);
+        } else if compile_time (made_from == "std::hash_map" || made_from == "std::tree_map") {
+            compile_time type key_type = std::meta::template_args<T>()[0];
+            compile_time type value_type = std::meta::template_args<T>()[1];
+            if (from.kind == std::yaml::kind::nothing) { return; }
+            if (from.kind != std::yaml::kind::map) {
+                problems.push(std::text::problem::at(from.line, std::format(f"{what}: expected a map, there is {std::yaml::said_as(from.kind)}").as_str()));
+                return;
+            }
+            for (usize index : 0..from.items.length()) {
+                mut key_type key = std::archive::fresh<key_type>();
+                mut value_type item = std::archive::fresh<value_type>();
+                std::yaml::node key_node = std::yaml::node{ .kind = std::yaml::kind::scalar, .text = from.keys[index].clone(), .line = from.items[index].line };
+                std::yaml::read(key_node, mut key, what, mut problems);
+                std::yaml::read(from.items[index], mut item, std::format(f"{what}.{from.keys[index].as_str()}").as_str(), mut problems);
+                into.insert(move key, move item);
+            }
+        } else if compile_time (std::meta::is_struct<T>()) {
+            if (from.kind == std::yaml::kind::nothing) { return; }
+            if (from.kind != std::yaml::kind::map) {
+                problems.push(std::text::problem::at(from.line, std::format(f"{what}: expected the fields of a {std::type_name<T>()}, there is {std::yaml::said_as(from.kind)}").as_str()));
+                return;
+            }
+            for compile_time (std::meta::field member : std::meta::fields<T>()) {
+                if compile_time (!member.has<std::serialize::skip>() && !member.has<std::archive::skip>()) {
+                    compile_time type member_type = member.type;
+                    if compile_time (!std::yaml::supports<member_type>()) {
+                        std::compile_error(f"std::yaml can't read the field '{member.name}' of '{std::type_name<T>()}': a '{std::type_name<member_type>()}' has no text of its own (views, references, raw pointers, classes without std::yaml::convertible); mark the field @std::serialize::skip, or give its type std::yaml::convertible");
+                    } else {
+                        // (found by its name, or by the name it had: @std::serialize::renamed)
+                        compile_time std::static_str name_before = if (member.has<std::serialize::renamed>()) { member.annotation<std::serialize::renamed>().expect("renamed").from }
+                            else if (member.has<std::archive::renamed>()) { member.annotation<std::archive::renamed>().expect("renamed").from } else { member.name };
+                        mut std::option<usize> stored = from.find(member.name);
+                        if (stored.is_none()) { stored = from.find(name_before); }
+                        match (stored) {
+                            std::some(index) => { std::yaml::read(from.items[index], mut member.get(mut into), std::format(f"{what}.{member.name}").as_str(), mut problems); },
+                            std::none => { },
+                        }
+                    }
+                }
+            }
+        } else {
+            std::compile_error(f"std::yaml can't read a '{std::type_name<T>()}': give it std::yaml::convertible, or mark the field @std::serialize::skip (views, references and raw pointers are never loaded; classes hide their fields from reflection)");
+        }
+    }
+
+    // What a kind is called in a problem
+    private std::static_str said_as(std::yaml::kind what) {
+        return match (what) {
+            std::yaml::kind::nothing => "nothing",
+            std::yaml::kind::scalar => "one value",
+            std::yaml::kind::list => "a list",
+            std::yaml::kind::map => "a map",
+        };
+    }
+}
+
+namespace std::serialize {
+    class yaml {
+        static std::serialize::yaml save(std::filesystem::path& file) {
+            mut std::serialize::yaml made = std::serialize::yaml{ .going = std::serialize::direction::save, .written_to = std::some(file.clone()) };
+            made.open_levels.push(std::yaml::node::of_map());
+            return made;
+        }
+
+        static std::serialize::yaml load(std::filesystem::path& file) {
+            mut std::serialize::yaml made = std::serialize::yaml{ .going = std::serialize::direction::load, .written_to = std::some(file.clone()) };
+            match (std::filesystem::read_text(file)) {
+                std::ok(read) => { made.take_in(read.as_str()); },
+                std::error(why) => {
+                    made.found.push(std::text::problem::at(0, std::format(f"{file.as_str()} can't be read: {why}").as_str()));
+                    made.open_levels.push(std::yaml::node::of_map());
+                },
+            }
+            return made;
+        }
+
+        static std::serialize::yaml open(std::filesystem::path& file, std::serialize::direction way) {
+            return match (way) {
+                std::serialize::direction::save => std::serialize::yaml::save(file),
+                std::serialize::direction::load => std::serialize::yaml::load(file),
+            };
+        }
+
+        static std::serialize::yaml save_text() {
+            mut std::serialize::yaml made = std::serialize::yaml{ .going = std::serialize::direction::save };
+            made.open_levels.push(std::yaml::node::of_map());
+            return made;
+        }
+
+        static std::serialize::yaml load_text(std::str source) {
+            mut std::serialize::yaml made = std::serialize::yaml{ .going = std::serialize::direction::load };
+            made.take_in(source);
+            return made;
+        }
+
+        bool saving() { return going == std::serialize::direction::save; }
+
+        template<type T>
+        void entry(std::str key, mut T& value) mut {
+            usize level = open_levels.length() - 1;
+            if (going == std::serialize::direction::save) {
+                open_levels[level].set(key, std::yaml::node_of(value));
+                return;
+            }
+            match (open_levels[level].find(key)) {
+                std::some(index) => { std::yaml::read(open_levels[level].items[index], mut value, key, mut found); },
+                std::none => { },
+            }
+        }
+
+        template<type T>
+        void object(mut T& value) mut {
+            this.entry(std::serialize::name_of<T>(), mut value);
+        }
+
+        template<type T>
+        void fields(mut T& value) mut {
+            for compile_time (std::meta::field member : std::meta::fields<T>()) {
+                if compile_time (!member.has<std::serialize::skip>() && !member.has<std::archive::skip>()) {
+                    // (loading: found by its name, or by the name it had)
+                    compile_time std::static_str name_before = if (member.has<std::serialize::renamed>()) { member.annotation<std::serialize::renamed>().expect("renamed").from }
+                        else if (member.has<std::archive::renamed>()) { member.annotation<std::archive::renamed>().expect("renamed").from } else { member.name };
+                    if (going == std::serialize::direction::load && !this.has(member.name)) { this.entry(name_before, mut member.get(mut value)); }
+                    else { this.entry(member.name, mut member.get(mut value)); }
+                }
+            }
+        }
+
+        template<type F>
+        void section(std::str name, F inside) mut {
+            usize level = open_levels.length() - 1;
+            if (going == std::serialize::direction::save) {
+                open_levels.push(std::yaml::node::of_map());
+                inside(mut this);
+                std::yaml::node made = open_levels.pop().expect("the section that was opened");
+                open_levels[level].set(name, move made);
+                return;
+            }
+            // the section's node is taken out of its map while it is open, and put back after
+            match (open_levels[level].find(name)) {
+                std::some(index) => {
+                    if (open_levels[level].items[index].kind != std::yaml::kind::map && open_levels[level].items[index].kind != std::yaml::kind::nothing) {
+                        found.push(std::text::problem::at(open_levels[level].items[index].line, std::format(f"{name}: expected a section of keys and values").as_str()));
+                    }
+                    std::yaml::node held = std::take(mut open_levels[level].items[index]);
+                    open_levels.push(move held);
+                    inside(mut this);
+                    open_levels[level].items[index] = open_levels.pop().expect("the section that was opened");
+                },
+                std::none => {
+                    open_levels.push(std::yaml::node::of_map());
+                    inside(mut this);
+                    open_levels.pop();
+                },
+            }
+        }
+
+        template<type E, type F>
+        void list(std::str key, mut std::darray<E>& items, F each) mut {
+            usize level = open_levels.length() - 1;
+            if (going == std::serialize::direction::save) {
+                mut std::yaml::node made = std::yaml::node::of_list();
+                for (mut E& item : items) {
+                    open_levels.push(std::yaml::node::of_map());
+                    each(mut this, mut item);
+                    made.items.push(open_levels.pop().expect("the item that was opened"));
+                }
+                open_levels[level].set(key, move made);
+                return;
+            }
+            match (open_levels[level].find(key)) {
+                std::some(index) => {
+                    if (open_levels[level].items[index].kind != std::yaml::kind::list && open_levels[level].items[index].kind != std::yaml::kind::nothing) {
+                        found.push(std::text::problem::at(open_levels[level].items[index].line, std::format(f"{key}: expected a list").as_str()));
+                        return;
+                    }
+                    items.clear();
+                    for (usize number : 0..open_levels[level].items[index].items.length()) {
+                        std::yaml::node held = std::take(mut open_levels[level].items[index].items[number]);
+                        open_levels.push(move held);
+                        mut E item = std::archive::fresh<E>();
+                        each(mut this, mut item);
+                        items.push(move item);
+                        open_levels[level].items[index].items[number] = open_levels.pop().expect("the item that was opened");
+                    }
+                },
+                std::none => { },
+            }
+        }
+
+        bool has(std::str key) {
+            return open_levels[open_levels.length() - 1].find(key).is_some();
+        }
+
+        std::span<std::text::problem> problems() { return found.as_span(); }
+
+        std::string text() { return std::yaml::write(open_levels[0]); }
+
+        std::result<void, std::text::problem> close() mut {
+            if (!closed && going == std::serialize::direction::save) {
+                match (written_to) {
+                    std::some(to) => {
+                        match (std::filesystem::write_text(to, std::yaml::write(open_levels[0]).as_str())) {
+                            std::ok(_) => { },
+                            std::error(why) => { found.push(std::text::problem::at(0, std::format(f"{to.as_str()} can't be written: {why}").as_str())); },
+                        }
+                    },
+                    std::none => { },
+                }
+            }
+            closed = true;
+            if (found.is_empty()) { return std::ok(); }
+            return std::error(std::text::problem::at(found[0].line, found[0].message.as_str()));
+        }
+
+        ~yaml() {
+            if (!closed) { _ = this.close(); }
+        }
+
+        // The tree of `source` becomes what is loaded from; a text that is no YAML (or whose top is no map) leaves
+        // nothing to load and a problem
+        void take_in(std::str source) mut {
+            match (std::yaml::parse(source)) {
+                std::ok(root) => {
+                    if (root.kind == std::yaml::kind::map) {
+                        open_levels.push(move root);
+                        return;
+                    }
+                    if (root.kind != std::yaml::kind::nothing) { found.push(std::text::problem::at(root.line, "expected keys and values at the top")); }
+                },
+                std::error(why) => { found.push(move why); },
+            }
+            open_levels.push(std::yaml::node::of_map());
+        }
+
+        std::serialize::direction                   going = std::serialize::direction::save;
+        std::option<std::filesystem::path>          written_to = std::none;
+        // the map being filled or read, and the ones it is in: [0] is the file's own
+        std::darray<std::yaml::node>                open_levels = default;
+        std::darray<std::text::problem>             found = default;
+        bool                                        closed = false;
+    }
+}

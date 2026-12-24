@@ -1,0 +1,33 @@
+// 128-bit integers: 40M products of two u64 summed in a u128, 6M divisions and remainders of a u128 by a
+// u64, and 20M steps of a signed 64.64 fixed-point filter in i128.
+import std;
+
+i32 main() {
+    mut u64 seed = 88172645463325252;
+    mut u128 sum = 0;
+    mut u64 high = 0;
+    for (u32 i : 0..40000000) {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        u128 wide = cast<u128>(seed) * cast<u128>(seed >> 3);
+        sum += wide >> 40;
+        high ^= cast::truncate<u64>(wide >> 64);
+    }
+    mut u64 digits = 0;
+    for (u32 i : 0..6000000) {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        u128 value = (cast<u128>(seed >> 20) << 64) | cast<u128>(seed);
+        u128 by = cast<u128>(seed >> 9) + 1;
+        digits ^= cast::truncate<u64>(value / by) +% cast::truncate<u64>(value % by);
+    }
+    mut i128 level = 0;
+    for (u32 i : 0..20000000) {
+        i128 target = cast<i128>(cast<i64>(i & 65535) - 32768) << 64;
+        level += (target - level) >> 6;
+    }
+    std::println(f"{cast::truncate<u64>(sum)} {cast::truncate<u64>(sum >> 64)} {high} {digits} {cast::truncate<i64>(level >> 32)}");
+    return 0;
+}

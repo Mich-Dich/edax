@@ -1,0 +1,47 @@
+// Run-time type information: fields of a @std::reflect struct found by name in std::meta::type_info and
+// written through their offsets, as an inspector or a loader does. 40M writes to 100k objects.
+import std;
+
+@std::reflect
+annotation(std::meta::target::field)
+struct range { f32 min = 0.0; f32 max = 1.0; }
+
+@std::reflect
+struct particle {
+    f32 x = 0.0;
+    f32 y = 0.0;
+    @range{ .min = 0.0, .max = 10.0 }
+    f32 speed = 1.0;
+    u32 colour = 0;
+    f32 life = 1.0;
+}
+
+void set(mut particle& p, std::meta::field_info& f, f32 value) {
+    unsafe {
+        match (f.in<f32>(cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut p)))) {
+            std::some(at) => std::raw::write(at, value),
+            std::none => {},
+        }
+    }
+}
+
+i32 main() {
+    std::array<std::static_str, 5> names = ["speed", "x", "life", "colour", "y"];
+    mut std::darray<particle> all = default;
+    all.resize(100000, particle{});
+    u64 id = std::meta::type_id<particle>();
+    mut f32 most = 0.0;
+    for (u32 round : 0..400) {
+        for (usize i : 0..all.length()) {
+            std::meta::type_info& t = std::meta::find_type(id).expect("reflected");
+            usize which = (i + cast<usize>(round)) % 5;
+            if (t.field(names[which]) is std::some(f)) { set(mut all[i], f, cast::round<f32>(round + cast::truncate<u32>(which))); }
+        }
+        std::meta::field_info& speed = std::meta::runtime_info<particle>().field("speed").expect("speed");
+        most += speed.annotation<range>().expect("range").max;
+    }
+    mut f64 sum = 0.0;
+    for (particle p : all) { sum += cast<f64>(p.x + p.y * 2.0 + p.speed + p.life) + cast<f64>(p.colour); }
+    std::println(f"{cast::truncate<i64>(sum)} {cast::truncate<i64>(most)}");
+    return 0;
+}

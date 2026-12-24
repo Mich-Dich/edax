@@ -1,0 +1,25 @@
+// xs.prefetch: 8M reads through a shuffled index list from an array of 16M u64 (128 MB), asking for the
+// element 12 steps ahead, three passes.
+import std;
+
+i32 main() {
+    usize n = 16777216;
+    mut std::darray<u64> values = default;
+    values.resize(n, 0);
+    for (usize i : 0..n) { values[i] = cast::truncate<u64>(i) *% 0x9E3779B97F4A7C15; }
+    mut std::darray<u32> order = default;
+    mut u32 seed = 12345;
+    for (u32 i : 0..8000000) {
+        seed = seed *% 1664525 +% 1013904223;
+        order.push(seed >> 8);
+    }
+    mut u64 sum = 0;
+    for (u32 pass : 0..3) {
+        for (usize k : 0..order.length()) {
+            if (k + 12 < order.length()) { values.prefetch(cast<usize>(order[k + 12])); }
+            sum = sum +% (values[cast<usize>(order[k])] >> 7);
+        }
+    }
+    std::println(f"{sum}");
+    return 0;
+}

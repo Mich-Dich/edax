@@ -1,0 +1,168 @@
+// RUN: edaxc run %s
+// std::serialize::yaml: one function saves and loads (structs by reflection, single entries, sections, lists with a
+// function per item), a file a person changed is read (other order, a missing key, a comment, a renamed field),
+// what doesn't fit is a problem with its line and leaves the value alone; std::yaml: texts that need quotes come
+// back as they were, what is not read says so.
+import std;
+import std::serialize;
+import std::serialize::yaml;
+
+namespace game {
+    enum quality : u8 { low, medium, high }
+
+    enum fill : u8 {
+        none,
+        color(std::math::vec3),
+        image(std::string),
+    }
+
+    struct window_settings {
+        u32                                         width = 1280;
+        u32                                         height = 720;
+        bool                                        vsync = true;
+        std::string                                 title = default;
+        game::quality                               shadows = game::quality::medium;
+        std::math::vec2                             position = default;
+        std::option<u32>                            monitor = std::none;
+        @std::serialize::skip u64                   frames_drawn = 0;
+        @std::serialize::renamed{ .from = "gamma" } f32 brightness = 1.0;
+    }
+
+    struct key_binding {
+        std::string                                 action = default;
+        std::string                                 key = default;
+        std::darray<std::string>                    with = default;
+    }
+
+    struct item {
+        std::string                                 name = default;
+        u32                                         count = 1;
+        f32                                         weight = 0.0;
+        game::fill                                  icon = game::fill::none;
+    }
+
+    struct save_file {
+        game::window_settings                       window = default;
+        f32                                         volume = 0.8;
+        std::darray<game::key_binding>              keys = default;
+        std::darray<game::item>                     items = default;
+        std::hash_map<std::string, u32>             scores = default;
+        std::array<f32, 3>                          last_position = default;
+    }
+}
+
+// The one function that saves the game's file and loads it: which way is the serializer's
+void game_file(mut std::serialize::yaml& file, mut game::save_file& game) {
+    file.object(mut game.window);
+    file.entry("volume", mut game.volume);
+    file.section("input", [mut &game](mut std::serialize::yaml& inside) {
+        inside.list("keys", mut game.keys, [](mut std::serialize::yaml& one, mut game::key_binding& binding) {
+            one.entry("action", mut binding.action);
+            one.entry("key", mut binding.key);
+            if (one.saving() && binding.with.is_empty()) { return; }
+            one.entry("with", mut binding.with);
+        });
+    });
+    file.entry("items", mut game.items);
+    file.entry("scores", mut game.scores);
+    file.entry("last_position", mut game.last_position);
+}
+
+i32 main() {
+    mut game::save_file game = game::save_file{};
+    game.window.width = 1600;
+    game.window.title = std::string::from("Storm Keeper: the game");
+    game.window.shadows = game::quality::high;
+    game.window.position = std::math::vec2::make(40.0, 60.5);
+    game.window.frames_drawn = 123456;
+    game.window.brightness = 1.25;
+    game.keys.push(game::key_binding{ .action = std::string::from("jump"), .key = std::string::from("space") });
+    mut game::key_binding save_key = game::key_binding{ .action = std::string::from("quick save"), .key = std::string::from("s") };
+    save_key.with.push(std::string::from("ctrl"));
+    save_key.with.push(std::string::from("shift"));
+    game.keys.push(move save_key);
+    game.items.push(game::item{ .name = std::string::from("rope"), .count = 3, .weight = 1.5, .icon = game::fill::image(std::string::from("icons/rope.png")) });
+    game.items.push(game::item{ .name = std::string::from("12"), .icon = game::fill::color(std::math::vec3::make(1.0, 0.5, 0.25)) });
+    game.items.push(game::item{ .name = std::string::from(""), .count = 0, .weight = 0.1 });
+    game.scores.insert(std::string::from("mich"), 4200);
+    game.scores.insert(std::string::from("anna"), 5100);
+    game.last_position = [1.0, -2.5, 1.0e9];
+
+    // saved, as text
+    mut std::serialize::yaml saved = std::serialize::yaml::save_text();
+    game_file(mut saved, mut game);
+    std::string text = saved.text();
+    std::println(f"--- saved\n{text.as_str()}---");
+    std::println(f"saving had problems: {saved.close().is_error()}");
+
+    // loaded into a new one by the same function: everything is back but what is marked skip
+    mut game::save_file back = game::save_file{};
+    mut std::serialize::yaml loaded = std::serialize::yaml::load_text(text.as_str());
+    game_file(mut loaded, mut back);
+    std::println(f"problems loading it again: {loaded.problems().length()}");
+    mut std::serialize::yaml again = std::serialize::yaml::save_text();
+    game_file(mut again, mut back);
+    std::println(f"the same file when saved again: {again.text() == text}, skipped field {back.window.frames_drawn}, title [{back.window.title.as_str()}]");
+    std::println(f"items {back.items.length()}: [{back.items[1].name.as_str()}] [{back.items[2].name.as_str()}] count {back.items[2].count}, anna {back.scores.get(std::string::from("anna")).value_or(0)}");
+    std::println(f"keys {back.keys.length()}: {back.keys[1].action.as_str()} = {back.keys[1].with[0].as_str()}+{back.keys[1].with[1].as_str()}+{back.keys[1].key.as_str()}, position {back.window.position.x} {back.window.position.y}");
+
+    // a file a person wrote: another order, a comment, a key that is missing, a field under the name it had, a value
+    // that doesn't fit
+    std::str by_hand = "# my settings\nvolume: 0.25   # quiet\nwindow_settings:\n  title: \"Mine: all mine\"\n  height: 900\n  gamma: 2.0\n  shadows: ultra\n  monitor: 1\n  position: {y: 7, x: 3}\ninput:\n  keys:\n  - action: jump\n    key: w\n  - {action: dive, key: s, with: [alt]}\nlast_position: [1, 2]\n";
+    mut game::save_file edited = game::save_file{};
+    edited.window.width = 800;
+    mut std::serialize::yaml hand = std::serialize::yaml::load_text(by_hand);
+    game_file(mut hand, mut edited);
+    std::println(f"by hand: volume {edited.volume}, width {edited.window.width} (not in the file), height {edited.window.height}, brightness {edited.window.brightness}, title [{edited.window.title.as_str()}]");
+    std::println(f"by hand: monitor {edited.window.monitor.value_or(99)}, position {edited.window.position.x} {edited.window.position.y}, keys {edited.keys.length()}: {edited.keys[0].key.as_str()} {edited.keys[1].action.as_str()} {edited.keys[1].with.length()}, last {edited.last_position[1]} {edited.last_position[2]}");
+    for (std::text::problem& problem : hand.problems()) { std::println(f"by hand: problem: {problem}"); }
+    std::println(f"by hand: close says a problem: {hand.close().is_error()}");
+
+    // a file: written when the serializer goes out of scope, read by one function for both ways
+    std::filesystem::path file = std::filesystem::path::from("/tmp/edax_std_serialize_yaml_test.yaml");
+    {
+        mut std::serialize::yaml out = std::serialize::yaml::open(file, std::serialize::direction::save);
+        out.fields(mut game.window);
+    }
+    mut game::window_settings window = game::window_settings{};
+    mut std::serialize::yaml in = std::serialize::yaml::open(file, std::serialize::direction::load);
+    in.fields(mut window);
+    std::println(f"from the file: {window.width} x {window.height}, has width {in.has("width")}, has depth {in.has("depth")}, closed well {in.close().is_ok()}");
+    std::println(f"the file:\n{std::filesystem::read_text(file).expect("the file").as_str()}---");
+    mut std::serialize::yaml missing = std::serialize::yaml::load(std::filesystem::path::from("/tmp/edax_std_serialize_no_such_file.yaml"));
+    missing.fields(mut window);
+    std::println(f"a file that is not there: {missing.problems().length()} problem, width still {window.width}");
+
+    // std::yaml alone: texts that would be read as something else are quoted and come back
+    mut std::yaml::node odd = std::yaml::node::of_map();
+    std::array<std::str, 12> texts = ["", "12", "true", "null", "a: b", " spaced ", "#not a comment", "- dash", "line\nbreak \"quoted\" \\ tab\t", "[1]", "it's", "plain text"];
+    for (usize index : 0..texts.length()) { odd.set(std::format(f"text {index}").as_str(), std::yaml::node::of_text(texts[index])); }
+    mut std::yaml::node nested = std::yaml::node::of_list();
+    nested.add(std::yaml::node::of_scalar("1"));
+    mut std::yaml::node inner_list = std::yaml::node::of_list();
+    inner_list.add(std::yaml::node::of_map());
+    mut std::yaml::node deep = std::yaml::node::of_map();
+    deep.set("a key: with a colon", std::yaml::node{});
+    deep.set("list", std::yaml::node::of_list());
+    inner_list.add(move deep);
+    nested.add(move inner_list);
+    odd.set("nested", move nested);
+    std::string odd_text = std::yaml::write(odd);
+    std::println(f"--- odd\n{odd_text.as_str()}---");
+    std::yaml::node odd_back = std::yaml::parse(odd_text.as_str()).expect("what write wrote");
+    mut usize same = 0;
+    for (usize index : 0..texts.length()) {
+        if (odd_back.items[index].text.as_str() == texts[index] && odd_back.items[index].kind == std::yaml::kind::scalar) { same += 1; }
+    }
+    std::println(f"texts that came back: {same} of {texts.length()}, written again the same: {std::yaml::write(odd_back) == odd_text}");
+
+    // what is not read says so, with its line
+    std::array<std::str, 6> broken = ["a: 1\n  b: 2\n", "a: |\n  text\n", "a: [1, 2\n", "a: 1\na: 2\n", "a: \"open\n", "\ta: 1\n"];
+    for (std::str bad : broken) {
+        match (std::yaml::parse(bad)) {
+            std::ok(_) => std::println("read, but should not have been"),
+            std::error(problem) => std::println(f"not read: {problem}"),
+        }
+    }
+    return 0;
+}

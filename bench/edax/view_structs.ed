@@ -1,0 +1,59 @@
+// View structs: a tokenizer that holds a std::str and hands out tokens that borrow from it, over 14 MB of
+// source text, eight times.
+import std;
+
+enum shape : u8 { word, number, sign, end }
+
+view struct token {
+    shape what = shape::end;
+    std::str text;
+}
+
+view struct tokenizer {
+    std::span<u8> bytes;
+    std::str text;
+    usize at = 0;
+
+    token next() mut {
+        usize n = bytes.length();
+        while (at < n && bytes[at] <= 32) { at += 1; }
+        if (at == n) { return token{ .what = shape::end, .text = "" }; }
+        usize from = at;
+        u8 first = bytes[at];
+        at += 1;
+        if (is_letter(first)) {
+            while (at < n && (is_letter(bytes[at]) || is_digit(bytes[at]))) { at += 1; }
+            return token{ .what = shape::word, .text = text.slice(from, at) };
+        }
+        if (is_digit(first)) {
+            while (at < n && is_digit(bytes[at])) { at += 1; }
+            return token{ .what = shape::number, .text = text.slice(from, at) };
+        }
+        return token{ .what = shape::sign, .text = text.slice(from, at) };
+    }
+}
+
+bool is_letter(u8 b) { return (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || b == 95; }
+bool is_digit(u8 b) { return b >= 48 && b <= 57; }
+
+i32 main() {
+    mut std::string source = default;
+    for (u32 i : 0..240000) { source.push_str("value_a = call(left, 1024) + rest[17];\n    if (x) { y = 3; }\n"); }
+    mut u64 letters = 0;
+    mut u64 numbers = 0;
+    mut u64 signs = 0;
+    for (u32 pass : 0..8) {
+        mut tokenizer t = tokenizer{ .bytes = unsafe { std::span<u8>::from_raw(source.as_str().as_ptr(), source.length()) }, .text = source.as_str() };
+        while (true) {
+            token k = t.next();
+            if (k.what == shape::end) { break; }
+            match (k.what) {
+                shape::word => { letters += cast<u64>(k.text.length()); },
+                shape::number => { numbers += k.text.parse<u64>().value_or(0); },
+                _ => { signs += 1; },
+            }
+        }
+    }
+    std::println(f"{letters} {numbers} {signs}");
+    return 0;
+}

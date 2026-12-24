@@ -1,0 +1,13 @@
+exit: 0
+--- stdout
+4@3 [<><><><>] [aaa]
+2@3 [<><>a] [aaa]
+2@3 [<>c<>] [cab]
+1@0 [<>] []
+0@- [abc] [abc]
+0@- [] []
+0@- [xay] [xay]
+2@15 [gr<>n, grau, gr<>n] [grn, grau, grün]
+3@16 [<> two <> two <>, a longer text than fits inside] [ two one two one, a longer text than fits inside]
+7 7 7 9 4 0
+--- stderr

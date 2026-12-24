@@ -1,0 +1,62 @@
+// std::serialize::yaml: a scene of 20,000 entities (names, numbers, vectors, a list of tags, an enum) saved as YAML and
+// loaded back, 5 times.
+import std;
+import std::serialize;
+import std::serialize::yaml;
+
+enum shape : u8 { box, sphere, capsule }
+
+struct vec3 {
+    f32 x = 0.0;
+    f32 y = 0.0;
+    f32 z = 0.0;
+}
+
+struct entity {
+    std::string              name = default;
+    u32                      id = 0;
+    bool                     visible = true;
+    shape                    collider = shape::box;
+    vec3                     position = default;
+    vec3                     scale = default;
+    f32                      mass = 1.0;
+    std::darray<std::string> tags = default;
+}
+
+struct scene {
+    std::string         title = default;
+    std::darray<entity> entities = default;
+}
+
+i32 main() {
+    mut scene level = scene{ .title = std::string::from("level: one") };
+    std::array<shape, 3> shapes = [shape::box, shape::sphere, shape::capsule];
+    for (u32 i : 0..20000) {
+        mut entity e = entity{ .name = std::format(f"entity {i}"), .id = i, .visible = i % 3 != 0, .collider = shapes[cast<usize>(i % 3)], .mass = cast::round<f32>(i % 50) * 0.5 };
+        e.position = vec3{ .x = cast::round<f32>(i % 100) * 0.25, .y = 1.5, .z = -2.0 };
+        e.scale = vec3{ .x = 1.0, .y = 1.0, .z = 0.5 };
+        for (u32 k : 0..(i % 4)) { e.tags.push(std::format(f"tag{(i + k) % 20}")); }
+        level.entities.push(move e);
+    }
+    mut u64 check = 0;
+    for (u32 round : 0..5) {
+        mut std::serialize::yaml out = std::serialize::yaml::save_text();
+        out.fields(mut level);
+        std::string text = out.text();
+        mut scene back = default;
+        mut std::serialize::yaml in = std::serialize::yaml::load_text(text);
+        in.fields(mut back);
+        if (!in.problems().is_empty() || back.title != level.title) {
+            std::println("wrong");
+            return 1;
+        }
+        for (entity& e : back.entities) {
+            check += cast<u64>(e.id) + cast<u64>(e.name.length()) + cast::truncate<u64>(e.position.x * 4.0) + cast<u64>(e.tags.length()) * 3;
+            if (e.visible) { check += 1; }
+            if (e.collider == shape::sphere) { check += 5; }
+            check += cast::truncate<u64>(e.mass * 2.0);
+        }
+    }
+    std::println(f"{check}");
+    return 0;
+}

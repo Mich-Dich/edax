@@ -1,0 +1,25 @@
+// RUN: edaxc run %s
+// std::retire_queue: values whose numbers only grow leave from the front, others are found wherever they are; the
+// rest keeps its order, and a queue that was emptied starts again.
+import std;
+
+class named {
+    u32 id = 0;
+    ~named() { std::print(f"-{id} "); }
+}
+
+i32 main() {
+    mut std::retire_queue<named> queue = std::retire_queue<named>::make();
+    std::println(f"{queue.release(5)} {queue.release_all()}");
+    for (u32 i : 1..=6) { queue.retire(named{ .id = i }, cast<u64>(i)); }
+    std::println(f"released {queue.release(2)}, {queue.length()} left");
+    queue.retire(named{ .id = 7 }, 3);      // before the ones that are waiting
+    queue.retire(named{ .id = 8 }, 9);
+    std::println(f"released {queue.release(3)}, {queue.length()} left");
+    std::println(f"released {queue.release(5)}, {queue.length()} left");
+    std::println(f"released {queue.release_all()}, {queue.length()} left");
+    queue.retire(named{ .id = 9 }, 1);
+    queue.retire(named{ .id = 10 }, 2);
+    std::println(f"released {queue.release(1)}, {queue.length()} left");
+    return 0;
+}

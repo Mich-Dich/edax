@@ -28,11 +28,13 @@ namespace std::archive {
         malformed,
     }
 
-    // On a field: it isn't saved, and keeps its default when the value is loaded.
+    // On a field: it isn't saved, and keeps its default when the value is loaded. @std::serialize::skip says the
+    // same, for every serializer.
     annotation(std::meta::target::field)
     struct skip { }
 
-    // On a field: data saved while the field had the name `from` is read into it too.
+    // On a field: data saved while the field had the name `from` is read into it too. @std::serialize::renamed says
+    // the same, for every serializer.
     annotation(std::meta::target::field)
     struct renamed {
         std::static_str from = "";

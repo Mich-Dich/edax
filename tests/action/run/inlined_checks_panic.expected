@@ -1,0 +1,5 @@
+exit: 134
+--- stdout
+10017492500
+--- stderr
+tests/action/run/inlined_checks_panic.ed:8:12: panic in offset: integer overflow in '(z * 1000 + y) * 1000' (u32): 5000000 * 1000

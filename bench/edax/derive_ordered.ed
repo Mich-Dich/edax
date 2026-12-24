@@ -1,0 +1,38 @@
+// @std::derive::ordered and `operator== = default`: 1M four-field versions compared with <=>, sorted, searched
+// for duplicates and used as tree_map keys.
+import std;
+
+@std::derive::ordered
+struct build_id {
+    u8  major = 0;
+    u16 minor = 0;
+    u32 patch = 0;
+    i64 stamp = 0;
+
+    bool operator==(build_id& other) = default;
+}
+
+i32 main() {
+    mut std::darray<build_id> all = default;
+    mut u32 seed = 12345;
+    for (u32 i : 0..1000000) {
+        seed = seed *% 1664525 +% 1013904223;
+        all.push(build_id{ .major = cast::truncate<u8>((seed >> 28) % 4), .minor = cast::truncate<u16>((seed >> 20) % 50), .patch = (seed >> 10) % 20, .stamp = cast<i64>(seed % 64) - 32 });
+    }
+    mut u64 less = 0;
+    for (u32 pass : 0..20) {
+        for (usize i : 1..all.length()) {
+            if (all[i - 1] < all[i]) { less += 1; }
+        }
+    }
+    mut std::tree_map<build_id, u32> counts = default;
+    for (usize i : 0..200000) { counts.get_or_insert(all[i], 0) += 1; }
+    all.sort();
+    mut u64 same = 0;
+    for (usize i : 1..all.length()) {
+        if (all[i - 1] == all[i]) { same += 1; }
+    }
+    build_id middle = all[500000];
+    std::println(f"{less} {counts.length()} {same} {middle.major}.{middle.minor}.{middle.patch}.{middle.stamp}");
+    return 0;
+}

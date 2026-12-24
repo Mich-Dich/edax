@@ -1,0 +1,59 @@
+// Patterns inside patterns: 2M input events (enums holding structs) against tuples of (mode, event) with
+// ranges, struct fields and guards, `if (v is p && guard)` and match as a value. 25 passes.
+import std;
+
+enum mode : u8 { menu, playing, paused }
+enum button : u8 { left, right, middle }
+
+struct key_press { u32 key = 0; bool shift = false; }
+struct click { button which = button::left; i32 x = 0; i32 y = 0; }
+
+enum event : u8 {
+    key(key_press),
+    mouse(click),
+    wheel(i32),
+    tick,
+}
+
+i64 score(mode m, event& e) {
+    return match ((m, e)) {
+        (mode::menu, event::key(key_press{ .key = 0..=9, .shift = false })) => 1,
+        (mode::menu, event::key(key_press{ .key = k, .. })) => cast<i64>(k) + 2,
+        (mode::playing, event::key(key_press{ .key = k, .shift = s })) if k > 90 => if (s) { 40 } else { 20 },
+        (mode::playing, event::mouse(click{ .which = button::left, .x = x, .y = y })) if x > y => cast<i64>(x - y),
+        (mode::playing, event::mouse(click{ .which = button::right, .. })) => 7,
+        (_, event::wheel(w)) => cast<i64>(w) * 3,
+        (mode::paused, _) => 0,
+        (_, event::tick) => 1,
+        _ => -1,
+    };
+}
+
+i32 main() {
+    mut std::darray<event> events = default;
+    mut u32 seed = 12345;
+    for (u32 i : 0..2000000) {
+        seed = seed *% 1664525 +% 1013904223;
+        u32 r = seed >> 8;
+        events.push(match (r % 8) {
+            0..=2 => event::key(key_press{ .key = (r >> 4) % 128, .shift = (r >> 12) % 2 == 0 }),
+            3..=5 => event::mouse(click{ .which = match ((r >> 4) % 3) { 0 => button::left, 1 => button::right, _ => button::middle, },
+                                             .x = cast::truncate<i32>((r >> 6) % 1920), .y = cast::truncate<i32>((r >> 9) % 1080) }),
+            6 => event::wheel(cast::truncate<i32>((r >> 4) % 7) - 3),
+            _ => event::tick,
+        });
+    }
+    mut i64 total = 0;
+    mut u64 far = 0;
+    for (u32 pass : 0..25) {
+        mut u32 at = pass;
+        for (event& e : events) {
+            mode m = match (at % 5) { 0 => mode::menu, 4 => mode::paused, _ => mode::playing, };
+            total += score(m, e);
+            if (e is event::mouse(c) && c.x > 1900) { far += 1; }
+            at += 1;
+        }
+    }
+    std::println(f"{total} {far}");
+    return 0;
+}

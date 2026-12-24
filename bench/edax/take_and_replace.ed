@@ -1,0 +1,37 @@
+// std::take, std::replace and std::swap on fields: a double-buffered message queue and 1000 slots whose
+// strings change places, 20M operations.
+import std;
+
+struct slot {
+    std::string name = default;
+    std::darray<u32> pending = default;
+    std::option<u64> job = std::none;
+}
+
+i32 main() {
+    mut std::darray<slot> slots = default;
+    for (u32 i : 0..1000) { slots.push(slot{ .name = std::format(f"slot number {i} with a long name") }); }
+    mut u32 seed = 12345;
+    mut u64 total = 0;
+    mut std::string spare = std::string::from("a spare name that lives on the heap");
+    for (u32 i : 0..20000000) {
+        seed = seed *% 1664525 +% 1013904223;
+        usize at = cast<usize>((seed >> 12) % 1000);
+        mut slot& s = slots[at];
+        match ((seed >> 24) % 4) {
+            0 => s.pending.push(i),
+            1 => {
+                std::darray<u32> done = std::take(mut s.pending);
+                total += cast<u64>(cast::truncate<u32>(done.length()));
+            },
+            2 => { spare = std::replace(mut s.name, move spare); },
+            _ => {
+                if (std::replace(mut s.job, std::some(cast<u64>(i))) is std::some(old)) { total += old & 1; }
+            },
+        }
+        if (i % 64 == 0) { std::swap(mut spare, mut slots[(at + 1) % 1000].name); }
+    }
+    for (slot& s : slots) { total += cast<u64>(cast::truncate<u32>(s.name.length() + s.pending.length())); }
+    std::println(f"{total} {spare.length()}");
+    return 0;
+}

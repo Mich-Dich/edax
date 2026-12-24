@@ -30,6 +30,17 @@ struct repeat : source {
     }
 }
 
+// An implementer that takes its element from another one.
+template<type S : source>
+struct every_second : source {
+    type element = S::element;
+    S from;
+    std::option<S::element> next() mut override {
+        from.next();
+        return from.next();
+    }
+}
+
 template<type C : source>
 C::element last(mut C& items, C::element fallback) {
     mut C::element out = fallback;
@@ -41,4 +52,7 @@ void main() {
     mut counter c = counter{ .end = 5 };
     mut repeat<f64> r = repeat<f64>{ .value = 2.5, .left = 3 };
     std::println(f"{last(mut c, 0)} {last(mut r, 0.0)} {std::size_of<repeat<f64>::element>()}");
+    mut every_second<every_second<counter>> e = every_second<every_second<counter>>{ .from = every_second<counter>{ .from = counter{ .end = 9 } } };
+    u32 eighth = last(mut e, 0);
+    std::println(f"{eighth} {std::size_of<every_second<repeat<f64>>::element>()}");
 }

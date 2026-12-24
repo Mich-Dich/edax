@@ -1,0 +1,44 @@
+// Arithmetic that says what happens on overflow: std::saturating_add/sub/mul mixing 16-bit samples,
+// std::checked_add/mul with an option per step, and the wrapping operators in a hash. 1M values, 60 passes.
+import std;
+
+std::option<i32> scaled_sum(i32 a, i32 b, i32 scale) {
+    i32 product = std::checked_mul(b, scale)?;
+    return std::checked_add(a, product);
+}
+
+i32 main() {
+    usize n = 1000000;
+    mut std::darray<i16> left = default;
+    mut std::darray<i16> right = default;
+    mut std::darray<i32> wide = default;
+    mut u32 seed = 12345;
+    for (usize i : 0..n) {
+        seed = seed *% 1664525 +% 1013904223;
+        left.push(cast::truncate<i16>(seed >> 8));
+        right.push(cast::truncate<i16>(seed >> 13));
+        wide.push(cast::truncate<i32>(seed));
+    }
+    mut i64 mixed = 0;
+    mut u64 lost = 0;
+    mut u32 hash = 2166136261;
+    for (u32 pass : 0..60) {
+        for (usize i : 0..n) {
+            left[i] = std::saturating_sub(std::saturating_add(left[i], right[i]), 100i16);
+        }
+        mixed += cast<i64>(left[cast<usize>(pass) * 1000]);
+        mut i32 total = 0;
+        for (i32 w : wide) {
+            if (scaled_sum(total, w, 3) is std::some(next)) {
+                total = next;
+            } else {
+                lost += 1;
+                total = std::saturating_mul(total, 2) / 4;
+            }
+            hash = (hash ^ cast::truncate<u32>(w)) *% 16777619;
+        }
+        mixed += cast<i64>(total);
+    }
+    std::println(f"{mixed} {lost} {hash}");
+    return 0;
+}

@@ -100,6 +100,21 @@ namespace std {
 
     private compile_time bool custom_heap() { return !std::is_same<chosen_heap, void>(); }
 
+    // Up to this size a growing block moves to a new one: glibc keeps freed blocks of these sizes ready per thread,
+    // which its realloc doesn't look at (it searches the heap, several times slower than a malloc and a free).
+    private compile_time usize small_block = 1024;
+
+    // `block`, whose first `used` bytes count, with room for `size` bytes: the same block or a new one. A call for
+    // both ways, so that the code that grows a container stays as small as with std::raw::reallocate.
+    @std::inline_never
+    private unsafe std::raw_ptr<mut u8> resize_block(std::raw_ptr<mut u8> block, usize used, usize size) {
+        if (size > small_block) { return std::raw::reallocate(block, size); }
+        std::raw_ptr<mut u8> moved = std::raw::allocate<u8>(size);
+        std::raw::copy(moved, block, used.min(size));
+        std::raw::free(block);
+        return moved;
+    }
+
     struct global_allocator {
         std::raw_ptr<mut u8> allocate(usize size, usize alignment) mut override {
             if compile_time (custom_heap()) {
@@ -127,7 +142,7 @@ namespace std {
                 return h.reallocate(block, old_size, new_size, alignment);
             } else {
                 if (alignment > 16) { return raw_heap_reallocate_aligned(block, new_size, alignment); }
-                return std::raw::reallocate(block, new_size);
+                return resize_block(block, old_size, new_size);
             }
         }
     }
@@ -515,6 +530,12 @@ namespace std {
         }
     }
 
+    // Numbers, `bool`, `char` and structs of numbers without padding: copied as bytes, nothing to clone or to destroy.
+    private template<type T>
+    compile_time bool copied_as_bytes() {
+        return std::is_integer<T>() || std::is_float<T>() || std::is_same<T, bool>() || std::is_same<T, char>() || std::is_plain_bits<T>();
+    }
+
     template<type T, type A>
     class darray {
         static darray<T, A> with_capacity(usize n) {
@@ -534,7 +555,7 @@ namespace std {
         static darray<T, A> from(span<T> items) {
             mut darray<T, A> out = default;
             out.reserve(items.length());
-            if compile_time (std::is_integer<T>() || std::is_float<T>() || std::is_same<T, bool>() || std::is_same<T, char>()) {
+            if compile_time (copied_as_bytes<T>()) {
                 unsafe {
                     std::raw::copy(out.data, items.as_ptr(), items.length());   // one block copy
                     out.count = items.length();
@@ -588,9 +609,14 @@ namespace std {
                 if (this.count > 0) {
                     unsafe { out.data = allocate_in<T, A>(mut out.alloc, this.count); }
                     out.room = this.count;
-                    while (out.count < this.count) {
-                        unsafe { std::raw::write(out.data.offset(out.count), (*this.data.offset(out.count)).clone()); }
-                        out.count += 1;
+                    if compile_time (copied_as_bytes<T>()) {      // (vectors, vertices, numbers: in one piece)
+                        unsafe { std::raw::copy(out.data, this.data, this.count); }
+                        out.count = this.count;
+                    } else {
+                        while (out.count < this.count) {
+                            unsafe { std::raw::write(out.data.offset(out.count), (*this.data.offset(out.count)).clone()); }
+                            out.count += 1;
+                        }
                     }
                 }
             }
@@ -694,7 +720,7 @@ namespace std {
                 if (next < wanted) { next = wanted; }
                 this.reserve(next);
             }
-            if compile_time (std::is_integer<T>() || std::is_float<T>() || std::is_same<T, bool>() || std::is_same<T, char>()) {
+            if compile_time (copied_as_bytes<T>()) {
                 unsafe { std::raw::copy(this.data.offset(this.count), items.as_ptr(), n); }
                 this.count = wanted;
             } else {
@@ -747,6 +773,14 @@ namespace std {
                 return;
             }
             this.reserve(n);
+            if compile_time (copied_as_bytes<T>()) {
+                unsafe {   // the length is set once, so the loop becomes a block fill
+                    std::raw_ptr<mut T> at = this.data;
+                    for (usize i : this.count..n) { std::raw::write(at.offset(i), value); }
+                }
+                this.count = n;
+                return;
+            }
             while (this.count + 1 < n) {
                 unsafe { std::raw::write(this.data.offset(this.count), value.clone()); }
                 this.count += 1;
@@ -1825,12 +1859,18 @@ namespace std {
             }
         }
 
-        // Moves the text to a heap buffer of exactly `next` bytes (more than the capacity now).
+        // Moves the text to a heap buffer of exactly `next` bytes (more than the capacity now). A call, so that
+        // push_str around it stays small enough to be inlined.
+        @std::inline_never
         void grow_to(usize next) mut {
             usize used = this.length();
             unsafe {
                 if (this.on_heap()) {
-                    std::raw_ptr<mut u8> data = std::raw::reallocate(this.heap_data(), next);
+                    std::raw_ptr<mut u8> data = if compile_time (custom_heap()) {
+                        std::raw::reallocate(this.heap_data(), next)
+                    } else {
+                        resize_block(this.heap_data(), used, next)
+                    };
                     this.set_word(0, cast::reinterpret<u64>(data));
                 } else {
                     std::raw_ptr<mut u8> data = std::raw::allocate<u8>(next);
@@ -1977,14 +2017,23 @@ namespace std {
         }
     }
 
+    private extern(std::build::language::c) std::raw_ptr<u8> memrchr(std::raw_ptr<u8> s, i32 c, usize n);
+
     // `text.rfind(needle)`: where the last `needle` in `text` starts; an empty needle is found at the end.
     private std::option<usize> str_rfind(std::str text, std::str needle) {
         if (needle.length() > text.length()) { return std::none; }
         if (needle.is_empty()) { return std::some(text.length()); }
-        mut usize at = text.length() - needle.length() + 1;
-        while (at > 0) {
-            at -= 1;
-            if (str_slice(text, at, at + needle.length()) == needle) { return std::some(at); }
+        unsafe {   // from the last place where the needle's first byte is (memrchr) to the one before it
+            std::raw_ptr<u8> base = text.as_ptr();
+            i32 first = cast<i32>(byte_at(needle, 0));
+            mut usize places = text.length() - needle.length() + 1;
+            while (places > 0) {
+                std::raw_ptr<u8> hit = memrchr(base, first, places);
+                if (hit == nullptr) { return std::none; }
+                usize at = cast::reinterpret<usize>(hit) - cast::reinterpret<usize>(base);
+                if (needle.length() == 1 || memcmp(hit, needle.as_ptr(), needle.length()) == 0) { return std::some(at); }
+                places = at;
+            }
         }
         return std::none;
     }
@@ -2059,6 +2108,7 @@ namespace std {
             out.push_str(text);
             return out;
         }
+        out.reserve(text.length());
         mut usize start = 0;
         while (start <= text.length()) {
             match (str_find(str_slice(text, start, text.length()), from)) {
@@ -2078,6 +2128,7 @@ namespace std {
     // without one (or with an empty `from`).
     private std::string str_replace_first(std::str text, std::str from, std::str to) {
         mut std::string out = default;
+        out.reserve(text.length() + to.length());
         match (str_find(text, from)) {
             std::some(at) => {
                 if (from.is_empty()) {
@@ -2097,6 +2148,13 @@ namespace std {
     private usize str_count(std::str text, std::str needle) {
         if (needle.is_empty()) { return 0; }
         mut usize found = 0;
+        if (needle.length() == 1) {   // one byte: compared 16 at a time
+            u8 wanted = byte_at(needle, 0);
+            for (usize at : 0..text.length()) {
+                if (byte_at(text, at) == wanted) { found = found +% 1; }
+            }
+            return found;
+        }
         mut usize start = 0;
         while (start < text.length()) {
             match (str_find(str_slice(text, start, text.length()), needle)) {
@@ -2122,7 +2180,7 @@ namespace std {
     private usize code_points(std::str text) {
         mut usize n = 0;
         for (usize at : 0..text.length()) {
-            if ((byte_at(text, at) & 192) != 128) { n += 1; }
+            if ((byte_at(text, at) & 192) != 128) { n = n +% 1; }   // at most the length: 16 bytes at a time
         }
         return n;
     }
@@ -4970,6 +5028,7 @@ namespace std {
         std::cache_aligned<std::atomic<u32>>    closed = std::cache_aligned<std::atomic<u32>>::make(default);
         bool                                    bounded = false;
         usize                                   capacity = 0;
+        usize                                   mask = 0;            // bounded: capacity - 1 when that is a power of two above 1
         std::raw_ptr<mut usize>                 turns = nullptr;     // bounded: the turn of each slot
         std::raw_ptr<mut T>                     values = nullptr;
         std::cache_aligned<std::atomic<usize>>  send_at = std::cache_aligned<std::atomic<usize>>::make(default);
@@ -5016,7 +5075,7 @@ namespace std {
     private unsafe template<type T>
     std::raw_ptr<mut channel_state<T>> new_channel_state(bool bounded, usize capacity) {
         std::raw_ptr<mut channel_state<T>> s = std::raw::allocate<channel_state<T>>(1);
-        std::raw::write(s, channel_state<T>{ .bounded = bounded, .capacity = capacity });
+        std::raw::write(s, channel_state<T>{ .bounded = bounded, .capacity = capacity, .mask = if (capacity > 1 && (capacity & (capacity - 1)) == 0) { capacity - 1 } else { 0 } });
         (*s).handles.store(1, std::memory_order::relaxed);
         (*s).senders.store(1, std::memory_order::relaxed);
         if (capacity > 0) {
@@ -5062,10 +5121,10 @@ namespace std {
         std::raw::free(s);
     }
 
-    // The slot of position `pos` in a ring of `cap` slots (without a division when `cap` is a power of two).
+    // The slot of position `pos` in a ring of `cap` slots (without a division when it has a `mask`: channel_state).
     @std::inline_always
-    private usize ring_slot(usize pos, usize cap) {
-        if ((cap & (cap -% 1)) == 0) { return pos & (cap -% 1); }
+    private usize ring_slot(usize pos, usize cap, usize mask) {
+        if (mask != 0) { return pos & mask; }
         return pos % cap;
     }
 
@@ -5089,7 +5148,7 @@ namespace std {
         usize cap = (*s).capacity;
         mut usize pos = (*(*s).send_at).load(std::memory_order::relaxed);
         while (true) {
-            std::raw_ptr<mut usize> turn = (*s).turns.offset(ring_slot(pos, cap));
+            std::raw_ptr<mut usize> turn = (*s).turns.offset(ring_slot(pos, cap, (*s).mask));
             usize t = std::raw::atomic_load(turn, std::memory_order::acquire);
             if (t == 2 * pos) {   // the slot waits for this position's sender
                 // Sequentially consistent: a receiver going to sleep counts itself in, then looks at
@@ -5097,7 +5156,7 @@ namespace std {
                 match ((*(*s).send_at).compare_exchange_weak(pos, pos + 1, std::memory_order::sequentially_consistent, std::memory_order::relaxed)) {
                     std::ok(_) => {
                         u32 sleepers = std::raw::atomic_load(std::raw::address_of((*s).waiting_items.value), std::memory_order::sequentially_consistent);
-                        std::raw::write((*s).values.offset(ring_slot(pos, cap)), std::take(mut from).expect("a value to send"));
+                        std::raw::write((*s).values.offset(ring_slot(pos, cap, (*s).mask)), std::take(mut from).expect("a value to send"));
                         std::raw::atomic_store(turn, 2 * pos + 1, std::memory_order::release);
                         if (sleepers != 0) { wake_one(std::raw::address_of((*s).items.value)); }
                         return true;
@@ -5132,13 +5191,13 @@ namespace std {
         usize cap = (*s).capacity;
         mut usize pos = (*(*s).receive_at).load(std::memory_order::relaxed);
         while (true) {
-            std::raw_ptr<mut usize> turn = (*s).turns.offset(ring_slot(pos, cap));
+            std::raw_ptr<mut usize> turn = (*s).turns.offset(ring_slot(pos, cap, (*s).mask));
             usize t = std::raw::atomic_load(turn, std::memory_order::acquire);
             if (t == 2 * pos + 1) {   // a sender filled the slot for this position
                 match ((*(*s).receive_at).compare_exchange_weak(pos, pos + 1, std::memory_order::sequentially_consistent, std::memory_order::relaxed)) {
                     std::ok(_) => {   // (the same pairing with sleeping senders, `room_coming`)
                         u32 sleepers = std::raw::atomic_load(std::raw::address_of((*s).waiting_room.value), std::memory_order::sequentially_consistent);
-                        std::option<T> out = std::some(std::raw::read((*s).values.offset(ring_slot(pos, cap))));
+                        std::option<T> out = std::some(std::raw::read((*s).values.offset(ring_slot(pos, cap, (*s).mask))));
                         std::raw::atomic_store(turn, 2 * (pos + cap), std::memory_order::release);
                         if (sleepers != 0) { wake_one(std::raw::address_of((*s).room.value)); }
                         return out;
@@ -6138,9 +6197,12 @@ namespace std::simd {
             }
             usize start = this.next_start;
             usize left  = this.total - start;
-            usize count = if (left < N) { left } else { N };
-            this.next_start = start + count;
-            return std::some(std::simd::block<N>{ .start = start, .count = count, .active = std::simd::mask<N>::prefix(count) });
+            if (left >= N) {   // a full block: its mask is a constant, so what loads and stores with it needs no mask
+                this.next_start = start +% N;   // at most `total`
+                return std::some(std::simd::block<N>{ .start = start, .count = N, .active = std::simd::mask<N>::prefix(N) });
+            }
+            this.next_start = this.total;
+            return std::some(std::simd::block<N>{ .start = start, .count = left, .active = std::simd::mask<N>::prefix(left) });
         }
     }
 
@@ -6701,31 +6763,47 @@ namespace std {
     class retire_queue {
         static retire_queue<T> make() { return retire_queue<T>{}; }
 
-        void retire(T value, u64 after) mut { this.waiting.push(retired<T>{ .value = move value, .after = after }); }
+        void retire(T value, u64 after) mut {
+            if (this.waiting.is_empty()) { this.in_order = true; } else if (after < this.latest) { this.in_order = false; }
+            this.latest = after;
+            this.waiting.push_back(retired<T>{ .value = move value, .after = after });
+        }
 
         usize release(u64 reached) mut {
-            mut std::darray<retired<T>> keep = default;
-            mut usize count = 0;
-            for (retired<T> r : std::take(mut this.waiting).drain()) {
-                if (r.after > reached) {
-                    keep.push(move r);
-                } else {
-                    count += 1;   // destroyed here: this is where retired values end
+            usize before = this.waiting.length();
+            while (this.front_is_free(reached)) { this.waiting.pop_front(); }   // destroyed here: this is where retired values end
+            if (!this.in_order) {   // a number smaller than the one before it: every value has to be looked at
+                for (usize i : 0..this.waiting.length()) {
+                    match (this.waiting.pop_front()) {
+                        std::some(r) => {
+                            if (r.after > reached) { this.waiting.push_back(move r); }
+                        },
+                        std::none => {},
+                    }
                 }
             }
-            this.waiting = move keep;
-            return count;
+            return before - this.waiting.length();
         }
 
         usize release_all() mut {
-            mut usize count = 0;
-            for (retired<T> r : std::take(mut this.waiting).drain()) { count += 1; }
-            return count;
+            usize before = this.waiting.length();
+            while (!this.waiting.is_empty()) { this.waiting.pop_front(); }
+            return before;
         }
 
         usize length() { return this.waiting.length(); }
 
-        std::darray<retired<T>> waiting = default;   // in the order they were retired
+        // Whether the oldest value waits for a number that was reached.
+        bool front_is_free(u64 reached) {
+            match (this.waiting.front()) {
+                std::some(r) => { return r.after <= reached; },
+                std::none => { return false; },
+            }
+        }
+
+        std::deque<retired<T>> waiting = default;   // in the order they were retired
+        u64  latest = 0;                             // the number of the newest value
+        bool in_order = true;                        // every value's number is at least the one before it: the usual queue
     }
 }
 

@@ -1,0 +1,38 @@
+// Every named cast in loops over 1M values, 60 passes: cast::saturate (f32 to u8, i32 to i16), cast::checked
+// (i32 to u8), cast::truncate, cast::round (f64 to f32, u32 to f32) and lossless widening.
+import std;
+
+i32 main() {
+    usize n = 1000000;
+    mut std::darray<f32> colour = default;
+    mut std::darray<i32> numbers = default;
+    mut std::darray<f64> exact = default;
+    mut u32 seed = 12345;
+    for (usize i : 0..n) {
+        seed = seed *% 1664525 +% 1013904223;
+        colour.push(cast::round<f32>(seed >> 16) / 128.0 - 100.0);
+        numbers.push(cast::truncate<i32>(seed) >> 14);
+        exact.push(cast<f64>(seed) * 0.1);
+    }
+    mut std::darray<u8> bytes = default;
+    bytes.resize(n, 0);
+    mut std::darray<i16> shorts = default;
+    shorts.resize(n, 0);
+    mut std::darray<f32> narrow = default;
+    narrow.resize(n, 0.0);
+    mut u64 fits = 0;
+    mut u64 sum = 0;
+    for (u32 pass : 0..60) {
+        for (usize i : 0..n) { bytes[i] = cast::saturate<u8>(colour[i]); }
+        for (usize i : 0..n) { shorts[i] = cast::saturate<i16>(numbers[i]); }
+        for (usize i : 0..n) { narrow[i] = cast::round<f32>(exact[i]) + cast::round<f32>(numbers[i]); }
+        for (i32 v : numbers) {
+            if (cast::checked<u8>(v) is std::some(b)) { fits += cast<u64>(b); }
+        }
+        usize at = cast<usize>(pass) * 777;
+        numbers[at] += 1;
+        sum += cast<u64>(bytes[at]) + cast<u64>(cast::truncate<u16>(shorts[at])) + cast::truncate<u64>(narrow[at].abs());
+    }
+    std::println(f"{fits} {sum}");
+    return 0;
+}

@@ -1,0 +1,24 @@
+// str::replace, replace_first, count and rfind on 100k paths and one 4 MB text, 20 rounds.
+import std;
+
+i32 main() {
+    mut std::darray<std::string> paths = default;
+    mut std::string text = default;
+    for (u32 i : 0..100000) {
+        paths.push(std::format(f"assets\\boat {i % 97}\\hull_{i}.mesh.bin"));
+        text.push_str(paths[cast<usize>(i)].as_str());
+        text.push_str(if (i % 5 == 0) { " old_name;\n" } else { " new;\n" });
+    }
+    mut u64 total = 0;
+    for (u32 round : 0..20) {
+        for (std::string& p : paths) {
+            std::string fixed = p.replace("\\", "/");
+            std::string last = fixed.replace_first("boat ", "boats/");
+            total += cast<u64>(cast::truncate<u32>(last.rfind("/").value_or(0) + last.length() + p.count("\\")));
+        }
+        std::string renamed = text.replace("old_name", "a_longer_name");
+        total += cast<u64>(cast::truncate<u32>(renamed.length() + renamed.count("longer") + text.rfind("old_name").value_or(0)));
+    }
+    std::println(f"{total}");
+    return 0;
+}

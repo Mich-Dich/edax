@@ -1,0 +1,51 @@
+// std::any_ref and std::any_mut: 60M erased references to values of four types, asked for their type and
+// changed by handlers in a table of function pointers.
+import std;
+
+struct health { u32 points = 100; }
+struct armour { u64 plates = 3; }
+struct speed { f32 now = 1.0; }
+struct tag { u8 letter = 65; }
+
+void hurt(std::any_mut value) {
+    match (value.get<health>()) {
+        std::some(h) => { h.points = h.points *% 5 +% 1; },
+        std::none => {},
+    }
+}
+
+void plate(std::any_mut value) {
+    match (value.get<armour>()) {
+        std::some(a) => { a.plates += 2; },
+        std::none => {},
+    }
+}
+
+u64 look(std::any_ref value) {
+    if (value.get<health>() is std::some(h)) { return cast<u64>(h.points & 7); }
+    if (value.get<armour>() is std::some(a)) { return a.plates & 3; }
+    if (value.is<speed>()) { return 1; }
+    return 2;
+}
+
+i32 main() {
+    std::array<std::fn_ptr<void(std::any_mut)>, 2> handlers = [hurt, plate];
+    mut health h = health{};
+    mut armour a = armour{};
+    mut speed s = speed{};
+    mut tag t = tag{};
+    mut u32 seed = 12345;
+    mut u64 total = 0;
+    for (u32 i : 0..60000000) {
+        seed = seed *% 1664525 +% 1013904223;
+        usize which = cast<usize>((seed >> 9) & 1);
+        match ((seed >> 16) % 4) {
+            0 => { handlers[which](std::any_mut::of(mut h)); total += look(std::any_ref::of(h)); },
+            1 => { handlers[which](std::any_mut::of(mut a)); total += look(std::any_ref::of(a)); },
+            2 => { handlers[which](std::any_mut::of(mut s)); total += look(std::any_ref::of(s)); },
+            _ => { handlers[which](std::any_mut::of(mut t)); total += look(std::any_ref::of(t)); },
+        }
+    }
+    std::println(f"{total} {h.points} {a.plates}");
+    return 0;
+}

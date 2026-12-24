@@ -1,0 +1,43 @@
+// std::bit_cast between numbers and plain structs: float bits taken apart (exponent, sign flip, total order
+// keys), an approximate inverse square root, and RGBA pixels as u32. 4M values, 20 passes.
+import std;
+
+struct rgba { u8 r; u8 g; u8 b; u8 a; }
+
+f32 inverse_sqrt(f32 x) {
+    u32 bits = 0x5F375A86 -% (std::bit_cast<u32>(x) >> 1);
+    f32 y = std::bit_cast<f32>(bits);
+    return y * (1.5 - 0.5 * x * y * y);
+}
+
+i32 order_key(f32 x) {
+    i32 bits = std::bit_cast<i32>(x);
+    return bits ^ cast::truncate<i32>(std::bit_cast<u32>(bits >> 31) >> 1);
+}
+
+i32 main() {
+    usize n = 4000000;
+    mut std::darray<f32> values = default;
+    mut std::darray<u32> pixels = default;
+    mut u32 seed = 12345;
+    for (usize i : 0..n) {
+        seed = seed *% 1664525 +% 1013904223;
+        values.push(cast::round<f32>(seed >> 8) * 0.001 + 0.5);
+        pixels.push(seed);
+    }
+    mut u64 exponents = 0;
+    mut i64 keys = 0;
+    mut f32 inverse = 0.0;
+    mut u32 mixed = 0;
+    for (u32 pass : 0..20) {
+        for (f32 v : values) { exponents += cast<u64>((std::bit_cast<u32>(v) >> 23) & 255); }
+        for (f32 v : values) { keys += cast<i64>(order_key(-v) >> 8); }
+        for (f32 v : values) { inverse += inverse_sqrt(v); }
+        for (u32 p : pixels) {
+            rgba c = std::bit_cast<rgba>(p);
+            mixed ^= std::bit_cast<u32>(rgba{ .r = c.b, .g = c.g, .b = c.r, .a = 255 }) +% pass;
+        }
+    }
+    std::println(f"{exponents} {keys} {cast::truncate<i64>(inverse)} {mixed}");
+    return 0;
+}

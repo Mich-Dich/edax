@@ -1,0 +1,155 @@
+// RUN: edaxc run %s
+// std::serialize::binary: the functions of std::serialize::yaml for bytes. One function saves and loads (structs,
+// single entries, sections, lists with a function per item); the bytes are std::archive's, so each reads what the
+// other wrote; @std::serialize::skip and @std::serialize::renamed count for std::archive too; bytes that are cut
+// off are a problem and leave the values alone.
+import std;
+import std::archive;
+import std::serialize;
+import std::serialize::binary;
+
+namespace game {
+    enum quality : u8 { low, medium, high }
+
+    struct window_settings {
+        u32                                         width = 1280;
+        u32                                         height = 720;
+        bool                                        vsync = true;
+        std::string                                 title = default;
+        game::quality                               shadows = game::quality::medium;
+        @std::serialize::skip u64                   frames_drawn = 0;
+        @std::serialize::renamed{ .from = "gamma" } f32 brightness = 1.0;
+    }
+
+    // The same settings as an older program had them
+    struct old_window_settings {
+        u32                                         width = 0;
+        f32                                         gamma = 0.0;
+        std::string                                 title = default;
+    }
+
+    struct key_binding {
+        std::string                                 action = default;
+        std::string                                 key = default;
+    }
+
+    struct save_file {
+        game::window_settings                       window = default;
+        f32                                         volume = 0.8;
+        std::darray<game::key_binding>              keys = default;
+        std::hash_map<std::string, u32>             scores = default;
+    }
+
+    // What std::archive needs to read the file `game_file` writes: a struct with the same names
+    struct as_archived {
+        game::window_settings                       window_settings = default;
+        f32                                         volume = 0.0;
+        game::input_archived                        input = default;
+        std::hash_map<std::string, u32>             scores = default;
+    }
+
+    struct input_archived {
+        std::darray<game::key_binding>              keys = default;
+    }
+}
+
+// The one function that saves the game's file and loads it: which way is the serializer's
+void game_file(mut std::serialize::binary& file, mut game::save_file& game) {
+    file.object(mut game.window);
+    file.entry("volume", mut game.volume);
+    file.section("input", [mut &game](mut std::serialize::binary& inside) {
+        inside.list("keys", mut game.keys, [](mut std::serialize::binary& one, mut game::key_binding& binding) {
+            one.entry("action", mut binding.action);
+            one.entry("key", mut binding.key);
+        });
+    });
+    file.entry("scores", mut game.scores);
+}
+
+i32 main() {
+    mut game::save_file game = game::save_file{};
+    game.window.width = 1600;
+    game.window.title = std::string::from("Storm Keeper");
+    game.window.shadows = game::quality::high;
+    game.window.frames_drawn = 123456;
+    game.window.brightness = 1.25;
+    game.volume = 0.5;
+    game.keys.push(game::key_binding{ .action = std::string::from("jump"), .key = std::string::from("space") });
+    game.keys.push(game::key_binding{ .action = std::string::from("dive"), .key = std::string::from("s") });
+    game.scores.insert(std::string::from("mich"), 4200);
+
+    // saved as bytes, loaded into a new one by the same function
+    mut std::serialize::binary saved = std::serialize::binary::save_bytes();
+    game_file(mut saved, mut game);
+    std::darray<u8> bytes = saved.bytes();
+    std::println(f"saved {bytes.length()} bytes, problems: {saved.close().is_error()}");
+    mut game::save_file back = game::save_file{};
+    mut std::serialize::binary loaded = std::serialize::binary::load_bytes(bytes.as_span());
+    game_file(mut loaded, mut back);
+    std::println(f"back: {back.window.width} x {back.window.height}, [{back.window.title.as_str()}], high shadows {back.window.shadows == game::quality::high}, brightness {back.window.brightness}, skipped field {back.window.frames_drawn}");
+    std::println(f"back: volume {back.volume}, keys {back.keys.length()}: {back.keys[1].action.as_str()} = {back.keys[1].key.as_str()}, mich {back.scores.get(std::string::from("mich")).value_or(0)}, problems {loaded.problems().length()}");
+    std::println(f"has volume {loaded.has("volume")}, has depth {loaded.has("depth")}");
+
+    // std::archive reads those bytes into a struct with the same names, and the serializer reads what std::archive saved
+    mut game::as_archived archived = game::as_archived{};
+    std::println(f"std::archive reads them: {std::archive::load(bytes.as_span(), mut archived).is_ok()}: {archived.window_settings.width}, {archived.volume}, {archived.input.keys.length()} keys, {archived.input.keys[0].action.as_str()}");
+    archived.volume = 0.125;
+    archived.input.keys.push(game::key_binding{ .action = std::string::from("wave"), .key = std::string::from("h") });
+    std::darray<u8> by_archive = std::archive::save(archived);
+    mut game::save_file from_archive = game::save_file{};
+    mut std::serialize::binary reads_archive = std::serialize::binary::load_bytes(by_archive.as_span());
+    game_file(mut reads_archive, mut from_archive);
+    std::println(f"the serializer reads std::archive's: volume {from_archive.volume}, {from_archive.keys.length()} keys, {from_archive.keys[2].action.as_str()}, width {from_archive.window.width}, problems {reads_archive.problems().length()}");
+
+    // a struct's fields as entries are that struct as std::archive saves it, byte for byte
+    mut std::serialize::binary flat = std::serialize::binary::save_bytes();
+    flat.fields(mut game.window);
+    std::darray<u8> flat_bytes = flat.bytes();
+    std::darray<u8> archive_bytes = std::archive::save(game.window);
+    mut bool same_bytes = flat_bytes.length() == archive_bytes.length();
+    for (usize index : 0..flat_bytes.length().min(archive_bytes.length())) { same_bytes = same_bytes && flat_bytes[index] == archive_bytes[index]; }
+    std::println(f"fields() is std::archive::save: {same_bytes} ({flat_bytes.length()} bytes)");
+
+    // a field under the name it had: an older program's bytes
+    mut game::old_window_settings old = game::old_window_settings{ .width = 640, .gamma = 2.5, .title = std::string::from("old") };
+    mut std::serialize::binary by_old = std::serialize::binary::save_bytes();
+    by_old.fields(mut old);
+    by_old.entry("old_window_settings", mut old);
+    mut game::window_settings from_old = game::window_settings{};
+    mut game::window_settings nested_from_old = game::window_settings{};
+    std::darray<u8> old_bytes = by_old.bytes();
+    mut std::serialize::binary reads_old = std::serialize::binary::load_bytes(old_bytes.as_span());
+    reads_old.fields(mut from_old);
+    reads_old.entry("old_window_settings", mut nested_from_old);
+    std::println(f"renamed: brightness {from_old.brightness} and {nested_from_old.brightness}, width {from_old.width}, height {from_old.height} (not in the bytes), [{nested_from_old.title.as_str()}]");
+
+    // a file: written when the serializer goes out of scope
+    std::filesystem::path file = std::filesystem::path::from("/tmp/edax_std_serialize_binary_test.bin");
+    {
+        mut std::serialize::binary out = std::serialize::binary::open(file, std::serialize::direction::save);
+        game_file(mut out, mut game);
+    }
+    mut game::save_file from_file = game::save_file{};
+    mut std::serialize::binary in = std::serialize::binary::open(file, std::serialize::direction::load);
+    game_file(mut in, mut from_file);
+    std::println(f"from the file ({std::filesystem::read_bytes(file).expect("the file").length()} bytes): {from_file.window.width}, {from_file.keys.length()} keys, closed well {in.close().is_ok()}");
+
+    // bytes that are cut off: what can't be read stays as it was, and there is a problem
+    mut game::save_file cut = game::save_file{};
+    cut.volume = 0.75;
+    mut std::serialize::binary short_bytes = std::serialize::binary::load_bytes(bytes.as_span().slice(0, bytes.length() - 20));
+    game_file(mut short_bytes, mut cut);
+    std::println(f"cut off: volume {cut.volume}, width {cut.window.width}, keys {cut.keys.length()}, problems {short_bytes.problems().length()}");
+    for (std::text::problem& problem : short_bytes.problems()) { std::println(f"cut off: {problem}"); }
+    mut u32 wrong = 7;
+    mut std::serialize::binary mistyped = std::serialize::binary::load_bytes(bytes.as_span());
+    mistyped.entry("scores", mut wrong);
+    mut std::string not_text = std::string::from("as it was");
+    mistyped.entry("volume", mut not_text);
+    std::println(f"another type than was saved: {wrong}, [{not_text.as_str()}], problems {mistyped.problems().length()}");
+    for (std::text::problem& problem : mistyped.problems()) { std::println(f"another type: {problem}"); }
+    mut std::serialize::binary missing = std::serialize::binary::load(std::filesystem::path::from("/tmp/edax_std_serialize_no_such_file.bin"));
+    game_file(mut missing, mut cut);
+    std::println(f"a file that is not there: {missing.problems().length()} problem, volume still {cut.volume}");
+    return 0;
+}

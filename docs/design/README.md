@@ -80,7 +80,7 @@ New to Edax? Read in this order; each step only uses what came before.
 | `concurrency/` | [Threads](stdlib/concurrency/threads.md), [Synchronization](stdlib/concurrency/synchronization.md), [Channels](stdlib/concurrency/channels.md), [Thread pool](stdlib/concurrency/thread-pool.md) |
 | `events/` | [Events](stdlib/events/events.md): the bus and the router |
 | `ecs/` | [Entity component system](stdlib/ecs/ecs.md): worlds, components, queries, systems |
-| `io/` | [Files and environment](stdlib/io/io.md), [Filesystem](stdlib/io/filesystem.md) (paths, mount tables, walks, watching), [Command-line arguments](stdlib/io/args.md) |
+| `io/` | [Files and environment](stdlib/io/io.md), [Filesystem](stdlib/io/filesystem.md) (paths, mount tables, walks, watching), [Command-line arguments](stdlib/io/args.md), [Serializers](stdlib/io/serialize.md) (one object saves and loads: YAML and bytes), [Values as bytes](stdlib/io/archive.md) |
 | `time/` | [Time](stdlib/time/time.md): durations, clocks, dates, fixed-rate loops |
 | `system/` | [Dynamic libraries and plugins](stdlib/system/dynamic-libraries.md) (and hot reload), [Processes](stdlib/system/processes.md) |
 | `logging/` | [Logging](stdlib/logging/logging.md), [Logging output](stdlib/logging/output.md) |

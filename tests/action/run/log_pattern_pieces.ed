@@ -1,0 +1,48 @@
+// RUN: edaxc run %s
+// Every form a log pattern's text can take: fields with and without alignment, doubled and lone braces, an unknown
+// field, a missing '}', and a pattern changed while the log runs.
+import std;
+
+@std::log::level_override{ .level = std::log::level::trace };
+
+void show(std::static_str text) {
+    std::log::record r = std::log::record{
+        .level = std::log::level::warn,
+        .where = std::call_site{ .file = "a/scene.ed", .file_name = "scene.ed", .function = "scene::load", .function_name = "load",
+                                 .namespace_name = "scene", .module = "game::scene", .target = "game", .line = 42, .column = 7 },
+        .thread_id = 12,
+        .thread_name = "worker",
+        .time = std::time::wall_time{ .seconds = 86400 * 200, .nanos = 7008009 },
+        .message = "text",
+        .from_panic = false,
+    };
+    mut std::string line = default;
+    std::log::pattern{ .text = text }.render(r, nullptr, mut line);
+    std::println(f"{text} => '{line}'");
+}
+
+i32 main() {
+    show("");
+    show("plain");
+    show("{message}");
+    show("{level}|{level:<7}|{level:>7}|{level:^7}|{level:7}|{level:2}|{level:}|{level:<}");
+    show("{millis} {micros} {thread} {thread_id} {thread_id:>5}");
+    show("{target} {module} {namespace} {file} {file_name} {function} {function_name} {line}:{column}");
+    show("{color}x{/color}");
+    show("{{{message}}} {{}} }} {{");
+    show("a } b");
+    show("{nothing}|{nothing:>4}|");
+    show("{message} {level");
+    show("{message}{message:>10}{message:^11}end");
+    std::log::history lines = std::log::history::make(10);
+    {
+        mut std::log::session log = std::log::start(std::log::options{});
+        std::log::sink_id id = log.add(std::log::memory::make(lines), std::log::sink_options{ .pattern = std::log::pattern::from("1 {message}") });
+        std::log::info("first");
+        log.set_pattern(id, std::log::pattern::from("2 {level:>6} {message}"));
+        std::log::info("second");
+        std::log::warn(f"third {3u32}");
+    }
+    for (std::string line : lines.snapshot()) { std::println(line); }
+    return 0;
+}

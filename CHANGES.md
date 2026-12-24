@@ -33,6 +33,85 @@ Later the same day, for the Profiler of Gluttony's editor (it catches frames tha
   into its lanes, without draining the recorder and without letting old data go; `tell_names(reader)` tells another
   collector the threads and sites it knows, as the recorder tells each of them only once. Test: `std_trace`.
 
+In the afternoon, from a trace of the same editor (**build edaxc again**):
+
+- **Text is measured 27 times faster** (`library/std/ui.ed`): `std::ui::fonts` searched the font file's tables for every
+  letter drawn or measured, close to a third of what the editor's main thread did. It reads the widths and the kerning of
+  ASCII once now (about 2 ms when a fonts is made); a line of 43 letters takes 0.2 us instead of 5.9, to the same width.
+- **Lists of plain values are copied in one piece** (`library/std/std.ed`: `std::darray::clone` and `append`, for every type
+  that is `std::plain_bits`: vectors, vertices, structs of numbers), and `draw_list::append` uses it.
+- Test: `tests/action/run/std_ui_text_widths.ed` (new).
+
+In the evening, for speed and benchmarks (**build and install edaxc again**, then rebuild programs and plugins; the language
+is the same):
+
+- **Std's objects are shared between programs again** (`compiler/src/llvm_backend.cpp`). Since the units are moved out of the
+  program's module (Dec 23), all of them shared one debug-info compile unit, which ended up with the program's file name,
+  so every program, target and plugin compiled all of std's units itself. Each unit has a compile unit of its own now,
+  and Edax's metadata kinds are numbered in one order. A second small program finds 24 of its 31 units in the
+  cache (305 ms before, 147 ms now), a large one about a sixth: a unit holds just the functions of std the program uses.
+  `EDAX_CACHE_DUMP=<folder>` also writes each unit's bitcode, which is what is hashed.
+- **Small functions with checks are inlined** (the pass `FailurePathsAreFree`): the code that reports a failed check doesn't
+  count for a function's size. Release builds take about 15 % more CPU time for it, code grows by 6 %;
+  debug and development builds are as before.
+- **`std::simd::blocks`: whole blocks are ordinary loads and stores**, only the last one uses its mask, as the SIMD page says.
+- **`type element = S::element;`** in a template that wraps another implementer works (it was E6001, `{unknown}`, where the
+  template was used; `compiler/src/check.cpp`).
+- **`library/std/std.ed`:** `str::replace`, `replace_first`, `rfind` and `count` with less work; `std::retire_queue` is a queue
+  (a release costs what it releases); `darray::resize` fills plain values in one piece; `std::string` grows out of line.
+- **`bench/`:** 42 benchmarks for language features and std that nothing timed, and `compile_second_program`; what they
+  found is on top of the dated sections of `bench/README.md`.
+- Tests: `simd_block_masks`, `retire_queue_order`, `str_search_edges`, `inlined_checks_panic` (new), `associated_types`,
+  and the unit test of the object cache.
+- **Noticed, not changed:** `docs/design/language/user-types/enums.md` describes `parse_error::from_value(1)`, which edaxc
+  doesn't know (E3025).
+
+Also in the evening, serializers (**build edaxc again**; nothing existing changes its meaning):
+
+- **`std::serialize`: an object with functions that saves and loads with the same calls** (new: `library/std/serialize.*`,
+  `library/std/serialize/yaml.*`, `library/std/serialize/binary.*`, `docs/design/stdlib/io/serialize.md`). Which way is
+  said when the object is made (`yaml::save(file)`, `yaml::load(file)`, `yaml::open(file, way)`); it writes its file
+  when it is closed or goes out of scope. `entry(key, mut value)` is one value, `object(mut value)` a struct under its
+  type's name, `fields(mut value)` a struct's fields at this place, `section(name, inside)` and
+  `list(key, mut items, each)` take a function that gets the same serializer. Values are found by their key: any
+  order, and what a file doesn't have keeps its value. What can't be read is a problem with its line
+  (`problems()`, `close()`), never the end of the load.
+- **`std::serialize::yaml`** writes YAML a person can edit: maps, lists, a list of plain values and a struct of up to
+  four numbers on one line, texts quoted when they would be read as something else. Read: that, and what is typed by
+  hand (comments, another order, `{x: 1, y: 2}`, `[1, 2]`, single and double quotes). Not read, each a problem with
+  its line: texts over several lines (`|`, `>`), anchors, aliases, tags.
+- **`std::yaml`**, the tree under it: `node`, `parse(text)`, `write(node)`, `node_of(value)` and
+  `read(node, mut into, what, mut problems)` by reflection, `convertible` for classes.
+- **`std::serialize::binary`** has the same functions for bytes, built on `std::archive`: what it saves is what
+  `std::archive::save` writes for a struct whose fields are the entries. Each reads the other's files, and
+  `fields(mut value)` gives the bytes of `std::archive::save(value)` exactly.
+- **`@std::serialize::skip` and `@std::serialize::renamed{ .from = ... }`** say what of a struct is saved, for both
+  serializers and for `std::archive` (`library/std/archive.*` honours them next to its own `@std::archive::skip` and
+  `@std::archive::renamed`, which stay valid).
+- **The compiler** got the three modules in its list (`compiler/CMakeLists.txt`) and when each is loaded
+  (`compiler/src/modules.cpp`): `std::serialize` with `std::archive`, the two serializers for programs that name them.
+  No change to the language.
+- Tests: `tests/action/run/std_serialize_yaml.ed`, `std_serialize_binary.ed` (new).
+
+Late in the evening, more speed (**build and install edaxc again**, then rebuild programs and plugins; the language is
+the same):
+
+- **Small programs build much faster** (cold `compile_hello` 0.29 s before, 0.08 s now, in the cloud). `std::trace` starts only in
+  programs that have something to record (`compiler/src/llvm_backend.cpp`), and announces its hub without `std::string`,
+  `std::darray` and `str::parse` (`library/std/trace.ed`). Std's method templates are checked in their instances, no
+  longer by themselves in every program (`compiler/src/check.cpp`).
+- **f-strings need no heap memory for short texts** in optimized code: the text starts in the function's frame (168 bytes).
+  `{x}` of an integer without a format is written straight into it (`compiler/src/llvm_runtime.cpp`, `llvm_backend.cpp`).
+  `format` takes 0.8x the time.
+- **`library/std/std.ed`:** small blocks of `darray` and `string` grow with a new block instead of `realloc`
+  (`small_list_growth` 0.67x the time); channels store the mask of a power-of-two capacity.
+- **`library/std/log.ed`:** a pattern's text is read once per sink, not for every record.
+- **`library/std/event.ed`:** two event types whose addresses fell on the same place of the router's short cut no longer
+  throw each other out.
+- **`bench/`:** `small_list_growth`, `serialize_yaml` and `serialize_binary` (new; `libyaml-dev` for the comparison with
+  libyaml), a dated section on top of `bench/README.md`.
+- Tests: `format_buffer_edges`, `log_pattern_pieces` and a unit test for programs without tracing (new).
+
 # Edax changes (2026-12-23)
 
 Written straight into `~/workspace/edax`. Nothing was committed. **Rebuild and install edaxc, then rebuild programs and

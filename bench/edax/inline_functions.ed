@@ -1,0 +1,28 @@
+// std::inline_function: 200k callbacks with 32 bytes of captures made (no heap block each), called 100
+// times and replaced once per pass in part.
+import std;
+
+type callback = std::inline_function<u64(u64), 32>;
+
+callback make(u64 k) {
+    u64 a = k;
+    u64 b = k * 3;
+    u64 c = k ^ 0xFF;
+    u64 d = k + 7;
+    return if (k % 2 == 0) { callback_even(a, b, c, d) } else { callback_odd(a, b, c, d) };
+}
+
+callback callback_even(u64 a, u64 b, u64 c, u64 d) { return [a, b, c, d](u64 v) -> u64 { return (a ^ v) + (b & v) + c + d; }; }
+callback callback_odd(u64 a, u64 b, u64 c, u64 d) { return [a, b, c, d](u64 v) -> u64 { return (a & v) + (b ^ v) + (c | d); }; }
+
+i32 main() {
+    mut std::darray<callback> all = default;
+    for (u64 k : 0..200000) { all.push(make(k)); }
+    mut u64 total = 0;
+    for (u64 pass : 0..100) {
+        for (callback& f : all) { total += f(pass); }
+        for (usize i : 0..20000) { all[i * 10] = make(cast<u64>(i) + pass); }
+    }
+    std::println(f"{total}");
+    return 0;
+}

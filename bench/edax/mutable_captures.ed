@@ -1,0 +1,31 @@
+// Lambdas that change their own captures: three stateful filters ([mut state = ...]) chained over 100M
+// samples through a template, and retain with a counting predicate.
+import std;
+
+template<type F, type G>
+u64 run(mut F filter, mut G limiter, u32 count) {
+    mut u64 total = 0;
+    mut u32 seed = 12345;
+    for (u32 i : 0..count) {
+        seed = seed *% 1664525 +% 1013904223;
+        total += cast<u64>(limiter(filter(seed >> 12)));
+    }
+    return total;
+}
+
+i32 main() {
+    mut u64 total = run([mut last = 0u32](u32 v) -> u32 { last = (last * 3 + v) / 4; return last; },
+                        [mut peak = 0u32, mut quiet = 0u32](u32 v) -> u32 {
+                            if (v > peak) { peak = v; quiet = 0; } else { quiet += 1; }
+                            if (quiet > 100) { peak -= peak >> 4; }
+                            return peak - v / 2;
+                        }, 100000000);
+    for (u32 round : 0..40) {
+        mut std::darray<u32> numbers = default;
+        for (u32 i : 0..250000) { numbers.push(i ^ round); }
+        numbers.retain([mut seen = 0u32](u32& v) -> bool { seen += 1; return (seen + v) % 3 != 0; });
+        total += cast<u64>(numbers.length());
+    }
+    std::println(f"{total}");
+    return 0;
+}

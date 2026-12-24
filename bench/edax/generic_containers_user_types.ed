@@ -1,0 +1,46 @@
+// darray, hash_map and option of a class with a destructor and a clone(): 500k items pushed, moved into a map,
+// taken out, cloned and dropped, six rounds.
+import std;
+
+static std::atomic<u64> alive = default;
+
+class texture : std::cloneable {
+    static texture make(u32 number) {
+        alive.fetch_wrapping_add(1, std::memory_order::relaxed);
+        mut std::darray<u8> p = default;
+        p.resize(32, cast::truncate<u8>(number));
+        return texture{ .id = number, .pixels = move p };
+    }
+    texture clone() override {
+        alive.fetch_wrapping_add(1, std::memory_order::relaxed);
+        return texture{ .id = id, .pixels = pixels.clone() };
+    }
+    ~texture() { alive.fetch_wrapping_sub(1, std::memory_order::relaxed); }
+
+    u32 id = 0;
+    std::darray<u8> pixels = default;
+}
+
+i32 main() {
+    mut u64 total = 0;
+    for (u32 round : 0..6) {
+        mut std::darray<texture> list = default;
+        for (u32 i : 0..500000) { list.push(texture::make((i ^ round) *% 2654435761)); }
+        mut std::hash_map<u32, texture> by_id = default;
+        while (list.pop() is std::some(t)) { by_id.insert(t.id, move t); }
+        for (u32 i : 0..500000) {
+            u32 id = i *% 2654435761;
+            if (i % 2 == 0) {
+                if (by_id.remove(id) is std::some(t)) { total += cast<u64>(t.pixels[3]); }
+            } else if (i % 5 == 0) {
+                match (by_id.get(id)) {
+                    std::some(t) => list.push(t.clone()),
+                    std::none => {},
+                }
+            }
+        }
+        total += alive.load(std::memory_order::relaxed);
+    }
+    std::println(f"{total} {alive.load(std::memory_order::relaxed)}");
+    return 0;
+}

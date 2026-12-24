@@ -1,0 +1,73 @@
+// The Edax standard library: module std::serialize::binary (serialize.md). The serializer for bytes: an object
+// whose calls save values into a file or load them from it, with the functions std::serialize::yaml has.
+//
+//     mut std::serialize::binary out = std::serialize::binary::save(file);
+//     out.object(mut window);
+//     out.entry("volume", mut volume);
+//     out.close()?;
+//
+// The bytes are std::archive's: what a serializer saves is what std::archive::save writes for a struct whose
+// fields are the entries (a section is a field that is a struct, a list one that is a std::darray of structs).
+// So either reads what the other wrote, values are found by the hash of their key, and a value the file doesn't
+// have keeps what it was.
+//
+// Loaded when a program names `std::serialize::binary`.
+import std;
+
+namespace std::serialize {
+    class binary {
+        // Saves into `file`, which is written when the serializer is closed or goes out of scope.
+        static std::serialize::binary save(std::filesystem::path& file);
+        // Loads `file`, read here. A file that can't be read or whose bytes are cut off: every call leaves its
+        // value as it was, and `problems` says why.
+        static std::serialize::binary load(std::filesystem::path& file);
+        // `save` or `load`, by `way`: for one function that does both.
+        static std::serialize::binary open(std::filesystem::path& file, std::serialize::direction way);
+        // The same without a file: `bytes` gives what was saved.
+        static std::serialize::binary save_bytes();
+        static std::serialize::binary load_bytes(std::span<u8> stored);
+
+        bool saving();
+
+        // One value under `key`: anything std::archive saves.
+        template<type T>
+        void entry(std::str key, mut T& value) mut;
+
+        // A struct under its type's name (std::serialize::name_of). Several structs, one call each.
+        template<type T>
+        void object(mut T& value) mut;
+
+        // The fields of a struct as entries here, each under its own name, without those marked
+        // @std::serialize::skip: what std::archive::save writes for the struct.
+        template<type T>
+        void fields(mut T& value) mut;
+
+        // What `inside` saves or loads stands under `name`: `inside(mut std::serialize::binary&)` gets this
+        // serializer, its calls go into the section. Loading a section the file doesn't have, `inside` still runs
+        // and finds nothing.
+        template<type F>
+        void section(std::str name, F inside) mut;
+
+        // A list under `key`, an item for each of `items`: `each(mut std::serialize::binary&, mut E&)` saves or
+        // loads one item with its own calls. Loading, `items` becomes what the file has (each item made with its
+        // defaults, then `each`); without the key it stays as it was.
+        template<type E, type F>
+        void list(std::str key, mut std::darray<E>& items, F each) mut;
+
+        // (loading) Whether there is a value under `key` here.
+        bool has(std::str key);
+
+        // What went wrong so far: the file that couldn't be read or written, bytes that end too early or are no
+        // value of the type asked for. The line is always 0.
+        std::span<std::text::problem> problems();
+
+        // The bytes of what was saved so far (loading: the bytes that were read).
+        std::darray<u8> bytes();
+
+        // Writes the file (saving) and says the first problem there was. A serializer that goes out of scope
+        // without it is closed there; whoever wants to know about problems calls it.
+        std::result<void, std::text::problem> close() mut;
+
+        ~binary();
+    }
+}

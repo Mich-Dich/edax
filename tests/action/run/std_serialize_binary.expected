@@ -1,0 +1,18 @@
+exit: 0
+--- stdout
+saved 383 bytes, problems: false
+back: 1600 x 720, [Storm Keeper], high shadows true, brightness 1.25, skipped field 0
+back: volume 0.5, keys 2: dive = s, mich 4200, problems 0
+has volume true, has depth false
+std::archive reads them: true: 1600, 0.5, 2 keys, jump
+the serializer reads std::archive's: volume 0.125, 3 keys, wave, width 1600, problems 0
+fields() is std::archive::save: true (141 bytes)
+renamed: brightness 2.5 and 2.5, width 640, height 720 (not in the bytes), [old]
+from the file (383 bytes): 1600, 2 keys, closed well true
+cut off: volume 0.75, width 1280, keys 0, problems 1
+cut off: the bytes are not what std::serialize::binary or std::archive saved (they end too early)
+another type than was saved: 7, [as it was], problems 2
+another type: scores: the bytes are no u32 ([24] bytes, not [4])
+another type: volume: the bytes are no std::string (truncated)
+a file that is not there: 1 problem, volume still 0.75
+--- stderr

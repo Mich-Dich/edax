@@ -1,0 +1,32 @@
+// A match over 40 texts: 200k command names (a tenth of them unknown) looked up 40 times.
+import std;
+
+u32 command(std::str name) {
+    return match (name) {
+        "help" => 1, "quit" => 2, "open" => 3, "close" => 4, "save" => 5, "save_as" => 6, "undo" => 7, "redo" => 8,
+        "cut" => 9, "copy" => 10, "paste" => 11, "delete" => 12, "select_all" => 13, "find" => 14, "replace" => 15, "goto_line" => 16,
+        "spawn" => 17, "destroy" => 18, "translate" => 19, "rotate" => 20, "scale" => 21, "duplicate" => 22, "group" => 23, "ungroup" => 24,
+        "play" => 25, "pause" => 26, "stop" => 27, "step" => 28, "build" => 29, "run" => 30, "profile" => 31, "screenshot" => 32,
+        "load_scene" => 33, "save_scene" => 34, "reload_shaders" => 35, "toggle_grid" => 36, "toggle_stats" => 37, "set_camera" => 38, "bake_light" => 39, "exit" => 40,
+        _ => 0,
+    };
+}
+
+i32 main() {
+    std::array<std::static_str, 44> names = [
+        "help", "quit", "open", "close", "save", "save_as", "undo", "redo", "cut", "copy", "paste", "delete", "select_all", "find", "replace", "goto_line",
+        "spawn", "destroy", "translate", "rotate", "scale", "duplicate", "group", "ungroup", "play", "pause", "stop", "step", "build", "run", "profile", "screenshot",
+        "load_scene", "save_scene", "reload_shaders", "toggle_grid", "toggle_stats", "set_camera", "bake_light", "exit", "rebuild", "sav", "toggle_gird", "unknown_command"];
+    mut std::darray<std::string> input = default;
+    mut u32 seed = 12345;
+    for (u32 i : 0..200000) {
+        seed = seed *% 1664525 +% 1013904223;
+        input.push(std::string::from(names[cast<usize>((seed >> 12) % 44)]));
+    }
+    mut u64 sum = 0;
+    for (u32 pass : 0..40) {
+        for (std::string& name : input) { sum += cast<u64>(command(name)); }
+    }
+    std::println(f"{sum}");
+    return 0;
+}

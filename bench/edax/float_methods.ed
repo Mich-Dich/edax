@@ -1,0 +1,30 @@
+// The methods of numbers: floor, ceil, trunc, min, max, clamp, abs, copysign, sqrt and is_finite in loops
+// over 1M f32, 40 rounds, and 40M fused multiply-adds (mul_add).
+import std;
+
+i32 main() {
+    usize n = 1000000;
+    mut std::darray<f32> v = default;
+    mut u32 seed = 12345;
+    for (usize i : 0..n) {
+        seed = seed *% 1664525 +% 1013904223;
+        v.push(cast::round<f32>(seed >> 8) * 0.0001 - 800.0);
+    }
+    mut std::darray<f32> out = default;
+    out.resize(n, 0.0);
+    mut f64 total = 0.0;
+    mut u64 finite = 0;
+    for (u32 round : 0..40) {
+        f32 shift = cast::round<f32>(round) * 0.25;
+        for (usize i : 0..n) { out[i] = (v[i] + shift).floor() + v[i].ceil() - v[i].trunc(); }
+        total += cast<f64>(out[cast<usize>(round) * 100]);
+        for (usize i : 0..n) { out[i] = v[i].abs().sqrt().min(20.0).max(shift).copysign(v[i]).clamp(-15.0, 18.0); }
+        total += cast<f64>(out[cast<usize>(round) * 100]);
+        for (f32 x : v) { if ((shift / x).is_finite()) { finite += 1; } }
+    }
+    mut f64 series = 0.0;
+    f64 x = 0.999;
+    for (u32 i : 0..40000000) { series = series.mul_add(x, 1.0); }
+    std::println(f"{cast::truncate<i64>(total * 100.0)} {finite} {cast::truncate<i64>(series * 1000.0)}");
+    return 0;
+}

@@ -1,0 +1,49 @@
+// Tuples of references: a method handing out two fields at once (one mutable) and `for (auto (a, b) : list)`
+// naming the parts of 1M tuples in place, 60 passes.
+import std;
+
+class world {
+    (mut std::darray<f32>&, std::darray<f32>&) positions_and_speeds() mut { return (mut positions, speeds); }
+    (f32, f32) bounds() {
+        mut f32 lo = f32::max;
+        mut f32 hi = f32::min;
+        for (f32 p : positions) {
+            lo = if (p < lo) { p } else { lo };
+            hi = if (p > hi) { p } else { hi };
+        }
+        return (lo, hi);
+    }
+
+    std::darray<f32> positions = default;
+    std::darray<f32> speeds = default;
+}
+
+i32 main() {
+    mut world w = world{};
+    mut std::darray<(u32, f64)> scores = default;
+    mut u32 seed = 12345;
+    for (u32 i : 0..1000000) {
+        seed = seed *% 1664525 +% 1013904223;
+        w.positions.push(cast::round<f32>(seed >> 20));
+        w.speeds.push(cast::round<f32>((seed >> 8) & 15) * 0.125);
+        scores.push((i, cast<f64>(seed >> 24)));
+    }
+    mut f64 total = 0.0;
+    for (u32 pass : 0..60) {
+        {
+            (mut std::darray<f32>& positions, std::darray<f32>& speeds) = w.positions_and_speeds();
+            for (usize i : 0..positions.length()) { positions[i] += speeds[i]; }
+        }
+        auto (lo, hi) = w.bounds();
+        total += cast<f64>(hi - lo);
+        for (mut auto (id, score) : scores) {
+            score = score * 0.5 + cast<f64>(id & 7);
+            id ^= pass;
+        }
+        for (auto (id, score) : scores) {
+            if (id % 4 == 0) { total += score; }
+        }
+    }
+    std::println(f"{cast::truncate<i64>(total)}");
+    return 0;
+}

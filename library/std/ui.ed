@@ -268,6 +268,8 @@ namespace std::ui {
     }
 
     private compile_time u32 atlas_columns = 1024;
+    // The characters `fonts` keeps the advance and the kerning of.
+    private compile_time u32 ascii_count = 128;
 
     // A whole number of pixels as an f32.
     private f32 whole_pixels(u32 v) {
@@ -292,7 +294,34 @@ namespace std::ui {
             f.changes = (fonts_made.count.fetch_wrapping_add(1, std::memory_order::relaxed) + 1) << 32;
             f.atlas_data.resize(cast<usize>(atlas_columns) * 256, 0);
             f.rows = 256;
+            f.measure_ascii();
             return f;
+        }
+
+        // Reads what ASCII characters take from the faces once: texts are nearly all ASCII, and every
+        // character of a frame is measured several times.
+        void measure_ascii() mut {
+            usize count = cast<usize>(ascii_count);
+            this.ascii_advance.resize(3 * count, 0.0);
+            this.ascii_kerning.resize(3 * count * count, 0.0);
+            for (usize face : 0..3) {
+                mut std::darray<f32> alone = std::darray<f32>::with_capacity(count);
+                mut std::darray<f32> pairs = std::darray<f32>::with_capacity(count * count);
+                {
+                    std::text::font& f = this.font_of(if (face == 0) { font_face::regular } else if (face == 1) { font_face::semibold } else { font_face::mono });
+                    mut std::darray<u16> index = std::darray<u16>::with_capacity(count);
+                    for (u32 c : 0..ascii_count) { index.push(f.glyph_index(cast::checked<char>(c).value_or('?'))); }
+                    for (usize c : 0..count) { alone.push(f.advance(index[c])); }
+                    for (usize before : 0..count) {
+                        for (usize c : 0..count) {
+                            // (control characters are never drawn beside others)
+                            pairs.push(if (before < 32 || c < 32) { 0.0 } else { f.kerning(index[before], index[c]) });
+                        }
+                    }
+                }
+                for (usize c : 0..count) { this.ascii_advance[face * count + c] = alone[c]; }
+                for (usize p : 0..count * count) { this.ascii_kerning[face * count * count + p] = pairs[p]; }
+            }
         }
 
         vec2 measure(std::str text, text_style& style) mut {
@@ -404,6 +433,18 @@ namespace std::ui {
         }
 
         f32 advance(font_face face, char previous, char c, f32 size) {
+            u32 code = cast<u32>(c);
+            u32 before = cast<u32>(previous);
+            if (code >= 32 && code < ascii_count && before < ascii_count) {
+                usize table = cast<usize>(cast<u8>(face));
+                usize count = cast<usize>(ascii_count);
+                f32 alone = this.ascii_advance[table * count + cast<usize>(code)];
+                if (before < 32) {
+                    if (before == 0) { return alone * size; }
+                } else {
+                    return (alone + this.ascii_kerning[(table * count + cast<usize>(before)) * count + cast<usize>(code)]) * size;
+                }
+            }
             std::text::font& f = this.font_of(face);
             u16 g = f.glyph_index(c);
             mut f32 a = f.advance(g);
@@ -442,6 +483,9 @@ namespace std::ui {
         u32 pen_y = 1;
         u32 row_height = 0;
         u64 changes = 1;
+        // Per face, by the character and by the pair (before, character): in ems.
+        std::darray<f32> ascii_advance = default;
+        std::darray<f32> ascii_kerning = default;
     }
 
     // ---- drawing ------------------------------------------------------------------------------------------
@@ -1215,9 +1259,7 @@ namespace std::ui {
         void append(draw_list& other) mut {
             u32 shift = cast::truncate<u32>(this.vertices.length());
             u32 index_shift = cast::truncate<u32>(this.indices.length());
-            for (vertex v : other.vertices) {
-                this.vertices.push(v);
-            }
+            this.vertices.append(other.vertices.as_span());
             for (u32 i : other.indices) {
                 this.indices.push(i + shift);
             }

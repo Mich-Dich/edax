@@ -1,0 +1,15 @@
+// The Edax standard library: module std::serialize. Its interface is documented in the header.
+
+namespace std::serialize {
+    template<type T>
+    std::str name_of() {
+        std::str whole = std::type_name<T>();
+        // (the last "::" before the first '<': a template's arguments have namespaces of their own)
+        mut usize from = 0;
+        for (usize at : 0..whole.length()) {
+            if (whole.byte(at) == 60) { break; }
+            if (whole.byte(at) == 58) { from = at + 1; }
+        }
+        return whole.slice(from, whole.length());
+    }
+}

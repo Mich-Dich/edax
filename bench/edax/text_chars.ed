@@ -1,0 +1,37 @@
+// Characters: str::chars() of a 2.2 MB text of ASCII, umlauts, Greek and emoji, 40 times, each character
+// put in a class by a match over char ranges, some turned into other characters with cast::checked<char>.
+import std;
+
+enum kind : u8 { space, digit, lower, upper, greek, symbol, other }
+
+kind class_of(char c) {
+    return match (c) {
+        ' ' => kind::space,
+        '0'..='9' => kind::digit,
+        'a'..='z' => kind::lower,
+        'A'..='Z' => kind::upper,
+        '\u{370}'..='\u{3FF}' => kind::greek,
+        '\u{1F300}'..='\u{1FAFF}' => kind::symbol,
+        _ => kind::other,
+    };
+}
+
+i32 main() {
+    std::array<std::static_str, 8> words = ["Edax ", "grüße ", "λόγος ", "42 ", "🚀 ", "render ", "Ωmega7 ", "naïve "];
+    mut std::string text = default;
+    mut u32 seed = 12345;
+    for (u32 i : 0..300000) {
+        seed = seed *% 1664525 +% 1013904223;
+        text.push_str(words[cast<usize>((seed >> 16) % 8)]);
+    }
+    mut std::array<u64, 7> counts = default;
+    mut u64 shifted = 0;
+    for (u32 pass : 0..40) {
+        for (char c : text.chars()) {
+            counts[cast<usize>(cast<u8>(class_of(c)))] += 1;
+            if (cast::checked<char>(cast<u32>(c) ^ 0x20) is std::some(o)) { shifted += cast<u64>(cast<u32>(o)); }
+        }
+    }
+    std::println(f"{text.length()} {counts[0]} {counts[1]} {counts[2]} {counts[3]} {counts[4]} {counts[5]} {counts[6]} {shifted}");
+    return 0;
+}

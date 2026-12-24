@@ -1,0 +1,49 @@
+// Every form of loop: inclusive ranges of u8, nested ranges with break and continue, while with several exits,
+// a darray walked by reference, by mutable reference and by value, and one taken apart by `move`.
+import std;
+
+struct item {
+    u32 weight = 0;
+    std::darray<u32> parts = default;
+}
+
+i32 main() {
+    mut u64 total = 0;
+    for (u32 round : 0..2000000) {
+        for (u8 b : 0..=255) { total += cast<u64>(b ^ cast::truncate<u8>(round)); }
+    }
+    for (u32 n : 2..30000) {
+        mut bool prime = true;
+        for (u32 d : 2..n) {
+            if (d * d > n) { break; }
+            if (n % d == 0) { prime = false; break; }
+        }
+        if (!prime) { continue; }
+        total += cast<u64>(n);
+    }
+    for (u64 start : 1..300000) {
+        mut u64 n = start;
+        mut u32 steps = 0;
+        while (n != 1 && steps < 500) {
+            if (n < start) { break; }
+            n = if (n & 1) { n * 3 + 1 } else { n / 2 };
+            steps += 1;
+        }
+        total += cast<u64>(steps);
+    }
+    for (u32 round : 0..20) {
+        mut std::darray<item> items = default;
+        for (u32 i : 0..20000) {
+            mut item one = item{ .weight = i };
+            for (u32 k : 0..i % 8) { one.parts.push(k + round); }
+            items.push(move one);
+        }
+        for (mut item& it : items) { it.weight += cast::truncate<u32>(it.parts.length()); }
+        for (item& it : items) {
+            for (u32 p : it.parts) { total += cast<u64>(p * it.weight); }
+        }
+        for (item it : move items) { total += cast<u64>(it.weight); }
+    }
+    std::println(f"{total}");
+    return 0;
+}

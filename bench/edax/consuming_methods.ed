@@ -1,0 +1,40 @@
+// Methods that consume their object (`move`): 10M queries put together by a builder that is moved through five
+// calls, and 20M @std::must_consume tickets handed from function to function.
+import std;
+
+class query {
+    query where(u32 column, u32 value) move {
+        this.filters.push((column, value));
+        return this;
+    }
+    query limit(u32 n) move {
+        this.most = n;
+        return this;
+    }
+    u64 finish() move {
+        mut u64 h = cast<u64>(most);
+        for ((u32, u32) f : filters) { h = h *% 31 +% cast<u64>(f.0 ^ f.1); }
+        return h;
+    }
+
+    std::darray<(u32, u32)> filters = default;
+    u32 most = 0;
+}
+
+@std::must_consume
+class ticket {
+    u64 id = 0;
+    u64 redeem() move { return id & 15; }
+}
+
+ticket stamp(ticket t) { return ticket{ .id = t.redeem() + 1 }; }
+
+i32 main() {
+    mut u64 total = 0;
+    for (u32 i : 0..10000000) {
+        total = total +% query{}.where(1, i).where(2, i >> 3).limit(i & 63).where(3, 7).finish();
+    }
+    for (u64 i : 0..20000000) { total = total +% stamp(ticket{ .id = i }).redeem(); }
+    std::println(f"{total}");
+    return 0;
+}

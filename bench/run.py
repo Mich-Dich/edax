@@ -50,6 +50,8 @@ def cxx_flags(source: pathlib.Path) -> list[str] | None:
         flags.append("-lz")
     if "<png.h>" in text:
         flags.append("-lpng")
+    if "<yaml.h>" in text:
+        flags.append("-lyaml")
     if "quadmath.h" in text:
         flags.append("-lquadmath")
     if "samplerate.h" in text:
@@ -184,7 +186,7 @@ def timed(exe: str, runs: int) -> tuple[float, str]:
 
 # The benchmarks of the compiler itself (bench/compile/): build times, an incremental rebuild,
 # the size of a program and the time to start one. Their "time" is seconds, binary_size's MB.
-COMPILER_BENCHMARKS = ["compile_hello", "compile_template_heavy", "compile_time_eval", "compile_std_only", "incremental_rebuild", "binary_size", "startup_time"]
+COMPILER_BENCHMARKS = ["compile_hello", "compile_template_heavy", "compile_time_eval", "compile_std_only", "compile_second_program", "incremental_rebuild", "binary_size", "startup_time"]
 
 
 def cold_env(cache: str) -> dict:
@@ -293,6 +295,17 @@ def compiler_rows(args, names: list[str], tmp: str) -> tuple[list, bool]:
                 rows.append((name, edax, [("g++ -O0" if "g++" in args.cxx or args.cxx == "c++" else args.cxx, cxx)]))
             elif name == "compile_std_only":
                 rows.append((name, best_build([args.edaxc, "check", str(here / "std_only.ed")], args.runs, tmp), []))
+            elif name == "compile_second_program":   # another program's first build: std's objects are in the cache already
+                exe, best, first, second = f"{tmp}/second", float("inf"), str(here / "hello.ed"), str(here / "time_eval.ed")
+                for _ in range(args.runs):
+                    cache = tempfile.mkdtemp(dir=tmp, prefix="cache-")
+                    subprocess.run([args.edaxc, "build", "--mode=debug", first, "-o", exe], capture_output=True, env=cold_env(cache), cwd=ROOT, check=True)
+                    start = time.perf_counter()
+                    subprocess.run([args.edaxc, "build", "--mode=debug", second, "-o", exe], capture_output=True, env=cold_env(cache), cwd=ROOT, check=True)
+                    best = min(best, time.perf_counter() - start)
+                    shutil.rmtree(cache, ignore_errors=True)
+                cxx = best_build([args.cxx, "-O0", "-std=c++20", str(here / "time_eval.cpp"), "-o", f"{exe}.cpp"], args.runs, tmp)
+                rows.append((name, best, [("g++ -O0" if "g++" in args.cxx or args.cxx == "c++" else args.cxx, cxx)]))
             elif name == "incremental_rebuild":
                 edax, cxx, a, b = incremental(args, tmp)
                 if a != b:

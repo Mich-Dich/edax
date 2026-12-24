@@ -1,0 +1,24 @@
+// Distinct types with a check: 100M casts to a percentage (0 to 100) and an even number, each tested at run
+// time, used as their underlying types.
+import std;
+
+distinct type percent = u32 check (value <= 100) else "a percentage is 0 to 100";
+distinct type even = u64 check (value % 2 == 0) else "not even";
+
+@std::inline_never
+u64 share(u64 of, percent p) { return of * cast<u64>(cast<u32>(p)) / 100; }
+
+u64 half(even n) { return cast<u64>(n) / 2; }
+
+i32 main() {
+    mut u32 seed = 12345;
+    mut u64 total = 0;
+    for (u32 i : 0..100000000) {
+        seed = seed *% 1664525 +% 1013904223;
+        percent p = cast<percent>((seed >> 16) % 101);
+        even n = cast<even>(cast<u64>(seed) & 0xFFFFFE);
+        total += share(half(n), p);
+    }
+    std::println(f"{total}");
+    return 0;
+}

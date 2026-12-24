@@ -192,9 +192,16 @@ TEST_CASE("driver: a debug build reuses the object code of units that didn't cha
     std::ofstream(src) << "import std;\nu32 main() { mut std::darray<u32> xs = default; xs.push(6); return xs[0]; }\n";
     CHECK_EQ(drive({"run", src.string()}).status, 6);
     CHECK_EQ(objects().size(), first.size() + 1);
+    // Another program finds the library's units there: nothing in them names the program. What it compiles is its own.
+    std::size_t before = objects().size();
+    fs::path other = write_program("another_name.ed", "import std;\nu32 main() { mut std::darray<u32> ys = default; ys.push(4); return ys[0] + 3; }\n");
+    CHECK_EQ(drive({"run", other.string()}).status, 7);
+    CHECK(objects().size() - before < first.size());
+    fs::remove(other);
     // Release builds are one module, without the cache.
+    before = objects().size();
     CHECK_EQ(drive({"run", src.string(), "--mode=release"}).status, 6);
-    CHECK_EQ(objects().size(), first.size() + 1);
+    CHECK_EQ(objects().size(), before);
     if (saved) setenv("EDAX_CACHE_DIR", saved_value.c_str(), 1);
     else unsetenv("EDAX_CACHE_DIR");
     fs::remove_all(cache);
@@ -539,4 +546,17 @@ TEST_CASE("codegen: a move of a large value is one copy") {
     Generated g = generate(std::string(big_program) + "u64 main() { big a = big{ .a = 3 }; big b = move a; return b.a; }");
     CHECK_EQ(g.codes, std::string());
     CHECK_EQ(copies_in(body_of(g.ir, "4main")), 1u);
+}
+
+TEST_CASE("codegen: a program that records nothing is built without std::trace's start") {
+    const std::string started = "rg_3std5trace3std5trace7started";
+    Generated plain = generate("import std;\ni32 main() { std::println(f\"{42u32}\"); return 0; }");
+    CHECK_EQ(plain.codes, std::string());
+    CHECK(!contains(plain.ir, "5trace"));
+    Generated zone = generate("import std;\ni32 main() { std::trace::zone z = std::trace::begin(\"work\"); return 0; }");
+    CHECK_EQ(zone.codes, std::string());
+    CHECK(contains(zone.ir, started));
+    Generated heap = generate("import std;\ni32 main() { mut std::darray<u32> xs = default; xs.push(1); return 0; }");   // counted
+    CHECK_EQ(heap.codes, std::string());
+    CHECK(contains(heap.ir, started));
 }

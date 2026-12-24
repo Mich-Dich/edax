@@ -1,0 +1,38 @@
+// `compile_time` and `implicit` parameters: 100M calls of a counting function instantiated per level, whose
+// call site is supplied by the compiler and read (line and name) at run time.
+import std;
+
+enum level : u8 { trace, info, error }
+
+struct tally {
+    u64 calls = 0;
+    u64 lines = 0;
+    u64 names = 0;
+}
+
+@std::inline_never
+void count(mut tally& t, compile_time level at, u64 value, implicit std::call_site where) {
+    if compile_time (at == level::trace) {
+        t.calls += 1;
+    } else {
+        t.calls += value & 1;
+        t.lines += cast<u64>(where.line);
+        t.names += cast<u64>(where.function_name.length());
+    }
+}
+
+void twice(mut tally& t, u64 value, implicit std::call_site where) {
+    count(mut t, level::info, value, where);
+    count(mut t, level::error, value, where);
+}
+
+i32 main() {
+    mut tally t = tally{};
+    for (u64 i : 0..25000000) {
+        count(mut t, level::trace, i);
+        count(mut t, level::info, i);
+        twice(mut t, i);
+    }
+    std::println(f"{t.calls} {t.names} {t.lines % 25000000 == 0}");
+    return 0;
+}

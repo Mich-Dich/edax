@@ -24,6 +24,8 @@ namespace std::log {
         std::log::sink_id               id;
         std::unique_ptr<std::log::sink> sink;
         std::log::sink_options          options;
+        std::darray<std::log::piece>    pieces;    // of options.pattern, read once
+        bool                            timed;     // whether one of them shows the time
     }
 
     private struct sink_level {
@@ -668,56 +670,134 @@ namespace std::log {
         }
 
         void render(std::log::record& r, std::raw_ptr<std::log::palette> colors, mut std::string& out) {
-            std::str chars = this.text;
-            usize n = chars.length();
             std::time::civil_time when = std::log::local_time(r.time);
             mut usize at = 0;
-            while (at < n) {
-                // the literal chars up to the next brace, in one piece
-                mut usize end = at;
-                while (end < n && std::log::byte_at(chars, end) != 123u8 && std::log::byte_at(chars, end) != 125u8) {
-                    end += 1;
-                }
-                if (end > at) {
-                    out.push_str(chars.slice(at, end));
-                    at = end;
-                    continue;
-                }
-                u8 c = std::log::byte_at(chars, at);
-                if (at + 1 < n && std::log::byte_at(chars, at + 1) == c) {   // `{{` or `}}`
-                    out.push_str(chars.slice(at, at + 1));
-                    at += 2;
-                    continue;
-                }
-                if (c == 125u8) {   // a lone `}` (the check rejects it in literals)
-                    out.push_str("}");
-                    at += 1;
-                    continue;
-                }
-                mut usize close = at + 1;
-                mut usize colon = 0;
-                while (close < n && std::log::byte_at(text, close) != 125u8) {
-                    if (colon == 0 && std::log::byte_at(text, close) == 58u8) {
-                        colon = close;
-                    }
-                    close += 1;
-                }
-                if (close >= n) {
-                    out.push_str(text.slice(at, n));
-                    return;
-                }
-                std::str name = if (colon > 0) { text.slice(at + 1, colon) } else { text.slice(at + 1, close) };
-                std::str spec = if (colon > 0) { text.slice(colon + 1, close) } else { "" };
-                if (spec.is_empty()) {
-                    std::log::field_value(r, name, colors, when, mut out);
-                } else {
-                    mut std::string value = default;
-                    std::log::field_value(r, name, colors, when, mut value);
-                    std::log::pad(value, spec, mut out);
-                }
-                at = close + 1;
-            }
+            while (at < this.text.length()) { std::log::write_piece(std::log::next_piece(this.text, mut at), r, colors, when, mut out); }
         }
+    }
+
+    // What a piece of a pattern shows.
+    private enum piece_kind : u8 {
+        literal, message, level, time, date, millis, micros, thread, thread_id, target, module_name, namespace_name, file, file_name,
+        function, function_name, line, column, color, end_color, unknown,
+    }
+
+    private enum piece_align : u8 { left, right, center }
+
+    // A piece of a pattern's text: characters as they are, or a field with its alignment and width.
+    private struct piece {
+        std::log::piece_kind  kind = std::log::piece_kind::literal;
+        std::log::piece_align align = std::log::piece_align::left;
+        usize                 width = 0;
+        std::static_str       literal = "";
+    }
+
+    private std::log::piece_kind kind_named(std::str name) {
+        if (name == "message") { return std::log::piece_kind::message; }
+        if (name == "level") { return std::log::piece_kind::level; }
+        if (name == "time") { return std::log::piece_kind::time; }
+        if (name == "date") { return std::log::piece_kind::date; }
+        if (name == "millis") { return std::log::piece_kind::millis; }
+        if (name == "micros") { return std::log::piece_kind::micros; }
+        if (name == "thread") { return std::log::piece_kind::thread; }
+        if (name == "thread_id") { return std::log::piece_kind::thread_id; }
+        if (name == "target") { return std::log::piece_kind::target; }
+        if (name == "module") { return std::log::piece_kind::module_name; }
+        if (name == "namespace") { return std::log::piece_kind::namespace_name; }
+        if (name == "file") { return std::log::piece_kind::file; }
+        if (name == "file_name") { return std::log::piece_kind::file_name; }
+        if (name == "function") { return std::log::piece_kind::function; }
+        if (name == "function_name") { return std::log::piece_kind::function_name; }
+        if (name == "line") { return std::log::piece_kind::line; }
+        if (name == "column") { return std::log::piece_kind::column; }
+        if (name == "color") { return std::log::piece_kind::color; }
+        if (name == "/color") { return std::log::piece_kind::end_color; }
+        return std::log::piece_kind::unknown;
+    }
+
+    // `text` from `from` to `to`; the text lives as long as the program, and so does the part.
+    private std::static_str part_of(std::static_str text, usize from, usize to) {
+        unsafe { return std::raw::static_str_from(text.as_ptr().offset(from), to - from); }
+    }
+
+    // The piece of `text` that starts at `at` (before its end); `at` is behind it then.
+    private std::log::piece next_piece(std::static_str text, mut usize& at) {
+        usize n = text.length();
+        usize start = at;
+        u8 c = std::log::byte_at(text, start);
+        if (c != 123u8 && c != 125u8) {   // the characters up to the next brace, in one piece
+            mut usize end = start + 1;
+            while (end < n && std::log::byte_at(text, end) != 123u8 && std::log::byte_at(text, end) != 125u8) { end += 1; }
+            at = end;
+            return std::log::piece{ .literal = std::log::part_of(text, start, end) };
+        }
+        if (start + 1 < n && std::log::byte_at(text, start + 1) == c) {   // `{{` or `}}`
+            at = start + 2;
+            return std::log::piece{ .literal = std::log::part_of(text, start, start + 1) };
+        }
+        if (c == 125u8) {   // a lone `}` (the check rejects it in literals)
+            at = start + 1;
+            return std::log::piece{ .literal = "}" };
+        }
+        mut usize close = start + 1;
+        mut usize colon = 0;
+        while (close < n && std::log::byte_at(text, close) != 125u8) {
+            if (colon == 0 && std::log::byte_at(text, close) == 58u8) { colon = close; }
+            close += 1;
+        }
+        if (close >= n) {
+            at = n;
+            return std::log::piece{ .literal = std::log::part_of(text, start, n) };
+        }
+        at = close + 1;
+        mut std::log::piece p = std::log::piece{ .kind = std::log::kind_named(std::log::part_of(text, start + 1, if (colon > 0) { colon } else { close })) };
+        if (colon == 0 || colon + 1 == close) { return p; }
+        mut usize digit = colon + 1;
+        u8 first = std::log::byte_at(text, digit);
+        if (first == 60u8 || first == 62u8 || first == 94u8) {   // '<', '>', '^'
+            p.align = if (first == 62u8) { std::log::piece_align::right } else if (first == 94u8) { std::log::piece_align::center } else { std::log::piece_align::left };
+            digit += 1;
+        }
+        while (digit < close) {
+            p.width = p.width * 10 + cast<usize>(std::log::byte_at(text, digit) - 48u8);
+            digit += 1;
+        }
+        return p;
+    }
+
+    private std::darray<std::log::piece> pieces_of(std::static_str text) {
+        mut std::darray<std::log::piece> pieces = default;
+        mut usize at = 0;
+        while (at < text.length()) { pieces.push(std::log::next_piece(text, mut at)); }
+        return pieces;
+    }
+
+    private bool any_timed(std::darray<std::log::piece>& pieces) {
+        for (std::log::piece& p : pieces) {
+            if (p.kind == std::log::piece_kind::time || p.kind == std::log::piece_kind::date || p.kind == std::log::piece_kind::millis || p.kind == std::log::piece_kind::micros) { return true; }
+        }
+        return false;
+    }
+
+    private void write_piece(std::log::piece& p, std::log::record& r, std::raw_ptr<std::log::palette> colors, std::time::civil_time& when, mut std::string& out) {
+        if (p.align == std::log::piece_align::left) {
+            usize before = out.length();
+            std::log::field_value(p, r, colors, when, mut out);
+            usize written = out.length() - before;
+            if (written < p.width) { std::log::spaces(mut out, p.width - written); }
+            return;
+        }
+        mut std::string value = default;
+        std::log::field_value(p, r, colors, when, mut value);
+        usize fill = if (value.length() < p.width) { p.width - value.length() } else { 0 };
+        usize left = if (p.align == std::log::piece_align::right) { fill } else { fill / 2 };
+        std::log::spaces(mut out, left);
+        out.push_str(value);
+        std::log::spaces(mut out, fill - left);
+    }
+
+    private void spaces(mut std::string& out, usize count) {
+        for (usize i : 0..count) { out.push(' '); }
     }
 
     private u8 byte_at(std::str text, usize i) {
@@ -738,41 +818,45 @@ namespace std::log {
         return out;
     }
 
-    // The text of one field of `r`.
-    private void field_value(std::log::record& r, std::str name, std::raw_ptr<std::log::palette> colors, std::time::civil_time when, mut std::string& out) {
-        if (name == "message") { out.push_str(r.message); }
-        else if (name == "level") { out.push_str(std::log::level_text(r.level)); }
-        else if (name == "time") {
-            std::log::digits(mut out, cast<u64>(when.hour), 2);
-            out.push_str(":");
-            std::log::digits(mut out, cast<u64>(when.minute), 2);
-            out.push_str(":");
-            std::log::digits(mut out, cast<u64>(when.second), 2);
+    // The text of one piece for `r`.
+    private void field_value(std::log::piece& p, std::log::record& r, std::raw_ptr<std::log::palette> colors, std::time::civil_time& when, mut std::string& out) {
+        match (p.kind) {
+            std::log::piece_kind::literal => out.push_str(p.literal),
+            std::log::piece_kind::message => out.push_str(r.message),
+            std::log::piece_kind::level => out.push_str(std::log::level_text(r.level)),
+            std::log::piece_kind::time => {
+                std::log::digits(mut out, cast<u64>(when.hour), 2);
+                out.push_str(":");
+                std::log::digits(mut out, cast<u64>(when.minute), 2);
+                out.push_str(":");
+                std::log::digits(mut out, cast<u64>(when.second), 2);
+            },
+            std::log::piece_kind::date => {
+                std::log::digits(mut out, cast::saturate<u64>(when.year), 4);
+                out.push_str("-");
+                std::log::digits(mut out, cast<u64>(when.month), 2);
+                out.push_str("-");
+                std::log::digits(mut out, cast<u64>(when.day), 2);
+            },
+            std::log::piece_kind::millis => std::log::digits(mut out, cast<u64>(when.nanosecond / 1000000), 3),
+            std::log::piece_kind::micros => std::log::digits(mut out, cast<u64>(when.nanosecond / 1000), 6),
+            std::log::piece_kind::thread => {
+                if (r.thread_name.is_empty()) { std::log::digits(mut out, r.thread_id, 1); } else { out.push_str(r.thread_name); }
+            },
+            std::log::piece_kind::thread_id => std::log::digits(mut out, r.thread_id, 1),
+            std::log::piece_kind::target => out.push_str(r.where.target),
+            std::log::piece_kind::module_name => out.push_str(r.where.module),
+            std::log::piece_kind::namespace_name => out.push_str(r.where.namespace_name),
+            std::log::piece_kind::file => out.push_str(r.where.file),
+            std::log::piece_kind::file_name => out.push_str(r.where.file_name),
+            std::log::piece_kind::function => out.push_str(r.where.function),
+            std::log::piece_kind::function_name => out.push_str(r.where.function_name),
+            std::log::piece_kind::line => std::log::digits(mut out, cast<u64>(r.where.line), 1),
+            std::log::piece_kind::column => std::log::digits(mut out, cast<u64>(r.where.column), 1),
+            std::log::piece_kind::color => { if (colors) { unsafe { (*colors).of(r.level).escape(mut out); } } },
+            std::log::piece_kind::end_color => { if (colors) { out.push_str("\u{1b}[0m"); } },
+            std::log::piece_kind::unknown => {},
         }
-        else if (name == "date") {
-            std::log::digits(mut out, cast::saturate<u64>(when.year), 4);
-            out.push_str("-");
-            std::log::digits(mut out, cast<u64>(when.month), 2);
-            out.push_str("-");
-            std::log::digits(mut out, cast<u64>(when.day), 2);
-        }
-        else if (name == "millis") { std::log::digits(mut out, cast<u64>(when.nanosecond / 1000000), 3); }
-        else if (name == "micros") { std::log::digits(mut out, cast<u64>(when.nanosecond / 1000), 6); }
-        else if (name == "thread") {
-            if (r.thread_name.is_empty()) { std::log::digits(mut out, r.thread_id, 1); } else { out.push_str(r.thread_name); }
-        }
-        else if (name == "thread_id") { std::log::digits(mut out, r.thread_id, 1); }
-        else if (name == "target") { out.push_str(r.where.target); }
-        else if (name == "module") { out.push_str(r.where.module); }
-        else if (name == "namespace") { out.push_str(r.where.namespace_name); }
-        else if (name == "file") { out.push_str(r.where.file); }
-        else if (name == "file_name") { out.push_str(r.where.file_name); }
-        else if (name == "function") { out.push_str(r.where.function); }
-        else if (name == "function_name") { out.push_str(r.where.function_name); }
-        else if (name == "line") { std::log::digits(mut out, cast<u64>(r.where.line), 1); }
-        else if (name == "column") { std::log::digits(mut out, cast<u64>(r.where.column), 1); }
-        else if (name == "color") { if (colors) { unsafe { (*colors).of(r.level).escape(mut out); } } }
-        else if (name == "/color") { if (colors) { out.push_str("\u{1b}[0m"); } }
     }
 
     // --- colors ---------------------------------------------------------------------------------
@@ -843,57 +927,17 @@ namespace std::log {
         }
     }
 
-    // `n` in decimal with at least `width` digits.
+    // `n` in decimal with at least `width` digits (at most 20).
     private void digits(mut std::string& out, u64 n, usize width) {
-        mut u64   divisor = 1;
-        mut usize count = 1;
-        while (n / divisor >= 10) {
-            divisor = divisor * 10;
-            count += 1;
+        mut std::array<u8, 20> text = default;
+        mut usize at = 20;
+        mut u64 left = n;
+        while (left != 0 || at > 20 - width || at == 20) {
+            at -= 1;
+            text[at] = cast::truncate<u8>(48 + left % 10);
+            left = left / 10;
         }
-        mut usize zeros = width;
-        while (zeros > count) {
-            out.push('0');
-            zeros -= 1;
-        }
-        std::str all = "0123456789";
-        while (divisor > 0) {
-            usize d = cast::truncate<usize>((n / divisor) % 10);
-            unsafe { out.push_str(std::raw::str_from(all.as_ptr().offset(d), 1)); }
-            divisor = divisor / 10;
-        }
-    }
-
-    // `value` aligned in the width `spec` asks for (`<5`, `>8`, `^10`; text aligns left by default).
-    private void pad(std::str value, std::str spec, mut std::string& out) {
-        if (spec.is_empty()) {
-            out.push_str(value);
-            return;
-        }
-        mut usize at = 0;
-        mut std::str align = "<";
-        if (spec.starts_with("<") || spec.starts_with(">") || spec.starts_with("^")) {
-            align = spec.slice(0, 1);
-            at = 1;
-        }
-        mut usize width = 0;
-        while (at < spec.length()) {
-            width = width * 10 + cast<usize>(std::log::byte_at(spec, at) - 48u8);
-            at += 1;
-        }
-        usize length = value.length();
-        usize fill = if (width > length) { width - length } else { 0 };
-        usize before = if (align == ">") { fill } else if (align == "^") { fill / 2 } else { 0 };
-        mut usize i = 0;
-        while (i < before) {
-            out.push(' ');
-            i += 1;
-        }
-        out.push_str(value);
-        while (i < fill) {
-            out.push(' ');
-            i += 1;
-        }
+        unsafe { out.push_str(std::raw::str_from(cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(text)).offset(at), 20 - at)); }
     }
 
     // --- filters --------------------------------------------------------------------------------
@@ -1266,11 +1310,9 @@ namespace std::log {
             return;
         }
         line.clear();
-        if (s.sink->colored()) {
-            s.options.pattern.render(r, std::raw::address_of(s.options.palette), mut line);
-        } else {
-            s.options.pattern.render(r, nullptr, mut line);
-        }
+        std::raw_ptr<std::log::palette> colors = if (s.sink->colored()) { std::raw::address_of(s.options.palette) } else { nullptr };
+        std::time::civil_time when = if (s.timed) { std::log::local_time(r.time) } else { std::time::civil_time{} };
+        for (std::log::piece& p : s.pieces) { std::log::write_piece(p, r, colors, when, mut line); }
         s.sink->write(r, line);
     }
 
@@ -1354,6 +1396,8 @@ namespace std::log {
                     for (mut std::log::slot& s : sinks) {
                         if (s.id.value == p.id.value) {
                             s.options.pattern = p.pattern;
+                            s.pieces = std::log::pieces_of(p.pattern.text);
+                            s.timed = std::log::any_timed(s.pieces);
                         }
                     }
                 },
@@ -1585,7 +1629,8 @@ namespace std::log {
             this.next_id += 1;
             std::log::sink_id id = std::log::sink_id{ .value = this.next_id };
             this.levels.push(std::log::sink_level{ .id = id, .level = o.min_level });
-            this.send(std::log::command::add(std::log::slot{ .id = id, .sink = move s, .options = o }));
+            std::darray<std::log::piece> pieces = std::log::pieces_of(o.pattern.text);
+            this.send(std::log::command::add(std::log::slot{ .id = id, .sink = move s, .timed = std::log::any_timed(pieces), .pieces = move pieces, .options = o }));
             this.update_minimum();
             return id;
         }

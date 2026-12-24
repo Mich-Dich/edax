@@ -1,0 +1,63 @@
+// cast::dynamic from one interface to another: 200k modules of four types asked for two other interfaces
+// each, 25 passes; what is found is called.
+import std;
+
+interface module { u32 id(); }
+interface updater { u64 update(u64 frame) mut; }
+interface painter { u64 paint(); }
+
+struct physics : module, updater {
+    u32 number = 0;
+    u64 steps = 0;
+    u32 id() override { return number; }
+    u64 update(u64 frame) mut override { steps += frame; return steps & 15; }
+}
+
+struct sprite : module, painter {
+    u32 number = 0;
+    u32 id() override { return number; }
+    u64 paint() override { return cast<u64>(number & 7); }
+}
+
+struct widget : module, updater, painter {
+    u32 number = 0;
+    u64 seen = 0;
+    u32 id() override { return number; }
+    u64 update(u64 frame) mut override { seen ^= frame; return seen & 3; }
+    u64 paint() override { return 5; }
+}
+
+struct plain : module {
+    u32 number = 0;
+    u32 id() override { return number; }
+}
+
+i32 main() {
+    mut std::darray<std::unique_ptr<module>> all = default;
+    mut u32 seed = 12345;
+    for (u32 i : 0..200000) {
+        seed = seed *% 1664525 +% 1013904223;
+        match ((seed >> 12) % 4) {
+            0 => all.push(std::unique_ptr<physics>::make(physics{ .number = i })),
+            1 => all.push(std::unique_ptr<sprite>::make(sprite{ .number = i })),
+            2 => all.push(std::unique_ptr<widget>::make(widget{ .number = i })),
+            _ => all.push(std::unique_ptr<plain>::make(plain{ .number = i })),
+        }
+    }
+    mut u64 total = 0;
+    for (u64 frame : 0..25) {
+        for (mut std::unique_ptr<module>& m : all) {
+            total += cast<u64>(m->id() & 1);
+            match (cast::dynamic<mut updater&>(mut *m)) {
+                std::some(u) => { total += u.update(frame); },
+                std::none => {},
+            }
+            match (cast::dynamic<painter&>(*m)) {
+                std::some(p) => { total += p.paint(); },
+                std::none => { total += 1; },
+            }
+        }
+    }
+    std::println(f"{total}");
+    return 0;
+}

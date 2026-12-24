@@ -1,0 +1,35 @@
+// Growing many small lists: 3M times a darray<u32> of 0 to 39 numbers and a darray<u64> of 0 to 12, both pushed one by
+// one from empty; then 1M numbers pushed onto 50,000 lists that all stay alive, 10 times.
+import std;
+
+i32 main() {
+    mut u64 sum = 0;
+    mut u32 x = 2463534242;
+    for (u32 i : 0..3000000) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        mut std::darray<u32> xs = default;
+        for (u32 k : 0..(x % 40)) { xs.push(k ^ x); }
+        mut std::darray<u64> ys = default;
+        for (u32 k : 0..(x % 13)) { ys.push(cast<u64>(k ^ x)); }
+        if (!xs.is_empty()) { sum += cast<u64>(xs[xs.length() / 2]); }
+        if (!ys.is_empty()) { sum += ys[ys.length() / 2]; }
+    }
+    for (u32 round : 0..10) {
+        mut std::darray<std::darray<u32>> lists = default;
+        for (u32 i : 0..50000) { lists.push(default); }
+        for (u32 i : 0..1000000) {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            lists[cast<usize>(x % 50000)].push(i);
+        }
+        for (std::darray<u32>& list : lists) {
+            sum += cast<u64>(list.length());
+            if (!list.is_empty()) { sum += cast<u64>(list[list.length() - 1]); }
+        }
+    }
+    std::println(f"{sum}");
+    return 0;
+}

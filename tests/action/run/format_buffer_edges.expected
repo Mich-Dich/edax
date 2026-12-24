@@ -1,0 +1,28 @@
+exit: 0
+--- stdout
+1: 5 true
+100: 108 true
+160: 168 true
+161: 169 true
+162: 170 true
+163: 171 true
+164: 172 true
+165: 173 true
+166: 174 true
+167: 175 true
+168: 176 true
+169: 177 true
+200: 208 true
+335: 343 true
+336: 344 true
+337: 345 true
+1000: 1010 true
+0 255 -128 127 0 65535 -32768
+4294967295 -2147483648 2147483647
+18446744073709551615 -9223372036854775808 9223372036854775807
+340282366920938463463374607431768211455 -1
+[   -42] [-42   ] [-00042] [+42] [ff] [101] [  -42  ]
+343710
+a b c 2 d e yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy f 7
+--- stderr
+zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz180

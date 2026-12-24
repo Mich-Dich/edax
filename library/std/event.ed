@@ -624,7 +624,9 @@ namespace std::event {
             std::darray<std::event::parcel> posted = std::take(mut this.local);     // its memory is kept for the next round
             for (std::event::parcel& p : posted) {
                 usize kind = unsafe { cast::reinterpret<usize>(p.kind) };
-                std::event::known_route& k = this.known[(kind >> 4) & 3];
+                mut usize slot = (kind >> 4) & 3;
+                if (this.known[slot].kind != kind) { slot = slot ^ 1; }
+                std::event::known_route& k = this.known[slot];
                 if (k.kind == kind) {
                     std::raw_ptr<mut std::event::route> r = k.to;
                     unsafe {
@@ -652,7 +654,9 @@ namespace std::event {
                         return;
                     }
                     usize kind = unsafe { cast::reinterpret<usize>(p.kind) };    // the next event of this type finds its route here
-                    this.known[(kind >> 4) & 3] = std::event::known_route{ .kind = kind, .to = unsafe { std::raw::address_of(mut r) }, .in_place = what.in_place };
+                    mut usize slot = (kind >> 4) & 3;
+                    if (this.known[slot].kind != 0 && this.known[slot].kind != kind) { slot = slot ^ 1; }   // two types with the same place: one each
+                    this.known[slot] = std::event::known_route{ .kind = kind, .to = unsafe { std::raw::address_of(mut r) }, .in_place = what.in_place };
                     if (std::event::hand_out(mut r, p, what.in_place)) { return; }
                     nobody = true;
                     name = r.name.clone();

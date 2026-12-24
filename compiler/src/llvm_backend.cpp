@@ -115,6 +115,8 @@ using sema::Symbol;
 using sema::SymbolKind;
 using types::Kind;
 
+int optimization_rank(const std::string& l) { return l == "basic" ? 1 : l == "size" ? 2 : l == "speed" ? 3 : 0; }
+
 // The lines of `text`, each with its newline.
 std::vector<std::string_view> split_lines(std::string_view text) {
     std::vector<std::string_view> out;
@@ -757,11 +759,15 @@ private:
         }
         if (options_.hot_reload) hot_reload_start();   // the entry calls it (dynamic libraries)
         // Every singleton exists, also when no code names it: its initializer and destructor run. So does every
-        // static that needs a destructor.
+        // static that needs a destructor. Only std::trace's waits (see trace_start_).
         for (auto& [name, m] : program_.modules) {
             for (Symbol* s : m->item_order) {
                 if (s->kind != SymbolKind::global || !s->decl || s->decl->kind != DeclKind::variable || generic(s)) continue;
                 const auto& v = s->decl->as<VariableDecl>();
+                if (v.storage == Storage::singleton_ && name == "std::trace" && !options_.all_functions) {
+                    trace_start_ = s;
+                    continue;
+                }
                 if (v.storage == Storage::singleton_ || (v.storage == Storage::static_ && needs_drop(tc_.lower(*v.type, sema::substitution_of(s))))) {
                     global_of(s);
                 }
@@ -825,6 +831,7 @@ private:
                 global_queue_.pop_front();
                 gen_global(g);
             }
+            if (queue_.empty() && trace_start_ && uses_module(trace_start_->module)) global_of(std::exchange(trace_start_, nullptr));
         }
         if (!packed_types_.empty()) unalign_packed_accesses();
         if (program_.is_shared_library) {
@@ -1261,6 +1268,11 @@ private:
             f.CreateRetVoid();
             llvm::appendToGlobalDtors(*mod_, fini, 65535);
         }
+    }
+
+    // Whether the program uses a variable of `m`.
+    bool uses_module(const Module* m) const {
+        return std::any_of(globals_.begin(), globals_.end(), [&](const auto& global) { return global.first->module == m; });
     }
 
     bool plugin_has_singletons() const {
@@ -5244,14 +5256,38 @@ private:
         const types::Type* vt = types::strip_ref(name == "load" ? c.type : c.args[1]->type);
         llvm::Type*  mt     = llvm::FixedVectorType::get(llvm::Type::getInt1Ty(ctx_), static_cast<unsigned>(vt->bits));
         llvm::Value* active = b_.CreateLoad(mt, b_.CreateStructGEP(blt, baddr, ai));
-        llvm::Value* end    = b_.CreateAdd(start, count);
-        check(b_.CreateAnd(b_.CreateICmpULE(end, len), b_.CreateICmpUGE(end, start)), c.span, "vector block out of bounds");
+        // Written as `count <= len - start`, the comparison std::simd::blocks makes a full block with: over the
+        // span's own length nothing of the check is left.
+        check(b_.CreateAnd(b_.CreateICmpULE(start, len), b_.CreateICmpULE(count, b_.CreateSub(len, start))), c.span, "vector block out of bounds");
         llvm::Value* at     = b_.CreateGEP(lower_type(vt->inner), data, start);
-        if (name == "load") {
-            return b_.CreateMaskedLoad(lower_type(vt), at, llvm::Align(1), active, llvm::Constant::getNullValue(lower_type(vt)));
+        llvm::Value* stored = name == "load" ? nullptr : gen_expr(*c.args[1]);
+        // A full block is an ordinary load or store: a CPU without masked ones takes a branch per lane for
+        // them. Every block but the last is full, so the test is predicted.
+        unsigned     lanes = static_cast<unsigned>(vt->bits);
+        llvm::Value* full  = b_.CreateICmpEQ(b_.CreateBitCast(active, b_.getIntNTy(lanes)), llvm::Constant::getAllOnesValue(b_.getIntNTy(lanes)));
+        llvm::Function*   fn      = b_.GetInsertBlock()->getParent();
+        llvm::BasicBlock* whole   = llvm::BasicBlock::Create(ctx_, "block.full", fn);
+        llvm::BasicBlock* partial = llvm::BasicBlock::Create(ctx_, "block.partial", fn);
+        llvm::BasicBlock* done    = llvm::BasicBlock::Create(ctx_, "block.done", fn);
+        b_.CreateCondBr(full, whole, partial);
+        b_.SetInsertPoint(whole);
+        llvm::Value* all = nullptr;
+        if (stored) { b_.CreateAlignedStore(stored, at, llvm::Align(1)); } else { all = b_.CreateAlignedLoad(lower_type(vt), at, llvm::Align(1)); }
+        b_.CreateBr(done);
+        b_.SetInsertPoint(partial);
+        llvm::Value* some = nullptr;
+        if (stored) {
+            b_.CreateMaskedStore(stored, at, llvm::Align(1), active);
+        } else {
+            some = b_.CreateMaskedLoad(lower_type(vt), at, llvm::Align(1), active, llvm::Constant::getNullValue(lower_type(vt)));
         }
-        b_.CreateMaskedStore(gen_expr(*c.args[1]), at, llvm::Align(1), active);
-        return nullptr;
+        b_.CreateBr(done);
+        b_.SetInsertPoint(done);
+        if (stored) return nullptr;
+        llvm::PHINode* value = b_.CreatePHI(lower_type(vt), 2);
+        value->addIncoming(all, whole);
+        value->addIncoming(some, partial);
+        return value;
     }
 
     // Methods of vectors and masks.
@@ -7104,6 +7140,34 @@ private:
 
     llvm::Constant* plain_spec() { return spec_constant(0, false, -1, -1, 0); }
 
+    // Whether `spec` is known to be decimal digits as they are: no width, no '+', no radix.
+    static bool is_plain(const llvm::Value* spec) {
+        const auto* g = llvm::dyn_cast<llvm::GlobalVariable>(spec);
+        if (!g || !g->isConstant() || !g->hasInitializer()) return false;
+        const llvm::Constant* c     = g->getInitializer();
+        const auto*           width = llvm::dyn_cast_or_null<llvm::ConstantInt>(c->getAggregateElement(2u));
+        return width && width->getSExtValue() <= 0 && c->getAggregateElement(1u)->isNullValue() && c->getAggregateElement(4u)->isNullValue();
+    }
+
+    // Writes the integer `v` into the format buffer `buf`; `is_signed`: with a '-' when it is negative.
+    void format_integer(llvm::Value* buf, llvm::Value* v, bool is_signed, llvm::Value* spec) {
+        auto* i1   = llvm::Type::getInt1Ty(ctx_);
+        auto* i64  = llvm::Type::getInt64Ty(ctx_);
+        auto* i128 = llvm::Type::getInt128Ty(ctx_);
+        auto* vd   = llvm::Type::getVoidTy(ctx_);
+        auto* p    = ptr_type();
+        if (v->getType()->getIntegerBitWidth() <= 64 && is_plain(spec)) {
+            llvm::Value* wide     = is_signed ? b_.CreateSExt(v, i64) : b_.CreateZExt(v, i64);
+            llvm::Value* negative = is_signed ? b_.CreateICmpSLT(wide, llvm::ConstantInt::get(i64, 0)) : llvm::ConstantInt::getFalse(ctx_);
+            if (is_signed) wide = b_.CreateSelect(negative, b_.CreateNeg(wide), wide);
+            b_.CreateCall(runtime("edax_fmt_dec", vd, {p, i64, i1}), {buf, wide, negative});
+        } else if (is_signed) {
+            b_.CreateCall(runtime("edax_fmt_i", vd, {p, i128, p}), {buf, b_.CreateSExt(v, i128), spec});
+        } else {
+            b_.CreateCall(runtime("edax_fmt_u", vd, {p, i128, i1, p}), {buf, b_.CreateZExt(v, i128), llvm::ConstantInt::getFalse(ctx_), spec});
+        }
+    }
+
     // The edax_stream for stdout (`err` false) or stderr.
     llvm::Value* stream(bool err) {
         return b_.CreateCall(runtime("edax_stream", ptr_type(), {llvm::Type::getInt1Ty(ctx_)}),
@@ -7147,7 +7211,7 @@ private:
         if ((arg.kind == ExprKind::string_literal && arg.as<LiteralExpr>().token_kind == TokenKind::format_string_literal) ||
             (at && at->is(Kind::external) && at->name == "std::format_args")) {
             if (!panic) record_format(callee_name(c));
-            llvm::AllocaInst* buf = text_into_buffer(arg);
+            llvm::AllocaInst* buf = text_into_buffer(arg, !panic);
             if (panic) {
                 b_.CreateCall(runtime("edax_panic_buf", llvm::Type::getVoidTy(ctx_), {loc, loc}), {loc_global(c.span), buf});
                 end_panic();
@@ -7155,6 +7219,7 @@ private:
             } else {
                 b_.CreateCall(runtime("edax_flush", llvm::Type::getVoidTy(ctx_), {loc, loc, i1}),
                               {stream(err), buf, llvm::ConstantInt::getBool(ctx_, newline)});
+                if (buf->getAllocatedType() != buffer_type()) lifetime(buf, false);   // (edax_flush freed its text)
             }
             return;
         }
@@ -7292,26 +7357,68 @@ private:
         return b_.CreateInsertValue(v, env, 1);
     }
 
-    // The text of an f-string or a `std::format_args` value, in a new runtime buffer.
-    llvm::AllocaInst* text_into_buffer(Expr& e) {
+    // Whether the code being generated is optimized: by its own level, else by the mode's.
+    bool optimized_here() {
+        const llvm::Function* fn    = b_.GetInsertBlock()->getParent();
+        std::string           level = fn->hasFnAttribute("edax-optimize") ? fn->getFnAttribute("edax-optimize").getValueAsString().str()
+                                                                         : mode_setting("optimization");
+        return optimization_rank(level) > 0;
+    }
+
+    // An empty runtime buffer. With `in_frame`, in optimized code, the text's first bytes have room behind it, so that
+    // a short text needs no heap memory (runtime: edax_buf_in_frame); release_buffer ends its life. Unoptimized code
+    // gives every buffer of a function a place of its own in the frame, which many f-strings would make large.
+    llvm::AllocaInst* new_buffer(bool in_frame) {
+        constexpr std::uint64_t room = 168;
+        if (!in_frame || !optimized_here()) {
+            llvm::AllocaInst* buf = entry_alloca(buffer_type(), "buffer");
+            b_.CreateStore(llvm::ConstantAggregateZero::get(buffer_type()), buf);
+            return buf;
+        }
+        auto*             i64  = llvm::Type::getInt64Ty(ctx_);
+        auto*             held = llvm::StructType::get(ctx_, {buffer_type(), llvm::ArrayType::get(llvm::Type::getInt8Ty(ctx_), room)});
+        llvm::AllocaInst* buf  = entry_alloca(held, "buffer");
+        lifetime(buf, true);
+        b_.CreateStore(b_.CreateStructGEP(held, buf, 1), b_.CreateStructGEP(buffer_type(), buf, 0));
+        b_.CreateStore(llvm::ConstantInt::get(i64, 0), b_.CreateStructGEP(buffer_type(), buf, 1));
+        b_.CreateStore(llvm::ConstantInt::get(i64, room), b_.CreateStructGEP(buffer_type(), buf, 2));
+        return buf;
+    }
+
+    void release_buffer(llvm::AllocaInst* buf) {
+        b_.CreateCall(runtime("edax_buf_free", llvm::Type::getVoidTy(ctx_), {ptr_type()}), {buf});
+        if (buf->getAllocatedType() != buffer_type()) lifetime(buf, false);
+    }
+
+    void lifetime(llvm::AllocaInst* slot, bool starts) {
+#if LLVM_VERSION_MAJOR >= 22
+        if (starts) b_.CreateLifetimeStart(slot);
+        else b_.CreateLifetimeEnd(slot);
+#else
+        llvm::ConstantInt* size = b_.getInt64(byte_size(slot->getAllocatedType()));
+        if (starts) b_.CreateLifetimeStart(slot, size);
+        else b_.CreateLifetimeEnd(slot, size);
+#endif
+    }
+
+    // The text of an f-string or a `std::format_args` value, in a new runtime buffer (`in_frame`: see new_buffer).
+    llvm::AllocaInst* text_into_buffer(Expr& e, bool in_frame) {
         if (e.kind == ExprKind::string_literal && e.as<LiteralExpr>().token_kind == TokenKind::format_string_literal) {
-            return format_into_buffer(e.as<LiteralExpr>());
+            return format_into_buffer(e.as<LiteralExpr>(), in_frame);
         }
         llvm::Value*      args = gen_expr(e);
-        llvm::AllocaInst* buf  = entry_alloca(buffer_type(), "buffer");
-        b_.CreateStore(llvm::ConstantAggregateZero::get(buffer_type()), buf);
+        llvm::AllocaInst* buf  = new_buffer(in_frame);
         auto* vd = llvm::Type::getVoidTy(ctx_);
         b_.CreateCall(llvm::FunctionType::get(vd, {ptr_type(), ptr_type()}, false), b_.CreateExtractValue(args, 0),
                       {buf, b_.CreateExtractValue(args, 1)});
         return buf;
     }
 
-    // The runtime buffer with the text of the f-string `lit`. Its bytes are on the heap.
-    llvm::AllocaInst* format_into_buffer(LiteralExpr& lit) {
+    // The runtime buffer with the text of the f-string `lit`
+    llvm::AllocaInst* format_into_buffer(LiteralExpr& lit, bool in_frame) {
         auto*             i64 = llvm::Type::getInt64Ty(ctx_);
         auto*             p   = ptr_type();
-        llvm::AllocaInst* buf = entry_alloca(buffer_type(), "buffer");
-        b_.CreateStore(llvm::ConstantAggregateZero::get(buffer_type()), buf);
+        llvm::AllocaInst* buf = new_buffer(in_frame);
         for (FormatPart& part : lit.format_parts) {
             if (part.expr) {
                 format_hole(buf, part);
@@ -7386,12 +7493,12 @@ private:
         const Symbol* from = sym ? std_member(tc_.user(sym), "from") : nullptr;
         if (!from) unsupported(c.span, "'std::format' without the standard library");
         record_format(callee_name(c));
-        llvm::AllocaInst* buf  = text_into_buffer(*c.args[0]);
+        llvm::AllocaInst* buf  = text_into_buffer(*c.args[0], true);
         llvm::Value*      data = b_.CreateLoad(ptr_type(), b_.CreateStructGEP(buffer_type(), buf, 0));
         llvm::Value*      len  = b_.CreateLoad(llvm::Type::getInt64Ty(ctx_), b_.CreateStructGEP(buffer_type(), buf, 1));
         llvm::Value*      text = b_.CreateInsertValue(b_.CreateInsertValue(llvm::UndefValue::get(str_type()), data, 0), len, 1);
         llvm::Value*      out  = b_.CreateCall(function_of(from), {text});
-        b_.CreateCall(libc("free", llvm::Type::getVoidTy(ctx_), {ptr_type()}), {data});
+        release_buffer(buf);
         return out;
     }
 
@@ -7444,16 +7551,10 @@ private:
         llvm::Value*         v    = simple_enum ? enum_name(t->symbol, gen_expr(e)) : text_value(e);
         if (simple_enum) t = tc_.external("std::str");
         auto*                i1   = llvm::Type::getInt1Ty(ctx_);
-        auto*                i128 = llvm::Type::getInt128Ty(ctx_);
         auto*                vd   = llvm::Type::getVoidTy(ctx_);
         auto*                p    = ptr_type();
         if (t && t->is_integer()) {
-            if (!t->is_signed || part.spec.radix) {   // unsigned, or two's complement bits in another base
-                b_.CreateCall(runtime("edax_fmt_u", vd, {p, i128, i1, p}),
-                              {buf, b_.CreateZExt(v, i128), llvm::ConstantInt::getFalse(ctx_), spec});
-            } else {
-                b_.CreateCall(runtime("edax_fmt_i", vd, {p, i128, p}), {buf, b_.CreateSExt(v, i128), spec});
-            }
+            format_integer(buf, v, t->is_signed && !part.spec.radix, spec);   // in another base: the two's complement bits
         } else if (t && t->is_float()) {
             bool single = t->bits <= 32;   // f16 prints through f32
             llvm::Value* d = single ? b_.CreateFPExt(v, llvm::Type::getDoubleTy(ctx_)) : v;
@@ -7559,7 +7660,6 @@ private:
         }
         // A plain value: read it and format it like a hole.
         auto* i1   = llvm::Type::getInt1Ty(ctx_);
-        auto* i128 = llvm::Type::getInt128Ty(ctx_);
         if (is_string(t)) {
             const Symbol* as_str = std_member(t, "as_str");
             llvm::Value*  text   = b_.CreateCall(function_of(as_str), {addr});
@@ -7572,11 +7672,7 @@ private:
             v = enum_name(t->symbol, v);
             b_.CreateCall(runtime("edax_fmt_str", vd, {p, p, i64, p}), {buf, b_.CreateExtractValue(v, 0), b_.CreateExtractValue(v, 1), spec});
         } else if (t->is_integer()) {
-            if (!t->is_signed) {
-                b_.CreateCall(runtime("edax_fmt_u", vd, {p, i128, i1, p}), {buf, b_.CreateZExt(v, i128), llvm::ConstantInt::getFalse(ctx_), spec});
-            } else {
-                b_.CreateCall(runtime("edax_fmt_i", vd, {p, i128, p}), {buf, b_.CreateSExt(v, i128), spec});
-            }
+            format_integer(buf, v, t->is_signed, spec);
         } else if (t->is_float()) {
             bool single = t->bits <= 32;   // f16 prints through f32
             llvm::Value* d = single ? b_.CreateFPExt(v, llvm::Type::getDoubleTy(ctx_)) : v;
@@ -8559,6 +8655,9 @@ private:
     std::map<const Symbol*, llvm::GlobalVariable*> globals_;
     std::map<const Symbol*, llvm::Function*>       global_inits_;
     std::map<const Symbol*, llvm::Function*>       singleton_drops_;   // the destructor of each singleton or static that needs one
+    // The singleton that joins the process's recording before `main` (std::trace), until something else of the program
+    // uses std::trace: a program without zones, heap memory or a collector has nothing to record, and is built without it
+    const Symbol*                                  trace_start_ = nullptr;
     std::map<const Symbol*, llvm::Function*>       lazy_tls_;          // a thread_local made on first use: the function giving its address
     std::deque<const Symbol*>                      global_queue_;
 
@@ -9908,7 +10007,7 @@ private:
         for (const auto& [s, fn] : fns_) fn_display_[fn] = display_name(s);
         for (const auto& [s, fn] : drop_fns_) fn_display_[fn] = "~" + types::qualified_name(tc_.user(s));
         // The runtime's buffer functions are only declared here; their bodies grow with realloc.
-        std::set<std::string> alloc_targets{"malloc", "realloc", "calloc", "edax_buf_put", "edax_fmt_u", "edax_fmt_i", "edax_fmt_f", "edax_fmt_q",
+        std::set<std::string> alloc_targets{"malloc", "realloc", "calloc", "edax_buf_put", "edax_fmt_dec", "edax_fmt_u", "edax_fmt_i", "edax_fmt_f", "edax_fmt_q",
                                             "edax_fmt_str", "edax_fmt_bool", "edax_fmt_char"};
         reach(alloc_targets, next_alloc_);
         reach({"free"}, next_free_);
@@ -11006,6 +11105,74 @@ struct SplitAggregateChoices : llvm::PassInfoMixin<SplitAggregateChoices> {
     }
 };
 
+// The failure paths of a function don't count when LLVM asks whether inlining it pays. Every
+// checked `+`, index and `run_time check` ends in a block that builds a panic; the inliner prices
+// those calls like code that runs, so a function of three checked additions looked too big to
+// inline, and the caller's facts, which would have removed the checks, never reached it. Each call
+// on such a path is marked as costing nothing, each time the function's part of the call graph was
+// optimized; the copies of the paths are still code, so only small functions get this, and up to a limit.
+struct FailurePathsAreFree : llvm::PassInfoMixin<FailurePathsAreFree> {
+    static constexpr int per_instruction = 5;   // LLVM's own prices (InlineConstants)
+    static constexpr int per_call = 25;
+    static constexpr int most = 600;            // what is taken off at the most
+    static constexpr int small = 64;            // instructions outside of the failure paths: with larger functions the code grew, nothing got faster
+
+    // The blocks from which every way ends in `unreachable`; none for a function that is a failure path
+    // itself (what builds the panic's text): it belongs out of line.
+    static llvm::SmallSetVector<llvm::BasicBlock*, 16> failure_blocks(llvm::Function& fn) {
+        llvm::SmallSetVector<llvm::BasicBlock*, 16> found;
+        llvm::SmallVector<llvm::BasicBlock*, 16> work;
+        for (llvm::BasicBlock& bb : fn) {
+            if (llvm::isa<llvm::UnreachableInst>(bb.getTerminator())) { work.push_back(&bb); }
+        }
+        while (!work.empty()) {
+            llvm::BasicBlock* bb = work.pop_back_val();
+            if (bb == &fn.getEntryBlock()) { return {}; }
+            if (!found.insert(bb)) { continue; }
+            for (llvm::BasicBlock* before : llvm::predecessors(bb)) {
+                if (llvm::all_of(llvm::successors(before), [&](llvm::BasicBlock* next) { return found.contains(next); })) { work.push_back(before); }
+            }
+        }
+        return found;
+    }
+
+    static void mark(llvm::Function& fn) {
+        llvm::SmallSetVector<llvm::BasicBlock*, 16> failing = failure_blocks(fn);
+        if (failing.empty()) { return; }
+        int size = 0;
+        for (llvm::BasicBlock& bb : fn) {
+            if (!failing.contains(&bb)) { size += static_cast<int>(bb.size()); }
+            if (size > small) { return; }
+        }
+        int spent = 0;
+        for (llvm::BasicBlock* bb : failing) {
+            int around = 0;   // the instructions that are not calls: given back by the block's last call
+            llvm::CallBase* last = nullptr;
+            for (llvm::Instruction& in : *bb) {
+                if (in.isDebugOrPseudoInst() || in.isTerminator() || llvm::isa<llvm::PHINode>(&in)) { continue; }
+                auto* call = llvm::dyn_cast<llvm::CallBase>(&in);
+                if (!call || llvm::isa<llvm::IntrinsicInst>(call)) {
+                    around += per_instruction;
+                    continue;
+                }
+                spent += per_call + per_instruction * static_cast<int>(call->arg_size());
+                if (spent > most) { return; }
+                call->addFnAttr(llvm::Attribute::get(fn.getContext(), "call-inline-cost", "0"));
+                last = call;
+            }
+            if (last && around > 0) { last->addFnAttr(llvm::Attribute::get(fn.getContext(), "call-threshold-bonus", std::to_string(around))); }
+        }
+    }
+
+    llvm::PreservedAnalyses run(llvm::LazyCallGraph::SCC& part, llvm::CGSCCAnalysisManager&, llvm::LazyCallGraph&, llvm::CGSCCUpdateResult&) {
+        for (llvm::LazyCallGraph::Node& node : part) {
+            llvm::Function& fn = node.getFunction();
+            if (!fn.isDeclaration() && !fn.hasFnAttribute(llvm::Attribute::NoInline) && !fn.getName().starts_with("edax_")) { mark(fn); }   // edax_: the runtime
+        }
+        return llvm::PreservedAnalyses::all();   // the code is as it was
+    }
+};
+
 // How LLVM's pipeline is tuned, in every pipeline that optimizes. LLVM's own default leaves the
 // SLP vectorizer off (clang turns it on from -O2): it is the pass that turns the four multiplies
 // of a vec4 operation into one, which the code of std::math (and any struct of floats) relies on.
@@ -11022,6 +11189,7 @@ void register_edax_passes(llvm::PassBuilder& pb) {
     // internal, so every caller changes with it). LLVM runs this only at -O3.
     pb.registerCGSCCOptimizerLateEPCallback([](llvm::CGSCCPassManager& cgpm, llvm::OptimizationLevel) {
         cgpm.addPass(llvm::ArgumentPromotionPass(4));   // up to 4 scalars: a 16-byte vec4
+        cgpm.addPass(FailurePathsAreFree());
     });
     pb.registerScalarOptimizerLateEPCallback([](llvm::FunctionPassManager& fpm, llvm::OptimizationLevel) {
         fpm.addPass(SpanAliasScopes());
@@ -11486,6 +11654,9 @@ void spell_calls_like_text(llvm::Module& mod) {
 // The checked program as an LLVM module (without the runtime), or null after errors.
 std::unique_ptr<llvm::Module> generate_module(llvm::LLVMContext& ctx, sema::Program& program, const SourceManager& sources,
                                               DiagnosticEngine& diags, LlvmOptions options) {
+    // Edax's metadata kinds in one order: LLVM numbers them as they are first used, which depends on the program,
+    // and the number is in every unit's bitcode, by which the object cache finds it.
+    for (const char* kind : {"edax.in_place", "edax.message", "edax.result"}) { ctx.getMDKindID(kind); }
     Gen                           gen(program, sources, diags, options, ctx);
     std::unique_ptr<llvm::Module> mod = gen.run();
     if (!mod) return nullptr;
@@ -11750,8 +11921,6 @@ std::string llvm_version() { return LLVM_VERSION_STRING; }
 // --- building: optimization, object code, the object cache ------------------------------------
 
 namespace {
-
-int optimization_rank(const std::string& l) { return l == "basic" ? 1 : l == "size" ? 2 : l == "speed" ? 3 : 0; }
 
 // The highest optimization level a function of `mod` asks for ("none" when all are at none);
 // functions without their own level are at `default_level` (the mode's).
@@ -12317,6 +12486,7 @@ public:
             llvm::NamedMDNode* own = part_->getOrInsertNamedMetadata(nmd.getName());
             for (llvm::MDNode* n : nmd.operands()) own->addOperand(n);
         }
+        own_compile_unit();
         make_independent(*part_);
     }
     // Constants of the context that refer to the part's globals go before the globals do.
@@ -12330,6 +12500,24 @@ public:
     llvm::Module& module() { return *part_; }
 
 private:
+    // The debug info's compile unit belongs to the context, so all parts would share the program's, and with
+    // it the file the last part gave it: the name of the program in every unit of std, which no other program
+    // then found in the cache. Each part gets one of its own, for `make_independent` to name.
+    void own_compile_unit() {
+        llvm::NamedMDNode* units = part_->getNamedMetadata("llvm.dbg.cu");
+        if (!units) return;
+        for (unsigned i = 0; i < units->getNumOperands(); ++i) {
+            auto* shared = llvm::dyn_cast<llvm::DICompileUnit>(units->getOperand(i));
+            if (!shared || !shared->isDistinct()) continue;
+            auto* own = llvm::MDNode::replaceWithDistinct(shared->clone());
+            units->setOperand(i, own);
+            for (llvm::Function& fn : *part_) {
+                llvm::DISubprogram* sp = fn.getSubprogram();
+                if (sp && sp->getUnit() == shared) sp->replaceUnit(own);
+            }
+        }
+    }
+
     void own_comdat(llvm::GlobalObject& g) {
         const llvm::Comdat* c = g.getComdat();
         if (!c) return;
@@ -12593,6 +12781,8 @@ bool compile_units(llvm::Module& mod, const llvm::Target* target, const std::str
             std::error_code dump_ec;
             llvm::raw_fd_ostream dump_out(std::string(dump) + "/" + name + ".ll", dump_ec);
             part.print(dump_out, nullptr);
+            llvm::raw_fd_ostream dump_bytes(std::string(dump) + "/" + name + ".bc", dump_ec);   // what is hashed: units whose text is
+            dump_bytes << text;                                                                  // the same can still differ here
         }
         llvm::BLAKE3 hasher;
         hasher.update(object_cache_salt(triple_name, level, asan, tsan));

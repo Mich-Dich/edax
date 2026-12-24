@@ -9,10 +9,15 @@
 #include "edax/symbols.hpp"
 
 #include <algorithm>
+#include <array>
+#include <bit>
+#include <cstdint>
 #include <functional>
 #include <optional>
 #include <map>
 #include <set>
+#include <utility>
+#include <vector>
 
 namespace edax::eir {
 
@@ -139,17 +144,103 @@ struct Relation {
     bool operator==(const Relation&) const = default;
 };
 
-struct State {
-    bool                                   reached = false;
-    std::vector<Range>                     value;      // per local (tracked ones)
-    std::vector<Range>                     wrapped;    // per pair local: `.0` of a CheckedAdd
-    std::vector<Range>                     overflow;   // per pair local: `.1`
-    std::vector<std::optional<Comparison>> comparison;   // per bool local: what it was computed from
-    std::vector<std::optional<Relation>>   relation;     // per bool local: the same over keys
-    std::vector<std::optional<Term>>       same;         // per tracked local: the term it equals; per pair local: its `.0`
-    std::vector<std::optional<KeyId>>      refers;       // per reference local: the stable object it refers to
-    std::map<std::pair<KeyId, KeyId>, i128> less;        // (a, b) -> g: a + g < b holds
-    bool operator==(const State&) const = default;
+// A value that copies share until one of them changes it. Used by one thread only.
+template <typename T>
+class Shared {
+public:
+    Shared() = default;
+    Shared(const Shared& other) : box_(other.box_) {
+        if (box_) ++box_->users;
+    }
+    Shared(Shared&& other) noexcept : box_(std::exchange(other.box_, nullptr)) {}
+    Shared& operator=(Shared other) noexcept {
+        std::swap(box_, other.box_);
+        return *this;
+    }
+    ~Shared() {
+        if (box_ && --box_->users == 0) delete box_;
+    }
+
+    const T& operator*() const {
+        static const T none{};
+        return box_ ? box_->value : none;
+    }
+    const T* operator->() const { return &**this; }
+
+    T& edit() {
+        if (!box_) box_ = new Box{};
+        else if (box_->users > 1) *this = Shared(new Box{1, box_->value});
+        return box_->value;
+    }
+
+    // Whether both are the same object: nothing changed since one was copied from the other.
+    bool is(const Shared& other) const { return box_ == other.box_; }
+
+private:
+    struct Box {
+        unsigned users = 1;
+        T        value{};
+    };
+    explicit Shared(Box* box) : box_(box) {}
+    Box* box_ = nullptr;
+};
+
+// What is known of one local.
+struct Slot {
+    Range                     value;        // a tracked one
+    Range                     wrapped;      // a pair: `.0` of a CheckedAdd
+    Range                     overflow;     // a pair: `.1`
+    std::optional<Comparison> comparison;   // a bool: what it was computed from
+    std::optional<Relation>   relation;     // a bool: the same over keys
+    std::optional<Term>       same;         // a tracked one: the term it equals; a pair: its `.0`
+    std::optional<KeyId>      refers;       // a reference: the stable object it refers to
+
+    bool has_facts() const { return comparison || relation || same || refers; }
+};
+
+// What is known at one program point. There is a state per block, and most blocks change little: the slots are
+// shared in groups between the states, so copying and joining states of a large function is cheap.
+class State {
+public:
+    using Less = std::map<std::pair<KeyId, KeyId>, i128>;
+
+    bool         reached = false;
+    Shared<Less> less;   // (a, b) -> g: a + g < b holds
+
+    void resize(std::size_t slots) {
+        groups_.resize((slots + group_size - 1) / group_size);
+        facts_.assign(slots / 64 + 1, 0);
+    }
+
+    const Slot& operator[](std::size_t i) const { return (*groups_[i / group_size])[i % group_size]; }
+    Slot&       edit(std::size_t i) { return groups_[i / group_size].edit()[i % group_size]; }
+    // The same, to set one of the slot's facts (all but its ranges).
+    Slot& edit_facts(std::size_t i) {
+        facts_[i / 64] |= std::uint64_t{1} << (i % 64);
+        return edit(i);
+    }
+
+    // Calls f(i) for every slot with facts; f may drop some.
+    template <typename F>
+    void each_with_facts(F f) {
+        for (std::size_t word = 0; word < facts_.size(); ++word) {
+            for (std::uint64_t left = facts_[word]; left; left &= left - 1) {
+                std::uint64_t bit = left & (~left + 1);
+                std::size_t   i   = word * 64 + static_cast<std::size_t>(std::countr_zero(left));
+                f(i);
+                if (!(*this)[i].has_facts()) facts_[word] &= ~bit;
+            }
+        }
+    }
+
+    // Whether slot i can't differ from `other`'s: neither state changed anything near it.
+    bool shares(const State& other, std::size_t i) const { return groups_[i / group_size].is(other.groups_[i / group_size]); }
+
+    static constexpr std::size_t group_size = 16;
+
+private:
+    std::vector<Shared<std::array<Slot, group_size>>> groups_;
+    std::vector<std::uint64_t>                        facts_;   // a bit per slot that may have facts
 };
 
 // --- effects --------------------------------------------------------------------------------------
@@ -399,8 +490,8 @@ private:
     std::vector<bool>   tracked_;   // an integer or bool local whose address is never taken
     std::vector<bool>   pair_;      // a CheckedAdd pair whose elements are only read
     std::vector<bool>   stable_;    // a parameter whose object (or value) doesn't change: see Key
-    // The locals a State keeps something for (tracked, pairs, references), and where: a State's
-    // vectors have one entry per such local, so that copying one is cheap in large functions.
+    // The locals a State keeps something for (tracked, pairs, references), and where: a State
+    // has one slot per such local.
     std::vector<LocalId>      kept_;
     std::vector<std::int32_t> slot_;   // per local: its index in kept_, or -1
 
@@ -501,19 +592,12 @@ private:
     State entry() {
         State s;
         s.reached = true;
-        std::size_t m = kept_.size();
-        s.value.resize(m);
-        s.wrapped.resize(m);
-        s.overflow.resize(m);
-        s.comparison.resize(m);
-        s.relation.resize(m);
-        s.same.resize(m);
-        s.refers.resize(m);
+        s.resize(kept_.size());
         for (LocalId l : kept_) {
-            if (tracked_[l]) s.value[at(l)] = full(f_.locals[l].type);
+            if (tracked_[l]) s.edit(at(l)).value = full(f_.locals[l].type);
             if (pair_[l]) {
-                s.wrapped[at(l)]  = full(f_.locals[l].type->args[0]);
-                s.overflow[at(l)] = {0, 1};
+                s.edit(at(l)).wrapped  = full(f_.locals[l].type->args[0]);
+                s.edit(at(l)).overflow = {0, 1};
             }
         }
         return s;
@@ -529,9 +613,9 @@ private:
         }
         if (o.kind == Operand::Kind::ref || o.place.global) return std::nullopt;
         LocalId l = o.place.local;
-        if (o.place.projections.empty() && tracked_[l]) return s.value[at(l)];
+        if (o.place.projections.empty() && tracked_[l]) return s[at(l)].value;
         if (pair_[l] && o.place.projections.size() == 1 && o.place.projections[0].kind == Projection::Kind::element) {
-            return o.place.projections[0].index == 0 ? s.wrapped[at(l)] : s.overflow[at(l)];
+            return o.place.projections[0].index == 0 ? s[at(l)].wrapped : s[at(l)].overflow;
         }
         if (trackable(o.type())) return full(o.type());
         return std::nullopt;
@@ -621,7 +705,7 @@ private:
 
     // The term of a whole tracked local's value: what it equals, or itself.
     Term term_of(const State& s, LocalId l) {
-        if (s.same[at(l)]) return *s.same[at(l)];
+        if (s[at(l)].same) return *s[at(l)].same;
         return Term{intern(Key{l, false, {}}), 0};
     }
 
@@ -645,7 +729,7 @@ private:
         const types::Type* object = f_.locals[l].type;
         if (p.projections[0].kind == Projection::Kind::deref) {
             if (!object->is(Kind::reference)) return std::nullopt;
-            if (s.refers[at(l)]) k = keys_[*s.refers[at(l)]];
+            if (s[at(l)].refers) k = keys_[*s[at(l)].refers];
             else if (stable_[l] && (!object->is_mut || l <= f_.param_count)) k = Key{l, true, {}};
             else return std::nullopt;
             object = p.projections[0].type;
@@ -680,42 +764,49 @@ private:
         if (p.projections.empty() && tracked_[p.local]) return term_of(s, p.local);
         if (pair_[p.local] && p.projections.size() == 1 && p.projections[0].kind == Projection::Kind::element &&
             p.projections[0].index == 0) {
-            return s.same[at(p.local)];
+            return s[at(p.local)].same;
         }
         std::optional<KeyId> k = key_of(s, p);
         if (!k) return std::nullopt;
         return Term{*k, 0};
     }
 
+    // Drops the entries of `less` whose keys match.
+    template <typename F>
+    static void forget_less(State& s, F mentions) {
+        auto matches = [&](const auto& entry) { return mentions(entry.first.first) || mentions(entry.first.second); };
+        if (std::any_of(s.less->begin(), s.less->end(), matches)) std::erase_if(s.less.edit(), matches);
+    }
+
     // `l` takes a new value: what named its old one goes.
-    void forget_relations(State& s, LocalId l) {
+    void forget(State& s, LocalId l) {
         auto mentions = [&](KeyId k) { return root_of(k) == l; };
-        for (auto it = s.less.begin(); it != s.less.end();) {
-            if (mentions(it->first.first) || mentions(it->first.second)) it = s.less.erase(it);
-            else ++it;
-        }
-        for (std::optional<Term>& t : s.same) {
-            if (t && mentions(t->key)) t.reset();
-        }
-        for (std::optional<KeyId>& k : s.refers) {
-            if (k && mentions(*k)) k.reset();
-        }
-        for (std::optional<Relation>& r : s.relation) {
-            if (r && (mentions(r->a.key) || mentions(r->b.key))) r.reset();
-        }
-        if (slot_[l] < 0) return;
-        s.same[at(l)].reset();
-        s.refers[at(l)].reset();
-        s.relation[at(l)].reset();
+        forget_less(s, mentions);
+        std::size_t own = slot_[l] >= 0 ? at(l) : ~std::size_t{0};
+        s.each_with_facts([&](std::size_t i) {
+            const Slot& k        = s[i];
+            const auto& c        = k.comparison;
+            bool        compares = c && (i == own || (c->a.local && c->a.id == l) || (c->b.local && c->b.id == l));
+            bool        same     = k.same && (i == own || mentions(k.same->key));
+            bool        refers   = k.refers && (i == own || mentions(*k.refers));
+            bool        relates  = k.relation && (i == own || mentions(k.relation->a.key) || mentions(k.relation->b.key));
+            if (!compares && !same && !refers && !relates) return;
+            Slot& e = s.edit(i);
+            if (compares) e.comparison.reset();
+            if (same) e.same.reset();
+            if (refers) e.refers.reset();
+            if (relates) e.relation.reset();
+        });
     }
 
     // The largest g known with `a + g < b`, directly or through one key in between.
     std::optional<i128> gap(const State& s, KeyId a, KeyId b) {
         std::optional<i128> best;
         auto offer = [&](i128 g) { best = best ? std::max(*best, g) : g; };
-        if (auto it = s.less.find({a, b}); it != s.less.end()) offer(it->second);
-        for (auto it = s.less.lower_bound({a, KeyId{0}}); it != s.less.end() && it->first.first == a; ++it) {
-            if (auto second = s.less.find({it->first.second, b}); second != s.less.end()) offer(it->second + second->second + 1);
+        const State::Less& less = *s.less;
+        if (auto it = less.find({a, b}); it != less.end()) offer(it->second);
+        for (auto it = less.lower_bound({a, KeyId{0}}); it != less.end() && it->first.first == a; ++it) {
+            if (auto second = less.find({it->first.second, b}); second != less.end()) offer(it->second + second->second + 1);
         }
         return best;
     }
@@ -736,8 +827,8 @@ private:
     void learn(State& s, const Term& x, const Term& y, bool strict) {
         if (x.key == y.key) return;
         i128 g = x.offset - y.offset - (strict ? 0 : 1);
-        auto [it, added] = s.less.try_emplace({x.key, y.key}, g);
-        if (!added) it->second = std::max(it->second, g);
+        if (auto it = s.less->find({x.key, y.key}); it != s.less->end() && it->second >= g) return;
+        s.less.edit().insert_or_assign({x.key, y.key}, g);
     }
 
     // Whether `a op b` is known from the relations: 1, 0, or both.
@@ -761,8 +852,8 @@ private:
             // Its `.0` is read only after the assert that it didn't overflow: exact.
             std::optional<Term> a = term_of(s, r.operands[0]), b = term_of(s, r.operands[1]);
             bool a_constant = a && root_of(a->key) == constant_root, b_constant = b && root_of(b->key) == constant_root;
-            if (a && b_constant && root_of(a->key) != l) s.same[at(l)] = Term{a->key, a->offset + (r.op == TokenKind::plus ? b->offset : -b->offset)};
-            else if (b && a_constant && r.op == TokenKind::plus && root_of(b->key) != l) s.same[at(l)] = Term{b->key, b->offset + a->offset};
+            if (a && b_constant && root_of(a->key) != l) s.edit_facts(at(l)).same = Term{a->key, a->offset + (r.op == TokenKind::plus ? b->offset : -b->offset)};
+            else if (b && a_constant && r.op == TokenKind::plus && root_of(b->key) != l) s.edit_facts(at(l)).same = Term{b->key, b->offset + a->offset};
             return;
         }
         if (r.kind == Rvalue::Kind::use && r.operands.size() == 1) {
@@ -770,31 +861,25 @@ private:
             const types::Type* t = f_.locals[l].type;
             if (tracked_[l]) {
                 std::optional<Term> k = term_of(s, o);
-                if (k && root_of(k->key) != l && root_of(k->key) != constant_root) s.same[at(l)] = *k;
+                if (k && root_of(k->key) != l && root_of(k->key) != constant_root) s.edit_facts(at(l)).same = *k;
             } else if (t && t->is(Kind::reference) && !o.place.global) {
                 if (o.kind == Operand::Kind::ref) {   // `&P`: refers to P's object
-                    if (std::optional<KeyId> k = key_of(s, o.place); k && root_of(*k) != l) s.refers[at(l)] = *k;
+                    if (std::optional<KeyId> k = key_of(s, o.place); k && root_of(*k) != l) s.edit_facts(at(l)).refers = *k;
                 } else if (o.kind == Operand::Kind::copy && o.place.projections.empty()) {   // a copy of a reference
                     LocalId m = o.place.local;
-                    if (s.refers[at(m)]) s.refers[at(l)] = s.refers[at(m)];
-                    else if (stable_[m] && (!f_.locals[m].type->is_mut || m <= f_.param_count)) s.refers[at(l)] = intern(Key{m, true, {}});
+                    if (std::optional<KeyId> k = s[at(m)].refers) s.edit_facts(at(l)).refers = k;
+                    else if (stable_[m] && (!f_.locals[m].type->is_mut || m <= f_.param_count)) s.edit_facts(at(l)).refers = intern(Key{m, true, {}});
                 }
             }
             return;
         }
         if (r.kind == Rvalue::Kind::binary && negated(r.op) != TokenKind::error && r.operands.size() == 2 && tracked_[l]) {
             std::optional<Term> a = term_of(s, r.operands[0]), b = term_of(s, r.operands[1]);
-            if (a && b && root_of(a->key) != l && root_of(b->key) != l) s.relation[at(l)] = Relation{r.op, *a, *b};
+            if (a && b && root_of(a->key) != l && root_of(b->key) != l) s.edit_facts(at(l)).relation = Relation{r.op, *a, *b};
         }
     }
 
     // --- transfer -------------------------------------------------------------------------------
-
-    void forget_comparisons(State& s, LocalId changed) {
-        for (std::optional<Comparison>& c : s.comparison) {
-            if (c && ((c->a.local && c->a.id == changed) || (c->b.local && c->b.id == changed))) c.reset();
-        }
-    }
 
     // What may have changed in a stable object goes: `x.field` of its root, any part when null.
     void kill(State& s, const Origin& x) {
@@ -803,16 +888,14 @@ private:
             if (key.root != x.root) return false;
             return !x.field || (!key.fields.empty() && key.fields[0] == x.field);
         };
-        for (auto it = s.less.begin(); it != s.less.end();) {
-            if (mentions(it->first.first) || mentions(it->first.second)) it = s.less.erase(it);
-            else ++it;
-        }
-        for (std::optional<Term>& t : s.same) {
-            if (t && mentions(t->key)) t.reset();
-        }
-        for (std::optional<Relation>& r : s.relation) {
-            if (r && (mentions(r->a.key) || mentions(r->b.key))) r.reset();
-        }
+        forget_less(s, mentions);
+        s.each_with_facts([&](std::size_t i) {
+            const Slot& k       = s[i];
+            bool        same    = k.same && mentions(k.same->key);
+            bool        relates = k.relation && (mentions(k.relation->a.key) || mentions(k.relation->b.key));
+            if (same) s.edit(i).same.reset();
+            if (relates) s.edit(i).relation.reset();
+        });
     }
 
     void transfer(State& s, const Statement& st) {
@@ -825,14 +908,12 @@ private:
         }
         if (st.kind != Statement::Kind::assign || st.place.global || !st.place.projections.empty()) return;
         LocalId l = st.place.local;
-        forget_comparisons(s, l);
-        if (slot_[l] >= 0) s.comparison[at(l)].reset();
-        forget_relations(s, l);
+        forget(s, l);
         relate(s, l, st.value);
         if (pair_[l]) {
             const types::Type* t = f_.locals[l].type->args[0];
-            s.wrapped[at(l)]         = full(t);
-            s.overflow[at(l)]        = {0, 1};
+            s.edit(at(l)).wrapped         = full(t);
+            s.edit(at(l)).overflow        = {0, 1};
             if (st.value.kind == Rvalue::Kind::checked) {
                 std::optional<Range> a = range(s, st.value.operands[0]), b = range(s, st.value.operands[1]);
                 if (a && b) {
@@ -840,15 +921,15 @@ private:
                                 : st.value.op == TokenKind::minus   ? Range{a->lo - b->hi, a->hi - b->lo}
                                                                     : product(*a, *b);
                     if (within(exact, full(t))) {   // it can't overflow: the flag is false, the value exact
-                        s.wrapped[at(l)]  = exact;
-                        s.overflow[at(l)] = {0, 0};
+                        s.edit(at(l)).wrapped  = exact;
+                        s.edit(at(l)).overflow = {0, 0};
                     }
                 }
                 if (st.value.op == TokenKind::minus && !t->is_signed) {   // `a - b` with b <= a known: no wrap
                     std::optional<Term> ta = term_of(s, st.value.operands[0]), tb = term_of(s, st.value.operands[1]);
                     if (ta && tb && known_less_eq(s, *tb, *ta)) {
-                        s.overflow[at(l)] = {0, 0};
-                        if (a && b) s.wrapped[at(l)] = Range{std::max<i128>(0, a->lo - b->hi), std::max<i128>(0, a->hi - b->lo)};
+                        s.edit(at(l)).overflow = {0, 0};
+                        if (a && b) s.edit(at(l)).wrapped = Range{std::max<i128>(0, a->lo - b->hi), std::max<i128>(0, a->hi - b->lo)};
                     }
                 }
             }
@@ -856,15 +937,15 @@ private:
         }
         if (!tracked_[l]) return;
         const types::Type* t = f_.locals[l].type;
-        s.value[at(l)]           = evaluate(s, st.value, t);
-        const Rvalue& r      = st.value;
+        s.edit(at(l)).value = evaluate(s, st.value, t);
+        const Rvalue& r     = st.value;
         if (r.kind == Rvalue::Kind::binary && negated(r.op) != TokenKind::error) {
             std::optional<Simple> a = simple(r.operands[0]), b = simple(r.operands[1]);
-            if (a && b && !(a->local && a->id == l) && !(b->local && b->id == l)) s.comparison[at(l)] = Comparison{r.op, *a, *b};
+            if (a && b && !(a->local && a->id == l) && !(b->local && b->id == l)) s.edit_facts(at(l)).comparison = Comparison{r.op, *a, *b};
         }
-        if (s.relation[at(l)] && !s.value[at(l)].single()) {   // the relations may decide it
-            Range known = known_by_relations(s, *s.relation[at(l)]);
-            if (known.single()) s.value[at(l)] = known;
+        if (s[at(l)].relation && !s[at(l)].value.single()) {   // the relations may decide it
+            Range known = known_by_relations(s, *s[at(l)].relation);
+            if (known.single()) s.edit(at(l)).value = known;
         }
     }
 
@@ -872,15 +953,15 @@ private:
     void refine(State& s, const Operand& condition, bool taken) {
         std::optional<Simple> c = simple(condition);
         if (!c || !c->local) return;
-        Range& cv = s.value[at(c->id)];
-        Range  want{taken ? 1 : 0, taken ? 1 : 0};
+        Range cv = s[at(c->id)].value;
+        Range want{taken ? 1 : 0, taken ? 1 : 0};
         if (want.lo < cv.lo || want.hi > cv.hi) {   // this side can't be taken
             s.reached = false;
             return;
         }
-        cv = want;
-        if (s.relation[at(c->id)]) {
-            Relation  r  = *s.relation[at(c->id)];
+        if (cv != want) s.edit(at(c->id)).value = want;
+        if (s[at(c->id)].relation) {
+            Relation  r  = *s[at(c->id)].relation;
             TokenKind op = taken ? r.op : negated(r.op);
             switch (op) {
             case TokenKind::less: learn(s, r.a, r.b, true); break;
@@ -894,10 +975,10 @@ private:
             default: break;
             }
         }
-        if (!s.comparison[at(c->id)]) return;
-        Comparison cmp = *s.comparison[at(c->id)];
+        if (!s[at(c->id)].comparison) return;
+        Comparison cmp = *s[at(c->id)].comparison;
         TokenKind  op  = taken ? cmp.op : negated(cmp.op);
-        auto get = [&](const Simple& x) { return x.local ? s.value[at(x.id)] : Range{x.value, x.value}; };
+        auto get = [&](const Simple& x) { return x.local ? s[at(x.id)].value : Range{x.value, x.value}; };
         Range a = get(cmp.a), b = get(cmp.b);
         Range na = a, nb = b;
         switch (op) {
@@ -932,8 +1013,8 @@ private:
             s.reached = false;
             return;
         }
-        if (cmp.a.local) s.value[at(cmp.a.id)] = na;
-        if (cmp.b.local) s.value[at(cmp.b.id)] = nb;
+        if (cmp.a.local) s.edit(at(cmp.a.id)).value = na;
+        if (cmp.b.local) s.edit(at(cmp.b.id)).value = nb;
     }
 
     // --- the fixed point ----------------------------------------------------------------------
@@ -953,50 +1034,49 @@ private:
         }
         bool changed = false;
         bool widen   = visits_[b] >= 3 && joins_[b] >= 2;
-        auto join    = [&](Range& into, Range from, const types::Type* t) {
-            Range h = hull(into, from);
-            if (widen) {
+        auto join    = [&](std::size_t i, Range Slot::*part, const types::Type* t) {
+            Range into = cur[i].*part;
+            Range h    = hull(into, incoming[i].*part);
+            if (widen && t) {
                 Range limit = full(t);
                 if (h.lo < into.lo) h.lo = limit.lo;
                 if (h.hi > into.hi) h.hi = limit.hi;
             }
             if (h != into) {
-                into    = h;
+                cur.edit(i).*part = h;
+                changed           = true;
+            }
+        };
+        auto agree = [&](std::size_t i, auto Slot::*part) {   // kept only when both know the same
+            if (cur[i].*part && cur[i].*part != incoming[i].*part) {
+                (cur.edit(i).*part).reset();
                 changed = true;
             }
         };
-        auto agree = [&](auto& mine, const auto& theirs) {   // kept only when both know the same
-            if (mine && mine != theirs) {
-                mine.reset();
-                changed = true;
+        for (std::size_t i = 0; i < kept_.size(); ++i) {
+            if (i % State::group_size == 0 && cur.shares(incoming, i)) {
+                i += State::group_size - 1;
+                continue;
             }
-        };
-        for (LocalId l : kept_) {
-            if (tracked_[l]) join(cur.value[at(l)], incoming.value[at(l)], f_.locals[l].type);
+            LocalId l = kept_[i];
+            if (tracked_[l]) join(i, &Slot::value, f_.locals[l].type);
             if (pair_[l]) {
-                join(cur.wrapped[at(l)], incoming.wrapped[at(l)], f_.locals[l].type->args[0]);
-                Range o = hull(cur.overflow[at(l)], incoming.overflow[at(l)]);
-                if (o != cur.overflow[at(l)]) {
-                    cur.overflow[at(l)] = o;
-                    changed         = true;
-                }
+                join(i, &Slot::wrapped, f_.locals[l].type->args[0]);
+                join(i, &Slot::overflow, nullptr);
             }
-            agree(cur.comparison[at(l)], incoming.comparison[at(l)]);
-            agree(cur.relation[at(l)], incoming.relation[at(l)]);
-            agree(cur.same[at(l)], incoming.same[at(l)]);
-            agree(cur.refers[at(l)], incoming.refers[at(l)]);
+            agree(i, &Slot::comparison);
+            agree(i, &Slot::relation);
+            agree(i, &Slot::same);
+            agree(i, &Slot::refers);
         }
-        for (auto it = cur.less.begin(); it != cur.less.end();) {   // what both know, the weaker of the two
-            auto other = incoming.less.find(it->first);
-            if (other == incoming.less.end()) {
-                it      = cur.less.erase(it);
-                changed = true;
-            } else {
-                if (other->second < it->second) {
-                    it->second = other->second;
-                    changed    = true;
-                }
-                ++it;
+        if (!cur.less.is(incoming.less)) {   // what both know, the weaker of the two
+            State::Less both;
+            for (const auto& [keys, gap] : *cur.less) {
+                if (auto other = incoming.less->find(keys); other != incoming.less->end()) both.emplace_hint(both.end(), keys, std::min(gap, other->second));
+            }
+            if (both != *cur.less) {
+                cur.less.edit() = std::move(both);
+                changed         = true;
             }
         }
         if (!changed) return false;

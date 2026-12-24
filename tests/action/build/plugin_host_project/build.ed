@@ -1,0 +1,19 @@
+import std;
+namespace build {
+    compile_time void build(mut std::build::graph& g) {
+        // The program holds the state itself and its plugins link it: no shared library between them
+        std::build::target app = g.add_plugin_host(std::build::edax_target{ .name = "app", .root = "host/main.ed", .modules = "host" });
+        g.export_modules(app, "engine", "host");
+        // Each plugin is a project of its own that has this one as its dependency (as an engine's plugins have)
+        std::build::project counter_project = g.dependency(std::build::local{ .path = "plug" });
+        g.depends_on(app, g.target_of(counter_project, "counter"));
+        if (g.option("bad", false, "also builds the plugin that breaks the rule")) {
+            std::build::project greedy_project = g.dependency(std::build::local{ .path = "bad" });
+            g.depends_on(app, g.target_of(greedy_project, "greedy"));     // built with the program, so the build says so
+        }
+        if (g.option("tool", false, "a second program that links the first: refused")) {
+            std::build::target tool = g.add_executable(std::build::edax_target{ .name = "tool", .root = "host/tool.ed", .modules = "host" });
+            g.link(tool, app);
+        }
+    }
+}

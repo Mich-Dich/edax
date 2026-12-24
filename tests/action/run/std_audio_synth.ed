@@ -106,7 +106,7 @@ i32 main() {
         std::audio::voice v = m.play_generator(std::unique_ptr<std::audio::synth_voice>::make(move note), std::audio::voice_options{});
         std::darray<f32> early = o.render(2400);
         bool playing_then = m.playing(v);
-        _ = o.render(24000);
+        o.render(24000);
         m.update();
         std::println(f"a synth voice in the mixer: sounding {std::audio::peak(early.as_span()) > 0.1}, playing {playing_then}, ended by itself {!m.playing(v)}, {m.playing_count()} voices");
     }
@@ -121,10 +121,10 @@ i32 main() {
         car.rpm = std::audio::parameter::of(3000.0);
         car.roughness = std::audio::parameter::of(0.0);
         std::audio::voice v = m.play_generator(std::unique_ptr<std::audio::engine>::make(move car), std::audio::voice_options{});
-        _ = o.render(4800);
+        o.render(4800);
         std::darray<f32> slow = o.render(32768);
         m.set_generator(v, std::audio::control_index<std::audio::engine>("rpm"), 6000.0, 0.0);
-        _ = o.render(4800);
+        o.render(4800);
         std::darray<f32> fast = o.render(32768);
         std::darray<f64> s1 = std::audio::spectrum(slow.as_span(), 1, 0, 32768);
         std::darray<f64> s2 = std::audio::spectrum(fast.as_span(), 1, 0, 32768);

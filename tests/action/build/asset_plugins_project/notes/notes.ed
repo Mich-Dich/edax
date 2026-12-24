@@ -34,7 +34,6 @@ namespace notes {
 
     @std::plugin_entry
     class plugin : api::notes_plugin {
-    public:
         void register_in(mut std::asset::registry& assets) mut override {
             assets.register_kind_with<api::note>(note_handler{});
             assets.register_factory(note_factory{});

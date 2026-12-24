@@ -2,10 +2,10 @@ exit: 1
 --- stdout
 edaxc build: debug, 4 targets
  ✓ build.ed       4 targets <t>
- ✓ good           2 units, 36 B <t>  %t/debug/.edax/c/libgood.a
+ ✓ good           2 units, <size> <t>  %t/debug/.edax/c/libgood.a
     source file details: 1 source file, total size 36 B
      ✓       1 line       36 B   vendor/good.c <t>
- ✓ app            5 units, 67 B <t>  %t/debug/app
+ ✓ app            5 units, <size> <t>  %t/debug/app
     source file details: 1 source file, total size 67 B
      ✓      6 lines       67 B   src/app.ed <t>
     phases:

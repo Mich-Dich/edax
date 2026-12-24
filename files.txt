@@ -1,0 +1,12 @@
+library/std/ui/retained.edh
+library/std/ui/retained.ed
+tests/action/run/std_ui_retained.ed
+tests/action/run/std_ui_retained.expected
+tests/action/run/std_ui_retained_data/menu.widget
+tests/action/run/std_ui_retained_data/warm.design
+docs/design/stdlib/ui/retained.md
+compiler/CMakeLists.txt
+compiler/src/modules.cpp
+library/std/ui.ed
+library/std/ui.edh
+CHANGES.md

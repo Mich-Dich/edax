@@ -33,14 +33,12 @@ enum maybe : u8 {
 
 template<type T>
 class holder {
-public:
     T get() {
         return this.value;
     }
     ~holder() {
         std::println(f"holder dropped with {this.value}");
     }
-private:
     T value = 0;
 }
 

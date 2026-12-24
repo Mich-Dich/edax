@@ -632,7 +632,7 @@ namespace std::ui::styled {
         std::ui::rect knob = std::ui::rect{ .x = track.x + 3.0 + 16.0 * amount, .y = track.y + 3.0, .width = 8.0, .height = 8.0 };
         if (amount > 0.5) { glow(mut p, knob, t.accent, 0.6); }
         p.list.fill(knob, t.faint.mix(t.accent, amount), 0.0);
-        _ = p.text(std::ui::vec2{ .x = track.right() + 10.0, .y = r.y + 4.0 }, label_text, mono(12.0, t.text.mix(t.muted, 0.2 * (1.0 - resp.state.hover))));
+        p.text(std::ui::vec2{ .x = track.right() + 10.0, .y = r.y + 4.0 }, label_text, mono(12.0, t.text.mix(t.muted, 0.2 * (1.0 - resp.state.hover))));
         return resp.clicked;
     }
 

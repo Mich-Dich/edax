@@ -217,6 +217,22 @@ struct Module {
     mutable std::vector<int> visible_position[2];
     mutable int              index_id = -1;   // set by the program-wide item index
 
+    // What the resolver found out about a path written in this file (`std::darray` in namespace
+    // `game`), by namespace and path: the same few names come up thousands of times. Emptied when
+    // items were added (path_memo_of is the state of the program's index it belongs to).
+    struct PathMemo {
+        bool        no_alias[2]    = {false, false};   // no type alias heads it (looked for in: all but the last name, all names)
+        Symbol*     symbol         = nullptr;          // the declaration segments 0..last name
+        std::size_t last           = 0;
+        bool        provided       = false;            // it names something the compiler provides (`std::raw::copy`)
+        bool        unqualified    = false;            // the two below hold what looking for the single name gave
+        bool        is_namespace   = false;
+        bool        hidden         = false;
+        Symbol*     unqualified_symbol = nullptr;
+    };
+    mutable std::unordered_map<std::string, PathMemo> path_memo[2];
+    mutable std::size_t                               path_memo_of[2] = {static_cast<std::size_t>(-1), static_cast<std::size_t>(-1)};
+
     // `items` by hash (rebuilt when items were added): the keys share long prefixes
     // (`std::graphics::opengl::...`), which makes the ordered map's comparisons the hot spot.
     const std::vector<Symbol*>* find_item(const std::string& key) const {
@@ -367,6 +383,9 @@ struct Program {
     // type id). Building a program that links some: `shared_modules` are compiled in them, so the
     // program only declares what it uses of them (generic instances are still made here).
     bool                                           is_shared_library = false;
+    // A program its plugins link (g.add_plugin_host): a program with `main` whose `library_modules`
+    // are exported like a shared library's; the plugins that link it have them as `shared_modules`.
+    bool                                           is_plugin_host = false;
     std::set<const Module*>                        library_modules;
     std::set<const Module*>                        shared_modules;
     const Symbol*                                  plugin_class = nullptr;       // the @std::plugin_entry class

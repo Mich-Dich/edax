@@ -22,7 +22,7 @@ void once_and_events() {
     w.set_resource(frame{});
     ecs::entity a = w.spawn(health{}, position{});
     ecs::entity b = w.spawn(health{});
-    _ = w.spawn(position{ .x = 3.0 });
+    w.spawn(position{ .x = 3.0 });
     // No component and no entity: once per run, however many entities there are.
     w.add_system("update", "count frames", [](mut frame& f) { f.number += 1; });
     w.add_system("update", "attack", [a, b](frame& f, mut ecs::commands& cmd) {

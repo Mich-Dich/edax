@@ -28,7 +28,7 @@ i32 main() {
         std::println(f"loaded again: {assets.get(hello).expect("note").text.as_str()}");
         hello = std::asset::ref<api::note>::to(std::uuid{}, "");
         assets.update();
-        _ = assets.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
+        assets.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
     }
     std::println(f"catalog {assets.catalog().length()}: {assets.catalog()[0].path.as_str()} ({assets.catalog()[0].kind_name.as_str()})");
     return 0;

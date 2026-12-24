@@ -25,11 +25,11 @@ i32 main() {
         for (u32 x : seen) { (*g).push(x); }
     });
     worker = 1;
-    _ = f.resume();
+    f.resume();
     std::thread::handle<std::fiber> a = std::thread::spawn([mut move f]() -> std::fiber {
         worker = 2;
         mut std::fiber g = std::take(mut f);
-        _ = g.resume();
+        g.resume();
         return g;
     });
     mut std::fiber back = a.join();

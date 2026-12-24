@@ -877,7 +877,7 @@ namespace std::ecs {
                         this.stamp(t, col, at, true);
                     }
                     std::ecs::entity from = source.tables[ti].entities[row];
-                    _ = map.to.insert(handle_key(from), e);
+                    map.to.insert(handle_key(from), e);
                     moved.push(std::ecs::moved_entity{ .from = from, .to = e });
                 }
                 source.tables[ti].entities.clear();   // the values moved: the source must not drop them
@@ -2229,7 +2229,7 @@ namespace std::ecs {
                 } else if compile_time (is_span_type<pt>()) {
                     compile_time type t = std::meta::template_args<pt>()[0];
                     if compile_time (is_component<t>()) {
-                        _ = this.component<t>();
+                        this.component<t>();
                         h = std::hash_combine(h, std::meta::type_id<t>());
                     }
                 } else if compile_time (is_component<pt>()) {

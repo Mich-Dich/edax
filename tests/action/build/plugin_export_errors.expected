@@ -39,16 +39,16 @@ error[E4210]: a function template can't be exported from a plugin
    |     ^^^^^^^^^^^^^^^^^^^ a template
 
 error[E4210]: a plugin has at most one '@std::plugin_entry' class
-  --> tests/action/build/plugin_export_errors_project/bad/bad.ed:35:11
+  --> tests/action/build/plugin_export_errors_project/bad/bad.ed:34:11
    |
-35 |     class second : shape {
+34 |     class second : shape {
    |           ^^^^^^ a second entry class
    = note: std::plugin<I>::create makes the plugin's object with its 'static T make()'
 
 error[E4210]: the plugin exports 'level' twice
-  --> tests/action/build/plugin_export_errors_project/bad/bad.ed:44:9
+  --> tests/action/build/plugin_export_errors_project/bad/bad.ed:42:9
    |
-44 |     u32 level() { return 4; }
+42 |     u32 level() { return 4; }
    |         ^^^^^ a second export of this name
    |
 15 |     compile_time u32 level = 3;

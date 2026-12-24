@@ -235,7 +235,7 @@ namespace std::event {
             mut usize count = 0;
             for (std::event::parcel p : batch) {
                 mut std::darray<std::event::parcel> followups = default;
-                _ = this.deliver(mut context, p.kind().key, p.data, mut followups);
+                this.deliver(mut context, p.kind().key, p.data, mut followups);
                 std::event::discard(p);
                 this.run_followups(mut context, mut followups);
                 count += 1;

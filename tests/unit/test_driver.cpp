@@ -110,3 +110,32 @@ TEST_CASE("driver: explain") {
     CHECK_EQ(edaxc({"explain", "E9999"}).code, ExitCode::usage_error);
     CHECK(edaxc({"explain"}).out.find("W1001") != std::string::npos);
 }
+
+TEST_CASE("driver: a build with nothing changed keeps the C libraries and what links them") {
+    namespace fs = std::filesystem;
+    fs::path project = fs::temp_directory_path() / "edax_unchanged_project";
+    fs::remove_all(project);
+    fs::create_directories(project / "include");
+    std::ofstream(project / "include/three.h") << "int three(void);\n";
+    std::ofstream(project / "three.c") << "#include \"three.h\"\nint three(void) { return 3; }\n";
+    std::ofstream(project / "main.ed") << "import std;\nimport three;\n\nvoid main() {\n    _ = unsafe { capi::three() };\n}\n";
+    std::ofstream(project / "build.ed") << R"(import std;
+
+namespace build {
+    compile_time void build(mut std::build::graph& g) {
+        std::build::target c = g.add_c_library(std::build::c_target{ .name = "three" });
+        g.add_sources(c, "three.c");
+        g.add_include_dir(c, "include", std::build::visibility::shared);
+        g.import_c_headers(c, std::build::c_import{ .headers = ["three.h"], .module = "three", .namespace = "capi" });
+        std::build::target app = g.add_executable(std::build::edax_target{ .name = "app", .root = "main.ed" });
+        g.link(app, c);
+    }
+}
+)";
+    std::string root = "--root=" + project.string();
+    Run first = edaxc({"build", root});
+    CHECK_EQ(first.code, ExitCode::success);
+    Run second = edaxc({"build", root});
+    CHECK((second.out + second.err).find("(2 up to date)") != std::string::npos);
+    fs::remove_all(project);
+}

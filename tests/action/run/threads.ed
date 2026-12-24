@@ -15,10 +15,10 @@ i32 main() {
     std::println(f"result {r}");
     std::atomic<u64> counter = default;
     std::thread::scoped_handle<void> a = std::thread::spawn([&counter]() {
-        for (u32 i : 0..100000) { _ = counter.fetch_wrapping_add(1, std::memory_order::relaxed); }
+        for (u32 i : 0..100000) { counter.fetch_wrapping_add(1, std::memory_order::relaxed); }
     });
     std::thread::scoped_handle<void> b = std::thread::spawn([&counter]() {
-        for (u32 i : 0..100000) { _ = counter.fetch_wrapping_add(1, std::memory_order::relaxed); }
+        for (u32 i : 0..100000) { counter.fetch_wrapping_add(1, std::memory_order::relaxed); }
     });
     a.join();
     b.join();

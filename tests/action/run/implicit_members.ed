@@ -8,7 +8,6 @@ struct vec2 {
 }
 usize next_index(usize i, usize n) { return (i + 1) % n; }
 class polygon {
-public:
     static polygon named(std::str name) { return polygon{ .label = std::string::from(name) }; }
     void add(vec2 p) mut { points.push(p); }
     usize corners() { return points.length(); }
@@ -21,7 +20,6 @@ public:
     }
     std::str name() { return label; }
     ~polygon() { std::println(f"{label} is gone"); }
-private:
     std::string       label;
     std::darray<vec2> points = default;
 }

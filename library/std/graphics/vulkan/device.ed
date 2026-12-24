@@ -137,6 +137,15 @@ namespace std::graphics::vulkan {
 
     // Links the chain's structs (the ray tracing ones only with `ray_tracing`, `ray_query` with that
     // too); the chain must not move afterwards.
+    // Whether a device of this kind, vendor and name traces rays without hardware for it (gpu_info::ray_tracing_emulated).
+    // Vulkan has no word for it, so by what is known: every CPU device, and NVIDIA's cards from before RTX, whose
+    // driver offers the ray tracing extensions and runs them in compute (GTX 10 and 16, TITAN X and Xp, Quadro P and M)
+    private bool rays_are_emulated(i32 kind, u32 vendor, std::str name) {
+        if (kind == VK_PHYSICAL_DEVICE_TYPE_CPU) { return true; }
+        if (vendor != 0x10de || name.contains("RTX")) { return false; }
+        return name.contains("GTX") || name.contains("TITAN X") || name.contains("Quadro P") || name.contains("Quadro M");
+    }
+
     private void link_features(mut feature_chain& c, bool ray_tracing, bool ray_query) {
         unsafe {
             c.base.pNext = cast::reinterpret<std::raw_ptr<mut u8>>(std::raw::address_of(mut c.v12));
@@ -662,6 +671,8 @@ namespace std::graphics::vulkan {
                 .max_draw_indirect_count = props.limits.maxDrawIndirectCount,
                 .ray_tracing = ray_tracing,
                 .ray_query = ray_query,
+                .ray_tracing_emulated = ray_tracing && rays_are_emulated(props.deviceType, props.vendorID,
+                    unsafe { c_text_of(cast::reinterpret<std::raw_ptr<u8>>(std::raw::address_of(props.deviceName)), 256) }.as_str()),
                 .shader_group_handle_size = rt_props.shaderGroupHandleSize,
                 .shader_group_handle_alignment = rt_props.shaderGroupHandleAlignment,
                 .shader_group_base_alignment = rt_props.shaderGroupBaseAlignment,

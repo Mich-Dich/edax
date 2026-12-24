@@ -10,6 +10,6 @@ std::exit_code main() {
     mut std::waker w = std::waker{};
     mut auto r = ready(3);
     std::println(f"{r.poll(mut w).value_or(0)}");
-    _ = r.poll(mut w);
+    r.poll(mut w);
     return std::exit_code::success;
 }

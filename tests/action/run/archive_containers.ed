@@ -4,12 +4,10 @@
 import std;
 
 class counter : std::archive::archivable {
-public:
     static counter make(u32 n) { return counter{ .n = n }; }
     u32 get() { return n; }
     void save(mut std::archive::writer& out) override { out.write_u32(n); }
     std::result<void, std::archive::error> load(mut std::archive::reader& in) mut override { n = in.read_u32()?; return std::ok(); }
-private:
     u32 n = 0;
 }
 
@@ -32,8 +30,8 @@ struct shades {
 
 i32 main() {
     mut holder h = holder{ .c = counter::make(9), .letter = 'ß', .big = 1.5e300 };
-    _ = h.map.insert(std::string::from("one"), 1);
-    _ = h.map.insert(std::string::from("two"), 2);
+    h.map.insert(std::string::from("one"), 1);
+    h.map.insert(std::string::from("two"), 2);
     h.shared = std::some(std::shared_ptr<std::string>::make(std::string::from("shared")));
     std::darray<u8> bytes = std::archive::save(h);
     mut holder back = holder{};

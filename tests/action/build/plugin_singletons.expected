@@ -8,6 +8,6 @@ unloaded
 --- stderr
 edaxc run: debug, 2 targets
  ✓ build.ed       2 targets <t>
- ✓ tally          9 units, 1.45 KiB <t>  %t/debug/plugins/tally.so
- ✓ app            7 units, 1.19 KiB <t>  %t/debug/app
+ ✓ tally          9 units, <size> <t>  %t/debug/plugins/tally.so
+ ✓ app            7 units, <size> <t>  %t/debug/app
 built 2 targets in <t> (0 up to date): 0 errors, 0 warnings   details: %t/debug/.edax/logs/build.log

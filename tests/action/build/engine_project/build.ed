@@ -5,13 +5,11 @@ import std;
 namespace build {
     // release with debug info and link-time optimization, for profiling.
     open class profile : std::build::mode::release_with_debug_info {
-    public:
         compile_time bool link_time_optimization() override { return true; }
     }
 
     // Fast and unchecked: for benchmarks only.
     class fast : std::build::mode::release {
-    public:
         compile_time std::build::overflow overflow() override { return std::build::overflow::wrap; }
         compile_time std::build::bounds bounds() override { return std::build::bounds::unchecked; }
         compile_time bool allow_undefined_behavior() override { return true; }
@@ -19,7 +17,6 @@ namespace build {
 
     // Panics are trap instructions; shift counts are masked. Still no undefined behaviour.
     class embedded : std::build::mode::debug {
-    public:
         compile_time std::build::panic_behavior panic() override { return std::build::panic_behavior::trap; }
         compile_time std::build::shifts shifts() override { return std::build::shifts::mask; }
     }

@@ -1852,10 +1852,13 @@ private:
         bool at_only = std::find(a.begin(), a.end(), "@ONLY") != a.end();
         std::string out_text;
         for (std::string line; std::getline(in, line);) {
-            std::smatch m;
-            if (std::regex_match(line, m, std::regex("([ \\t]*)#([ \\t]*)cmakedefine01[ \\t]+([A-Za-z_0-9]+).*"))) {
+            static const std::regex as_number("([ \\t]*)#([ \\t]*)cmakedefine01[ \\t]+([A-Za-z_0-9]+).*");
+            static const std::regex when_set("([ \\t]*)#([ \\t]*)cmakedefine[ \\t]+([A-Za-z_0-9]+)(.*)");
+            std::smatch             m;
+            bool                    defines = line.find("cmakedefine") != std::string::npos;
+            if (defines && std::regex_match(line, m, as_number)) {
                 line = std::format("{}#{}define {} {}", m[1].str(), m[2].str(), m[3].str(), is_false_constant(get(m[3])) ? 0 : 1);
-            } else if (std::regex_match(line, m, std::regex("([ \\t]*)#([ \\t]*)cmakedefine[ \\t]+([A-Za-z_0-9]+)(.*)"))) {
+            } else if (defines && std::regex_match(line, m, when_set)) {
                 line = is_false_constant(get(m[3])) ? std::format("/* #undef {} */", m[3].str())
                                                     : std::format("{}#{}define {}{}", m[1].str(), m[2].str(), m[3].str(), m[4].str());
             }

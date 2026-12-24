@@ -1,0 +1,179 @@
+// RUN: edaxc run %s
+// std::ui::retained without a window: a tree from a file and from code, its layout (free anchors, rows with fill
+// shares, columns, grids, texts broken into lines, an area of the window), values in texts and in visibility, the pointer and the keyboard as
+// events, animations, looks between their states, designs from files, and files written back.
+import std;
+namespace ui = std::ui;
+namespace kept = std::ui::retained;
+
+compile_time std::static_str menu_file = std::embed_text("std_ui_retained_data/menu.widget");
+compile_time std::static_str design_file = std::embed_text("std_ui_retained_data/warm.design");
+
+void print_box(std::str name, ui::rect box) {
+    std::println(f"  {name}: {box.x} {box.y} {box.width} x {box.height}");
+}
+
+void print_events(mut kept::tree& tree) {
+    for (kept::event& happened : tree.take_events()) {
+        if (happened.detail.is_empty()) {
+            std::println(f"  {std::meta::name_of(happened.kind)} {happened.name.as_str()} [{happened.action.as_str()}]");
+        } else {
+            std::println(f"  {std::meta::name_of(happened.kind)} {happened.name.as_str()} ({happened.detail.as_str()})");
+        }
+    }
+}
+
+void main() {
+    mut ui::fonts faces = ui::fonts::make();
+    kept::design look = kept::design::standard(ui::theme::dark());
+    ui::rect size = ui::rect{ .width = 640.0, .height = 360.0 };
+
+    // a tree from a file
+    mut kept::tree menu = match (kept::tree::parse(menu_file)) {
+        std::ok(read) => move read,
+        std::error(problem) => {
+            std::println(f"the menu file: {problem}");
+            return;
+        },
+    };
+    menu.set_text("level", "Harbour");
+    menu.set_number("share", 0.25);
+    mut ui::input in = ui::input{ .dt = 0.1 };
+    menu.update(in, size, mut faces, look);
+    std::println(f"file: {menu.count()} widgets, {menu.roots().length()} root");
+    kept::widget_id screen = menu.find("screen").expect("screen");
+    kept::widget_id play = menu.find("play").expect("play");
+    kept::widget_id quit = menu.find("quit").expect("quit");
+    print_box("screen", menu.box_of(screen));
+    print_box("bar", menu.box_of(menu.find("bar").expect("bar")));
+    print_box("buttons", menu.box_of(menu.find("buttons").expect("buttons")));
+    print_box("play", menu.box_of(play));
+    print_box("quit", menu.box_of(quit));
+    ui::rect title = menu.box_of(menu.find("title").expect("title"));
+    std::println(f"  title centred: {((title.x + title.width * 0.5) - 320.0).abs() <= 1.0}, failed hidden: {menu.box_of(menu.find("failed").expect("failed")).is_empty()}");
+    std::println("first update:");
+    print_events(mut menu);
+
+    // a value shows a widget, and the layout follows
+    f32 corner_before = menu.box_of(menu.find("corner").expect("corner")).y;
+    menu.set_text("error", "No such level");
+    menu.update(in, size, mut faces, look);
+    std::println(f"error set: failed shown {!menu.box_of(menu.find("failed").expect("failed")).is_empty()}, spinner moved down {menu.box_of(menu.find("corner").expect("corner")).y > corner_before}");
+    print_events(mut menu);
+
+    // the pointer: over, down, up
+    in.cursor = menu.box_of(play).center();
+    menu.update(in, size, mut faces, look);
+    in.mouse_pressed = true;
+    in.mouse_down = true;
+    menu.update(in, size, mut faces, look);
+    in.mouse_pressed = false;
+    in.mouse_down = false;
+    in.mouse_released = true;
+    menu.update(in, size, mut faces, look);
+    in.mouse_released = false;
+    std::println(f"pointer: over a button {menu.has_pointer()}, keyboard on play {menu.focused() == play}");
+    print_events(mut menu);
+
+    // the keyboard: tab to the next button, enter clicks it
+    in.cursor = ui::vec2{ .x = 2.0, .y = 2.0 };
+    in.keys.push(ui::key_press{ .key = ui::key::tab });
+    menu.update(in, size, mut faces, look);
+    in.keys.clear();
+    in.keys.push(ui::key_press{ .key = ui::key::enter });
+    menu.update(in, size, mut faces, look);
+    in.keys.clear();
+    std::println(f"keyboard: on quit {menu.focused() == quit}");
+    print_events(mut menu);
+
+    // an animation that runs once says when it is done
+    in.dt = 0.25;
+    menu.update(in, size, mut faces, look);
+    menu.update(in, size, mut faces, look);
+    std::println("after 0.5 s more:");
+    print_events(mut menu);
+
+    // drawing: a list, and nothing of a hidden tree
+    mut ui::draw_list list = default;
+    list.begin(size.size());
+    menu.draw(mut list, mut faces, look);
+    std::println(f"drawn: {list.vertices.length() > 100} ({list.commands.length()} commands)");
+    menu.change(screen).visible = false;
+    menu.update(in, size, mut faces, look);
+    list.begin(size.size());
+    menu.draw(mut list, mut faces, look);
+    std::println(f"hidden: {list.vertices.length()} vertices");
+    print_events(mut menu);
+    menu.change(screen).visible = true;
+
+    // written and read again, the same tree
+    std::string written = menu.write();
+    kept::tree again = kept::tree::parse(written.as_str()).expect("the written file reads");
+    std::println(f"round trip: {again.count()} widgets, same text {again.write().as_str() == written.as_str()}");
+
+    // a tree in code: anchors in a free parent, a grid, a text broken into lines
+    mut kept::tree hud = kept::tree::make();
+    kept::widget_id root = hud.add(kept::widget_id{}, kept::widget{ .width = ui::fill(1.0), .height = ui::fill(1.0) });
+    kept::widget_id corner = hud.add(root, kept::widget{
+        .name = std::string::from("health"),
+        .look = std::string::from("card"),
+        .width = ui::px(200.0),
+        .height = ui::px(60.0),
+        .align_x = kept::alignment::end,
+        .align_y = kept::alignment::end,
+        .margin = kept::edges::all(16.0),
+    });
+    kept::widget_id middle = hud.add(root, kept::widget{
+        .name = std::string::from("middle"),
+        .anchor = ui::rect{ .x = 0.25, .y = 0.5, .width = 0.5, .height = 0.5 },
+        .width = ui::percent(50.0),
+        .height = ui::px(40.0),
+        .align_x = kept::alignment::center,
+    });
+    kept::widget_id grid = hud.add(root, kept::widget{ .name = std::string::from("slots"), .flow = kept::flow::grid, .columns = 3, .gap = 4.0, .padding = kept::edges::all(0.0) });
+    for (u32 slot : 0..5) {
+        hud.add(grid, kept::widget{ .width = ui::px(30.0), .height = ui::px(20.0 + cast<f32>(cast::truncate<u16>(slot))) });
+    }
+    kept::widget_id story = hud.add(root, kept::widget{
+        .name = std::string::from("story"),
+        .text = std::string::from("A long line of text that has to be broken into several lines to fit"),
+        .wrap = true,
+        .width = ui::px(120.0),
+        .align_y = kept::alignment::center,
+    });
+    hud.update(in, size, mut faces, look);
+    std::println("code:");
+    print_box("health", hud.box_of(corner));
+    print_box("middle", hud.box_of(middle));
+    print_box("slots", hud.box_of(grid));
+    print_box("fifth slot", hud.box_of(hud.children_of(grid)[4]));
+    ui::rect lines = hud.box_of(story);
+    std::println(f"  story: {lines.width} wide, more than two lines {lines.height > 2.5 * faces.line_height(look.theme.style(ui::text_role::body, ui::color::white()))}");
+
+    // a tree shown in a part of the window (a tool's view of a game) is laid out there
+    hud.update(in, ui::rect{ .x = 100.0, .y = 50.0, .width = 640.0, .height = 360.0 }, mut faces, look);
+    print_box("health, in a view at (100, 50)", hud.box_of(corner));
+    hud.update(in, size, mut faces, look);
+
+    // removing and moving
+    hud.remove(grid);
+    hud.place_under(story, corner, 0);
+    std::println(f"  after remove and move: {hud.count()} widgets, story under health {hud.parent_of(story) == corner}, slots gone {!hud.has(grid)}");
+
+    // a design from a file: a palette from an accent, a look of its own with states
+    kept::design styled = kept::design::parse(design_file).expect("the design file reads");
+    kept::look danger = styled.find("button.danger").expect("button.danger").clone();
+    std::println(f"design: background {styled.theme.colors.background.to_text().as_str()}, danger look hovered scale {danger.hovered.value_or(danger.normal).fill.alpha}, pressed scale {danger.pressed.value_or(danger.normal).scale}, {styled.looks.length()} looks");
+    kept::design reread = kept::design::parse(styled.write().as_str()).expect("the written design reads");
+    std::println(f"  written and read: {reread.looks.length()} looks, same text {reread.write().as_str() == styled.write().as_str()}");
+
+    // what a wrong file says
+    match (kept::tree::parse("widget a { width = wide; }")) {
+        std::ok(_) => std::println("a wrong width was read"),
+        std::error(problem) => std::println(f"problem: {problem}"),
+    }
+    match (kept::tree::parse("widget a { in = nobody; }")) {
+        std::ok(_) => std::println("a missing parent was read"),
+        std::error(problem) => std::println(f"problem: {problem}"),
+    }
+}

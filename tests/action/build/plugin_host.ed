@@ -1,0 +1,4 @@
+// RUN: edaxc run --root=%S/plugin_host_project --out-dir=%t app
+// A program its plugins link (g.add_plugin_host): the program holds the state itself, the plugin (a project of its
+// own that links the program) calls the program's code and uses the one state. No shared library is built, and the
+// plugin that isn't there is only a missing file.

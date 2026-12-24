@@ -2,7 +2,7 @@ exit: 1
 --- stdout
 edaxc test: debug, 1 target
  ✓ build.ed       1 target <t>
- ✓ parsing        5 units, 357 B <t>  %t/debug/parsing
+ ✓ parsing        5 units, <size> <t>  %t/debug/parsing
 PASS parsing::parses_negative_numbers
 PASS parsing::trims_spaces
 FAIL parsing::wrong_on_purpose

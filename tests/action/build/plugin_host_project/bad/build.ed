@@ -1,0 +1,9 @@
+import std;
+namespace build {
+    compile_time void build(mut std::build::graph& g) {
+        std::build::project host = g.dependency(std::build::local{ .path = ".." });
+        std::build::target greedy = g.add_plugin(std::build::edax_target{ .name = "greedy", .root = "src/greedy.ed", .modules = "src" });
+        g.link(greedy, g.target_of(host, "app"));
+        g.import_modules(greedy, host, "engine");
+    }
+}

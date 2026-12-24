@@ -1,0 +1,17 @@
+palette {
+    mode = dark;
+    accent = #FF8A3D;
+    background = #101216;
+}
+theme {
+    radius = 6;
+}
+look "button.danger" {
+    fill = danger;
+    text = on_primary;
+    radius = 6;
+    padding = 14 8;
+    hovered_fill = danger 0.8;
+    pressed_scale = 0.95;
+    transition = 0.2;
+}

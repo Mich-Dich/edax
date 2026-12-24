@@ -10,9 +10,13 @@ namespace edax {
 namespace {
 
 bool is_digit(char c) { return c >= '0' && c <= '9'; }
-bool is_alpha(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
-bool is_ident_start(char c) { return is_alpha(c) || c == '_'; }
-bool is_ident_continue(char c) { return is_ident_start(c) || is_digit(c); }
+constexpr bool is_ident_start(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; }
+constexpr auto ident_continues = [] {
+    std::array<bool, 256> out{};
+    for (std::size_t i = 0; i < 128; ++i) out[i] = is_ident_start(static_cast<char>(i)) || (i >= '0' && i <= '9');
+    return out;
+}();
+bool is_ident_continue(char c) { return ident_continues[static_cast<unsigned char>(c)]; }
 bool is_hex_digit(char c) { return is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
 bool is_space(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
 
@@ -134,7 +138,9 @@ bool Lexer::skip_trivia(Token& doc_comment) {
     while (!at_end()) {
         char c = peek();
         if (is_space(c)) {
-            ++pos_;
+            std::size_t end = pos_ + 1;
+            while (end < text_.size() && is_space(text_[end])) ++end;
+            pos_ = end;
         } else if (c == '/' && peek(1) == '/') {
             std::size_t begin = pos_;
             // A `//` comment on its own line describes the declaration below it (Lexical structure,
@@ -151,6 +157,12 @@ bool Lexer::skip_trivia(Token& doc_comment) {
             }
             bool is_doc = own_line && peek(2) != '/';
             while (!at_end() && peek() != '\n') {
+                std::size_t end = pos_;
+                while (end < text_.size() && text_[end] != '\n' && static_cast<unsigned char>(text_[end]) < 0x80) ++end;
+                if (end != pos_) {
+                    pos_ = end;
+                    continue;
+                }
                 if (static_cast<unsigned char>(peek()) >= 0x80) {
                     check_utf8_at_cursor();
                 } else {
@@ -164,11 +176,6 @@ bool Lexer::skip_trivia(Token& doc_comment) {
             }
             if (is_doc) {
                 doc_comment = make(TokenKind::doc_comment, begin);
-                std::string_view body = doc_comment.text.substr(2);
-                if (body.ends_with('\r')) {
-                    body.remove_suffix(1);
-                }
-                doc_comment.value = std::string(body);
                 return true;
             }
         } else if (c == '/' && peek(1) == '*') {
@@ -236,7 +243,7 @@ Token Lexer::next_token() {
     }
     if (c == 'c' && peek(1) == '"') {   // c"...": NUL-terminated, for C (spec 13, 19)
         Token t = lex_string(begin, TokenKind::c_string_literal);
-        if (t.kind == TokenKind::c_string_literal && t.value.find('\0') != std::string::npos) {
+        if (t.kind == TokenKind::c_string_literal && t.value().find('\0') != std::string::npos) {
             diags_.report(DiagCode::E1016, span(begin, pos_), "a C string literal cannot contain '\\0'",
                           "C would end the string there");
         }
@@ -261,9 +268,9 @@ Token Lexer::next_token() {
 // --- identifiers ----------------------------------------------------------------------------
 
 Token Lexer::lex_identifier(std::size_t begin) {
-    while (is_ident_continue(peek())) {
-        ++pos_;
-    }
+    std::size_t end = pos_;
+    while (end < text_.size() && is_ident_continue(text_[end])) ++end;
+    pos_ = end;
     std::string_view word = text_.substr(begin, pos_ - begin);
     if (word == "_") {
         return make(TokenKind::underscore, begin);
@@ -380,7 +387,7 @@ Token Lexer::lex_number(std::size_t begin) {
 
     if (is_float) {
         Token t  = make(TokenKind::float_literal, begin);
-        t.suffix = suffix;
+        if (!suffix.empty()) t.literal = std::make_unique<TokenLiteral>(TokenLiteral{0, suffix, {}});
         return t;
     }
     if (overflow) {
@@ -388,8 +395,7 @@ Token Lexer::lex_number(std::size_t begin) {
                       "integer literal does not fit in 128 bits", "too large");
     }
     Token t     = make(TokenKind::int_literal, begin);
-    t.int_value = overflow ? 0 : value;
-    t.suffix    = suffix;
+    t.literal   = std::make_unique<TokenLiteral>(TokenLiteral{overflow ? 0 : value, suffix, {}});
     return t;
 }
 
@@ -499,12 +505,12 @@ Token Lexer::lex_char(std::size_t begin) {
         return make(TokenKind::error, begin);
     }
     Token t = make(TokenKind::char_literal, begin);
-    t.value = std::move(value);
+    t.literal = std::make_unique<TokenLiteral>(TokenLiteral{0, {}, std::move(value)});
     return t;
 }
 
 Token Lexer::lex_string(std::size_t begin, TokenKind kind) {
-    pos_ += peek() == '"' ? 1 : 2;   // `"` (also an f-string's continued piece) or `r"` / `f"` / `c"`
+    pos_ += peek() == '"' ? 1U : 2U;   // `"` (also an f-string's continued piece) or `r"` / `f"` / `c"`
     bool        raw = kind == TokenKind::raw_string_literal;
     std::string value;
     // An f-string's holes may contain string and char literals: `f"{name:<8} {join(a, ", ")}"`.
@@ -567,7 +573,7 @@ Token Lexer::lex_string(std::size_t begin, TokenKind kind) {
     }
     ++pos_;
     Token t = make(kind, begin);
-    t.value = std::move(value);
+    t.literal = std::make_unique<TokenLiteral>(TokenLiteral{0, {}, std::move(value)});
     return t;
 }
 

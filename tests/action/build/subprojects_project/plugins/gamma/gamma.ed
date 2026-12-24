@@ -10,7 +10,6 @@ namespace gamma {
 
     @std::plugin_entry
     class plugin : described {
-    public:
         std::str text() override { return engine::api::name; }
         static plugin make() { return plugin{}; }
     }

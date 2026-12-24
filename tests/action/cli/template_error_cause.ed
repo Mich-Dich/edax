@@ -6,13 +6,11 @@ import std;
 namespace shelf {
     template<type T>
     class store {
-    public:
         u8 first_byte(T value) { return cast<u8>(value); }
     }
 
     template<type T>
     class front {
-    public:
         u8 show(T value) {
             store<T> s = store<T>{};
             return s.first_byte(value);

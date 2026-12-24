@@ -34,7 +34,7 @@ void check(std::static_str name, std::span<u8> z, std::span<u8> want) {
     bool cut = std::image::inflate_zlib(z.slice(0, z.length() / 2)).is_none();
     mut std::darray<u8> bad = std::darray<u8>::from(z);
     bad[z.length() / 3] ^= 0x5a;
-    _ = std::image::inflate_zlib(bad.as_span());
+    std::image::inflate_zlib(bad.as_span());
     std::println(f"{name} cut off fails: {cut}");
 }
 

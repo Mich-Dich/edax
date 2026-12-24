@@ -4,7 +4,6 @@ import api::job;
 namespace worker {
     @std::plugin_entry
     class plugin : api::job {
-    public:
         u64 run(u64 n) mut override {
             std::log::info(f"plugin: run {n}");
             std::log::warn(f"plugin: a warning");

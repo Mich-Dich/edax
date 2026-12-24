@@ -4,7 +4,6 @@ import engine::plugin_system::i_plugin;
 import engine::util::util;
 
 class renderer : api::plugin {
-public:
     std::static_str name() override { return "renderer"; }
 }
 

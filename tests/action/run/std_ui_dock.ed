@@ -47,19 +47,19 @@ u32 frame_of(mut im::context& ctx, mut dock::workspace& ws, ui::input in) {
 ui::input at(ui::vec2 p) { return ui::input{ .cursor = p, .dt = 0.016 }; }
 
 void drag(mut im::context& ctx, mut dock::workspace& ws, ui::vec2 from, ui::vec2 to) {
-    _ = frame_of(mut ctx, mut ws, at(from));
-    _ = frame_of(mut ctx, mut ws, ui::input{ .cursor = from, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
-    _ = frame_of(mut ctx, mut ws, ui::input{ .cursor = from + ui::vec2{ .x = 30.0, .y = 30.0 }, .mouse_down = true, .dt = 0.016 });
-    _ = frame_of(mut ctx, mut ws, ui::input{ .cursor = to, .mouse_down = true, .dt = 0.016 });
-    _ = frame_of(mut ctx, mut ws, ui::input{ .cursor = to, .mouse_released = true, .dt = 0.016 });
-    _ = frame_of(mut ctx, mut ws, at(ui::vec2{ .x = -1.0, .y = -1.0 }));
+    frame_of(mut ctx, mut ws, at(from));
+    frame_of(mut ctx, mut ws, ui::input{ .cursor = from, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
+    frame_of(mut ctx, mut ws, ui::input{ .cursor = from + ui::vec2{ .x = 30.0, .y = 30.0 }, .mouse_down = true, .dt = 0.016 });
+    frame_of(mut ctx, mut ws, ui::input{ .cursor = to, .mouse_down = true, .dt = 0.016 });
+    frame_of(mut ctx, mut ws, ui::input{ .cursor = to, .mouse_released = true, .dt = 0.016 });
+    frame_of(mut ctx, mut ws, at(ui::vec2{ .x = -1.0, .y = -1.0 }));
 }
 
 void click(mut im::context& ctx, mut dock::workspace& ws, ui::vec2 p) {
-    _ = frame_of(mut ctx, mut ws, at(p));
-    _ = frame_of(mut ctx, mut ws, ui::input{ .cursor = p, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
-    _ = frame_of(mut ctx, mut ws, ui::input{ .cursor = p, .mouse_released = true, .dt = 0.016 });
-    _ = frame_of(mut ctx, mut ws, at(ui::vec2{ .x = -1.0, .y = -1.0 }));
+    frame_of(mut ctx, mut ws, at(p));
+    frame_of(mut ctx, mut ws, ui::input{ .cursor = p, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
+    frame_of(mut ctx, mut ws, ui::input{ .cursor = p, .mouse_released = true, .dt = 0.016 });
+    frame_of(mut ctx, mut ws, at(ui::vec2{ .x = -1.0, .y = -1.0 }));
 }
 
 // Every window once, and the text reads back as the same layout.
@@ -127,7 +127,7 @@ void data_checks() {
     ws.save_as("Layout");
     ws.edit().close("Theme");
     ws.save_as("Animation");
-    _ = ws.switch_to("Layout");
+    ws.switch_to("Layout");
     std::println(f"workspaces {ws.names().length()}, active {ws.active_name()}, Theme back {ws.current().contains("Theme")}");
     std::filesystem::path path = std::filesystem::path::from("/tmp/edax_dock_test.layout");
     _ = std::filesystem::write_text(path, ws.to_text().as_str());
@@ -143,7 +143,7 @@ void main() {
     data_checks();
     mut im::context ctx = im::context::create(ui::theme::dark());
     mut dock::workspace ws = dock::workspace::make(start());
-    _ = frame_of(mut ctx, mut ws, at(ui::vec2{}));
+    frame_of(mut ctx, mut ws, at(ui::vec2{}));
     u32 shown = frame_of(mut ctx, mut ws, at(ui::vec2{}));
     std::println(f"stacks {ws.areas.length()}, windows shown {shown}, duplicates {ctx.duplicate_ids()}");
 
@@ -155,12 +155,12 @@ void main() {
     for (usize w : 0..6) {
         // The stacks of the start layout, and the edges, as targets.
         ws.reset(start());
-        _ = frame_of(mut ctx, mut ws, at(ui::vec2{}));
+        frame_of(mut ctx, mut ws, at(ui::vec2{}));
         usize stacks = ws.areas.length();
         for (usize s : 0..stacks + 2) {
             for (usize k : 0..5) {
                 ws.reset(start());
-                _ = frame_of(mut ctx, mut ws, at(ui::vec2{}));
+                frame_of(mut ctx, mut ws, at(ui::vec2{}));
                 std::string before = ws.current().to_text();
                 ui::rect tab = ws.tab_of(names[w]).value_or(ui::rect{});
                 ui::vec2 to = if (s < stacks) {
@@ -190,7 +190,7 @@ void main() {
 
     // Drop "Console" onto the left side of the central area: Scene and Console side by side.
     ws.reset(start());
-    _ = frame_of(mut ctx, mut ws, at(ui::vec2{}));
+    frame_of(mut ctx, mut ws, at(ui::vec2{}));
     mut ui::rect scene_area = default;
     for (dock::stack_area s : ws.areas) {
         if (!s.floating && ws.current().nodes[s.node].kind == dock::part::central) {
@@ -215,25 +215,25 @@ void main() {
 
     // Drag the outliner's divider right, then double-click it back.
     ws.reset(start());
-    _ = frame_of(mut ctx, mut ws, at(ui::vec2{}));
+    frame_of(mut ctx, mut ws, at(ui::vec2{}));
     f32 divider_x = ws.areas[0].bar.right() + 2.0;
     drag(mut ctx, mut ws, ui::vec2{ .x = divider_x, .y = 400.0 }, ui::vec2{ .x = divider_x + 120.0, .y = 400.0 });
     f32 moved_ratio = ws.current().nodes[ws.current().root].ratio;
     ui::vec2 now = ui::vec2{ .x = ws.areas[0].bar.right() + 2.0, .y = 400.0 };
     click(mut ctx, mut ws, now);
     click(mut ctx, mut ws, now);
-    _ = frame_of(mut ctx, mut ws, ui::input{ .cursor = now, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
-    _ = frame_of(mut ctx, mut ws, ui::input{ .cursor = now, .mouse_released = true, .dt = 0.016 });
+    frame_of(mut ctx, mut ws, ui::input{ .cursor = now, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
+    frame_of(mut ctx, mut ws, ui::input{ .cursor = now, .mouse_released = true, .dt = 0.016 });
     std::println(f"divider: dragged to {moved_ratio > 0.25}, double-click back to {ws.current().nodes[ws.current().root].ratio}");
     std::println(f"duplicates {ctx.duplicate_ids()}, changed {ws.changed()}");
 
     mut im::context panes = im::context::create(ui::theme::dark());
     mut ui::rect handle = default;
-    _ = split_frame(mut panes, at(ui::vec2{}), mut handle);
+    split_frame(mut panes, at(ui::vec2{}), mut handle);
     f32 first = split_frame(mut panes, at(ui::vec2{}), mut handle);
     ui::vec2 grip = handle.center();
-    _ = split_frame(mut panes, ui::input{ .cursor = grip, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 }, mut handle);
-    _ = split_frame(mut panes, ui::input{ .cursor = grip + ui::vec2{ .x = 150.0 }, .mouse_down = true, .dt = 0.016 }, mut handle);
+    split_frame(mut panes, ui::input{ .cursor = grip, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 }, mut handle);
+    split_frame(mut panes, ui::input{ .cursor = grip + ui::vec2{ .x = 150.0 }, .mouse_down = true, .dt = 0.016 }, mut handle);
     f32 dragged = split_frame(mut panes, ui::input{ .cursor = grip + ui::vec2{ .x = 150.0 }, .mouse_released = true, .dt = 0.016 }, mut handle);
     std::println(f"split in a window: {first}, dragged wider {dragged > 0.5}, duplicates {panes.duplicate_ids()}");
 }

@@ -20,7 +20,7 @@ i32 main() {
     std::filesystem::create_directories(std::filesystem::path::from("data/config")).expect("dirs");
     std::filesystem::write_text(std::filesystem::path::from("data/config/settings.ini"), "volume=7\n").expect("write");
     mut std::file more = std::file::append(std::filesystem::path::from("data/config/settings.ini")).expect("append");
-    _ = more.write("fullscreen=1\n").expect("write");
+    more.write("fullscreen=1\n").expect("write");
     more.flush().expect("flush");
     std::println(std::filesystem::read_text(std::filesystem::path::from("data/config/settings.ini")).expect("read").as_str());
     std::filesystem::file_info i = std::filesystem::info(std::filesystem::path::from("data/config/settings.ini")).expect("info");
@@ -41,7 +41,7 @@ i32 main() {
         mut std::filesystem::rotating_file r = std::filesystem::rotating_file::open(std::filesystem::path::from("data/logs/run.log"),
             std::filesystem::rotating_options{ .rotation = std::filesystem::rotation::by_size(std::filesystem::size_rotation{ .max_bytes = 40, .keep = 2 }) }).expect("open");
         for (u32 n : 0..6) {
-            _ = r.write(std::format(f"record number {n} of six\n").as_str()).expect("write");
+            r.write(std::format(f"record number {n} of six\n").as_str()).expect("write");
         }
         r.flush().expect("flush");
     }
@@ -52,7 +52,7 @@ i32 main() {
     {   // The log, through a writer sink on a file of the table.
         mut std::log::session log = std::log::start(std::log::options{});
         std::file out = std::file::create(std::filesystem::path::from("data/logs/app.log")).expect("create");
-        _ = log.add(std::log::writer_sink::make(move out, std::log::writer_options{ .banners = false }),
+        log.add(std::log::writer_sink::make(move out, std::log::writer_options{ .banners = false }),
                     std::log::sink_options{ .pattern = std::log::pattern{ .text = "{level} {message}" } });
         std::log::info("written through the table");
         std::log::warn("and flushed at once");

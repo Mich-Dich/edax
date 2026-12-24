@@ -397,6 +397,12 @@ namespace std::build {
         // folder (`g.output_dir`); the programs that link it import its modules and call into it,
         // and find it wherever it is (a relative rpath).
         compile_time std::build::target add_shared_library(std::build::edax_target spec) mut;
+        // A program that its plugins link: a program like `g.add_executable`'s, whose modules (those in its
+        // root's folder) are its own for every plugin that links it (`g.link(plugin, host)`). Such a plugin
+        // imports them and calls the program's code and state, the one copy in the program that loads it, so
+        // a singleton of the program is the same object in every plugin. Nothing else is built for it: the
+        // plugin finds the program's symbols when it is loaded, and only this program can load it.
+        compile_time std::build::target add_plugin_host(std::build::edax_target spec) mut;
         // A Edax plugin (dynamic libraries): its `@std::plugin_entry` class, built as `<name>.so`
         // in its output folder (`g.output_dir`). Where programs look for plugins is their own
         // business: they load one from any path with `std::plugin<I>::load`. Built with the

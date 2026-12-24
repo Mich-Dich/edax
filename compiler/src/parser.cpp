@@ -175,14 +175,14 @@ public:
     // `tokens` must outlive the parser. An end-of-file token is added when they have none.
     Parser(const SourceFile& file, FileId id, std::span<const Token> tokens, DiagnosticEngine& diags)
         : file_(file), id_(id), diags_(diags) {
-        std::string pending_doc;
+        const Token* doc = nullptr;   // the first line of the comment before the next token
         tokens_.reserve(tokens.size() + 1);
         for (const Token& t : tokens) {
             if (t.is(TokenKind::doc_comment)) {
-                pending_doc += (pending_doc.empty() ? "" : "\n") + t.value;
+                if (!doc) doc = &t;
                 continue;
             }
-            if (!pending_doc.empty()) docs_.emplace_back(tokens_.size(), std::exchange(pending_doc, {}));
+            if (doc) docs_.push_back(Doc{tokens_.size(), std::span(std::exchange(doc, nullptr), &t)});
             tokens_.push_back(&t);
         }
         if (tokens_.empty() || !tokens_.back()->is(TokenKind::eof)) {
@@ -287,8 +287,11 @@ private:
 
     std::string take_doc() const {
         if (split_) return {};
-        auto it = std::lower_bound(docs_.begin(), docs_.end(), pos_, [](const auto& d, std::size_t at) { return d.first < at; });
-        return it != docs_.end() && it->first == pos_ ? it->second : std::string();
+        auto it = std::lower_bound(docs_.begin(), docs_.end(), pos_, [](const Doc& d, std::size_t at) { return d.at < at; });
+        if (it == docs_.end() || it->at != pos_) return {};
+        std::string out;
+        for (const Token& line : it->lines) out.append(out.empty() ? "" : "\n").append(line.value());
+        return out;
     }
 
     // --- diagnostics ----------------------------------------------------------------------
@@ -1430,7 +1433,7 @@ private:
                     if (t.kind != TokenKind::string_literal) {
                         fail(DiagCode::E2001, t.span, std::format("a generated field's {} is a plain string literal", where), "not a string");
                     }
-                    std::string text = t.value;
+                    std::string text(t.value());
                     bool ok = true;
                     for (char ch : text) ok = ok && (std::isalnum(static_cast<unsigned char>(ch)) || ch == '_');
                     if (!ok) report(DiagCode::E2001, t.span, std::format("the {} \"{}\" would not make a name: use letters, digits and '_'", where, text),
@@ -2269,6 +2272,7 @@ private:
         if (!at(TokenKind::identifier) && !at(TokenKind::colon_colon) && !at(TokenKind::l_paren)) {
             return false;
         }
+        if (at_parenthesized_expression()) return false;
         if (in_generator_ && is_word(cur(), "yield") && starts_expression(peek(1).kind)) return false;   // `yield value;`
         if (in_resumable_ && is_word(cur(), "await") && starts_expression(peek(1).kind)) return false;   // `await value;`
         if (at(TokenKind::identifier)) {   // the common cases, without speculating
@@ -2496,8 +2500,18 @@ private:
     }
 
     // `(T1 a, T2 b) = ...` / `(mut u32 lo, _) = ...` ahead: a destructuring declaration.
-    bool looks_like_destructure() {
+    // `(*p).x = 1;`, `(a + b)...`: parentheses that can't hold a type. Most statements that start with one are such.
+    bool at_parenthesized_expression() const {
         if (!at(TokenKind::l_paren)) return false;
+        switch (peek(1).kind) {
+        case TokenKind::star: case TokenKind::minus: case TokenKind::bang: case TokenKind::tilde: case TokenKind::kw_this:
+        case TokenKind::int_literal: case TokenKind::float_literal: case TokenKind::string_literal: return true;
+        default: return false;
+        }
+    }
+
+    bool looks_like_destructure() {
+        if (!at(TokenKind::l_paren) || at_parenthesized_expression()) return false;
         return lookahead([&] {
             advance();
             do {
@@ -3121,9 +3135,9 @@ private:
         Token t   = advance();
         auto  lit = std::make_unique<LiteralExpr>(kind, t.span, t.kind);
         lit->text       = std::string(t.text);
-        lit->value      = t.value;
-        lit->int_value  = t.int_value;
-        lit->suffix     = std::string(t.suffix);
+        lit->value      = t.value();
+        lit->int_value  = t.int_value();
+        lit->suffix     = std::string(t.suffix());
         lit->bool_value = t.is(TokenKind::kw_true);
         if (kind != ExprKind::string_literal) return lit;
         // Adjacent string literals are one literal (`"a" "b"` is `"ab"`), to spread text over lines. The lexer
@@ -3142,7 +3156,7 @@ private:
                 continue;
             }
             pieces.push_back(next.span);
-            lit->value += next.value;
+            lit->value += next.value();
             lit->span.end = next.span.end;
         }
         if (pieces.size() > 1) {
@@ -3816,7 +3830,11 @@ private:
     std::vector<const Token*> tokens_;        // without the doc comments
     Token                    eof_;
     Token                    missing_semicolon_;   // stands in for the last one that wasn't there (expect)
-    std::vector<std::pair<std::size_t, std::string>> docs_;   // doc comments, with the index of the token after each
+    struct Doc {   // a doc comment, with the index of the token after it
+        std::size_t            at;
+        std::span<const Token> lines;
+    };
+    std::vector<Doc>         docs_;
     std::size_t              pos_         = 0;
     bool                     split_       = false;
     Token                    split_token_;

@@ -10,7 +10,7 @@ u32 main() {
     {
         mut std::log::session logs = std::log::start(std::log::options{});
         std::filesystem::rotating_file out = std::filesystem::rotating_file::open(log_path.clone(), std::filesystem::rotating_options{}).expect("can't open the log file");
-        _ = logs.add(std::log::writer_sink::make(move out, std::log::writer_options{}),
+        logs.add(std::log::writer_sink::make(move out, std::log::writer_options{}),
                      std::log::sink_options{ .pattern = std::log::pattern::from("{level} {message}") });
         std::log::info("into a new directory");
     }

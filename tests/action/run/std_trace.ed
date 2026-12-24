@@ -35,7 +35,7 @@ std::exit_code main() {
     for (u32 frame : 0..3) {
         std::trace::zone z = std::trace::begin("frame body");
         by_function();
-        _ = fib(5);
+        fib(5);
         named();
         std::trace::zone dynamic = std::trace::begin_named(std::trace::intern(std::format(f"system {frame % 2}")));
         std::trace::counter("frame index", cast<f64>(frame));
@@ -50,11 +50,11 @@ std::exit_code main() {
         std::trace::zone z = std::trace::begin("worker");
         return fib(4);
     });
-    _ = t.join();
+    t.join();
     {
         std::thread_pool pool = std::thread_pool::make(std::thread_pool::options{ .threads = 2 });
         std::thread_pool::task<u32> a = pool.spawn([]() -> u32 { return 1; });
-        _ = a.join();
+        a.join();
     }
     mut std::darray<u64> grow = default;
     for (u64 i : 0..1000) { grow.push(i); }
@@ -100,7 +100,7 @@ std::exit_code main() {
         std::trace::disable();
         return 0;
     });
-    _ = small.join();
+    small.join();
     c.collect();
     std::println(f"dropped some: {c.dropped() > 0}, still recording: {std::trace::enabled()}");
     c.clear();

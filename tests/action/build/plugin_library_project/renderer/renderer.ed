@@ -23,7 +23,6 @@ namespace vulkan_backend {
 
     @std::plugin_entry
     class renderer : api::renderer {
-    public:
         std::string name() override { return std::format(f"vulkan renderer after {this.frames} frames"); }
 
         std::string draw(u32 sprites) mut override {
@@ -38,7 +37,6 @@ namespace vulkan_backend {
 
         ~renderer() { std::println("renderer: the object is destroyed before the library is unloaded"); }
 
-    private:
         u32 frames = 0;
     }
 }

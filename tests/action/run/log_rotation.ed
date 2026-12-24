@@ -22,10 +22,10 @@ u32 main() {
         std::filesystem::rotating_file text_out = std::filesystem::rotating_file::open(text_log.clone(), std::filesystem::rotating_options{
             .rotation = std::filesystem::rotation::by_size(std::filesystem::size_rotation{ .max_bytes = 400, .keep = 2 }),
         }).expect("text log");
-        _ = logs.add(std::log::writer_sink::make(move text_out, std::log::writer_options{ .banners = false }),
+        logs.add(std::log::writer_sink::make(move text_out, std::log::writer_options{ .banners = false }),
                      std::log::sink_options{ .pattern = std::log::pattern::from("{level} {message}") });
         std::filesystem::rotating_file json_out = std::filesystem::rotating_file::open(json_log.clone(), std::filesystem::rotating_options{}).expect("json log");
-        _ = logs.add(std::log::writer_sink::make(move json_out, std::log::writer_options{ .format = std::log::record_format::json_lines }),
+        logs.add(std::log::writer_sink::make(move json_out, std::log::writer_options{ .format = std::log::record_format::json_lines }),
                      std::log::sink_options{});
         mut u32 i = 0;
         while (i < 40) {

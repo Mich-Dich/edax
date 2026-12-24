@@ -11,7 +11,6 @@ struct fill_push { u32 target = 0; u32 pad0 = 0; u32 pad1 = 0; u32 pad2 = 0; f32
 struct draw_push { u32 source = 0; u32 smp = 0; u32 pad0 = 0; u32 pad1 = 0; f32 r = 1.0; f32 g = 1.0; f32 b = 1.0; f32 a = 1.0; }
 
 class scene {
-public:
     vk::bindless<vk13> table;
     vk::pipeline_layout<vk13> layout;
     vk::pipeline<vk13> fill;
@@ -89,7 +88,7 @@ std::exit_code main() {
                 vk::VkBufferImageCopy region = vk::VkBufferImageCopy{
                     .imageSubresource = vk::VkImageSubresourceLayers{ .aspectMask = vk::VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1 },
                     .imageExtent = vk::VkExtent3D{ .width = 64, .height = 64, .depth = 1 } };
-                unsafe { ctx.vk().vkCmdCopyImageToBuffer(ctx.commands(), ctx.image(shown), vk::VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, ctx.buffer_handle(out), 1, &region); }
+                unsafe { ctx.vk().vkCmdCopyImageToBuffer(ctx.commands(), ctx.image(shown), vk::VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, ctx.buffer_handle(out), 1, std::raw::address_of(region)); }
             });
         }
         match (g.execute(f.commands, mut sc)) {
@@ -97,7 +96,7 @@ std::exit_code main() {
             std::error(e) => { std::print(f"graph errors:\n{e}"); return std::exit_code::failure; },
         }
         u64 value = frames.end(f).expect("submit");
-        _ = gpu.wait(value, std::time::duration::seconds(10));
+        gpu.wait(value, std::time::duration::seconds(10));
         std::darray<u8> px = readback.read<u8>(4 * (32 * 64 + 32), 4);
         std::println(f"frame {n}: pixel {px[0]} {px[1]} {px[2]} {px[3]}, shares memory {g.transient_bytes() > 0}");
     }

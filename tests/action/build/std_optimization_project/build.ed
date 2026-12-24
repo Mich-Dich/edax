@@ -4,7 +4,6 @@ import std;
 namespace build {
     // Debug with the standard library unoptimized too: to step through it in a debugger.
     class debug_std : std::build::mode::debug {
-    public:
         compile_time std::build::optimization std_optimization() override { return std::build::optimization::none; }
     }
 

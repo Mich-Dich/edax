@@ -162,7 +162,7 @@ namespace std::ui::audio {
                 mut std::ui::painter p = this.painter();
                 if (!label.is_empty()) {
                     std::ui::vec2 size = p.measure(label, label_style);
-                    _ = p.text(std::ui::vec2{ .x = r.x, .y = (r.y + (height - size.y) * 0.5).round() }, label, label_style);
+                    p.text(std::ui::vec2{ .x = r.x, .y = (r.y + (height - size.y) * 0.5).round() }, label, label_style);
                 }
                 p.list.fill(track, t.colors.surface_sunken, 2.0);
                 p.list.push_clip(track);
@@ -269,7 +269,7 @@ namespace std::ui::audio {
                 }
                 p.list.pop_clip();
                 if (!label.is_empty()) {
-                    _ = p.text(std::ui::vec2{ .x = r.x + 6.0, .y = r.y + 4.0 }, label, t.style(std::ui::text_role::caption, t.colors.text_muted));
+                    p.text(std::ui::vec2{ .x = r.x + 6.0, .y = r.y + 4.0 }, label, t.style(std::ui::text_role::caption, t.colors.text_muted));
                 }
                 if (answer.state.hovered) {
                     p.list.stroke(r, t.colors.border, t.radius.small, 1.0);

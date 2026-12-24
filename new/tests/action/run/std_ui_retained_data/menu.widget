@@ -1,0 +1,55 @@
+widget screen {
+    look = "screen";
+    width = fill;
+    height = fill;
+    flow = column;
+    padding = 20;
+    gap = 10;
+}
+widget title {
+    in = screen;
+    text = "Loading {level}";
+    text_role = heading;
+    align_x = center;
+}
+widget bar {
+    in = screen;
+    kind = progress;
+    look = "progress";
+    value = "share";
+    width = fill;
+    height = 6px;
+}
+widget buttons {
+    in = screen;
+    flow = row;
+    gap = 8;
+    width = fill;
+}
+widget play {
+    in = buttons;
+    kind = button;
+    look = "button.primary";
+    text = "Play";
+    action = "start_game";
+    width = fill 2;
+    animate = appear opacity from 0 to 1 over 0.5 out_cubic;
+}
+widget quit {
+    in = buttons;
+    kind = button;
+    look = "button";
+    text = "Quit";
+    action = "quit";
+    width = fill;
+}
+widget failed {
+    in = screen;
+    text = "{error}";
+    visible_when = "error";
+    text_color = danger;
+}
+widget corner {
+    in = screen;
+    kind = spinner;
+}

@@ -32,7 +32,7 @@ i32 main() {
     limiter.set_interval(std::time::duration::milliseconds(2));
     std::println(f"interval {limiter.interval().as_microseconds()}");
     mut std::time::loop_repeat_limiter other = std::time::loop_repeat_limiter::every(std::time::duration::milliseconds(3));
-    _ = other.limit();
+    other.limit();
     std::println(f"every {other.interval().as_microseconds()} {other.passes()}");
     return 0;
 }

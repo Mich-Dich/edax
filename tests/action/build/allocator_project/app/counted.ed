@@ -5,14 +5,14 @@ import std;
 namespace app {
     struct counting_heap : std::allocator {
         std::raw_ptr<mut u8> allocate(usize size, usize alignment) mut override {
-            _ = blocks.fetch_wrapping_add(1, std::memory_order::relaxed);
-            _ = bytes.fetch_wrapping_add(cast<u64>(size), std::memory_order::relaxed);
+            blocks.fetch_wrapping_add(1, std::memory_order::relaxed);
+            bytes.fetch_wrapping_add(cast<u64>(size), std::memory_order::relaxed);
             mut std::sealable_allocator heap = default;
             return heap.allocate(size, alignment);
         }
 
         unsafe void free(std::raw_ptr<mut u8> block, usize size, usize alignment) mut override {
-            _ = blocks.fetch_wrapping_sub(1, std::memory_order::relaxed);
+            blocks.fetch_wrapping_sub(1, std::memory_order::relaxed);
             mut std::sealable_allocator heap = default;
             heap.free(block, size, alignment);
         }

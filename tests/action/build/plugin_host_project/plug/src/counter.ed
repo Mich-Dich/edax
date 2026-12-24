@@ -1,0 +1,14 @@
+import std;
+import engine::state;
+namespace counter {
+    @std::plugin_entry
+    class plugin : core::module {
+        static counter::plugin make() { return counter::plugin{}; }
+        std::static_str name() override { return "counter"; }
+        void tick() mut override {              // other fields than the ones held around the call
+            core::bump();
+            core::rename("set by the plugin");
+        }
+        void rest() mut override { core::bump(); }
+    }
+}

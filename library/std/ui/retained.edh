@@ -1,0 +1,512 @@
+// The Edax standard library: module std::ui::retained, a user interface that is kept.
+//
+// std::ui::immediate asks what is on screen every frame. A retained tree remembers it: a program builds widgets once
+// (in code or from a file), changes them when something happens, and the tree lays them out, animates them, follows the
+// pointer and the keyboard, and says what happened as events. It is what menus, a HUD and loading screens are made of,
+// and what a tool for designing them edits.
+//
+//     namespace ui = std::ui;
+//     namespace kept = std::ui::retained;
+//
+//     mut kept::tree menu = kept::tree::parse(file_text)?;                 // or built in code with menu.add(...)
+//     kept::design look = kept::design::standard(ui::theme::dark());       // or kept::design::parse(file_text)?
+//     menu.set_image("logo", picture);                                     // a texture of the renderer that draws
+//
+//     // every frame
+//     menu.set_text("player", "Mich");                                     // shown where a text says {player}
+//     menu.update(in, area, mut fonts, look);                              // layout, pointer, keyboard, animations
+//     for (kept::event& happened : menu.take_events()) { ... }            // clicked, hovered, animation_finished
+//     menu.draw(mut list, mut fonts, look);                                // into a std::ui::draw_list
+//
+// Few kinds of widgets, each able to do a lot. Every widget is a box that can have a look (fill, border, shadow,
+// glow), a text, an image and children it lays out, so a button with an icon and a label is one widget and a card with
+// a title is one widget: trees stay shallow. What differs between kinds is behaviour: a button takes the pointer, a
+// progress bar fills, a spinner turns.
+//
+// Where a widget goes: its parent gives it a slot (the whole parent, or the part `anchor` names, in a free parent; a
+// cell in a row, column or grid), `width`, `height` and the alignments place it in the slot, `offset` moves it.
+//
+// How a widget looks comes from a design: a theme (the palette, the text sizes, the radii of std::ui) and looks by
+// name ("button.primary", "card"), each with a box for every state (normal, hovered, pressed, focused, disabled) and
+// the time a change of state takes. Widgets name a look and colours by their role in the palette, so one design file
+// restyles every screen. A widget's own inks go on top of its look.
+//
+// Events carry the work: a tree never calls into the program. What happened waits in the tree until the program takes
+// it, each event with the widget's name and its `action` (a word the program chooses, "start_game"), so the program
+// reacts to actions and not to where a widget sits in the tree.
+//
+// The files (std::text blocks):
+//
+//     widget root {
+//         look = "screen";
+//         flow = column;
+//         width = fill;
+//         height = fill;
+//     }
+//     widget title {
+//         in = root;
+//         text = "Loading {level}";
+//         text_role = heading;
+//         align_x = center;
+//     }
+//     widget bar {
+//         in = root;
+//         kind = progress;
+//         value = "share";
+//         width = fill;
+//         height = 6px;
+//         animate = pulse glow from 0.6 to 1 over 1.6 back_and_forth;
+//     }
+//
+//     palette {
+//         mode = dark;
+//         accent = #4F7CFF;
+//         background = #0B0D12;
+//     }
+//     look "button.primary" {
+//         fill = primary;
+//         text = on_primary;
+//         radius = 8;
+//         hovered_fill = primary_hover;
+//         pressed_scale = 0.97;
+//         transition = 0.12;
+//     }
+//
+// Loaded when a program names `std::ui::retained`; it brings std::ui and std::text::scan.
+import std;
+
+namespace std::ui::retained {
+    // ---- ids, sides, alignments ------------------------------------------------------------------------------
+
+    // Names a widget of a tree; the default names none. It stays good until its widget is removed and never names a
+    // later widget
+    struct widget_id {
+        // The widget's place in the tree counted from 1 (0: none), and how often the place was given to a new widget
+        u32 slot = 0;
+        u32 generation = 0;
+
+        bool is_none();
+        bool operator==(widget_id& other) = default;
+    }
+
+    // Distances from the four sides of a box, in pixels
+    struct edges {
+        f32 left = 0.0;
+        f32 top = 0.0;
+        f32 right = 0.0;
+        f32 bottom = 0.0;
+
+        static edges all(f32 distance);
+        static edges of(f32 horizontal, f32 vertical);
+        // left + right, top + bottom
+        f32 width();
+        f32 height();
+        // `box` smaller by these distances (never smaller than size 0)
+        std::ui::rect inside(std::ui::rect box);
+        // Read from one number (every side), two (horizontal vertical) or four (left top right bottom)
+        static std::option<edges> from_text(std::str text);
+        std::string to_text();
+        bool operator==(edges& other) = default;
+    }
+
+    // What a widget does besides being a box with a look, a text, an image and children
+    enum widget_kind : u8 {
+        // Nothing more: panels, cards, labels, pictures, rows of things
+        panel,
+        // Takes the pointer and the keyboard: hovered, pressed, clicked, focused
+        button,
+        // A bar filled by a share from 0 to 1; below 0 it is busy (a piece of the bar runs along it)
+        progress,
+        // A ring that turns while something is busy
+        spinner,
+    }
+
+    // How a widget places its children: each by its anchor in the whole box, one after the other in a row or a
+    // column, or in a grid of `columns` equal columns
+    enum flow : u8 {
+        free,
+        row,
+        column,
+        grid,
+    }
+
+    // Where a widget sits in its slot along one direction; `stretch` fills the slot
+    enum alignment : u8 {
+        start,
+        center,
+        end,
+        stretch,
+    }
+
+    // Where the children of a row or a column go when they leave room: together at the start, in the middle or at
+    // the end, or with the room shared between them
+    enum spread : u8 {
+        start,
+        center,
+        end,
+        between,
+    }
+
+    // How an image fills its box: whole and as large as fits, covering the box (cut where it reaches over), pulled to
+    // the box's shape, or at its own size
+    enum image_fit : u8 {
+        contain,
+        cover,
+        stretch,
+        natural,
+    }
+
+    // Where a widget's image is beside its text; `behind` puts the text over the image
+    enum image_place : u8 {
+        before,
+        after,
+        above,
+        below,
+        behind,
+    }
+
+    // ---- inks and looks ------------------------------------------------------------------------------------
+
+    // Which colour an ink takes: none (nothing is drawn; in a widget: what its look says), one of its own, or a colour
+    // of the design's palette by its role (std::ui::palette)
+    enum color_role : u8 {
+        unset,
+        fixed,
+        background,
+        surface,
+        surface_raised,
+        surface_sunken,
+        chrome,
+        primary,
+        primary_hover,
+        primary_pressed,
+        on_primary,
+        text,
+        text_muted,
+        text_faint,
+        border,
+        line,
+        focus,
+        success,
+        warning,
+        danger,
+        shadow,
+    }
+
+    // What something is drawn with: a colour by role or value, and how opaque it is drawn (times the colour's own alpha)
+    struct ink {
+        color_role                                  role = color_role::unset;
+        std::ui::color                              fixed = default;
+        f32                                         alpha = 1.0;
+
+        static ink of(color_role wanted);
+        static ink of_color(std::ui::color value);
+        bool is_set();
+        // The colour in `colors`; transparent when unset
+        std::ui::color color_in(std::ui::palette& colors);
+        // Read from a role ("primary"), a role and an alpha ("primary 0.5"), "#RRGGBB" or "#RRGGBBAA", "none"
+        static std::option<ink> from_text(std::str text);
+        std::string to_text();
+        bool operator==(ink& other) = default;
+    }
+
+    // A box in one state: what fills it (`fill_end` set: a gradient from `fill` at the top to it at the bottom), its
+    // outline, corners, shadow (the theme's elevation 0 to 3) and the soft light behind it (`glow`, `glow_size` pixels
+    // wide), the colour of its text and image, and how it is shown as a whole: how opaque, how large (around its
+    // middle) and moved by how much
+    struct box_look {
+        ink                                         fill = default;
+        ink                                         fill_end = default;
+        ink                                         border = default;
+        f32                                         border_width = 1.0;
+        f32                                         radius = 0.0;
+        u32                                         shadow = 0;
+        ink                                         glow = default;
+        f32                                         glow_size = 0.0;
+        ink                                         text = default;
+        f32                                         opacity = 1.0;
+        f32                                         scale = 1.0;
+        std::ui::vec2                               offset = default;
+    }
+
+    // A look of a design: the box in every state (a state not given looks as `normal`), the seconds a change of state
+    // takes, and what the widgets that wear it start from: the role and size of their text (0: the role's size), the
+    // room around their content, the gap between their children and their least size
+    struct look {
+        std::string                                 name = default;
+        box_look                                    normal = default;
+        std::option<box_look>                       hovered = std::none;
+        std::option<box_look>                       pressed = std::none;
+        std::option<box_look>                       focused = std::none;
+        std::option<box_look>                       disabled = std::none;
+        f32                                         transition = 0.12;
+        std::ui::text_role                          text_role = std::ui::text_role::body;
+        f32                                         text_size = 0.0;
+        edges                                       padding = default;
+        f32                                         gap = 0.0;
+        f32                                         min_width = 0.0;
+        f32                                         min_height = 0.0;
+    }
+
+    // What every screen of a program shares: the theme (palette, text sizes, radii, shadows) and the looks widgets
+    // name. One design restyles every tree drawn with it
+    struct design {
+        std::ui::theme                              theme = default;
+        std::darray<look>                           looks = default;
+
+        // The looks every design starts with, in the colours of `tokens`: "screen" (the background), "panel", "card",
+        // "button", "button.primary", "button.quiet", "progress", "tag"
+        static design standard(std::ui::theme tokens);
+        // A design file: `palette { }` (mode = dark or light, accent = a colour the whole palette is made from, then
+        // any role = colour), `theme { }` (density, radius, text_scale) and `look "name" { }` blocks on top of the
+        // standard design. A look's entries are the fields of `look` and of its normal box; `hovered_`, `pressed_`,
+        // `focused_` and `disabled_` before a box's field set it for that state (a state starts as the normal box,
+        // pressed as hovered)
+        static std::result<design, std::text::problem> parse(std::str text);
+        // The design as a file parse() reads: the whole palette and every look
+        std::string write();
+        // The look called `name`, none when the design has none
+        std::option<look&> find(std::str name);
+        // Adds `changed`, in place of the look of its name when there is one
+        void set(look changed) mut;
+    }
+
+    // ---- animations ------------------------------------------------------------------------------------------
+
+    // What of a widget an animation changes: how opaque it is (times its own), where it is (pixels added to its
+    // offset), how large (times its own) and how strong its glow is (times its own)
+    enum animated : u8 {
+        opacity,
+        offset_x,
+        offset_y,
+        scale,
+        glow,
+    }
+
+    // The curve between an animation's two values (std::math::ease)
+    enum easing : u8 {
+        linear,
+        in_sine,
+        out_sine,
+        in_out_sine,
+        in_cubic,
+        out_cubic,
+        in_out_cubic,
+        out_back,
+        out_elastic,
+        out_bounce,
+    }
+
+    // What an animation does at its end: stops there, starts again, or runs back and forth
+    enum repeat : u8 {
+        once,
+        loop,
+        back_and_forth,
+    }
+
+    // One value of a widget moving from `from` to `to` in `duration` seconds after `delay` seconds. With `on_show` it
+    // starts by itself when the widget is shown; play() starts it by its name
+    struct animation {
+        std::string                                 name = default;
+        animated                                    what = animated::opacity;
+        f32                                         from = 0.0;
+        f32                                         to = 1.0;
+        f32                                         duration = 0.3;
+        f32                                         delay = 0.0;
+        easing                                      curve = easing::in_out_sine;
+        repeat                                      again = repeat::once;
+        bool                                        on_show = true;
+
+        // Read from `<name> <what> from <a> to <b> over <seconds> [after <seconds>] [once|loop|back_and_forth] [<curve>]
+        // [on_call]`: "appear opacity from 0 to 1 over 0.4 out_cubic"
+        static std::option<animation> from_text(std::str text);
+        std::string to_text();
+    }
+
+    // ---- widgets ---------------------------------------------------------------------------------------------
+
+    // A widget as a program or a file describes it
+    struct widget {
+        // Unique in its tree ("": the tree names it by its kind and a number)
+        std::string                                 name = default;
+        std::ui::retained::widget_kind                                 kind = std::ui::retained::widget_kind::panel;
+
+        // In the parent: the size along each direction (pixels, what the content needs, a share of the room that is
+        // left, a percentage of the slot), the least size, the room kept free around it, where it sits in its slot,
+        // the part of a free parent that is its slot (shares of the parent's box: x, y, width, height) and how far it
+        // is moved after that
+        std::ui::length                             width = std::ui::fit;
+        std::ui::length                             height = std::ui::fit;
+        f32                                         min_width = 0.0;
+        f32                                         min_height = 0.0;
+        edges                                       margin = default;
+        alignment                                   align_x = alignment::start;
+        alignment                                   align_y = alignment::start;
+        std::ui::rect                               anchor = std::ui::rect{ .width = 1.0, .height = 1.0 };
+        std::ui::vec2                               offset = default;
+
+        // The children: how they are placed, the room between the box and them (negative: the look's) and between
+        // each other (negative: the look's), the columns of a grid, where they go when a row or a column leaves
+        // room, and whether what reaches out of the box is cut off
+        flow                                        flow = flow::free;
+        edges                                       padding = edges{ .left = -1.0, .top = -1.0, .right = -1.0, .bottom = -1.0 };
+        f32                                         gap = -1.0;
+        u32                                         columns = 2;
+        spread                                      spread = spread::start;
+        bool                                        clip = false;
+
+        // The look by its name in the design ("": no box is drawn), and the widget's own on top of it: inks (unset:
+        // the look's; `fill_end` set: a gradient from `fill` at the top), the corner radius and the glow's size
+        // (negative: the look's) and how opaque the widget and its children are
+        std::string                                 look = default;
+        ink                                           fill = default;
+        ink                                           fill_end = default;
+        ink                                         border = default;
+        ink                                         glow = default;
+        f32                                         glow_size = -1.0;
+        f32                                         radius = -1.0;
+        f32                                         opacity = 1.0;
+
+        // The text: `{name}` shows the tree's value of that name (`{{` is a brace). Its role in the theme (none: the
+        // look's), size in pixels (0: the role's), colour (unset: the look's), where its lines sit in the box, and
+        // whether it is broken into lines at the box's width
+        std::string                                 text = default;
+        std::option<std::ui::text_role>             text_role = std::none;
+        f32                                         text_size = 0.0;
+        ink                                         text_color = default;
+        alignment                                   text_align = alignment::start;
+        bool                                        wrap = false;
+
+        // The image by the name the tree knows it by ("": none), how it fills its box, its size in pixels (0: its
+        // own, or what the box leaves), what it is multiplied with (unset: white, the image as it is) and where it is
+        // beside the text
+        std::string                                 image = default;
+        image_fit                                   image_fit = image_fit::contain;
+        std::ui::vec2                               image_size = default;
+        ink                                         tint = default;
+        image_place                                 image_place = image_place::before;
+
+        // Whether it is shown, takes input (a button), the name of the tree value that decides whether it is shown
+        // ("": always; a number other than 0 or a text that isn't empty shows it), the word its events carry, the
+        // tree value a progress bar shows ("": `amount`) and the share shown without one
+        bool                                        visible = true;
+        bool                                        enabled = true;
+        std::string                                 visible_when = default;
+        std::string                                 action = default;
+        std::string                                 value = default;
+        f32                                         amount = 0.0;
+
+        std::darray<animation>                      animations = default;
+    }
+
+    // ---- events ----------------------------------------------------------------------------------------------
+
+    enum event_kind : u8 {
+        // The pointer came over a button, or left it
+        hovered,
+        unhovered,
+        // The pointer's button or the keyboard's key went down on a button, or up again
+        pressed,
+        released,
+        // A button was pressed and let go on it, or activated with the keyboard
+        clicked,
+        // A button took the keyboard, or lost it
+        focused,
+        unfocused,
+        // A widget became visible, or was hidden
+        shown,
+        hidden,
+        // An animation that runs once reached its end (`detail`: its name)
+        animation_finished,
+    }
+
+    // What happened to a widget: its id, its name and its action as they were then
+    struct event {
+        event_kind                                  kind = event_kind::clicked;
+        widget_id                                   widget = default;
+        std::string                                 name = default;
+        std::string                                 action = default;
+        std::string                                 detail = default;
+    }
+
+    // ---- the tree --------------------------------------------------------------------------------------------
+
+    // Widgets, the values they show and the images they draw. One tree is one screen or one piece of a screen; a
+    // program draws as many as it likes, in its order
+    class tree {
+        static tree make();
+        // A widget file: `widget <name> { }` blocks in the order they are drawn (a parent before its children), each
+        // entry a field of `widget`: `in = <parent's name>;` (none: a root), `width = 240px;` (or `fill`, `fill 2`,
+        // `50%`, `fit`), `anchor = (0, 0, 1, 1);`, `padding = 12 8;`, `fill = primary 0.5;`, `text = "Play";`,
+        // `animate = <animation>;` (one entry each). The problem names the line
+        static std::result<tree, std::text::problem> parse(std::str text);
+        // The tree as a file parse() reads; only what differs from a widget's defaults is written
+        std::string write();
+
+        // ---- building --------------------------------------------------------------------------------------
+
+        // Adds a widget as the last child of `parent` (none: a root, whose slot is the whole area update() gets). A
+        // name already taken gets a number added
+        widget_id add(widget_id parent, std::ui::retained::widget described) mut;
+        // Removes a widget and its children
+        void remove(widget_id which) mut;
+        // Makes `which` a child of `parent` (none: a root), before the child that is `before` there now (past the
+        // last: at the end). Nothing happens when `parent` is `which` or below it
+        void place_under(widget_id which, widget_id parent, usize before) mut;
+
+        // The widget called `name`, none when there is none
+        std::option<widget_id> find(std::str name);
+        bool has(widget_id which);
+        // A widget to read, and to change: changing it lays the tree out again at the next update()
+        std::ui::retained::widget& at(widget_id which);
+        mut std::ui::retained::widget& change(widget_id which) mut;
+        // none for a root
+        widget_id parent_of(widget_id which);
+        std::span<widget_id> children_of(widget_id which);
+        std::span<widget_id> roots();
+        usize count();
+
+        // ---- what the widgets show -------------------------------------------------------------------------
+
+        // The value `name` as a text and as a number: texts show it as `{name}`, a progress bar fills by it, a
+        // widget is shown by it (`visible_when`). A number is shown without a fraction when it has none
+        void set_text(std::str name, std::str text) mut;
+        void set_number(std::str name, f64 number) mut;
+        // none when the value was never set
+        std::option<std::str> text_of(std::str name);
+        std::option<f64> number_of(std::str name);
+
+        // The texture drawn for the image `name`; a name without one draws nothing
+        void set_image(std::str name, std::ui::texture picture) mut;
+        // Every image name the widgets use, each once
+        std::darray<std::string> images_wanted();
+
+        // ---- every frame -----------------------------------------------------------------------------------
+
+        // Lays the tree out in `area` (the whole window, or the part of it the tree is shown in: a tool's view of a
+        // game) when something changed, moves the animations and the changes of state on by `in.dt` seconds (0: the
+        // time since the last update), and follows the pointer and the keyboard: tab and shift+tab move the keyboard
+        // between buttons, enter and space click
+        void update(std::ui::input& in, std::ui::rect area, mut std::ui::fonts& faces, design& style) mut;
+        // Draws the tree as update() left it
+        void draw(mut std::ui::draw_list& list, mut std::ui::fonts& faces, design& style);
+        // What happened since the last call, in order
+        std::darray<std::ui::retained::event> take_events() mut;
+
+        // Starts the animation `name` of `which` from its beginning; stop() leaves the widget as the animation's
+        // start has it
+        void play(widget_id which, std::str name) mut;
+        void stop(widget_id which, std::str name) mut;
+
+        // Where a widget was at the last update(), on screen (an empty box before the first)
+        std::ui::rect box_of(widget_id which);
+        // The topmost button under `point`, none when there is none
+        widget_id button_at(std::ui::vec2 point);
+        // Whether the pointer is over a button or holds one: a click then belongs to the tree and not to what is
+        // behind it
+        bool has_pointer();
+        // The button that has the keyboard (none: no button), and giving it to one (none: to no button)
+        widget_id focused();
+        void focus(widget_id which) mut;
+    }
+}

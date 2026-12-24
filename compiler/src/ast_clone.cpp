@@ -34,6 +34,7 @@ Path Cloner::path(const Path& p) {
     Path out;
     out.span   = p.span;
     out.global = p.global;
+    out.segments.reserve(p.segments.size());
     for (const PathSegment& s : p.segments) {
         PathSegment seg;
         seg.name              = s.name;
@@ -106,8 +107,48 @@ TypePtr Cloner::type(const TypeExpr& t) {
 BlockPtr Cloner::block(const BlockExpr& b) {
     auto out       = std::make_unique<BlockExpr>(b.span);
     out->is_unsafe = b.is_unsafe;
+    out->statements.reserve(b.statements.size());
     for (const StmtPtr& s : b.statements) out->statements.push_back(stmt(*s));
     out->tail = opt(b.tail);
+    return out;
+}
+
+Check Cloner::check(const Check& c) {
+    Check k;
+    k.is_compile_time    = c.is_compile_time;
+    k.is_run_time        = c.is_run_time;
+    k.compile_modes      = c.compile_modes;
+    k.run_modes          = c.run_modes;
+    k.compile_modes_span = c.compile_modes_span;
+    k.run_modes_span     = c.run_modes_span;
+    k.condition          = opt(c.condition);
+    k.message            = opt(c.message);
+    k.block              = opt(c.block);
+    return k;
+}
+
+AnnotationUse Cloner::annotation(const AnnotationUse& a) {
+    AnnotationUse out;
+    out.path         = path(a.path);
+    out.span         = a.span;
+    out.value        = opt(a.value);
+    out.symbol       = ref(a.symbol);
+    out.value_symbol = ref(a.value_symbol);
+    out.is_unsafe    = a.is_unsafe;
+    return out;
+}
+
+Param Cloner::param(const Param& p) {
+    Param out;
+    out.is_mut          = p.is_mut;
+    out.is_implicit     = p.is_implicit;
+    out.is_compile_time = p.is_compile_time;
+    out.is_pack         = p.is_pack;
+    out.type            = opt(p.type);
+    out.name            = p.name;
+    out.span            = p.span;
+    out.symbol          = fresh(p.symbol);
+    for (const AnnotationUse& a : p.annotations) out.annotations.push_back(annotation(a));
     return out;
 }
 
@@ -165,18 +206,8 @@ StmtPtr Cloner::stmt_inner(const Stmt& s) {
         return std::make_unique<ExprStmt>(e.span, expr(*e.expr));
     }
     case StmtKind::check: {
-        const Check& c   = s.as<CheckStmt>().check;
-        auto         out = std::make_unique<CheckStmt>(s.span);
-        Check&       k   = out->check;
-        k.is_compile_time    = c.is_compile_time;
-        k.is_run_time        = c.is_run_time;
-        k.compile_modes      = c.compile_modes;
-        k.run_modes          = c.run_modes;
-        k.compile_modes_span = c.compile_modes_span;
-        k.run_modes_span     = c.run_modes_span;
-        k.condition          = opt(c.condition);
-        k.message            = opt(c.message);
-        k.block              = opt(c.block);
+        auto out   = std::make_unique<CheckStmt>(s.span);
+        out->check = check(s.as<CheckStmt>().check);
         return out;
     }
     }
@@ -363,13 +394,7 @@ ExprPtr Cloner::expr(const Expr& e) {
             out->captures.push_back(std::move(copy));
         }
         for (const Param& p : l.params) {
-            Param copy;
-            copy.is_mut = p.is_mut;
-            copy.type   = opt(p.type);
-            copy.name   = p.name;
-            copy.span   = p.span;
-            copy.symbol = fresh(p.symbol);
-            out->params.push_back(std::move(copy));
+            out->params.push_back(param(p));
         }
         out->result = opt(l.result);
         out->body   = opt(l.body);
@@ -493,6 +518,114 @@ std::unique_ptr<FunctionDecl> Cloner::function(const FunctionDecl& f) {
     }
     out->body = opt(f.body);
     return out;
+}
+
+DeclPtr Cloner::decl(const Decl& d) {
+    DeclPtr made;
+    switch (d.kind) {
+    case DeclKind::function: {
+        const auto& f = d.as<FunctionDecl>();
+        auto        out = std::make_unique<FunctionDecl>(f.span);
+        out->result          = opt(f.result);
+        out->is_static       = f.is_static;
+        out->is_virtual      = f.is_virtual;
+        out->is_override     = f.is_override;
+        out->is_abstract     = f.is_abstract;
+        out->is_mut          = f.is_mut;
+        out->is_move         = f.is_move;
+        out->is_compile_time = f.is_compile_time;
+        out->is_run_time     = f.is_run_time;
+        out->is_unsafe       = f.is_unsafe;
+        out->is_extern       = f.is_extern;
+        out->abi             = f.abi;
+        out->is_destructor   = f.is_destructor;
+        out->is_operator     = f.is_operator;
+        out->is_defaulted    = f.is_defaulted;
+        out->is_generator    = f.is_generator;
+        out->is_resumable    = f.is_resumable;
+        out->deferred_body   = f.deferred_body;
+        out->params.reserve(f.params.size());
+        for (const Param& p : f.params) out->params.push_back(param(p));
+        out->body = opt(f.body);
+        made      = std::move(out);
+        break;
+    }
+    case DeclKind::variable:
+    case DeclKind::field: {
+        const auto& v   = d.as<VariableDecl>();
+        auto        out = std::make_unique<VariableDecl>(v.kind, v.span);
+        out->storage    = v.storage;
+        out->is_mut     = v.is_mut;
+        out->type       = opt(v.type);
+        out->init       = opt(v.init);
+        made            = std::move(out);
+        break;
+    }
+    case DeclKind::struct_:
+    case DeclKind::class_:
+    case DeclKind::interface: {
+        const auto& t = d.as<TypeDecl>();
+        if (t.implement_target || t.is_annotation || t.generate || t.wrap || !t.field_generators.empty()) return nullptr;
+        auto out         = std::make_unique<TypeDecl>(t.kind, t.span);
+        out->is_open     = t.is_open;
+        out->is_view     = t.is_view;
+        out->is_distinct = t.is_distinct;
+        out->is_union    = t.is_union;
+        for (const TypePtr& b : t.bases) out->bases.push_back(type(*b));
+        for (const ThreadPromise& p : t.promises) out->promises.push_back(ThreadPromise{p.shareable, path(p.path), opt(p.condition), p.span, p.value});
+        out->members.reserve(t.members.size());
+        for (const DeclPtr& m : t.members) {
+            DeclPtr copy = decl(*m);
+            if (!copy) return nullptr;
+            out->members.push_back(std::move(copy));
+        }
+        made = std::move(out);
+        break;
+    }
+    case DeclKind::enum_: {
+        const auto& e   = d.as<EnumDecl>();
+        auto        out = std::make_unique<EnumDecl>(e.span);
+        out->tag_type   = opt(e.tag_type);
+        for (const EnumAlternative& a : e.alternatives) {
+            EnumAlternative copy{a.name, a.span, opt(a.payload), opt(a.value), {}};
+            for (const AnnotationUse& u : a.annotations) copy.annotations.push_back(annotation(u));
+            out->alternatives.push_back(std::move(copy));
+        }
+        made = std::move(out);
+        break;
+    }
+    case DeclKind::check: {
+        auto out   = std::make_unique<CheckDecl>(d.span);
+        out->check = check(d.as<CheckDecl>().check);
+        made       = std::move(out);
+        break;
+    }
+    case DeclKind::import: return nullptr;
+    }
+    made->name           = d.name;
+    made->name_span      = d.name_span;
+    made->doc            = d.doc;
+    made->ns             = d.ns;
+    made->is_private     = d.is_private;
+    made->nested_in      = d.nested_in;
+    made->access         = d.access;
+    made->is_template    = d.is_template;
+    made->generated_by   = d.generated_by;
+    made->generated_from = d.generated_from;
+    for (const TemplateParam& p : d.template_params) {
+        TemplateParam copy;
+        copy.is_type = p.is_type;
+        copy.is_pack = p.is_pack;
+        copy.name    = p.name;
+        copy.span    = p.span;
+        for (const TypePtr& c : p.constraints) copy.constraints.push_back(type(*c));
+        copy.value_type    = opt(p.value_type);
+        copy.default_type  = opt(p.default_type);
+        copy.default_value = opt(p.default_value);
+        made->template_params.push_back(std::move(copy));
+    }
+    for (const AnnotationUse& a : d.annotations) made->annotations.push_back(annotation(a));
+    return made;
 }
 
 } // namespace edax::ast

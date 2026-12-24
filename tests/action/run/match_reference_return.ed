@@ -4,7 +4,6 @@
 import std;
 enum which : u8 { a, b }
 class holder {
-public:
     std::string& pick(which w) {
         return match (w) {
             which::a => this.first,

@@ -65,7 +65,7 @@ void stream(std::str name, std::span<u8> file) {
     for (u64 target : targets) {
         d.seek(target).expect("seeks");
         mut std::darray<f32> part = default;
-        _ = d.read(200, mut part).expect("reads");
+        d.read(200, mut part).expect("reads");
         usize base = cast::truncate<usize>(target) * c;
         mut bool ok = part.length() == 200 * c && d.position() == target + 200;
         for (usize i : 0..part.length()) { if (base + i >= whole.audio.samples.length() || part[i] != whole.audio.samples[base + i]) { ok = false; } }

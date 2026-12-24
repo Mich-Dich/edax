@@ -20,7 +20,7 @@ TEST_CASE("ownership: builtins, references and copy structs are copied") {
 TEST_CASE("ownership: owning values are never copied implicitly") {
     CHECK_EQ(codes("void f(std::string a) { std::string b = a; }"), std::string("E5001"));
     CHECK_EQ(codes("struct n { std::string s; }\nvoid f(n a) { n b = a; }"), std::string("E5001"));
-    CHECK_EQ(codes("class c {\npublic:\n    ~c() { }\n}\nvoid f(c a) { c b = a; }"), std::string("E5001"));
+    CHECK_EQ(codes("class c {\n    ~c() { }\n}\nvoid f(c a) { c b = a; }"), std::string("E5001"));
     CHECK_EQ(codes("enum e : u8 { a(std::string) }\nvoid f(e a) { e b = a; }"), std::string("E5001"));
     CHECK_EQ(codes("void f(std::string a) { std::string b = a.clone(); std::string c = move a; }"), std::string());
 }

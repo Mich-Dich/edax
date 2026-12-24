@@ -43,8 +43,8 @@ i32 main() {
 
         mut std::hash_map<u32, u32, std::arena_allocator> squares =
             std::hash_map<u32, u32, std::arena_allocator>::with_capacity_in(16, frame.allocator());
-        _ = squares.insert(3, 9);
-        _ = squares.insert(4, 16);
+        squares.insert(3, 9);
+        squares.insert(4, 16);
         std::println(f"map {squares.get(4).value_or(0)}, arena used more: {frame.used() > 0}");
 
         std::unique_ptr<point, std::arena_allocator> p = std::unique_ptr<point, std::arena_allocator>::make_in(point{ .x = 7, .y = 8 }, frame.allocator());

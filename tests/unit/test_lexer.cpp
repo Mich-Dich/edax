@@ -136,7 +136,7 @@ TEST_CASE("lexer: line and block comments are skipped") {
 TEST_CASE("lexer: doc comments become tokens") {
     Lexed l("// adds one\nu32 f();");
     CHECK_EQ(l.first().kind, TokenKind::doc_comment);
-    CHECK_EQ(l.first().value, std::string(" adds one"));
+    CHECK_EQ(l.first().value(), std::string(" adds one"));
     CHECK_EQ(kinds("/// not a doc comment\nx"), std::string("identifier"));
 }
 
@@ -159,24 +159,24 @@ TEST_CASE("lexer: integer literal values in every base") {
                    Case{"1_000_000", 1000000}, Case{"0", 0}, Case{"0x_ff_ff", 0xFFFF}}) {
         Lexed l(c.text);
         CHECK_EQ(l.first().kind, TokenKind::int_literal);
-        CHECK_EQ(to_string(l.first().int_value), std::to_string(c.value));
+        CHECK_EQ(to_string(l.first().int_value()), std::to_string(c.value));
         CHECK_EQ(l.codes(), std::string());
     }
 }
 
 TEST_CASE("lexer: integer suffixes") {
     Lexed l("42u32 0xFFu8 7usize");
-    CHECK_EQ(l.tokens[0].suffix, std::string_view("u32"));
-    CHECK_EQ(l.tokens[1].suffix, std::string_view("u8"));
-    CHECK_EQ(to_string(l.tokens[1].int_value), std::string("255"));
-    CHECK_EQ(l.tokens[2].suffix, std::string_view("usize"));
+    CHECK_EQ(l.tokens[0].suffix(), std::string_view("u32"));
+    CHECK_EQ(l.tokens[1].suffix(), std::string_view("u8"));
+    CHECK_EQ(to_string(l.tokens[1].int_value()), std::string("255"));
+    CHECK_EQ(l.tokens[2].suffix(), std::string_view("usize"));
     CHECK_EQ(l.codes(), std::string());
 }
 
 TEST_CASE("lexer: largest u128 fits, one more does not") {
     Lexed ok("340282366920938463463374607431768211455");
     CHECK_EQ(ok.codes(), std::string());
-    CHECK_EQ(to_string(ok.first().int_value), std::string("340282366920938463463374607431768211455"));
+    CHECK_EQ(to_string(ok.first().int_value()), std::string("340282366920938463463374607431768211455"));
     Lexed too_big("340282366920938463463374607431768211456");
     CHECK_EQ(too_big.codes(), std::string("E1012"));
 }
@@ -215,11 +215,11 @@ TEST_CASE("lexer: ranges and method calls are not floats") {
 // --- char and string literals -------------------------------------------------------------
 
 TEST_CASE("lexer: char literals decode") {
-    CHECK_EQ(Lexed("'a'").first().value, std::string("a"));
-    CHECK_EQ(Lexed("'\\n'").first().value, std::string("\n"));
-    CHECK_EQ(Lexed("'\\u{1F600}'").first().value, std::string("😀"));
-    CHECK_EQ(Lexed("'é'").first().value, std::string("é"));
-    CHECK_EQ(Lexed("'\\''").first().value, std::string("'"));
+    CHECK_EQ(Lexed("'a'").first().value(), std::string("a"));
+    CHECK_EQ(Lexed("'\\n'").first().value(), std::string("\n"));
+    CHECK_EQ(Lexed("'\\u{1F600}'").first().value(), std::string("😀"));
+    CHECK_EQ(Lexed("'é'").first().value(), std::string("é"));
+    CHECK_EQ(Lexed("'\\''").first().value(), std::string("'"));
 }
 
 TEST_CASE("lexer: char literal errors") {
@@ -232,27 +232,27 @@ TEST_CASE("lexer: char literal errors") {
 TEST_CASE("lexer: string escapes") {
     Lexed l(R"("tab\there\n\"q\" \\ \0 \u{48}")");
     CHECK_EQ(l.first().kind, TokenKind::string_literal);
-    CHECK_EQ(l.first().value, "tab\there\n\"q\" \\ \0 H"s);
+    CHECK_EQ(l.first().value(), "tab\there\n\"q\" \\ \0 H"s);
     CHECK_EQ(l.codes(), std::string());
 }
 
 TEST_CASE("lexer: plain strings are never interpolated") {
     Lexed l(R"("{x}")");
     CHECK_EQ(l.first().kind, TokenKind::string_literal);
-    CHECK_EQ(l.first().value, std::string("{x}"));
+    CHECK_EQ(l.first().value(), std::string("{x}"));
 }
 
 TEST_CASE("lexer: raw strings keep backslashes") {
     Lexed l(R"(r"C:\path\no\escapes")");
     CHECK_EQ(l.first().kind, TokenKind::raw_string_literal);
-    CHECK_EQ(l.first().value, std::string(R"(C:\path\no\escapes)"));
+    CHECK_EQ(l.first().value(), std::string(R"(C:\path\no\escapes)"));
     CHECK_EQ(l.codes(), std::string());
 }
 
 TEST_CASE("lexer: format strings") {
     Lexed l(R"(f"x = {x}\n")");
     CHECK_EQ(l.first().kind, TokenKind::format_string_literal);
-    CHECK_EQ(l.first().value, std::string("x = {x}\n"));
+    CHECK_EQ(l.first().value(), std::string("x = {x}\n"));
 }
 
 TEST_CASE("lexer: r and f are identifiers when not followed by a quote") {

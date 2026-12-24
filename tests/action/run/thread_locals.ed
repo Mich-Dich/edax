@@ -9,7 +9,7 @@ static u32 limit = 3;
 void bump() {
     calls += 1;
     mine.a += 10;
-    _ = total.fetch_wrapping_add(1, std::memory_order::relaxed);
+    total.fetch_wrapping_add(1, std::memory_order::relaxed);
 }
 i32 main() {
     bump();

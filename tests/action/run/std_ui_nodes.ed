@@ -39,11 +39,11 @@ nodes::edits frame_of(mut im::context& ctx, mut nodes::view_state& view, mut gra
                 }
                 if (i == 2) {
                     mut im::scope field = n.input_widget(id * 10, "in", nodes::pin_style{});
-                    _ = field.slider("", mut g.level, 0.0, 1.0);
+                    field.slider("", mut g.level, 0.0, 1.0);
                 }
                 if (i == 1) {
                     mut im::scope body = n.body();
-                    _ = body.slider("gain", mut g.gain, 0.0, 1.0);
+                    body.slider("gain", mut g.gain, 0.0, 1.0);
                 }
                 if (i < 2) {
                     n.output(id * 10 + 1, "out", nodes::pin_style{ .color = ui::color::hex(0x46a758) });
@@ -76,7 +76,7 @@ usize marked_frame(mut im::context& ctx, std::static_str mark) {
                 mut nodes::node_view n = ed.node(1, mut place, "", nodes::node_look{ .width = 80.0, .bare = true, .mark = mark });
                 n.pair(10, "", nodes::pin_style{}, 11, "", nodes::pin_style{});
             }
-            _ = ed.finish();
+            ed.finish();
         }
         f.finish();
     }
@@ -97,7 +97,7 @@ ui::rect paired_frame(mut im::context& ctx, mut nodes::view_state& view, mut boo
             drawn = field.allocate(ui::vec2{ .x = 16.0, .y = 16.0 });
             if (field.interact(77, drawn).clicked) { on = !on; }
         }
-        _ = ed.finish();
+        ed.finish();
     }
     f.finish();
     return drawn;
@@ -117,11 +117,11 @@ void gridded_frame(mut im::context& ctx, mut nodes::view_state& view) {
             {
                 mut im::scope field = n.input_widget(32, "b", nodes::pin_style{});
                 mut f64 b = 1.0;
-                _ = field.drag("", mut b, 0.1);
+                field.drag("", mut b, 0.1);
             }
             n.input(33, "c", nodes::pin_style{});
         }
-        _ = ed.finish();
+        ed.finish();
     }
     f.finish();
 }
@@ -177,8 +177,8 @@ bool path_near(nodes::view_state& view, u64 id, ui::vec2 p) {
 
 // Press at `a`, move to `b`, release there.
 nodes::edits drag(mut im::context& ctx, mut nodes::view_state& view, mut graph& g, ui::vec2 a, ui::vec2 b) {
-    _ = frame_of(mut ctx, mut view, mut g, ui::input{ .cursor = a, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
-    _ = frame_of(mut ctx, mut view, mut g, ui::input{ .cursor = b, .mouse_down = true, .dt = 0.016 });
+    frame_of(mut ctx, mut view, mut g, ui::input{ .cursor = a, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
+    frame_of(mut ctx, mut view, mut g, ui::input{ .cursor = b, .mouse_down = true, .dt = 0.016 });
     return frame_of(mut ctx, mut view, mut g, ui::input{ .cursor = b, .mouse_released = true, .dt = 0.016 });
 }
 
@@ -211,8 +211,8 @@ void main() {
     ctx.skin() = ui::skin::studio();
     mut nodes::view_state view = default;
     mut graph g = default;
-    _ = frame_of(mut ctx, mut view, mut g, at(ui::vec2{ .x = 899.0, .y = 599.0 }));
-    _ = frame_of(mut ctx, mut view, mut g, at(ui::vec2{ .x = 899.0, .y = 599.0 }));
+    frame_of(mut ctx, mut view, mut g, at(ui::vec2{ .x = 899.0, .y = 599.0 }));
+    frame_of(mut ctx, mut view, mut g, at(ui::vec2{ .x = 899.0, .y = 599.0 }));
     std::println(f"pins {view.pins.length()}, nodes {view.boxes.length()}, duplicates {ctx.duplicate_ids()}");
 
     // Link Time's output to Scale's input, and Scale's to Output's.
@@ -221,21 +221,21 @@ void main() {
     add_link(mut g, e.created[0]);
     nodes::edits e2 = drag(mut ctx, mut view, mut g, pin_at(view, 21), pin_at(view, 30) + ui::vec2{ .x = 6.0 });
     add_link(mut g, e2.created[0]);
-    _ = frame_of(mut ctx, mut view, mut g, at(ui::vec2{ .x = 899.0, .y = 599.0 }));
+    frame_of(mut ctx, mut view, mut g, at(ui::vec2{ .x = 899.0, .y = 599.0 }));
     std::println(f"links drawn {view.links.length()}, linked pins {view.linked.length()}");
 
     // A click on a link selects it alone; with Shift another is added.
     ui::vec2 first_link = on_link(view, 100, 0.5);
-    _ = drag(mut ctx, mut view, mut g, first_link, first_link);
+    drag(mut ctx, mut view, mut g, first_link, first_link);
     usize alone = view.selected_links.length();
     ui::vec2 second_link = on_link(view, 101, 0.3);
-    _ = frame_of(mut ctx, mut view, mut g, ui::input{ .cursor = second_link, .mouse_down = true, .mouse_pressed = true, .shift = true, .dt = 0.016 });
-    _ = frame_of(mut ctx, mut view, mut g, ui::input{ .cursor = second_link, .mouse_released = true, .shift = true, .dt = 0.016 });
+    frame_of(mut ctx, mut view, mut g, ui::input{ .cursor = second_link, .mouse_down = true, .mouse_pressed = true, .shift = true, .dt = 0.016 });
+    frame_of(mut ctx, mut view, mut g, ui::input{ .cursor = second_link, .mouse_released = true, .shift = true, .dt = 0.016 });
     std::println(f"link clicks: {alone}, then with Shift {view.selected_links.length()}");
 
     // Drag Time by its header 50 px right.
     ui::vec2 head = ui::vec2{ .x = g.at[0].x + 60.0, .y = g.at[0].y + 12.0 };
-    _ = drag(mut ctx, mut view, mut g, head, head + ui::vec2{ .x = 50.0 });
+    drag(mut ctx, mut view, mut g, head, head + ui::vec2{ .x = 50.0 });
     std::println(f"moved: x {g.at[0].x}, selected {view.selected.length()} (node {view.selected[0]})");
 
     // A link dropped on the empty canvas asks for the add-node menu there.
@@ -255,16 +255,16 @@ void main() {
 
     // A box over nothing but part of a link selects only the link.
     ui::vec2 on = on_link(view, 100, 0.5);
-    _ = drag(mut ctx, mut view, mut g, on - ui::vec2{ .x = 4.0, .y = 30.0 }, on + ui::vec2{ .x = 4.0, .y = 30.0 });
+    drag(mut ctx, mut view, mut g, on - ui::vec2{ .x = 4.0, .y = 30.0 }, on + ui::vec2{ .x = 4.0, .y = 30.0 });
     std::println(f"thin box: {view.selected.length()} nodes, {view.selected_links.length()} link");
 
     // Subway links: every run in one of 8 directions, sharp corners or rounded.
     view.look = nodes::style::metro();
     view.look.link.round_corners = false;
-    _ = frame_of(mut ctx, mut view, mut g, at(ui::vec2{ .x = 899.0, .y = 599.0 }));
+    frame_of(mut ctx, mut view, mut g, at(ui::vec2{ .x = 899.0, .y = 599.0 }));
     (bool sharp_ok, usize sharp_points) = octilinear(view);
     view.look.link.round_corners = true;
-    _ = frame_of(mut ctx, mut view, mut g, at(ui::vec2{ .x = 899.0, .y = 599.0 }));
+    frame_of(mut ctx, mut view, mut g, at(ui::vec2{ .x = 899.0, .y = 599.0 }));
     (_, usize round_points) = octilinear(view);
     std::println(f"metro: 8 directions {sharp_ok}, {sharp_points} corners and pins, rounded has more points {round_points > sharp_points}");
     view.look = nodes::style::studio();
@@ -274,7 +274,7 @@ void main() {
     std::println(f"menu asked {menu.menu_at.is_some()}");
     ui::vec2 cursor = ui::vec2{ .x = 450.0, .y = 300.0 };
     ui::vec2 before = (cursor - view.pan) * (1.0 / view.zoom);
-    _ = frame_of(mut ctx, mut view, mut g, ui::input{ .cursor = cursor, .scroll = 2.0, .dt = 0.016 });
+    frame_of(mut ctx, mut view, mut g, ui::input{ .cursor = cursor, .scroll = 2.0, .dt = 0.016 });
     ui::vec2 still = (cursor - view.pan) * (1.0 / view.zoom);
     std::println(f"zoom {view.zoom > 1.0}, the point under the cursor stays {std::math::length(still - before) < 0.01}");
 
@@ -297,40 +297,40 @@ void main() {
     mut nodes::view_state v = default;
     mut graph h = default;
     ui::vec2 corner = ui::vec2{ .x = 899.0, .y = 599.0 };
-    _ = frame_of(mut c2, mut v, mut h, at(corner));
-    _ = frame_of(mut c2, mut v, mut h, at(corner));
+    frame_of(mut c2, mut v, mut h, at(corner));
+    frame_of(mut c2, mut v, mut h, at(corner));
 
     // Dragging the slider in Scale's body changes its value; Scale stays where it is.
     ui::vec2 slider = ui::vec2{ .x = h.at[1].x + 80.0, .y = (pin_at(v, 20).y + pin_at(v, 21).y) * 0.5 };
     f32 gain_before = h.gain;
-    _ = drag(mut c2, mut v, mut h, slider, slider + ui::vec2{ .x = 30.0 });
+    drag(mut c2, mut v, mut h, slider, slider + ui::vec2{ .x = 30.0 });
     std::println(f"body slider: value changed {h.gain != gain_before}, node at {h.at[1].x}, {h.at[1].y}, selected {v.selected.length()}");
 
     // The inline widget of Output's input works while unlinked, and is hidden once linked.
     ui::vec2 field = ui::vec2{ .x = h.at[2].x + 50.0, .y = pin_at(v, 30).y };
-    _ = drag(mut c2, mut v, mut h, field, field + ui::vec2{ .x = 20.0 });
+    drag(mut c2, mut v, mut h, field, field + ui::vec2{ .x = 20.0 });
     f32 level_unlinked = h.level;
     add_link(mut h, nodes::link_request{ .from = 21, .to = 30 });
-    _ = frame_of(mut c2, mut v, mut h, at(corner));
-    _ = frame_of(mut c2, mut v, mut h, at(corner));
-    _ = drag(mut c2, mut v, mut h, field, field - ui::vec2{ .x = 60.0 });
+    frame_of(mut c2, mut v, mut h, at(corner));
+    frame_of(mut c2, mut v, mut h, at(corner));
+    drag(mut c2, mut v, mut h, field, field - ui::vec2{ .x = 60.0 });
     std::println(f"inline widget: moved while unlinked {level_unlinked != 0.25}, the node stayed {h.at[2].x == 280.0 || h.at[2].x < 280.0}; once linked it is gone: value kept {h.level == level_unlinked}, the press moved the node to {h.at[2].x}");
 
     // Alt and a click on a link adds a reroute point; dragging it moves it; Alt and a click on it
     // removes it.
     add_link(mut h, nodes::link_request{ .from = 11, .to = 20 });
-    _ = frame_of(mut c2, mut v, mut h, at(corner));
+    frame_of(mut c2, mut v, mut h, at(corner));
     ui::vec2 spot = on_link(v, 101, 0.5);
-    _ = frame_of(mut c2, mut v, mut h, ui::input{ .cursor = spot, .mouse_down = true, .mouse_pressed = true, .alt = true, .dt = 0.016 });
+    frame_of(mut c2, mut v, mut h, ui::input{ .cursor = spot, .mouse_down = true, .mouse_pressed = true, .alt = true, .dt = 0.016 });
     nodes::edits added = frame_of(mut c2, mut v, mut h, ui::input{ .cursor = spot, .mouse_released = true, .alt = true, .dt = 0.016 });
     std::println(f"reroute added: {h.via[1].length()} point, where clicked {std::math::length(h.via[1][0] - spot) < 0.01}, reported {added.rerouted.length()}, panned {v.pan.x != 0.0}");
-    _ = frame_of(mut c2, mut v, mut h, at(corner));
+    frame_of(mut c2, mut v, mut h, at(corner));
     ui::vec2 point = h.via[1][0];
-    _ = drag(mut c2, mut v, mut h, point, point + ui::vec2{ .y = 40.0 });
+    drag(mut c2, mut v, mut h, point, point + ui::vec2{ .y = 40.0 });
     std::println(f"reroute moved by {h.via[1][0].y - point.y}, {v.reroutes.length()} drawn, link passes it {path_near(v, 101, h.via[1][0])}");
     ui::vec2 moved_point = h.via[1][0];
-    _ = frame_of(mut c2, mut v, mut h, ui::input{ .cursor = moved_point, .mouse_down = true, .mouse_pressed = true, .alt = true, .dt = 0.016 });
-    _ = frame_of(mut c2, mut v, mut h, ui::input{ .cursor = moved_point, .mouse_released = true, .alt = true, .dt = 0.016 });
+    frame_of(mut c2, mut v, mut h, ui::input{ .cursor = moved_point, .mouse_down = true, .mouse_pressed = true, .alt = true, .dt = 0.016 });
+    frame_of(mut c2, mut v, mut h, ui::input{ .cursor = moved_point, .mouse_released = true, .alt = true, .dt = 0.016 });
     std::println(f"reroute removed: {h.via[1].length()} left");
 
     // Lining up: tops of Time and Scale, then the same space down for all three.
@@ -342,8 +342,8 @@ void main() {
     std::println(f"aligned tops: {h.at[0].y} {h.at[1].y}, moved {lined.moved.length()}");
     v.selected.push(3);
     v.arrange_next = std::some(nodes::arrangement::spread_y);
-    _ = frame_of(mut c2, mut v, mut h, at(corner));
-    _ = frame_of(mut c2, mut v, mut h, at(corner));
+    frame_of(mut c2, mut v, mut h, at(corner));
+    frame_of(mut c2, mut v, mut h, at(corner));
     f32 gap1 = v.boxes[1].bounds.y - v.boxes[0].bounds.bottom();
     f32 gap2 = v.boxes[2].bounds.y - v.boxes[1].bounds.bottom();
     std::println(f"spread down: equal gaps {(gap1 - gap2).abs() < 1.5}");
@@ -354,15 +354,15 @@ void main() {
     v.look.major_every = 5;
     v.look.origin_lines = true;
     v.selected.clear();
-    _ = frame_of(mut c2, mut v, mut h, at(corner));
+    frame_of(mut c2, mut v, mut h, at(corner));
     ui::rect first = v.boxes[0].bounds;
     ui::vec2 grab = ui::vec2{ .x = first.x + 30.0, .y = first.y + 10.0 };
-    _ = frame_of(mut c2, mut v, mut h, ui::input{ .cursor = grab, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
-    _ = frame_of(mut c2, mut v, mut h, ui::input{ .cursor = grab + ui::vec2{ .x = 33.0, .y = 17.0 }, .mouse_down = true, .dt = 0.016 });
+    frame_of(mut c2, mut v, mut h, ui::input{ .cursor = grab, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
+    frame_of(mut c2, mut v, mut h, ui::input{ .cursor = grab + ui::vec2{ .x = 33.0, .y = 17.0 }, .mouse_down = true, .dt = 0.016 });
     usize shadows = v.shadows.length();
     f32 free_x = h.at[0].x;
-    _ = frame_of(mut c2, mut v, mut h, ui::input{ .cursor = grab + ui::vec2{ .x = 33.0, .y = 17.0 }, .mouse_released = true, .dt = 0.016 });
-    _ = frame_of(mut c2, mut v, mut h, at(corner));
+    frame_of(mut c2, mut v, mut h, ui::input{ .cursor = grab + ui::vec2{ .x = 33.0, .y = 17.0 }, .mouse_released = true, .dt = 0.016 });
+    frame_of(mut c2, mut v, mut h, at(corner));
     bool on_grid = (h.at[0].x / 20.0).round() * 20.0 == h.at[0].x && (h.at[0].y / 20.0).round() * 20.0 == h.at[0].y;
     std::println(f"snap: {shadows} shadow while dragged, moved freely {free_x != (free_x / 20.0).round() * 20.0}, on the grid when let go {on_grid}, no shadow after {v.shadows.is_empty()}");
 
@@ -370,8 +370,8 @@ void main() {
     f32 free_height = v.boxes[1].bounds.height;
     v.look.grid_step = 20.0;
     v.look.size_to_grid = true;
-    _ = frame_of(mut c2, mut v, mut h, at(corner));
-    _ = frame_of(mut c2, mut v, mut h, at(corner));
+    frame_of(mut c2, mut v, mut h, at(corner));
+    frame_of(mut c2, mut v, mut h, at(corner));
     mut bool whole = true;
     for (nodes::node_place& b : v.boxes) {
         f32 steps_wide = b.bounds.width / (20.0 * v.zoom);
@@ -392,12 +392,12 @@ void main() {
     mut im::context paired = im::context::create(ui::theme::dark());
     mut nodes::view_state pv = nodes::view_state{};
     mut bool ticked = false;
-    _ = paired_frame(mut paired, mut pv, mut ticked, at(ui::vec2{}));
+    paired_frame(mut paired, mut pv, mut ticked, at(ui::vec2{}));
     ui::rect box = paired_frame(mut paired, mut pv, mut ticked, at(ui::vec2{}));
     ui::vec2 middle = ui::vec2{ .x = box.x + 8.0, .y = box.y + 8.0 };
-    _ = paired_frame(mut paired, mut pv, mut ticked, at(middle));
-    _ = paired_frame(mut paired, mut pv, mut ticked, ui::input{ .cursor = middle, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
-    _ = paired_frame(mut paired, mut pv, mut ticked, ui::input{ .cursor = middle, .mouse_released = true, .dt = 0.016 });
+    paired_frame(mut paired, mut pv, mut ticked, at(middle));
+    paired_frame(mut paired, mut pv, mut ticked, ui::input{ .cursor = middle, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
+    paired_frame(mut paired, mut pv, mut ticked, ui::input{ .cursor = middle, .mouse_released = true, .dt = 0.016 });
     ui::vec2 in_pin = pin_at(pv, 10);
     ui::vec2 out_pin = pin_at(pv, 11);
     std::println(f"paired widget: one row {in_pin.y == out_pin.y}, between the pins {box.x > in_pin.x && box.right() < out_pin.x}, ticked {ticked}, node stayed {pv.selected.is_empty()}");

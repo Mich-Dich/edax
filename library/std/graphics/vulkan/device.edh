@@ -104,6 +104,10 @@ namespace std::graphics::vulkan {
         // VK_KHR_ray_tracing_pipeline), and ray queries in any shader (VK_KHR_ray_query).
         bool ray_tracing = false;
         bool ray_query = false;
+        // Ray tracing the driver offers without hardware for it: traced on the CPU (a software device) or in ordinary
+        // shaders (NVIDIA's cards without RTX). It gives the same pictures many times slower, slow enough to lose the
+        // device when a scene is traced every frame: a program that does should treat it as no ray tracing.
+        bool ray_tracing_emulated = false;
         // A shader group's handle in a shader binding table: its size, the alignment of a record (the
         // handle and its data) and of a table's start, and a record's largest stride.
         u32 shader_group_handle_size = 0;

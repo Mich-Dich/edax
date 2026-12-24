@@ -8,6 +8,6 @@ namespace build {
         std::build::target info_only = g.add_plugin(std::build::edax_target{ .name = "info_only", .root = "info_only/info.ed" });
         g.output_dir(renderer, "{build}/{mode}/plugins");
         g.output_dir(info_only, "{build}/{mode}/plugins");
-        _ = g.add_executable(std::build::edax_target{ .name = "app", .root = "app/main.ed" });
+        g.add_executable(std::build::edax_target{ .name = "app", .root = "app/main.ed" });
     }
 }

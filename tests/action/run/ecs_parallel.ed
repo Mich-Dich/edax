@@ -42,7 +42,7 @@ void setup(mut ecs::world& w, usize n) {
         if (h.value <= 0) {
             cmd.destroy(e);
             cmd.send(expired{ .who = e });
-            _ = cmd.spawn(position{ .x = 0.5 }, velocity{ .x = 0.125 }, age{}, health{ .value = 40 }, poisoned{});
+            cmd.spawn(position{ .x = 0.5 }, velocity{ .x = 0.125 }, age{}, health{ .value = 40 }, poisoned{});
         }
     });
     w.add_system("update", "count deaths", [](ecs::events<expired>& gone, mut stats& s) {

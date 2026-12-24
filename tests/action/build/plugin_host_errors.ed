@@ -1,0 +1,3 @@
+// RUN: edaxc build --root=%S/plugin_host_project --out-dir=%t -Dbad=true
+// E4235 with a program its plugins link: a plugin changes what the program holds while it calls the plugin. The
+// build compares what each does, as it does through a shared library.

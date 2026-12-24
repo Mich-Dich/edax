@@ -236,6 +236,18 @@ namespace std::settings {
             _ = this.save();
         }
 
+        template<type T>
+        void set_unavailable(std::str field, std::str why) mut {
+            for (mut std::settings::entry& e : list) {
+                if (e.id != std::meta::type_id<T>()) { continue; }
+                for (mut std::settings::field_about& about : e.fields) {
+                    if (about.name.as_str() != field || about.unavailable.as_str() == why) { continue; }
+                    about.unavailable = std::string::from(why);
+                    e.version += 1;
+                }
+            }
+        }
+
         std::ui::edit draw(usize i, mut std::ui::immediate::scope& s) mut {
             if (i >= list.length()) { return std::ui::edit{}; }
             std::ui::edit done = (list[i].draw)(std::any_mut::of(mut s), std::any_mut::of(mut list[i]));

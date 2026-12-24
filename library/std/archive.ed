@@ -387,7 +387,7 @@ namespace std::archive {
                 mut V item = std::archive::fresh<V>();
                 std::archive::read_value(mut in, mut key)?;
                 std::archive::read_value(mut in, mut item)?;
-                _ = into.insert(move key, move item);
+                into.insert(move key, move item);
             }
             return std::ok();
         } else if compile_time (std::meta::is_struct<T>()) {

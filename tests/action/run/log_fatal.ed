@@ -13,7 +13,7 @@ u32 attempt(u32 n) {
 
 u32 main() {
     mut std::log::session logs = std::log::start(std::log::options{});
-    _ = logs.add(std::log::console::make(), std::log::sink_options{ .pattern = std::log::pattern::from("{level} {file_name}:{line} {message}") });
+    logs.add(std::log::console::make(), std::log::sink_options{ .pattern = std::log::pattern::from("{level} {file_name}:{line} {message}") });
     std::log::warn("starting");
     mut u32 n = 0;
     while (attempt(n) == 0) {

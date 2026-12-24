@@ -28,6 +28,7 @@ namespace std::build {
         compile_time std::build::target add_c_library(std::build::c_target t) mut { return std::build::target{}; }
         compile_time std::build::target add_shared_library(std::build::c_target spec) mut { return std::build::target{}; }
         compile_time std::build::target add_shared_library(std::build::edax_target spec) mut { return std::build::target{}; }
+        compile_time std::build::target add_plugin_host(std::build::edax_target spec) mut { return std::build::target{}; }
         compile_time std::build::target add_plugin(std::build::edax_target spec) mut { return std::build::target{}; }
         compile_time void import_c_headers(std::build::target t, std::build::c_import spec) mut { }
         compile_time void wrap_cpp(std::build::target t, std::build::cpp_wrap spec) mut { }

@@ -84,7 +84,7 @@ std::exit_code main() {
     arena.write_structure(set, 0, tlas.handle());
     arena.write_image(set, 1, vk::VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, image.view(), 0, vk::VK_IMAGE_LAYOUT_GENERAL);
     rt.bind(f.commands);
-    unsafe { gpu.vk().vkCmdBindDescriptorSets(f.commands, vk::VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, layout.handle(), 0, 1, &set, 0, nullptr); }
+    unsafe { gpu.vk().vkCmdBindDescriptorSets(f.commands, vk::VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, layout.handle(), 0, 1, std::raw::address_of(set), 0, nullptr); }
     sbt.trace(f.commands, 8, 8, 1);
     vk::image_barrier(gpu.vk(), f.commands, image.handle(), all, vk::VK_IMAGE_LAYOUT_GENERAL, vk::VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                       vk::VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR, vk::VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
@@ -93,8 +93,8 @@ std::exit_code main() {
         .imageSubresource = vk::VkImageSubresourceLayers{ .aspectMask = vk::VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1 },
         .imageExtent = vk::VkExtent3D{ .width = 8, .height = 8, .depth = 1 },
     };
-    unsafe { gpu.vk().vkCmdCopyImageToBuffer(f.commands, image.handle(), vk::VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.handle(), 1, &region); }
-    _ = frames.end(f).expect("submit");
+    unsafe { gpu.vk().vkCmdCopyImageToBuffer(f.commands, image.handle(), vk::VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.handle(), 1, std::raw::address_of(region)); }
+    frames.end(f).expect("submit");
     frames.wait_all();
 
     // a pixel inside the triangle shows its barycentrics and the custom index, one outside the miss colour
@@ -112,7 +112,7 @@ std::exit_code main() {
     vk::acceleration_structure<vk13> small = vk::acceleration_structure<vk13>::make(gpu, vk::structure_level::bottom, compacted, "triangle (compacted)").expect("compacted");
     vk::frame g = frames.begin();
     vk::compact(gpu, g.commands, blas, small);
-    _ = frames.end(g).expect("submit");
+    frames.end(g).expect("submit");
     frames.wait_all();
     gpu.wait_idle();
     std::println(f"validation {gpu.validation_messages()}");

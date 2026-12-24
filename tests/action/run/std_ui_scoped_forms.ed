@@ -44,18 +44,18 @@ struct body {
         {
             mut im::scope w = f.window("Bodies", ui::rect{ .x = 0.0, .y = 0.0, .width = 500.0 });
             if (variant == 0) {
-                _ = w.inspect_fields(mut b);
+                w.inspect_fields(mut b);
             } else if (variant == 1) {
                 // A scope: every triple below loses z.
                 mut im::scope tools = w.with_form(ui::form<triple>::annotated().hide("z").range_all(-10.0, 10.0));
-                _ = tools.inspect_fields(mut b);
+                tools.inspect_fields(mut b);
             } else if (variant == 2) {
                 // The call's form wins over the scope's: position.z is back.
                 mut im::scope tools = w.with_form(ui::form<triple>::annotated().hide("z"));
-                _ = tools.inspect_fields(mut b, ui::form<body>::annotated().show("position.z"));
+                tools.inspect_fields(mut b, ui::form<body>::annotated().show("position.z"));
             } else {
                 mut im::scope touch = w.with_widgets(ui::widget_sets::touch());
-                _ = touch.inspect_fields(mut b);
+                touch.inspect_fields(mut b);
             }
         }
         f.finish();
@@ -89,10 +89,10 @@ void main() {
     while (tabs < 10 && b.position.x == 0.0) {
         mut ui::input tab = idle();
         tab.keys.push(ui::key_press{ .key = ui::key::tab });
-        _ = frame_of(mut ctx, mut b, move tab, 3);
+        frame_of(mut ctx, mut b, move tab, 3);
         mut ui::input right = idle();
         right.keys.push(ui::key_press{ .key = ui::key::right });
-        _ = frame_of(mut ctx, mut b, move right, 3);
+        frame_of(mut ctx, mut b, move right, 3);
         tabs += 1;
     }
     std::println(f"touch stepper: position.x {b.position.x} after {tabs} tab(s)");
@@ -103,10 +103,10 @@ void main() {
     while (tabs < 10 && b.position.x == 0.0) {
         mut ui::input tab = idle();
         tab.keys.push(ui::key_press{ .key = ui::key::tab });
-        _ = frame_of(mut ctx, mut b, move tab, 1);
+        frame_of(mut ctx, mut b, move tab, 1);
         mut ui::input right = idle();
         right.keys.push(ui::key_press{ .key = ui::key::right });
-        _ = frame_of(mut ctx, mut b, move right, 1);
+        frame_of(mut ctx, mut b, move right, 1);
         tabs += 1;
     }
     std::println(f"range_all slider: position.x {b.position.x}, duplicates {ctx.duplicate_ids()}");

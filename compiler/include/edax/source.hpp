@@ -35,9 +35,11 @@ struct LineCol {
 class SourceFile {
 public:
     SourceFile(std::string path, std::string text);
+    // A file whose text outlives it: not copied.
+    static SourceFile of_lasting(std::string path, std::string_view text);
 
     [[nodiscard]] const std::string& path() const { return path_; }
-    [[nodiscard]] std::string_view   text() const { return text_; }
+    [[nodiscard]] std::string_view   text() const { return lasting_.data() ? lasting_ : std::string_view(text_); }
 
     [[nodiscard]] LineCol         line_col(std::uint32_t offset) const;
     [[nodiscard]] std::uint32_t   line_count() const;
@@ -49,13 +51,18 @@ public:
 private:
     std::string                path_;
     std::string                text_;
+    std::string_view           lasting_;   // the text when it isn't this file's own
     std::vector<std::uint32_t> line_starts_;
+
+    void find_lines();
 };
 
 class SourceManager {
 public:
     // Registers in-memory text (used by unit tests and by `load`).
     FileId add(std::string path, std::string text);
+    // The same for text that outlives the manager: not copied.
+    FileId add_lasting(std::string path, std::string_view text);
 
     // Reads a file from disk (or the text given with set_text). On failure returns nullopt and
     // puts a reason into `error`.

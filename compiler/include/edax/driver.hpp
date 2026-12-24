@@ -30,6 +30,7 @@ struct DriverStreams {
     std::ostream& err;
     bool          err_is_terminal = false;
     bool          out_is_terminal = false;   // live build output (docs/design/build/build-output.md)
+    bool          process_ends    = false;   // right after run_driver: a single file's program isn't freed piece by piece
 };
 
 ExitCode run_driver(std::span<const std::string_view> args, DriverStreams streams);

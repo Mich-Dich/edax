@@ -7,7 +7,6 @@ namespace rg = std::graphics::graph;
 struct ctx { u32 ran = 0; }
 
 class sizer : rg::memory_sizer {
-public:
     rg::memory_need need(rg::texture_desc& d, u32 uses) mut override {
         return rg::memory_need{ .size = cast<u64>(d.width * d.height * 4), .alignment = 256 };
     }

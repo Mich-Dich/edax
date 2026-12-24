@@ -6,6 +6,6 @@ namespace build {
     compile_time void build(mut std::build::graph& g) {
         std::build::target clear = g.add_plugin(std::build::edax_target{ .name = "clear", .root = "clear/clear.ed" });
         g.output_dir(clear, "{build}/{mode}/plugins");
-        _ = g.add_executable(std::build::edax_target{ .name = "host", .root = "host/main.ed" });
+        g.add_executable(std::build::edax_target{ .name = "host", .root = "host/main.ed" });
     }
 }

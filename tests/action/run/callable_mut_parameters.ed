@@ -9,13 +9,11 @@ struct canvas {
 }
 
 view class painter {
-public:
     mut canvas& target;
     u32& scale;
 }
 
 class skin {
-public:
     std::function<void(mut painter&, u32)> button;
 }
 

@@ -1,0 +1,7 @@
+import std;
+import physics_c;   // the C target's headers, as a module
+
+namespace physics {
+    // The height of something dropped from 100 after `seconds`.
+    i32 height_after(i32 seconds);
+}

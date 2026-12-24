@@ -58,7 +58,7 @@ i32 main() {
         }
         std::println(f"a looping WAV streamed 3 s: the file, then its loop, to the sample {same}; still playing {m.playing(v)}, frames played as silence {m.stats().starved}");
         m.stop(v, 0.0);
-        _ = o.render(512);
+        o.render(512);
         m.update();
         std::println(f"  stopped: playing {m.playing(v)}");
     }

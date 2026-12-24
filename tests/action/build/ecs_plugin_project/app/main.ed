@@ -37,8 +37,8 @@ i32 main() {
         p->bring(mut later);
         std::println(f"back in the first world: {p->describe(mut w).as_str()}");
         std::println(f"back in the loaded world: {p->describe(mut later).as_str()}");
-        _ = w.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
-        _ = later.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
+        w.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
+        later.forget_code([&p](std::raw_ptr<u8> code) { return p.owns_code(code); });
     }
     std::println("both worlds outlive the plugin");
     return 0;

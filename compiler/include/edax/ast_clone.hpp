@@ -47,9 +47,16 @@ public:
     // a template, and its parameters and locals get fresh symbols.
     std::unique_ptr<FunctionDecl> function(const FunctionDecl& f);
 
+    // A copy of a declaration as the parser made it, still a template if it was one: cheaper than parsing it
+    // again. Null for what isn't copied: an annotation's `generate` and `wrap` blocks, field generators, `implement`.
+    DeclPtr decl(const Decl& d);
+
 private:
     SymbolRef ref(SymbolRef s) const;
     SymbolRef fresh(SymbolRef s);
+    AnnotationUse annotation(const AnnotationUse& a);
+    Param         param(const Param& p);
+    Check         check(const Check& c);
     StmtPtr   stmt(const Stmt& s);
     StmtPtr   stmt_inner(const Stmt& s);
     PatternPtr pattern(const Pattern& p);

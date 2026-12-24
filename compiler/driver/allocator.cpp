@@ -17,7 +17,8 @@
 
 namespace {
 
-constexpr std::size_t range_bytes = std::size_t{1} << 36;      // reserved, not used
+constexpr std::size_t most_bytes = std::size_t{1} << 36;       // the range asked for first: reserved, not used
+constexpr std::size_t least_bytes = std::size_t{1} << 30;      // the smallest one taken when that much can't be had
 constexpr std::size_t span_bytes = std::size_t{1} << 16;
 constexpr std::size_t grab_bytes = std::size_t{1} << 21;       // what a thread takes from the range at once
 constexpr std::size_t largest_small = 4096;
@@ -41,8 +42,9 @@ struct lists {
 };
 
 char*                       range = nullptr;                   // nullptr: not available
+std::size_t                 range_bytes = 0;
 char*                       range_next = nullptr;
-std::uint8_t                span_class[range_bytes / span_bytes];
+std::uint8_t                span_class[most_bytes / span_bytes];
 lists*                      idle = nullptr;
 constinit std::mutex        lock;                              // of range_next and idle
 constinit thread_local lists* mine = nullptr;
@@ -61,11 +63,19 @@ thread_local at_thread_end  ending;
 lists* take_lists() {
     std::lock_guard hold(lock);
     if (range_next == nullptr) {
-        void* got = mmap(nullptr, range_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        void* got = MAP_FAILED;
+        for (std::size_t size = most_bytes; got == MAP_FAILED && size >= least_bytes; size /= 2) {
+            range_bytes = size;
+            got = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        }
         range_next = got == MAP_FAILED ? reinterpret_cast<char*>(1) : static_cast<char*>(got);
         if (got != MAP_FAILED) {
-            range_next += (grab_bytes - reinterpret_cast<std::uintptr_t>(range_next) % grab_bytes) % grab_bytes;
+            std::size_t skipped = (grab_bytes - reinterpret_cast<std::uintptr_t>(range_next) % grab_bytes) % grab_bytes;
+            range_next += skipped;
+            range_bytes -= skipped;
             range = range_next;
+            // Most of the time a short build spends in the kernel is page faults: one for 2 MB instead of 512.
+            madvise(range, range_bytes, MADV_HUGEPAGE);
         }
     }
     lists* out = idle;

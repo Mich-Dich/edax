@@ -1,0 +1,3 @@
+// RUN: edaxc build --root=%S/plugin_host_project --out-dir=%t -Dtool=true
+// Only a plugin can link a program its plugins link: the program's code is in the program, and another program
+// would never find it. Said before anything is built.

@@ -14,7 +14,7 @@ i32 main() {
         std::trace::frame();
         std::trace::disable();
         std::println(f"recording after disable: {std::trace::enabled()}");
-        _ = w->run(2);   // not recorded
+        w->run(2);   // not recorded
     }
     // The plugin is unloaded; its names were copied before.
     c.collect();

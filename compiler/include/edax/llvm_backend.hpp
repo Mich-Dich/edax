@@ -60,6 +60,7 @@ struct CodegenOptions {
     bool        debug_info   = false;    // (the IR carries it: LlvmOptions::debug_info)
     bool        shared       = false;    // a shared library (a plugin) instead of a program
     std::string soname;                  // a shared library's: what links it looks for this name, not for a path
+    bool        exports      = false;    // a program its plugins link: its symbols are in its dynamic table (-rdynamic)
     std::string sanitize     = "none";   // the mode's sanitize() (spec 34): "none", "address", "thread"
     // Profile-guided optimization (build modes): `edaxc build --profile-generate` instruments the
     // program to write raw profiles to this pattern (`%p` is the process id); the mode's
@@ -69,6 +70,8 @@ struct CodegenOptions {
     // Hot reload of programs (dynamic libraries): the program's code goes into this image (a shared
     // library, `<name>.hot.so`) and the output is a runner that loads it.
     std::string hot_image;
+    // The process ends after this build: the LLVM modules are left to it instead of being freed.
+    bool        process_ends = false;
     // Called while the program's units are compiled (from several threads, never at once):
     // `done` of `total` units are ready. Units found in the object cache count as done at once.
     std::function<void(std::size_t done, std::size_t total)> progress;

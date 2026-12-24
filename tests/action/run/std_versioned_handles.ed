@@ -9,7 +9,6 @@ struct table {
 }
 
 class gpu_buffer {
-public:
     u32 id = 0;
     ~gpu_buffer() { std::println(f"buffer {id} destroyed"); }
 }

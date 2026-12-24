@@ -5,7 +5,7 @@ i32 main() {
     std::filesystem::path dir = std::filesystem::executable_dir() / "plugins";
     std::log::history kept = std::log::history::make(16);
     mut std::log::session log = std::log::start(std::log::options{});
-    _ = log.add(std::log::memory::make(kept), std::log::sink_options{
+    log.add(std::log::memory::make(kept), std::log::sink_options{
         .pattern = std::log::pattern::from("{level} {message}") });
     {
         mut std::plugin<api::job> w = std::plugin<api::job>::load(dir / "worker.so").expect("worker");

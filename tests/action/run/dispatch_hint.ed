@@ -19,17 +19,14 @@ struct rect : shape {
 }
 
 open class animal {
-public:
     virtual std::str sound() { return "..."; }
 }
 
 class dog : animal {
-public:
     std::str sound() override { return "woof"; }
 }
 
 class cat : animal {
-public:
     std::str sound() override { return "meow"; }
 }
 

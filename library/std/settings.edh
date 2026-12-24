@@ -54,6 +54,9 @@ namespace std::settings {
         f64                                         max = 0.0;
         bool                                        whole = false;
         std::darray<std::string>                    choices = default;
+        // why the field can't be used on this machine ("": it can): a settings window shows it switched off and
+        // says why. The kept value stays as it is, so a file shared with another machine keeps what that one set
+        std::string                                 unavailable = default;
     }
 
     // A registered settings struct, its value kept as std::archive bytes
@@ -106,6 +109,12 @@ namespace std::settings {
         // Sets kept field `field` of entry `i` from `text` (as the file writes it; left as it is when it doesn't read) and
         // saves
         void set_field_text(usize i, usize field, std::str text) mut;
+
+        // Says that the kept field `field` of T can't be used on this machine and why ("": it can again): for what
+        // needs hardware that isn't there. Nothing is written to the file, and `get` still returns the kept value:
+        // the code that reads the setting leaves the feature off itself
+        template<type T>
+        void set_unavailable(std::str field, std::str why) mut;
 
         // For add: puts `entry` in (replacing one of its type), its value from the file's lines when they are there
         void insert(std::settings::entry entry) mut;

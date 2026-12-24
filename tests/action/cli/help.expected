@@ -36,6 +36,10 @@ commands:
   complete <file> <line>:<column> [--stdin] [--root=DIR]
                         the names that fit at that place, one per line: name, kind, declaration,
                         doc, separated by tabs (editors' suggestions; --stdin: the file's text)
+  fix --shorten-names <file> [--min-uses=N] [--dry-run]
+                        give each namespace the file writes out in full at least N times (3) a
+                        file-local alias after the imports and use it: GLT::render::transform
+                        becomes render::transform with 'namespace render = GLT::render;'
   pack <folder> <archive> [--exclude=GLOB]...
                         pack the files of a folder into one archive that std::filesystem::archive
                         reads (build.ed: g.add_archive)

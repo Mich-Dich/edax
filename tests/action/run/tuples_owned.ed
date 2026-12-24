@@ -2,7 +2,6 @@
 // Tuples owning values: drops, clones, destructuring with _ (tuples and list literals).
 import std;
 class noisy {
-public:
     u32 id;
     ~noisy() { std::println(f"drop {this.id}"); }
 }

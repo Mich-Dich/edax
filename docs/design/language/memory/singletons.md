@@ -132,6 +132,9 @@ std::build::target plugin = g.add_plugin(std::build::edax_target{ .name = "tools
 g.link(app, core);
 g.link(plugin, core);           // core::rename("...") in the plugin changes the program's state
 ```
+The same holds without a library, when the plugin links the program itself (`g.add_plugin_host`, see
+[A program its plugins link](../../stdlib/system/dynamic-libraries.md)): the singletons of the program's modules are the
+program's, and every plugin uses those.
 The rule stays the same: **code may not touch a field that its caller holds.** No binary sees the bodies of the others, so each keeps two inferred lists: which fields it holds while it calls something that another binary may implement (an interface or virtual method, a callable value, a `@std::runs_kept` method), and which fields its own code touches when it is called that way. They are compared at three points:
 
 | When | What is compared | Error |

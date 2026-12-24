@@ -6,6 +6,7 @@ A program can use code from shared libraries in three ways:
 |---|---|---|---|
 | **Shared library** | When the program starts, by the OS | `g.add_shared_library(...)` of an `edax_target` or a `c_target`, then `g.link` | Ordinary imports and calls, as for a static library |
 | **Edax plugin** | At run time, chosen by the program | `g.add_plugin(...)` | `std::plugin_library`: its exported constants and functions; `std::plugin<I>`: an object implementing an interface `I` |
+| **The program itself, for its plugins** | It is the program | `g.add_plugin_host(...)` for the program, then `g.link(plugin, program)` | The plugin imports the program's modules and calls them: the code and state of the program that loaded it (see "A program its plugins link") |
 | **C library** | At run time, chosen by the program | Nothing (any C shared library) | `std::c_library`: named C functions, called in `unsafe` |
 | **Hot-reloaded program** | The program's own code: loaded by a small runner, loaded again on each rebuild | `g.hot_reload(t)` | Nothing: the program is written as usual (see "Hot reload of programs") |
 
@@ -119,6 +120,22 @@ g.link(app, core);              // app imports core's modules; their code is in 
 - std's own singletons are per copy by design (a plugin may have them, unlike singletons of the program's modules). `std::trace`'s joins the process's one recording when the plugin is loaded, and `~std::plugin_library` hands the texts of not yet collected records over before it unloads the library (see [Tracing](tracing.md)).
 - With shared libraries in the program, whole-program devirtualization is off (the library's code doesn't know the program's classes).
 - A failed entry check of a library function names the caller's line for calls inside the library; for calls from a program it names the function only.
+
+### A program its plugins link
+```edax
+std::build::target engine = g.add_plugin_host(std::build::edax_target{ .name = "engine", .root = "src/main.ed", .modules = "src" });
+std::build::target tools  = g.add_plugin(std::build::edax_target{ .name = "tools", .root = "tools/tools.ed" });
+g.link(tools, engine);          // tools imports engine's modules; their code and state are the program's
+```
+- `g.add_plugin_host` makes a program like `g.add_executable`'s, with `main`. Its modules are those in the directory of its `.root` (and below), as a shared Edax library's; the root file itself is the program's own. No library is built: the program is one file.
+- A plugin that links it (`g.link(plugin, host)`) doesn't get a copy of those modules. It calls the program's code and uses the program's state, singletons included, so there is one of each for the program and all its plugins. This is what `-rdynamic` gives a C++ program whose plugins use its symbols.
+- The plugin finds the program's symbols when the program loads it. Nothing of the program is linked into the plugin and the plugin doesn't name a file it needs, so **only this program can load it**; any other program gets `std::plugin_error::not_found`, and the loader says which symbol is missing.
+- A module is in the program when the program imports it, directly or through its other modules. A plugin that imports a module of the program's directory which the program itself never imports can't be loaded (a symbol is missing): keep a list of imports in the root for the modules only plugins use.
+- **Only plugins can link it.** A second program or a test that needs the same modules imports them and compiles them in (`g.import_modules`); linking the host from one is an error before anything is built.
+- A plugin is built without its host: building a plugin project never rebuilds the program it links, also not a host of another project (`g.target_of`). The program is built when it is asked for; `g.depends_on(host, plugin)` builds the plugins with it.
+- What holds for a shared Edax library holds here: everything that isn't generic is the program's (functions, methods, `static` variables, vtables, type ids), generic code is made where it is used, each side has its own copy of the standard library, whole-program devirtualization and link-time optimization across the whole program are off for the host, and the rule for state held across calls (E4235, `state_conflict` when loading) is checked the same way.
+- When to take which: a shared Edax library when several programs share the code (an editor and a player that both load the plugins); a plugin host when there is one program.
+- Linux only for now (the program's symbols are put into its dynamic symbol table).
 
 ### C libraries: `std::c_library`
 ```edax

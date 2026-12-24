@@ -16,7 +16,7 @@ void main() {
     std::darray<std::filesystem::path> first = w.wait(1000);
     for (std::filesystem::path& p : first) { std::println(f"changed {p.file_name()}"); }
     _ = std::filesystem::create_directories(dir / "sub");
-    _ = w.wait(200);
+    w.wait(200);
     {
         mut std::file g = std::file::create(dir / "sub" / "b.txt").expect("create");
         _ = g.write("x");

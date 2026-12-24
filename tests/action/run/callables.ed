@@ -3,7 +3,6 @@
 // (a lambda without captures as a plain function pointer), spec 18.
 import std;
 class button {
-public:
     std::function<void(u32)> on_click;
     void click(u32 times) { this.on_click(times); }
 }

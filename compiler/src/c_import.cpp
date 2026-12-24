@@ -658,7 +658,7 @@ private:
         return lhs;
     }
     // `sizeof(T)` for numbers and pointers (LP64), as array lengths in system headers use it.
-    std::int64_t size_of(const CTypePtr& t, const std::map<std::string, CTypePtr>& typedefs) const {
+    std::int64_t size_of(const CTypePtr& t, const std::map<std::string, CTypePtr>& names) const {
         switch (t->kind) {
         case CType::Kind::builtin: {
             const std::string& n = t->name;
@@ -672,9 +672,9 @@ private:
                 return base == "i32" || base == "u32" ? 4 : 8;
             }
             return 4;
-        case CType::Kind::array: return static_cast<std::int64_t>(t->count) * size_of(t->inner, typedefs);
+        case CType::Kind::array: return static_cast<std::int64_t>(t->count) * size_of(t->inner, names);
         case CType::Kind::named:
-            if (auto it = typedefs.find(t->name); it != typedefs.end()) return size_of(it->second, typedefs);
+            if (auto it = names.find(t->name); it != names.end()) return size_of(it->second, names);
             throw Bail{};
         default: throw Bail{};
         }

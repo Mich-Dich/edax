@@ -23,7 +23,7 @@ void main() {
     list.shadow(card, 12.0, dark.elevation(2), dark.colors.shadow);
     list.fill(card, dark.colors.surface, 12.0);
     list.stroke(card, dark.colors.border, 12.0, 1.0);
-    _ = list.text(mut fonts, ui::vec2{ .x = 20.0, .y = 20.0 }, "Hi", body);
+    list.text(mut fonts, ui::vec2{ .x = 20.0, .y = 20.0 }, "Hi", body);
     list.push_clip(ui::rect{ .x = 0.0, .y = 0.0, .width = 50.0, .height = 50.0 });
     list.circle(ui::vec2{ .x = 25.0, .y = 25.0 }, 10.0, dark.colors.primary);
     list.pop_clip();

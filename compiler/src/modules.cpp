@@ -2,13 +2,18 @@
 
 #include "edax/ast_printer.hpp"
 #include "edax/graphics_registry.hpp"
+#include "edax/jobs.hpp"
 #include "edax/lexer.hpp"
 #include "edax/parser.hpp"
 #include "edax/std_library.hpp"
 
+#include <algorithm>
+#include <atomic>
 #include <filesystem>
 #include <format>
+#include <functional>
 #include <map>
+#include <numeric>
 #include <cstdlib>
 #include <fstream>
 #include <mutex>
@@ -136,20 +141,32 @@ private:
         parse_into(module, *id, is_header);
     }
 
-    void parse_into(sema::Module& module, FileId id_value, bool is_header) {
-        std::optional<FileId> id = id_value;
-        sema::ModuleFile file{*id, {}};
-        file.ast.file = *id;
-        std::size_t errors_before = diags_.error_count();
-        std::vector<Token> tokens = tokenize(sources_.file(*id), *id, diags_);
-        if (diags_.error_count() == errors_before) {
+    struct Parsed {
+        std::vector<Token> tokens;
+        sema::ModuleFile   file;
+    };
+
+    Parsed parse_file(FileId id, DiagnosticEngine& diags) const {
+        const SourceFile& source = sources_.file(id);
+        Parsed            out;
+        out.file.id       = id;
+        out.file.ast.file = id;
+        std::size_t errors_before = diags.error_count();
+        out.tokens = tokenize(source, id, diags);
+        if (diags.error_count() == errors_before) {
             // The library's bodies wait for their first use (parse_library): most of it is unused.
-            bool library = sources_.file(*id).path().starts_with("<std>/");
-            file.ast = library ? parse_library(sources_.file(*id), *id, tokens, diags_) : parse(sources_.file(*id), *id, tokens, diags_);
+            bool library = source.path().starts_with("<std>/");
+            out.file.ast = library ? parse_library(source, id, out.tokens, diags) : parse(source, id, out.tokens, diags);
         }
-        program_.file_tokens[*id] = std::move(tokens);
-        (is_header ? module.header : module.source) = std::move(file);
+        return out;
     }
+
+    void keep(sema::Module& module, Parsed parsed, bool is_header) {
+        program_.file_tokens[parsed.file.id] = std::move(parsed.tokens);
+        (is_header ? module.header : module.source) = std::move(parsed.file);
+    }
+
+    void parse_into(sema::Module& module, FileId id, bool is_header) { keep(module, parse_file(id, diags_), is_header); }
 
     static std::vector<const ast::ImportDecl*> imports_of(const std::optional<sema::ModuleFile>& file) {
         std::vector<const ast::ImportDecl*> out;
@@ -231,6 +248,8 @@ private:
         if (name == "std::ui::vulkan") return {"std::ui::vulkan", "ui::vulkan::"};
         // The node editor, for programs that name it.
         if (name == "std::ui::nodes") return {"std::ui::nodes", "std::graph::editor"};
+        // The retained widgets (trees, designs), for programs that name them, also through `namespace ui = std::ui;`.
+        if (name == "std::ui::retained") return {"std::ui::retained", "ui::retained::"};
         // The sound widgets (meters, waveforms), for programs that name them; they bring std::audio.
         if (name == "std::ui::audio") return {"std::ui::audio"};
         // std::geometry (mesh bounds and statistics) is built on std::math: naming it brings both.
@@ -238,12 +257,13 @@ private:
         if (name == "std::image" || name == "std::text::font") return {name, "std::ui", "std::settings", "std::graph::"};
         if (name == "std::geometry") return {name};
         // Easing curves, noise and packed formats, for programs that name std::math (std::ui alone doesn't need them).
-        if (name == "std::math::ease" || name == "std::math::noise" || name == "std::math::pack") return {"std::math"};
+        if (name == "std::math::ease") return {"std::math", "std::ui::retained", "ui::retained::"};   // the widgets' animations
+        if (name == "std::math::noise" || name == "std::math::pack") return {"std::math"};
         // Readers of small text formats (the scanner, values, blocks); the modules built on them bring it.
         if (name == "std::text::scan") {
             return {"std::text::scanner", "std::text::problem", "std::text::value", "std::text::block", "std::text::entry", "std::text::read_blocks",
                     "std::text::write_blocks", "std::text::uncommented", "std::text::quoted", "std::text::unquoted", "std::text::words",
-                    "std::text::is_word", "std::text::is_number_start", "std::graph::"};
+                    "std::text::is_word", "std::text::is_number_start", "std::graph::", "std::ui::retained", "ui::retained::"};
         }
         // Where each thread's pass goes (lanes of named parts), for programs that name it.
         if (name == "std::timing") return {"std::timing"};
@@ -367,16 +387,18 @@ private:
     // Loads the on-demand std modules that some loaded file names.
     void load_named_std() {
         if (!program_.std_module) return;
+        std::vector<const StdModule*> named;
         for (const StdModule& m : std_modules()) {
             if (!on_demand(m.name) || program_.modules.count(std::string(m.name))) continue;
-            if (wanted(m.name)) add_std_module(m);
+            if (wanted(m.name)) named.push_back(&m);
         }
         // The modules made from the Khronos registries (graphics_registry.cpp), made the first time
         // a program names them.
         for (std::string_view name : {std::string_view("std::graphics::opengl"), std::string_view("std::graphics::vulkan")}) {
             if (program_.modules.count(std::string(name)) || !wanted(name)) continue;
-            if (const StdModule* m = generated_std_module(name)) add_std_module(*m);
+            if (const StdModule* m = generated_std_module(name)) named.push_back(m);
         }
+        add_std_modules(named);
     }
 
     // The generated module of a registry: from the disk cache when this edaxc made it before
@@ -456,8 +478,8 @@ private:
             it = made.emplace(std::string(name), std::move(m)).first;
             Made& stored = it->second;
             stored.module = StdModule{vulkan ? "std::graphics::vulkan" : "std::graphics::opengl",
-                                      vulkan ? "<std>/graphics/vulkan.edh" : "<std>/graphics/opengl.edh", stored.text.header,
-                                      vulkan ? "<std>/graphics/vulkan.ed" : "<std>/graphics/opengl.ed", stored.text.source};
+                                      vulkan ? "<std>/graphics/vulkan.edh" : "<std>/graphics/opengl.edh", std::string_view(stored.text.header),
+                                      vulkan ? "<std>/graphics/vulkan.ed" : "<std>/graphics/opengl.ed", std::string_view(stored.text.source)};
         }
         if (!it->second.error.empty()) {
             diags_.report(DiagCode::E3001, Span{}, std::format("cannot make module '{}': {}", name, it->second.error),
@@ -467,32 +489,51 @@ private:
         return &it->second.module;
     }
 
-    void add_std_module(const StdModule& m) {
-        auto module  = std::make_unique<sema::Module>();
-        module->name = std::string(m.name);
-        module->project = "std";
-        parse_into(*module, sources_.add(std::string(m.header_path), std::string(m.header_text)), true);
-        parse_into(*module, sources_.add(std::string(m.source_path), std::string(m.source_text)), false);
-        module->header_imports_std = module->source_imports_std = true;
-        state_[module->name] = State::done;
-        program_.modules.emplace(module->name, std::move(module));
+    // Loads modules of the standard library, whose files are parsed at the same time.
+    void add_std_modules(const std::vector<const StdModule*>& wanted_modules) {
+        struct File {
+            sema::Module*    module;
+            FileId           id;
+            bool             is_header;
+            Parsed           parsed;
+            DiagnosticEngine diags;
+        };
+        std::vector<File> files;
+        for (const StdModule* m : wanted_modules) {
+            auto module     = std::make_unique<sema::Module>();
+            module->name    = std::string(m->name);
+            module->project = "std";
+            module->header_imports_std = module->source_imports_std = true;   // `std::` names, from every std module
+            files.push_back({module.get(), sources_.add_lasting(std::string(m->header_path), m->header_text.get()), true, {}, {}});
+            files.push_back({module.get(), sources_.add_lasting(std::string(m->source_path), m->source_text.get()), false, {}, {}});
+            if (m->name == "std") program_.std_module = module.get();
+            state_[module->name] = State::done;
+            program_.modules.emplace(module->name, std::move(module));
+        }
+        std::vector<std::size_t> largest_first(files.size());
+        std::iota(largest_first.begin(), largest_first.end(), std::size_t{0});
+        std::ranges::sort(largest_first, std::greater{}, [&](std::size_t i) { return sources_.file(files[i].id).text().size(); });
+        std::atomic<std::size_t> next{0};
+        jobs::parallel_for(std::min<std::size_t>(files.size(), 8), [&](std::size_t) {
+            for (std::size_t i; (i = next.fetch_add(1)) < files.size();) {
+                File& f  = files[largest_first[i]];
+                f.parsed = parse_file(f.id, f.diags);
+            }
+        });
+        for (File& f : files) {
+            for (const Diagnostic& d : f.diags.all()) diags_.add(d);
+            keep(*f.module, std::move(f.parsed), f.is_header);
+        }
     }
 
     // The standard library is built into edaxc (library/std/std.edh) and loaded once.
     void load_std() {
         if (program_.std_module) return;
+        std::vector<const StdModule*> always;
         for (const StdModule& m : std_modules()) {
-            if (on_demand(m.name)) continue;
-            auto module  = std::make_unique<sema::Module>();
-            module->name = std::string(m.name);
-            module->project = "std";
-            parse_into(*module, sources_.add(std::string(m.header_path), std::string(m.header_text)), true);
-            parse_into(*module, sources_.add(std::string(m.source_path), std::string(m.source_text)), false);
-            module->header_imports_std = module->source_imports_std = true;   // `std::` names, from every std module
-            if (m.name == "std") program_.std_module = module.get();
-            state_[module->name] = State::done;
-            program_.modules.emplace(module->name, std::move(module));
+            if (!on_demand(m.name)) always.push_back(&m);
         }
+        add_std_modules(always);
     }
 
     std::shared_ptr<const ModuleContext> context_for(const sema::Module& module) const {

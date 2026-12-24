@@ -116,8 +116,8 @@ i32 main() {
         f.finish();
     }
     // A frame of the real window again (the one above is another window: its call site differs).
-    _ = frame(mut ctx, std::audio::meter{}, tone, frame_input(0.016));
-    _ = frame(mut ctx, std::audio::meter{}, tone, click_at(lamp, true, true, false));
+    frame(mut ctx, std::audio::meter{}, tone, frame_input(0.016));
+    frame(mut ctx, std::audio::meter{}, tone, click_at(lamp, true, true, false));
     shown c = frame(mut ctx, std::audio::meter{}, tone, click_at(lamp, false, false, true));
     std::println(f"after the click: clipped {c.reading.clipped}");
     shown d = frame(mut ctx, std::audio::meter{}, tone, click_at(wave, true, true, false));

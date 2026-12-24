@@ -3993,7 +3993,7 @@ namespace std::ui::immediate {
                 bool at_right = right_aligned<ft>();
                 f32 text_x = if (at_right && used + 2.0 * pad <= cell.width) { cell.right() - pad - used } else { cell.x + pad };
                 s.ctx.layers[s.layer_index].list.push_clip(cell);
-                _ = s.ctx.layers[s.layer_index].list.text(mut s.ctx.faces, std::ui::vec2{ .x = text_x.round(), .y = cell.y + ((header_height - line) * 0.5).round() }, title.as_str(), shown);
+                s.ctx.layers[s.layer_index].list.text(mut s.ctx.faces, std::ui::vec2{ .x = text_x.round(), .y = cell.y + ((header_height - line) * 0.5).round() }, title.as_str(), shown);
                 if (sorted_here) {
                     f32 ax = if (at_right) { text_x - arrow - 3.0 } else { text_x + used + 3.0 };
                     std::ui::rect mark = std::ui::rect{ .x = ax.round(), .y = (cell.y + (header_height - arrow) * 0.5).round(), .width = arrow, .height = arrow };
@@ -4069,7 +4069,7 @@ namespace std::ui::immediate {
                         std::string text = shortened(mut s.ctx.faces, cell_text<ft>(f.get(rows[index])), cell_style, cell.width - 2.0 * pad);
                         f32 x = if compile_time (right_aligned<ft>()) { cell.right() - pad - s.ctx.faces.measure(text.as_str(), cell_style).x } else { cell.x + pad };
                         s.ctx.layers[s.layer_index].list.push_clip(cell);
-                        _ = s.ctx.layers[s.layer_index].list.text(mut s.ctx.faces, std::ui::vec2{ .x = x.round(), .y = cell.y + ((row_height - line) * 0.5).round() }, text.as_str(), cell_style);
+                        s.ctx.layers[s.layer_index].list.text(mut s.ctx.faces, std::ui::vec2{ .x = x.round(), .y = cell.y + ((row_height - line) * 0.5).round() }, text.as_str(), cell_style);
                         s.ctx.layers[s.layer_index].list.pop_clip();
                     }
                     c += 1;

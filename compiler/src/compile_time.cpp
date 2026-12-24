@@ -1422,6 +1422,33 @@ struct Evaluator::Impl {
         return out;
     }
 
+    // Whether `e` certainly has no answer yet: it first asks something about a template parameter
+    // (`std::implements<T, ...>()` in a template). The checker asks that in every template, and
+    // finding out through `unknown()` costs an exception.
+    bool asks_about_parameter(const Expr& e, const Symbol* function) {
+        if (e.constant) return false;
+        if (e.kind == ExprKind::binary) return asks_about_parameter(*e.as<BinaryExpr>().lhs, function);
+        if (e.kind == ExprKind::unary) return asks_about_parameter(*e.as<UnaryExpr>().operand, function);
+        if (e.kind != ExprKind::call) return false;
+        const auto& c    = e.as<CallExpr>();
+        std::string name = builtin_name(c);
+        bool concrete = name == "implements" || name == "is_plain_bits" || name == "meta::must_consume" || name == "meta::is_view" ||
+                        name == "meta::result_of";   // these have no answer for a template parameter itself
+        bool pair     = name == "implements" || name == "is_same";
+        if (!concrete && !pair && name != "is_integer" && name != "is_float" && name != "type_name" && name != "size_of" &&
+            name != "align_of" && name != "meta::type_id" && name != "meta::layout_hash" && name != "meta::fields") {
+            return false;
+        }
+        const auto& args  = c.callee->as<PathExpr>().path.segments.back().template_args;
+        auto        known = [&](std::size_t i) -> const Type* {   // null: not yet
+            if (i >= args.size() || !args[i].type) return nullptr;
+            const Type* t = function ? tc.lower(*args[i].type, sema::substitution_of(function)) : hooks.lower(*args[i].type);
+            return t && !t->is_unknown() ? t : nullptr;
+        };
+        const Type* t = known(0);
+        return !t || (concrete && t->is(Kind::type_param)) || (pair && !known(1));
+    }
+
     Value call(const CallExpr& c) {
         if (std::string b = builtin_name(c); !b.empty()) return builtin(c, b);
         if (std::string r = raw_intrinsic(c); r == "bit_cast") return bit_cast(c);
@@ -2407,10 +2434,11 @@ struct Evaluator::Impl {
             return v;
         };
         if (n == "add_executable" || n == "add_library" || n == "add_test" || n == "add_c_library" || n == "add_shared_library" ||
-            n == "add_plugin") {
+            n == "add_plugin" || n == "add_plugin_host") {
             BuildTarget t;
             t.generated_dir = (std::filesystem::path(g->out_dir) / "gen").string();
-            t.kind = n == "add_executable" ? BuildTarget::Kind::executable
+            t.plugin_host   = n == "add_plugin_host";   // a program, and what its plugins link
+            t.kind = n == "add_executable" || n == "add_plugin_host" ? BuildTarget::Kind::executable
                    : n == "add_library"    ? BuildTarget::Kind::library
                    : n == "add_test"       ? BuildTarget::Kind::test
                    : n == "add_plugin"     ? BuildTarget::Kind::plugin
@@ -4465,7 +4493,8 @@ std::shared_ptr<const Value> Evaluator::mode_setting(const Symbol* mode_class, c
 }
 
 std::shared_ptr<const Value> Evaluator::evaluate_in(const Expr& e, std::string_view why, Context context) {
-    unknown_ = false;
+    unknown_ = impl_->asks_about_parameter(e, context.function);
+    if (unknown_) return nullptr;
     std::vector<Impl::Frame> saved_frames = std::move(impl_->frames);
     std::string saved_why       = std::move(impl_->why);
     bool        saved_quiet     = impl_->quiet;

@@ -8,7 +8,7 @@ i32 main() {
     {
         mut std::log::session log = std::log::start(std::log::options{ .queue_capacity = 256 });
         std::file out = std::file::create(p).expect("create");
-        _ = log.add(std::log::writer_sink::make(move out, std::log::writer_options{ .banners = false }),
+        log.add(std::log::writer_sink::make(move out, std::log::writer_options{ .banners = false }),
                     std::log::sink_options{ .pattern = std::log::pattern{ .text = "{message}" } });
         mut std::darray<std::thread::handle<void>> workers = default;
         for (u32 t : 1..3) {

@@ -71,9 +71,9 @@ TEST_CASE("resolve: overloads by parameter types") {
 
 TEST_CASE("resolve: header and source merge into one symbol") {
     Project p({{"main.ed", "import lib;\nvoid main() { u32 x = lib::f(1); }\n"},
-               {"lib.edh", "namespace lib {\nu32 f(u32 x);\nclass c {\npublic:\n    u32 get();\n}\n}\n"},
-               {"lib.ed", "namespace lib {\nu32 f(u32 x) { return x; }\nclass c {\npublic:\n    u32 get() { return this.v; }\n"
-                             "private:\n    u32 v = 0;\n}\n}\n"}});
+               {"lib.edh", "namespace lib {\nu32 f(u32 x);\nclass c {\n    u32 get();\n}\n}\n"},
+               {"lib.ed", "namespace lib {\nu32 f(u32 x) { return x; }\nclass c {\n    u32 get() { return this.v; }\n"
+                             "    u32 v = 0;\n}\n}\n"}});
     REQUIRE_EQ(p.codes(), std::string());
     sema::Module& lib = p.module("lib");
     REQUIRE_EQ(lib.items.at("lib::f").size(), 1u);
@@ -91,8 +91,8 @@ TEST_CASE("resolve: header and source merge into one symbol") {
 
 TEST_CASE("resolve: layout is header fields, then private fields in source order") {
     Project p({{"main.ed", "import lib;\nvoid main() { }\n"},
-               {"lib.edh", "class c {\npublic:\n    u32 a = 0;\n    u32 b = 0;\n}\n"},
-               {"lib.ed", "class c {\nprivate:\n    u32 z = 0;\n    u32 y = 0;\n}\n"}});
+               {"lib.edh", "class c {\n    u32 a = 0;\n    u32 b = 0;\n}\n"},
+               {"lib.ed", "class c {\n    u32 z = 0;\n    u32 y = 0;\n}\n"}});
     REQUIRE_EQ(p.codes(), std::string());
     CHECK(p.symbols("lib").find("layout: a b z y") != std::string::npos);
 }
@@ -133,9 +133,9 @@ TEST_CASE("resolve: this.") {
 }
 
 TEST_CASE("resolve: inherited members are found through 'this.'") {
-    CHECK_EQ(codes_of("open class a {\npublic:\n    u32 v = 0;\n}\nclass b : a {\npublic:\n    u32 get() { return this.v; }\n}\n"),
+    CHECK_EQ(codes_of("open class a {\n    u32 v = 0;\n}\nclass b : a {\n    u32 get() { return this.v; }\n}\n"),
              std::string());
-    CHECK_EQ(codes_of("open class a {\npublic:\n    u32 v = 0;\n}\nclass b : a {\npublic:\n    u32 get() { return v; }\n}\n"),
+    CHECK_EQ(codes_of("open class a {\n    u32 v = 0;\n}\nclass b : a {\n    u32 get() { return v; }\n}\n"),
              std::string());
 }
 
@@ -157,5 +157,5 @@ TEST_CASE("resolve: hierarchy rules") {
     CHECK_EQ(codes_of("interface i { u32 f(); }\nstruct s : i { u32 f() override { return 0; } }"), std::string());
     CHECK_EQ(codes_of("interface i { u32 f(); }\nstruct s : i { u32 f() { return 0; } }"), std::string("E3044"));
     CHECK_EQ(codes_of("struct s { u32 f() override { return 0; } }"), std::string("E3043"));
-    CHECK_EQ(codes_of("open class a {\npublic:\n    virtual u32 f() abstract;\n}\nclass b : a { }"), std::string("E3045"));
+    CHECK_EQ(codes_of("open class a {\n    virtual u32 f() abstract;\n}\nclass b : a { }"), std::string("E3045"));
 }

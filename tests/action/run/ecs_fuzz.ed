@@ -50,7 +50,6 @@ big big_of(u64 n) {
 }
 
 class fuzzer {
-public:
     ecs::world w = ecs::world::make();
     std::darray<record> model = default;
     rng r = default;
@@ -86,7 +85,7 @@ public:
             usize parent = cast::truncate<usize>(p);
             mut usize at = 0;
             while (this.model[parent].kids[at] != i) { at += 1; }
-            _ = this.model[parent].kids.remove(at);
+            this.model[parent].kids.remove(at);
             this.model[i].parent = -1;
         }
     }
@@ -263,7 +262,7 @@ public:
             if (what < 3) {
                 usize i = this.new_record();
                 if (what == 0) {
-                    _ = cmd.spawn(uid{ .v = cast<u64>(i) }, health{ .v = cast::truncate<i32>(v) });
+                    cmd.spawn(uid{ .v = cast<u64>(i) }, health{ .v = cast::truncate<i32>(v) });
                     this.model[i].has_health = true;
                     this.model[i].health = cast::truncate<i32>(v);
                 } else if (what == 1) {

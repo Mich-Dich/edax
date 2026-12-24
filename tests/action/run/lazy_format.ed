@@ -30,7 +30,7 @@ u32 main() {
     maybe(true, "a plain literal");
     mut std::log::session logs = std::log::start(std::log::options{});
     std::log::history h = std::log::history::make(8);
-    _ = logs.add(std::log::memory::make(h), std::log::sink_options{
+    logs.add(std::log::memory::make(h), std::log::sink_options{
         .min_level = std::log::level::warn,
         .pattern = std::log::pattern::from("{message}"),
     });

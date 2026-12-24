@@ -93,8 +93,8 @@ TEST_CASE("parser: prefix operators") {
     CHECK_EQ(expr("-a * b"), std::string("(* (- (path a)) (path b))"));
     CHECK_EQ(expr("!~x"), std::string("(! (~ (path x)))"));
     CHECK_EQ(expr("*p"), std::string("(deref (path p))"));
-    CHECK_EQ(expr("&x"), std::string("(addr (path x))"));
-    CHECK_EQ(expr("mut &x"), std::string("(addr-mut (path x))"));
+    CHECK_EQ(expr("&x"), std::string("error E2041"));   // an address is std::raw::address_of(x)
+    CHECK_EQ(expr("mut &x"), std::string("error E2041"));
     CHECK_EQ(expr("move s"), std::string("(move (path s))"));
     CHECK_EQ(expr("f(mut v)"), std::string("(call (path f) (mut (path v)))"));
 }
@@ -228,8 +228,11 @@ TEST_CASE("parser: declaration errors") {
 }
 
 TEST_CASE("parser: class members get their access section") {
-    Parsed p("class c { public: u32 get(); private: u32 v = 0; }");
-    CHECK_EQ(p.dump(), std::string("(class c (public fn get -> u32) (private field v : u32 (int 0)))\n"));
+    Parsed p("class c { u32 get(); protected: u32 v = 0; public: u32 w = 0; }");
+    CHECK_EQ(p.codes(), std::string());
+    CHECK_EQ(p.dump(), std::string("(class c (fn get -> u32) (protected field v : u32 (int 0)) (public field w : u32 (int 0)))\n"));
+    CHECK_EQ(Parsed("class c { public: u32 v = 0; }").codes(), std::string("E2021"));
+    CHECK_EQ(Parsed("class c { private: u32 v = 0; }").codes(), std::string("E2021"));
 }
 
 TEST_CASE("parser: doc comments attach to the next declaration") {

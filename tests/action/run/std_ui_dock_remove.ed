@@ -38,11 +38,11 @@ std::exit_code main() {
     ws.restrict("Rock view", "rock");
     ws.restrict("Rock details", "rock");
     ws.edit().activate("Rock editor");
-    _ = frame_of(mut ctx, mut ws, at(ui::vec2{}), true);
+    frame_of(mut ctx, mut ws, at(ui::vec2{}), true);
     // a press in the rock editor's details: its stack has the focus
     ui::vec2 inside = ui::vec2{ .x = 1100.0, .y = 400.0 };
-    _ = frame_of(mut ctx, mut ws, ui::input{ .cursor = inside, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 }, true);
-    _ = frame_of(mut ctx, mut ws, ui::input{ .cursor = inside, .mouse_released = true, .dt = 0.016 }, true);
+    frame_of(mut ctx, mut ws, ui::input{ .cursor = inside, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 }, true);
+    frame_of(mut ctx, mut ws, ui::input{ .cursor = inside, .mouse_released = true, .dt = 0.016 }, true);
     std::println(f"before: nested {ws.nested.length()}, focus in [{ws.focused_window().as_str()}]");
     // the mesh editor closes
     ws.edit().remove("Mesh editor");

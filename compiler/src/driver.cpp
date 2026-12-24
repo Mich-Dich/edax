@@ -542,20 +542,20 @@ void dump_tokens(std::ostream& out, const SourceFile& file, const std::vector<To
         std::string line = std::format("{:<8}{:<24}{}", pos, token_kind_name(t.kind), t.text);
         switch (t.kind) {
         case TokenKind::int_literal:
-            line += std::format("  value={}", to_string(t.int_value));
+            line += std::format("  value={}", to_string(t.int_value()));
             break;
         case TokenKind::char_literal:
         case TokenKind::string_literal:
         case TokenKind::raw_string_literal:
         case TokenKind::format_string_literal:
         case TokenKind::doc_comment:
-            line += std::format("  value=\"{}\"", escape_for_display(t.value));
+            line += std::format("  value=\"{}\"", escape_for_display(t.value()));
             break;
         default:
             break;
         }
-        if (!t.suffix.empty()) {
-            line += std::format("  suffix={}", t.suffix);
+        if (!t.suffix().empty()) {
+            line += std::format("  suffix={}", t.suffix());
         }
         while (!line.empty() && line.back() == ' ') {
             line.pop_back();
@@ -880,6 +880,16 @@ void set_profile_options(CodegenOptions& codegen, const Options& opts, const std
     }
 }
 
+// When the process ends right after: takes the program's memory out of the way of its destructors, whose
+// work (every node of the syntax trees) would be for nothing.
+struct LeftToTheProcess {
+    sema::Program& program;
+    bool           leave;
+    ~LeftToTheProcess() {
+        if (leave) static_cast<void>(new sema::Program(std::move(program)));
+    }
+};
+
 ExitCode run_backend(const Options& opts, sema::Program& program, SourceManager& sources, DiagnosticEngine& diags,
                           DriverStreams& s) {
     auto setting = [&](const char* name) {
@@ -932,6 +942,7 @@ ExitCode run_backend(const Options& opts, sema::Program& program, SourceManager&
     if (codegen.sanitize != "none") linker += " -fsanitize=" + codegen.sanitize;
     set_profile_options(codegen, opts, exe, setting("profile_guided"), input.parent_path());
     if (hot) codegen.hot_image = exe.string() + ".hot.so";
+    codegen.process_ends = s.process_ends;
     if (!build_executable(generated, exe.string(), linker, error, codegen)) {
         if (error.starts_with("the linker")) {
             s.err << std::format("edaxc: error: {}\n", error);
@@ -1481,6 +1492,7 @@ ExitCode run_frontend(const Options& opts, DriverStreams& s) {
     }
     sema::Program program = load_program(input, [&] { LoadOptions o; o.root = opts.root; o.hot_reload = hot_asked; o.modules = file_module_roots(opts, input); return o; }(), sources, diags);
     program.hot_reload_asked = hot_asked;
+    LeftToTheProcess left{program, s.process_ends};
     bool resolved = false;
     bool typed    = false;
     if (!diags.has_errors() && opts.stop_after >= Phase::resolve) {
@@ -1674,6 +1686,7 @@ using FrontEnds = std::counting_semaphore<4096>;
 // (`core` in its own, `core:core` as a dependency).
 std::string library_name(const std::string& target) { return target.substr(target.rfind(':') + 1); }
 
+
 // What a binary holds and touches of the state in shared libraries (Program::EffectRow), kept next to its
 // stamp: a target that is up to date is compared too.
 std::filesystem::path effects_file_of(const std::filesystem::path& binary) {
@@ -1799,6 +1812,7 @@ std::string build_edax_target(const Options& opts, const std::filesystem::path& 
     // built the same way (mode, settings, libraries, linker, this edaxc).
     bool     plugin   = t.kind == ct::BuildTarget::Kind::plugin;
     bool     shared_library = t.kind == ct::BuildTarget::Kind::library && t.shared;
+    bool     plugin_host    = t.kind == ct::BuildTarget::Kind::executable && t.plugin_host;
     fs::path bin_dir  = !t.output_path.empty() ? fs::path(t.output_path) : opts.bin_dir.empty() ? out / mode / opts.target : fs::path(opts.bin_dir);
     fs::path exe_path = bin_dir / output_file_name(t);
     // Hot reload of programs (dynamic libraries): asked for with g.hot_reload(t) (EDAX_HOT_RELOAD=on
@@ -1830,6 +1844,7 @@ std::string build_edax_target(const Options& opts, const std::filesystem::path& 
         signature += describe_roots(*t.module_context, seen);
     }
     for (const std::string& d : t.shared_library_dirs) signature += " shared=" + d;
+    if (plugin_host) signature += " plugin_host";
     {
         auto edaxc_time = fs::last_write_time("/proc/self/exe", ec);
         if (!ec) signature += std::format(" edaxc={}", edaxc_time.time_since_epoch().count());
@@ -1942,8 +1957,9 @@ std::string build_edax_target(const Options& opts, const std::filesystem::path& 
     program.build_target   = t.name;
     program.is_plugin      = plugin;
     program.is_shared_library = shared_library;
-    {   // shared Edax libraries: which modules are the library's (its root's directory) and which
-        // are compiled in a shared library this target links
+    program.is_plugin_host    = plugin_host;
+    {   // shared Edax libraries and programs their plugins link: which modules are the library's or the
+        // program's (its root's directory) and which are compiled in one this target links
         auto module_dir = [&](const sema::Module& m) -> std::string {
             const std::optional<sema::ModuleFile>& f = m.source ? m.source : m.header;
             if (!f) return {};
@@ -1951,7 +1967,7 @@ std::string build_edax_target(const Options& opts, const std::filesystem::path& 
             return fs::weakly_canonical(fs::absolute(sources.file(f->id).path(), e2), e2).generic_string();
         };
         auto under = [](const std::string& file, const std::string& dir) { return !dir.empty() && file.starts_with(dir + "/"); };
-        std::string own_dir = shared_library ? fs::weakly_canonical(entry.parent_path(), ec).generic_string() : std::string();
+        std::string own_dir = shared_library || plugin_host ? fs::weakly_canonical(entry.parent_path(), ec).generic_string() : std::string();
         auto in_library = [](sema::Module& m, const std::string& file, const std::string& dir, const std::string& library) {
             std::string path = fs::path(file.substr(dir.size() + 1)).replace_extension().generic_string();
             m.library        = library;
@@ -1969,7 +1985,7 @@ std::string build_edax_target(const Options& opts, const std::filesystem::path& 
             if (name == "build" || name == "std" || name.starts_with("std::")) continue;
             std::string file = module_dir(*m);
             if (!own_root.empty() && file == own_root) continue;
-            if (shared_library && under(file, own_dir)) {
+            if ((shared_library || plugin_host) && under(file, own_dir)) {
                 program.library_modules.insert(m.get());
                 in_library(*m, file, own_dir, library_name(t.name));
                 continue;
@@ -2032,6 +2048,7 @@ std::string build_edax_target(const Options& opts, const std::filesystem::path& 
     codegen.sanitize     = setting("sanitize").empty() ? "none" : setting("sanitize");
     if (codegen.sanitize != "none") linker += " -fsanitize=" + codegen.sanitize;
     codegen.shared       = plugin || shared_library;
+    codegen.exports      = plugin_host;
     if (shared_library) codegen.soname = exe.filename().string();
     if (hot) codegen.hot_image = image_path.string();
     set_profile_options(codegen, opts, exe, setting("profile_guided"), base);
@@ -2278,6 +2295,27 @@ std::string build_c_target(const Options& opts, const std::filesystem::path& roo
         }
         return made.string();
     };
+    // Made again only when an object or the command changed: what links it compares the times (its up-to-date check).
+    auto make = [&](const fs::path& made, const std::vector<std::string>& command, bool from_scratch) {
+        std::string line;
+        for (const std::string& a : command) line += a + "\n";
+        fs::path recorded = work / (made.filename().string() + ".cmd");
+        bool     fresh    = jobs.empty() && fs::exists(made, ec);
+        if (fresh) {
+            std::ifstream in(recorded, std::ios::binary);
+            fresh     = read_rest(in) == line;
+            auto when = fs::last_write_time(made, ec);
+            for (const std::string& o : objects) fresh = fresh && fs::last_write_time(o, ec) <= when;
+        }
+        if (fresh) return std::pair(0, std::string());
+        fs::remove(recorded, ec);
+        if (from_scratch) fs::remove(made, ec);
+        std::string output;
+        show_command(command);
+        int status = run_process(command, &output);
+        if (status == 0) std::ofstream(recorded, std::ios::binary) << line;
+        return std::pair(status, output);
+    };
     if (t.shared) {   // a shared library: lib<name>.so in its output folder; the programs find it by a relative rpath
         fs::path library = (t.output_path.empty() ? work : fs::path(t.output_path)) / output_file_name(t);
         fs::create_directories(library.parent_path(), ec);
@@ -2287,25 +2325,26 @@ std::string build_c_target(const Options& opts, const std::filesystem::path& roo
         link.push_back("-o");
         link.push_back(library.string());
         link.insert(link.end(), objects.begin(), objects.end());
-        std::string output;
-        show_command(link);
-        if (run_process(link, &output) != 0) {
+        if (auto [status, output] = make(library, link, false); status != 0) {
             s.err << output << std::format("edaxc: error: target '{}': linking the shared library failed\n", t.name);
             return fail();
         }
         return finished(library);
     }
     fs::path archive = work / ("lib" + target_file_name(t.name) + ".a");
-    fs::remove(archive, ec);
     std::vector<std::string> ar = {"ar", "rcs", archive.string()};
     ar.insert(ar.end(), objects.begin(), objects.end());
-    std::string output;
-    show_command(ar);
-    if (run_process(ar, &output) != 0) {
+    if (auto [status, output] = make(archive, ar, true); status != 0) {
         s.err << output << std::format("edaxc: error: target '{}': 'ar' failed\n", t.name);
         return fail();
     }
     return finished(archive);
+}
+
+// Leaves a file that holds `text` already alone: what was built from it stays up to date.
+void write_if_changed(const std::filesystem::path& path, const std::string& text) {
+    if (std::ifstream in(path); in && read_rest(in) == text) return;
+    std::ofstream(path) << text;
 }
 
 // `g.import_c_headers` (C interop): preprocesses the headers of each import of C target `t`
@@ -2370,12 +2409,6 @@ std::string import_c_target(const Options& opts, const std::filesystem::path& ro
             if (run_process(probe, &expanded) == 0) o.macro_values = c_macro_values(expanded);
         }
         CImportResult r = import_c_headers(output, o);
-        auto write_if_changed = [&](const fs::path& p, const std::string& text) {
-            std::ifstream in(p);
-            std::string   old = read_rest(in);
-            if (in && old == text) return;
-            std::ofstream(p) << text;
-        };
         write_if_changed(dir / (imp.module + ".edh"), r.header);
         write_if_changed(dir / (imp.module + ".ed"), r.source);
         std::string report = std::format("# g.import_c_headers: {} ({} functions)\n", imp.module, r.functions);
@@ -2452,12 +2485,6 @@ std::string wrap_cpp_target(const Options&, const std::filesystem::path& root, c
             failed = true;
             return {};
         }
-        auto write_if_changed = [&](const fs::path& p, const std::string& text) {
-            std::ifstream in(p);
-            std::string   old = read_rest(in);
-            if (in && old == text) return;
-            std::ofstream(p) << text;
-        };
         write_if_changed(dir / (w.module + ".edh"), r.header);
         write_if_changed(dir / (w.module + ".ed"), r.source);
         write_if_changed(dir / (w.module + "_wrappers.cpp"), r.wrappers);
@@ -3750,10 +3777,18 @@ ExitCode run_project(const Options& opts, DriverStreams& s) {
 
     // 3. The targets to build: those named, else every program (build) or test (test).
     std::vector<std::size_t> selected;
+    // A target of a dependency (g.target_of) stands for the target its build.ed added.
+    auto real = [&](std::size_t i) {
+        while (graph.targets[i].kind == ct::BuildTarget::Kind::foreign && !graph.targets[i].links.empty()) i = graph.targets[i].links[0];
+        return i;
+    };
     for (const std::string& name : opts.targets) {
         bool found = false;
         for (std::size_t i = 0; i < graph.targets.size(); ++i) {
-            if (graph.targets[i].name == name) selected.push_back(i), found = true;
+            if (graph.targets[i].name != name) continue;
+            found = true;
+            // (a dependency that names this project's own target, as a plugin names the program it links, is that target)
+            if (std::find(selected.begin(), selected.end(), real(i)) == selected.end()) selected.push_back(real(i));
         }
         if (!found) return usage_error(s, std::format("build.ed has no target '{}' (edaxc build --list)", name));
     }
@@ -3767,18 +3802,14 @@ ExitCode run_project(const Options& opts, DriverStreams& s) {
             if (want) selected.push_back(i);
         }
     }
-    // A target of a dependency (g.target_of) stands for the target its build.ed added.
-    auto real = [&](std::size_t i) {
-        while (graph.targets[i].kind == ct::BuildTarget::Kind::foreign && !graph.targets[i].links.empty()) i = graph.targets[i].links[0];
-        return i;
-    };
     // Without names: also the programs and plugins of other projects this build.ed names (g.target_of),
     // so a build.ed can build several projects together.
     if (opts.targets.empty() && opts.command != "test" && !opts.compile_commands) {
         for (std::size_t i = 0; i < graph.targets.size(); ++i) {
             if (graph.targets[i].kind != ct::BuildTarget::Kind::foreign || !graph.targets[i].base.empty()) continue;
             ct::BuildTarget::Kind k = graph.targets[real(i)].kind;
-            bool want = k == ct::BuildTarget::Kind::executable || k == ct::BuildTarget::Kind::plugin;
+            // (not a program its plugins link: a plugin names it to link it, and is built without it)
+            bool want = (k == ct::BuildTarget::Kind::executable && !graph.targets[real(i)].plugin_host) || k == ct::BuildTarget::Kind::plugin;
             if (want && std::find(selected.begin(), selected.end(), real(i)) == selected.end()) selected.push_back(real(i));
         }
     }
@@ -3798,7 +3829,8 @@ ExitCode run_project(const Options& opts, DriverStreams& s) {
             }
         }
         selected.insert(selected.begin(), plugins.begin(), plugins.end());
-        // Shared Edax libraries are built before the programs that link them.
+        // Shared Edax libraries are built before the programs that link them. (A program its plugins link is not
+        // built for them: a plugin is linked without it and finds it when it is loaded.)
         std::vector<std::size_t> shared;
         std::function<void(std::size_t, std::set<std::size_t>&)> find_shared = [&](std::size_t i, std::set<std::size_t>& seen) {
             for (std::size_t l : graph.targets[i].links) {
@@ -4195,6 +4227,22 @@ ExitCode run_project(const Options& opts, DriverStreams& s) {
         run_steps(i);
         if (failed) return ExitCode::compile_error;
         if (t.kind == ct::BuildTarget::Kind::c_library) continue;
+        if (t.kind != ct::BuildTarget::Kind::plugin) {   // a program its plugins link holds its code itself: only what it loads reaches it
+            std::set<std::size_t>    linked;
+            std::vector<std::size_t> todo(t.links.begin(), t.links.end());
+            while (!todo.empty()) {
+                std::size_t l = todo.back();
+                todo.pop_back();
+                if (!linked.insert(l).second || l >= graph.targets.size()) continue;
+                const ct::BuildTarget& used = graph.targets[l];
+                if (used.kind == ct::BuildTarget::Kind::executable && used.plugin_host) {
+                    s.err << std::format("edaxc: error: target '{}' links '{}', a program its plugins link (g.add_plugin_host): only a plugin "
+                                         "(g.add_plugin) can link it\n", t.name, used.name);
+                    return ExitCode::compile_error;
+                }
+                todo.insert(todo.end(), used.links.begin(), used.links.end());
+            }
+        }
         bool plugin = t.kind == ct::BuildTarget::Kind::plugin || (t.kind == ct::BuildTarget::Kind::library && t.shared);
         if (plugin && opts.command == "run" && opts.targets.size() == 1 && opts.targets[0] == t.name) {
             return usage_error(s, std::format("'{}' is a {}, not a program", t.name, t.shared ? "shared library" : "plugin"));
@@ -4322,7 +4370,9 @@ ExitCode run_project(const Options& opts, DriverStreams& s) {
                 if (!linked.insert(l).second || l >= graph.targets.size()) continue;
                 const ct::BuildTarget& lib = graph.targets[l];
                 todo.insert(todo.end(), lib.links.begin(), lib.links.end());
-                if (lib.kind != ct::BuildTarget::Kind::library || !lib.shared) continue;
+                // (or a program its plugins link: its modules' code is the program's)
+                bool host = lib.kind == ct::BuildTarget::Kind::executable && lib.plugin_host;
+                if (!host && (lib.kind != ct::BuildTarget::Kind::library || !lib.shared)) continue;
                 fs::path dir = ((lib.base.empty() ? root : fs::path(lib.base)) / lib.root).parent_path();
                 std::error_code dir_ec;
                 with_modes.shared_library_dirs.push_back(fs::weakly_canonical(dir, dir_ec).generic_string());
@@ -4542,8 +4592,8 @@ ExitCode explain_id(std::string_view id, DriverStreams& s) {
     bool in_std = ns == "std" || ns.starts_with("std::");
     if (in_std) {
         for (const StdModule& m : std_modules()) {
-            if (!doc) doc = diagnostic_doc(m.header_text, name);
-            if (!doc) doc = diagnostic_doc(m.source_text, name);
+            if (!doc) doc = diagnostic_doc(m.header_text.get(), name);
+            if (!doc) doc = diagnostic_doc(m.source_text.get(), name);
         }
     } else {
         // The project's files (the current directory and below), the module named like the namespace first.

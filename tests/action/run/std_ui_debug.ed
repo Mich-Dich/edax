@@ -17,7 +17,7 @@ void main() {
     mut std::log::session session = std::log::start(std::log::options{});
     (std::unique_ptr<dbg::log_sink> sink, dbg::log_feed feed0) = dbg::log_sink::create(100);
     mut dbg::log_feed feed = feed0.clone();
-    _ = session.add(move sink, std::log::sink_options{ .pattern = std::log::pattern::from("[{level}] {message}") });
+    session.add(move sink, std::log::sink_options{ .pattern = std::log::pattern::from("[{level}] {message}") });
     for (u32 i : 0..150) {
         if (i % 50 == 7) { std::log::error(f"failure {i}"); } else if (i % 10 == 3) { std::log::warn(f"careful {i}"); } else { std::log::info(f"step {i}"); }
     }

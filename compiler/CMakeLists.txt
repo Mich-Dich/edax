@@ -40,14 +40,14 @@ target_include_directories(edax PUBLIC include)
 # filesystem.*. The first one is the core module.
 set(EDAX_STD_MODULES std filesystem env build build/mode build/shaders thread time trace trace/capture meta derive log parallel
     graphics windowing/core windowing/bindings windowing/x11 windowing
-    text/scan config timing math math/ease math/noise math/pack geometry image text/font ui ui/opengl ui/immediate ui/platform ui/routing ui/plot ui/debug ui/dock ui/nodes ui/styled ui/display ui/profiler
+    text/scan config timing math math/ease math/noise math/pack geometry image text/font ui ui/opengl ui/immediate ui/platform ui/routing ui/plot ui/debug ui/dock ui/nodes ui/styled ui/display ui/profiler ui/retained
     args archive asset ecs ecs/edit settings graph/expression graph/document graph/library graph/runtime graph/flow graph/editor ui/files modeling/geometry modeling/ops modeling/curves modeling/solid modeling/sdf event fsm process hot_reload audio/alsa audio/pipewire audio/samples audio/flac audio/vorbis audio/mp3 audio/formats audio audio/effects audio/synth audio/spatial audio/mixer ui/audio
     graphics/vulkan/memory graphics/vulkan/device graphics/vulkan/resources graphics/vulkan/frames
     graphics/vulkan/descriptors graphics/vulkan/pipelines graphics/vulkan/raytracing graphics/graph graphics/graph/vulkan graphics/layout graphics/spirv graphics/shaders
     ui/vulkan)
 set(EDAX_STD_ENTRIES "")
 set(EDAX_STD_TEXTS "")
-# A text becomes a function that joins pieces of at most 60000 characters at startup: C++ only
+# A text becomes a function that joins pieces of at most 60000 characters when it is first called: C++ only
 # promises string literals up to 65536 bytes (clang's -Woverlength-strings).
 set(edax_text_index 0)
 function(edax_std_text text out)
@@ -62,7 +62,7 @@ function(edax_std_text text out)
         math(EXPR at "${at} + 60000")
     endwhile()
     set(EDAX_STD_TEXTS "${EDAX_STD_TEXTS}const std::string& std_text_${index}() {\n    static const std::string text = join({\n${pieces}    });\n    return text;\n}\n\n" PARENT_SCOPE)
-    set(${out} "std_text_${index}()" PARENT_SCOPE)
+    set(${out} "std_text_${index}" PARENT_SCOPE)
 endfunction()
 foreach(module ${EDAX_STD_MODULES})
     set(header ${PROJECT_SOURCE_DIR}/library/std/${module}.edh)
@@ -87,7 +87,7 @@ foreach(registry gl.xml vk.xml)
     set(file ${PROJECT_SOURCE_DIR}/library/std/graphics/registry/${registry})
     file(READ ${file} registry_text)
     edax_std_text("${registry_text}" registry_call)
-    string(APPEND EDAX_STD_REGISTRIES "    if (file == \"${registry}\") return ${registry_call};\n")
+    string(APPEND EDAX_STD_REGISTRIES "    if (file == \"${registry}\") return ${registry_call}();\n")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${file})
 endforeach()
 # Binary files of the library (fonts), embedded as byte arrays: std::embed in a std module reads
@@ -168,6 +168,10 @@ target_link_libraries(edax PRIVATE ${EDAX_LLVM_LTO} ${EDAX_LLVM_EXTENSIONS} ${ED
 # edaxc: the command-line driver.
 add_executable(edaxc driver/main.cpp driver/allocator.cpp)
 target_link_libraries(edaxc PRIVATE edax)
+# At a fixed address: LLVM's tables hold tens of thousands of pointers that every start would relocate otherwise.
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_POSITION_INDEPENDENT_CODE)
+    target_link_options(edaxc PRIVATE -no-pie)
+endif()
 
 # `cmake --install build` (add `--prefix ~/.local` to install for one user): edaxc in bin, and in
 # share/edax the standard library's source (debuggers show it, `edaxc definition` jumps into it;

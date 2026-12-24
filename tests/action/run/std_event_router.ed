@@ -38,7 +38,7 @@ i32 main() {
     std::println(f"a got {sum}, b got {b.seen} with {b.files.dropped()} dropped");
 
     events.post(quit_requested{ .code = 3 });
-    _ = events.deliver();
+    events.deliver();
     std::println(f"unclaimed {events.unclaimed()}");
     mut std::event::inbox<quit_requested> quits = match (events.claim<quit_requested>(std::event::inbox_options{})) {
         std::ok(i) => move i,
@@ -46,7 +46,7 @@ i32 main() {
     };
     bool second = events.claim<quit_requested>(std::event::inbox_options{}).is_error();
     events.post(quit_requested{ .code = 7 });
-    _ = events.deliver();
+    events.deliver();
     match (quits.next()) {
         std::some(q) => std::println(f"quit with {q.code}, a second claim failed: {second}"),
         std::none => std::println("no quit"),
@@ -55,7 +55,7 @@ i32 main() {
         std::event::inbox<loaded> gone = move a;   // unsubscribes at the end of this block
     }
     events.post(loaded{ .path = std::string::from("four"), .bytes = 8 });
-    _ = events.deliver();
+    events.deliver();
     std::println(f"subscribers after one is gone {events.subscriber_count<loaded>()}");
     b.drain();
     std::println(f"b got {b.seen}");

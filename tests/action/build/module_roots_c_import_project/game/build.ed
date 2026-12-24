@@ -1,0 +1,11 @@
+// Its module physics::world imports the C module of a target it links only through the library.
+import std;
+
+namespace build {
+    compile_time void build(mut std::build::graph& g) {
+        std::build::project physics = g.dependency(std::build::local{ .path = "../physics" });
+        std::build::target  game    = g.add_executable(std::build::edax_target{ .name = "game", .root = "main.ed" });
+        g.import_modules(game, physics, "physics");
+        g.link(game, g.target_of(physics, "physics"));
+    }
+}

@@ -20,14 +20,13 @@ namespace notes {
 
     @std::plugin_entry
     class notes_plugin : api::content {
-    public:
         static notes_plugin make() { return notes_plugin{}; }
 
         void bring(mut std::ecs::world& w) mut override { w.register_component<notes::note>(); }
 
         void fill(mut std::ecs::world& w) mut override {
-            _ = w.spawn(notes::note{ .text = std::string::from("first"), .votes = 3 }, notes::scratch{});
-            _ = w.spawn(notes::note{ .text = std::string::from("second"), .votes = 1 });
+            w.spawn(notes::note{ .text = std::string::from("first"), .votes = 3 }, notes::scratch{});
+            w.spawn(notes::note{ .text = std::string::from("second"), .votes = 1 });
             w.set_resource(notes::tally{});
             w.add_system("update", "vote", [](mut notes::note& n) { n.votes += 1; });
         }

@@ -32,7 +32,7 @@ u32 main() {
     mut std::log::session logs = std::log::start(std::log::options{});
     std::log::history all = std::log::history::make(400);
     std::log::history problems = std::log::history::make(64);
-    _ = logs.add(std::log::memory::make(all), std::log::sink_options{ .pattern = short_pattern });
+    logs.add(std::log::memory::make(all), std::log::sink_options{ .pattern = short_pattern });
     std::log::sink_id p = logs.add(std::log::memory::make(problems), std::log::sink_options{
         .min_level = std::log::level::warn,
         .pattern = brackets,

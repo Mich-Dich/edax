@@ -4,7 +4,6 @@
 import std;
 
 class tracked {
-public:
     u32 id;
     static tracked make(u32 id) { return tracked{ .id = id }; }
     ~tracked() { std::println(f"destroyed {this.id}"); }

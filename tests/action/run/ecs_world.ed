@@ -79,7 +79,7 @@ void queries() {
     std::println(f"table total {total}");
     std::thread_pool pool = std::thread_pool::make(std::thread_pool::options{ .threads = 4 });
     for (u32 i : 0..20000) {
-        _ = w.spawn(position{}, velocity{ .x = 1.0 });
+        w.spawn(position{}, velocity{ .x = 1.0 });
     }
     w.par_each(pool, [](mut position& p, velocity& v) { p.x += v.x; });
     mut f64 big = 0.0;

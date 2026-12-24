@@ -1,4 +1,4 @@
 exit: 0
 --- stdout
-library/std/std.edh:230:11
+library/std/std.edh:<n>  class darray : unsafe std::sendable(std::implements<T, std::sendable>() && std::implements<A, std::sendable>()),
 --- stderr

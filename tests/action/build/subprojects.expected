@@ -8,10 +8,10 @@ notes.so: false
 edaxc run: debug, 6 targets
  ✓ build.ed       11 targets, 4 dependencies <t>
 ran step 'version'
- ✓ plugins/alpha:alpha 5 units, 258 B <t>  %t/engine/debug/plugins/alpha.so
- ✓ plugins/beta:glue   2 units, 219 B <t>  %t/glue/debug/.edax/c/libplugins_beta:glue.a
- ✓ tiny:tiny           2 units, 53 B <t>  %t/tiny/debug/.edax/c/libtiny:tiny.a
- ✓ plugins/beta:beta   5 units, 328 B <t>  %t/engine/debug/plugins/beta.so
- ✓ plugins/gamma:gamma 6 units, 527 B <t>  %t/engine/debug/plugins/gamma.so
- ✓ engine              5 units, 452 B <t>  %t/engine/debug/engine
+ ✓ plugins/alpha:alpha 5 units, <size> <t>  %t/engine/debug/plugins/alpha.so
+ ✓ plugins/beta:glue   2 units, <size> <t>  %t/glue/debug/.edax/c/libplugins_beta:glue.a
+ ✓ tiny:tiny           2 units, <size> <t>  %t/tiny/debug/.edax/c/libtiny:tiny.a
+ ✓ plugins/beta:beta   5 units, <size> <t>  %t/engine/debug/plugins/beta.so
+ ✓ plugins/gamma:gamma 6 units, <size> <t>  %t/engine/debug/plugins/gamma.so
+ ✓ engine              5 units, <size> <t>  %t/engine/debug/engine
 built 6 targets in <t> (0 up to date): 0 errors, 0 warnings   details: %t/engine/debug/.edax/logs/build.log

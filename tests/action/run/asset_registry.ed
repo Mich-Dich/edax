@@ -156,7 +156,7 @@ i32 main() {
         // edits keep an asset loaded until saved; unreferenced assets unload in update()
         assets.get_mut(shot).expect("shot").volume = 0.25;
         // a replaced value is an edit too, and a change for what was made of it
-        _ = assets.take_changes();
+        assets.take_changes();
         check(assets.replace(shot, sound{ .clip = std::string::from("bang"), .volume = 0.25 }), "replaced");
         std::darray<std::asset::change> replaced = assets.take_changes();
         check(replaced.length() == 1 && replaced[0].what == std::asset::change_kind::reloaded, "a replace reports");
@@ -249,7 +249,7 @@ i32 main() {
             other.get_mut(theirs).expect("theirs").clip = std::string::from("boom");
             other.save(bang_id).expect("saved");
         }
-        _ = watched.take_changes();
+        watched.take_changes();
         std::thread::sleep(std::time::duration::milliseconds(50));
         watched.update();
         check(watched.get(bang).expect("bang").clip.as_str() == "boom", "the sound was reloaded");
@@ -279,7 +279,7 @@ i32 main() {
         mut std::asset::ref<weapon> horn = assets.add(weapon{ .shot = beep.clone() }, "weapons/horn.tweapon", "").expect("added");
         check(assets.save(horn.asset()).is_ok(), "a file asset refers to a resident");
         check(assets.provide(sound{}, "weapons/horn.tweapon", "").is_error(), "not over a file");
-        _ = assets.take_changes();
+        assets.take_changes();
         beep = std::asset::ref<sound>::to(std::uuid{}, "");
         horn = std::asset::ref<weapon>::to(std::uuid{}, "");
         assets.update();
@@ -290,7 +290,7 @@ i32 main() {
             assets.resolve(mut shot).expect("resolved by id");
             check(assets.get(shot).expect("beep").clip.as_str() == "beep", "the resident behind the saved reference");
         }
-        _ = assets.provide(sound{ .clip = std::string::from("boop") }, "engine:beep", "").expect("provided again");
+        assets.provide(sound{ .clip = std::string::from("boop") }, "engine:beep", "").expect("provided again");
         mut bool reloaded = false;
         for (std::asset::change c : assets.take_changes()) {
             if (c.asset == std::asset::resident_id("engine:beep") && c.what == std::asset::change_kind::reloaded) { reloaded = true; }
@@ -311,7 +311,7 @@ i32 main() {
               "the bindings of every factory");
         _ = std::filesystem::create_directories(root / "drafts");
         _ = std::filesystem::write_text(root / "drafts/b.txt", "bb");
-        _ = assets.refresh();
+        assets.refresh();
         assets.import(root / "drafts/b.txt", "test.wave", "drafts/b.twave", std::none).expect("imported");
         mut std::asset::ref<wave> b = assets.load<wave>("drafts/b.twave").expect("loaded");
         std::uuid b_id = b.asset();
@@ -326,7 +326,7 @@ i32 main() {
         {
             for (std::string& st : assets.strays()) { check(st.as_str() != "old/b.txt", "no longer a stray"); }
         }
-        _ = assets.take_changes();
+        assets.take_changes();
         assets.remove("old").expect("a folder removed");
         check(!std::filesystem::exists(root / "old"), "the folder is gone");
         check(assets.path_of(b_id).is_none(), "its assets left the catalog");

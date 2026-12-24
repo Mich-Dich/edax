@@ -28,7 +28,7 @@ seen frame_of(mut im::context& ctx, mut f64& value, ui::input in) {
                     inner.text("short");
                 }
                 out.field = outer.allocate(ui::vec2{});
-                _ = outer.number("value", mut value, -10.0f64, 10.0f64);
+                outer.number("value", mut value, -10.0f64, 10.0f64);
                 for (u32 i : 0..30) { outer.text(f"line {i}"); }
             }
             {
@@ -56,10 +56,10 @@ void main() {
         t.motion.caret = if (look == 0) { ui::caret_style::blink } else if (look == 1) { ui::caret_style::fade } else { ui::caret_style::steady };
         mut im::context ctx = im::context::create(t);
         seen first = frame_of(mut ctx, mut value, ui::input{ .dt = 0.016 });
-        _ = frame_of(mut ctx, mut value, ui::input{ .dt = 0.016 });
+        frame_of(mut ctx, mut value, ui::input{ .dt = 0.016 });
         // the wheel over the inner area (nothing to scroll in it): the outer area moves
         ui::vec2 over_inner = ui::vec2{ .x = 40.0, .y = 30.0 };
-        _ = frame_of(mut ctx, mut value, wheel_at(over_inner, -1.0));
+        frame_of(mut ctx, mut value, wheel_at(over_inner, -1.0));
         seen moved = frame_of(mut ctx, mut value, ui::input{ .cursor = over_inner, .dt = 0.016 });
         if (look == 0) {
             std::println(f"wheel over an area with nothing to scroll moves the one around it: {moved.field.y < first.field.y}");
@@ -70,15 +70,15 @@ void main() {
         // type ",5" into the number: a double click (it selects the number), type, Enter
         ui::vec2 on_field = ui::vec2{ .x = moved.field.x + 200.0, .y = moved.field.y + 10.0 };
         for (u32 click : 0..2) {
-            _ = frame_of(mut ctx, mut value, ui::input{ .cursor = on_field, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
-            _ = frame_of(mut ctx, mut value, ui::input{ .cursor = on_field, .mouse_released = true, .dt = 0.016 });
+            frame_of(mut ctx, mut value, ui::input{ .cursor = on_field, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
+            frame_of(mut ctx, mut value, ui::input{ .cursor = on_field, .mouse_released = true, .dt = 0.016 });
         }
-        _ = frame_of(mut ctx, mut value, ui::input{ .cursor = on_field, .typed = std::string::from(",5"), .dt = 0.016 });
-        for (u32 k : 0..40) { _ = frame_of(mut ctx, mut value, ui::input{ .cursor = on_field, .dt = 0.05 }); }
+        frame_of(mut ctx, mut value, ui::input{ .cursor = on_field, .typed = std::string::from(",5"), .dt = 0.016 });
+        for (u32 k : 0..40) { frame_of(mut ctx, mut value, ui::input{ .cursor = on_field, .dt = 0.05 }); }
         mut ui::input enter = ui::input{ .cursor = on_field, .dt = 0.016 };
         enter.keys.push(ui::key_press{ .key = ui::key::enter });
-        _ = frame_of(mut ctx, mut value, move enter);
-        _ = frame_of(mut ctx, mut value, ui::input{ .cursor = on_field, .dt = 0.016 });
+        frame_of(mut ctx, mut value, move enter);
+        frame_of(mut ctx, mut value, ui::input{ .cursor = on_field, .dt = 0.016 });
         std::println(f"caret {look}: a comma typed as the decimal point gives {value}");
         value = 1.0;
     }

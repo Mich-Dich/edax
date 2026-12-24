@@ -1,0 +1,28 @@
+import std;
+import state;
+import sub::part;
+
+void use(std::static_str file) {
+    std::filesystem::path path = std::filesystem::executable_dir() / file;
+    match (std::plugin<core::module>::load(path)) {
+        std::ok(p) => {
+            mut std::plugin<core::module> plugin = move p;
+            mut u64 sum = core::tick_with_parts(mut *plugin);
+            std::darray<core::part>& all = core::all_parts();   // held while the plugin rests, in a module that no plugin imports
+            plugin->rest();
+            sum += all[0].id;
+            std::println(f"{plugin->name()}: sum {sum}, count {core::bump()}, title '{core::title()}', parts {core::parts()}");
+        },
+        std::error(e) => std::println(f"{file}: {e}"),
+    }
+}
+
+i32 main() {
+    core::bump();
+    core::add_part(1);
+    core::add_part(2);
+    use("counter.so");
+    use("counter.so");
+    use("greedy.so");
+    return 0;
+}

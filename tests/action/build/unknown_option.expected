@@ -1,5 +1,5 @@
 exit: 2
 --- stdout
 --- stderr
-edaxc: error: build.ed has no option 'colour' (edaxc build --list)
+edaxc: error: build.ed has no option 'colour' (edaxc build --list); '-D?colour=...' passes it only to a build.ed that has it
 Run 'edaxc --help' for usage.

@@ -26,14 +26,12 @@ namespace bad {
 
     @std::plugin_entry
     class first : shape {
-    public:
         f64 area() override { return 1.0; }
         static first make() { return first{}; }
     }
 
     @std::plugin_entry
     class second : shape {
-    public:
         f64 area() override { return 2.0; }
         static second make() { return second{}; }
     }

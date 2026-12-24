@@ -1,4 +1,5 @@
 // RUN: edaxc run %s
+// REQUIRES: lib:asound
 // std::audio without a sound card: an offline stream's function called in blocks (a sine checked
 // by its RMS and its zero crossings), a ring between two threads (every value, in order), the null
 // system keeping time (and the heap ban turned off), and ALSA's own "null" device when libasound
@@ -36,7 +37,7 @@ i32 main() {
         [](std::span<mut f32> samples, std::audio::block_info b) {
             std::println(f"  block at frame {b.frame}: {b.frames} frames, {samples.length()} samples");
         });
-    _ = blocks.render(250);
+    blocks.render(250);
 
     // a ring: 4 places for 3 asked, full refuses, empty gives none
     (std::audio::ring_writer<u32> w0, std::audio::ring_reader<u32> r0) = std::audio::ring<u32>::make(3);

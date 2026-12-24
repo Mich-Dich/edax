@@ -66,6 +66,8 @@ const Type* TypeContext::make(Type t) {
 }
 
 const Type* TypeContext::builtin(std::string_view name) const {
+    // The longest are `usize` and `never`, and all but the number types (`u32`) are few: most names asked for are neither.
+    if (name.size() > 5 || (name.size() > 1 && name[1] >= 'A' && name[1] <= 'Z')) return nullptr;
     auto it = builtins_.find(std::string(name));
     return it == builtins_.end() ? nullptr : it->second;
 }

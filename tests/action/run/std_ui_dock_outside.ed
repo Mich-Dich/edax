@@ -62,12 +62,12 @@ std::string outside_frame(mut im::context& ctx, mut dock::workspace& ws, u64 key
 ui::input at(ui::vec2 p) { return ui::input{ .cursor = p, .dt = 0.016 }; }
 
 void drag(mut im::context& ctx, mut dock::workspace& ws, ui::vec2 from, ui::vec2 to) {
-    _ = frame_of(mut ctx, mut ws, at(from));
-    _ = frame_of(mut ctx, mut ws, ui::input{ .cursor = from, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
-    _ = frame_of(mut ctx, mut ws, ui::input{ .cursor = from + ui::vec2{ .x = 20.0, .y = 20.0 }, .mouse_down = true, .dt = 0.016 });
-    _ = frame_of(mut ctx, mut ws, ui::input{ .cursor = to, .mouse_down = true, .dt = 0.016 });
-    _ = frame_of(mut ctx, mut ws, ui::input{ .cursor = to, .mouse_released = true, .dt = 0.016 });
-    _ = frame_of(mut ctx, mut ws, at(ui::vec2{ .x = 5.0, .y = 5.0 }));
+    frame_of(mut ctx, mut ws, at(from));
+    frame_of(mut ctx, mut ws, ui::input{ .cursor = from, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
+    frame_of(mut ctx, mut ws, ui::input{ .cursor = from + ui::vec2{ .x = 20.0, .y = 20.0 }, .mouse_down = true, .dt = 0.016 });
+    frame_of(mut ctx, mut ws, ui::input{ .cursor = to, .mouse_down = true, .dt = 0.016 });
+    frame_of(mut ctx, mut ws, ui::input{ .cursor = to, .mouse_released = true, .dt = 0.016 });
+    frame_of(mut ctx, mut ws, at(ui::vec2{ .x = 5.0, .y = 5.0 }));
 }
 
 ui::rect bounds_of(mut dock::workspace& ws, std::str name) {
@@ -161,54 +161,54 @@ void main() {
     std::println(f"moved: {moved.x} {moved.y} {moved.width} {moved.height}");
 
     // moved by its bar onto the centre target of the Viewport's stack: docked there
-    _ = frame_of(mut ctx, mut ws, at(ui::vec2{}));
+    frame_of(mut ctx, mut ws, at(ui::vec2{}));
     ui::vec2 target = content_center(mut ws, "Viewport");
     ui::vec2 grab = ui::vec2{ .x = 300.0, .y = 12.0 };
-    _ = outside_frame(mut other, mut ws, key, at(grab));
-    _ = outside_frame(mut other, mut ws, key, ui::input{ .cursor = grab, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
+    outside_frame(mut other, mut ws, key, at(grab));
+    outside_frame(mut other, mut ws, key, ui::input{ .cursor = grab, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
     ui::vec2 global = ws.outside()[0].bounds.origin() + grab;
     ui::vec2 wanted = ui::vec2{ .x = 100.0, .y = 50.0 } + target;
-    _ = outside_frame(mut other, mut ws, key, ui::input{ .cursor = grab + (wanted - global), .mouse_down = true, .dt = 0.016 });
+    outside_frame(mut other, mut ws, key, ui::input{ .cursor = grab + (wanted - global), .mouse_down = true, .dt = 0.016 });
     std::println(f"driven while moving {ws.outside_driven(key)}");
-    _ = frame_of(mut ctx, mut ws, at(ui::vec2{ .x = -1.0, .y = -1.0 }));
+    frame_of(mut ctx, mut ws, at(ui::vec2{ .x = -1.0, .y = -1.0 }));
     std::println(f"targets shown for it {ws.outside_marks.length() > 0}");
-    _ = outside_frame(mut other, mut ws, key, ui::input{ .cursor = grab, .mouse_released = true, .dt = 0.016 });
-    _ = frame_of(mut ctx, mut ws, at(ui::vec2{ .x = -1.0, .y = -1.0 }));
+    outside_frame(mut other, mut ws, key, ui::input{ .cursor = grab, .mouse_released = true, .dt = 0.016 });
+    frame_of(mut ctx, mut ws, at(ui::vec2{ .x = -1.0, .y = -1.0 }));
     std::println(f"dropped on Viewport's stack: outside {ws.outside().length()}, floating {floating(mut ws, "Settings")}, with Viewport {same_stack(mut ws, "Settings", "Viewport")}");
 
     // out again, then moved so that its window is wholly inside the main one: floating there
-    _ = frame_of(mut ctx, mut ws, at(ui::vec2{ .x = 5.0, .y = 5.0 }));
+    frame_of(mut ctx, mut ws, at(ui::vec2{ .x = 5.0, .y = 5.0 }));
     drag(mut ctx, mut ws, ws.tab_of("Settings").value_or(ui::rect{}).center(), ui::vec2{ .x = 1300.0, .y = 300.0 });
     u64 key2 = ws.outside()[0].key;
     ui::rect before = ws.outside()[0].bounds;
-    _ = outside_frame(mut other, mut ws, key2, at(grab));
-    _ = outside_frame(mut other, mut ws, key2, ui::input{ .cursor = grab, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
+    outside_frame(mut other, mut ws, key2, at(grab));
+    outside_frame(mut other, mut ws, key2, ui::input{ .cursor = grab, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
     ui::vec2 into = ui::vec2{ .x = 100.0 + 640.0, .y = 50.0 + 120.0 } - before.origin();
-    _ = outside_frame(mut other, mut ws, key2, ui::input{ .cursor = grab + into, .mouse_down = true, .dt = 0.016 });
-    _ = frame_of(mut ctx, mut ws, at(ui::vec2{ .x = -1.0, .y = -1.0 }));
+    outside_frame(mut other, mut ws, key2, ui::input{ .cursor = grab + into, .mouse_down = true, .dt = 0.016 });
+    frame_of(mut ctx, mut ws, at(ui::vec2{ .x = -1.0, .y = -1.0 }));
     std::println(f"inside: preview {ws.outside_fit.is_some()}");
-    _ = outside_frame(mut other, mut ws, key2, ui::input{ .cursor = grab, .mouse_released = true, .dt = 0.016 });
-    _ = frame_of(mut ctx, mut ws, at(ui::vec2{ .x = -1.0, .y = -1.0 }));
+    outside_frame(mut other, mut ws, key2, ui::input{ .cursor = grab, .mouse_released = true, .dt = 0.016 });
+    frame_of(mut ctx, mut ws, at(ui::vec2{ .x = -1.0, .y = -1.0 }));
     ui::rect back_in = bounds_of(mut ws, "Settings");
     std::println(f"let go inside: outside {ws.outside().length()}, floating {floating(mut ws, "Settings")} at {back_in.x} {back_in.y}");
 
     // resized by its own window's right edge (desktop coordinates)
-    _ = frame_of(mut ctx, mut ws, at(ui::vec2{ .x = 5.0, .y = 5.0 }));
+    frame_of(mut ctx, mut ws, at(ui::vec2{ .x = 5.0, .y = 5.0 }));
     drag(mut ctx, mut ws, ui::vec2{ .x = back_in.x + 100.0, .y = back_in.y + 12.0 }, ui::vec2{ .x = 1300.0, .y = 300.0 });
     u64 key3 = ws.outside()[0].key;
     f32 width_before = ws.outside()[0].bounds.width;
     ui::vec2 edge = ui::vec2{ .x = 398.0, .y = 150.0 };
-    _ = outside_frame(mut other, mut ws, key3, at(edge));
-    _ = outside_frame(mut other, mut ws, key3, ui::input{ .cursor = edge, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
-    _ = outside_frame(mut other, mut ws, key3, ui::input{ .cursor = edge + ui::vec2{ .x = 60.0 }, .mouse_down = true, .dt = 0.016 });
-    _ = outside_frame(mut other, mut ws, key3, ui::input{ .cursor = edge + ui::vec2{ .x = 60.0 }, .mouse_released = true, .dt = 0.016 });
+    outside_frame(mut other, mut ws, key3, at(edge));
+    outside_frame(mut other, mut ws, key3, ui::input{ .cursor = edge, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
+    outside_frame(mut other, mut ws, key3, ui::input{ .cursor = edge + ui::vec2{ .x = 60.0 }, .mouse_down = true, .dt = 0.016 });
+    outside_frame(mut other, mut ws, key3, ui::input{ .cursor = edge + ui::vec2{ .x = 60.0 }, .mouse_released = true, .dt = 0.016 });
     std::println(f"its window resized: {ws.outside()[0].bounds.width - width_before} wider");
 
     // the button at the right of its bar docks it back
     ui::vec2 back_button = ui::vec2{ .x = 388.0, .y = 12.0 };
-    _ = outside_frame(mut other, mut ws, key3, at(back_button));
-    _ = outside_frame(mut other, mut ws, key3, ui::input{ .cursor = back_button, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
-    _ = outside_frame(mut other, mut ws, key3, ui::input{ .cursor = back_button, .mouse_released = true, .dt = 0.016 });
+    outside_frame(mut other, mut ws, key3, at(back_button));
+    outside_frame(mut other, mut ws, key3, ui::input{ .cursor = back_button, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
+    outside_frame(mut other, mut ws, key3, ui::input{ .cursor = back_button, .mouse_released = true, .dt = 0.016 });
     std::println(f"docked back: outside {ws.outside().length()}, floating {floating(mut ws, "Settings")}, shown {frame_of(mut ctx, mut ws, at(ui::vec2{}))}");
 
     // a tab dropped outside the window: a window of its own; closed there, it comes back inside

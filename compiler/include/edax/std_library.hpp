@@ -8,13 +8,28 @@
 
 namespace edax {
 
+// A text of the library: put together the first time it is read, since a program needs few of them.
+class StdText {
+public:
+    using Join = const std::string& (*)();
+    StdText() = default;
+    StdText(Join join) : join_(join) {}
+    StdText(std::string_view text) : text_(text) {}
+
+    [[nodiscard]] std::string_view get() const { return join_ ? std::string_view(join_()) : text_; }
+
+private:
+    Join             join_ = nullptr;
+    std::string_view text_;
+};
+
 // One module of the standard library: a header and a source (spec 09).
 struct StdModule {
     std::string_view name;          // "std", "std::filesystem"
     std::string_view header_path;   // shown in diagnostics: "<std>/std.edh"
-    std::string_view header_text;
+    StdText          header_text;
     std::string_view source_path;
-    std::string_view source_text;
+    StdText          source_text;
 };
 
 // The library's modules; the first is `std` itself, which the others build on.

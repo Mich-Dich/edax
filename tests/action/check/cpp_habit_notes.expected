@@ -29,11 +29,10 @@ error[E4010]: expected 'std::span<u32>', found 'std::array<u32, 2>'
    |                 ^^^^ this is 'std::array<u32, 2>'
    = note: a container doesn't turn into a span by itself; pass '.as_span()'
 
-error[E4073]: 'shout' is a function; call it
-  --> tests/action/check/cpp_habit_notes.ed:20:32
+error[E4010]: expected 'u32', found 'lambda(u32)'
+  --> tests/action/check/cpp_habit_notes.ed:20:13
    |
-20 |     std::fn_ptr<void(u32)> f = shout;
-   |                                ^^^^^ not called
-   = note: write 'shout(...)'; a function is not a value: to pass it on, wrap it in a lambda, '[](...) { shout(...); }'
+20 |     u32 f = shout;
+   |             ^^^^^ this is 'lambda(u32)'
 
 5 errors, 0 warnings

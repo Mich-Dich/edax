@@ -2218,7 +2218,7 @@ namespace std::audio {
         }
 
         void set_volume_at(voice v, f32 volume, f32 fade, u64 at) mut {
-            _ = this.send_voice_at(v, voice_change_kind::volume, volume, fade, at);
+            this.send_voice_at(v, voice_change_kind::volume, volume, fade, at);
         }
 
         voice play_generator(std::unique_ptr<generator> made, voice_options how) mut {
@@ -2351,13 +2351,13 @@ namespace std::audio {
             }
         }
 
-        void set_volume(voice v, f32 volume, f32 fade) mut { _ = this.send_voice(v, voice_change_kind::volume, volume, fade); }
+        void set_volume(voice v, f32 volume, f32 fade) mut { this.send_voice(v, voice_change_kind::volume, volume, fade); }
         void set_pan(voice v, f32 pan) mut { _ = this.send_voice(v, voice_change_kind::pan, pan, 0.0); }
         void set_pitch(voice v, f32 pitch) mut { _ = this.send_voice(v, voice_change_kind::pitch, pitch, 0.0); }
 
         void set_paused(voice v, bool paused) mut {
             voice_change_kind k = if (paused) { voice_change_kind::pause } else { voice_change_kind::resume };
-            _ = this.send_voice(v, k, 0.0, 0.0);
+            this.send_voice(v, k, 0.0, 0.0);
         }
 
         bool playing(voice v) {
@@ -2398,7 +2398,7 @@ namespace std::audio {
             if (g.muted == muted) { return; }
             g.muted = muted;
             f32 v = if (muted) { 0.0 } else { g.volume };
-            _ = this.send(mix_command::bus(bus_change{ .index = b.index, .kind = bus_change_kind::volume, .value = v }));
+            this.send(mix_command::bus(bus_change{ .index = b.index, .kind = bus_change_kind::volume, .value = v }));
         }
 
         void set_solo(bus b, bool soloed) mut {
@@ -2410,7 +2410,7 @@ namespace std::audio {
                 f32 direct = if (!any || this.under_solo(i)) { 1.0 } else { 0.0 };
                 if (this.bus_state[cast<usize>(i)].direct != direct) {
                     this.bus_state[cast<usize>(i)].direct = direct;
-                    _ = this.send(mix_command::bus(bus_change{ .index = i, .kind = bus_change_kind::direct, .value = direct }));
+                    this.send(mix_command::bus(bus_change{ .index = i, .kind = bus_change_kind::direct, .value = direct }));
                 }
             }
         }
@@ -2431,7 +2431,7 @@ namespace std::audio {
 
         void set_listener(listener l) mut {
             this.update();
-            _ = this.send(mix_command::listen(l));
+            this.send(mix_command::listen(l));
         }
 
         void set_emitter(voice v, emitter e) mut {
@@ -2443,7 +2443,7 @@ namespace std::audio {
         void set_acoustics(voice v, acoustics a) mut {
             this.update();
             if (!this.playing(v)) { return; }
-            _ = this.send(mix_command::place(place_change{ .index = v.index, .generation = v.generation, .world = std::some(a) }));
+            this.send(mix_command::place(place_change{ .index = v.index, .generation = v.generation, .world = std::some(a) }));
         }
 
         void set_ducking(bus target, ducking d) mut {
@@ -2486,12 +2486,12 @@ namespace std::audio {
         void replace_effect(effect_id id, std::unique_ptr<effect> e, f32 blend) mut {
             mut std::unique_ptr<effect> fx = move e;
             fx->prepare(this.config.rate, this.config.channels, this.config.block);
-            _ = this.send_effect(id, effect_change{ .kind = effect_change_kind::replace, .fresh = std::some(move fx), .seconds = blend });
+            this.send_effect(id, effect_change{ .kind = effect_change_kind::replace, .fresh = std::some(move fx), .seconds = blend });
         }
 
         void set_bypass(effect_id id, bool bypassed) mut {
             effect_change_kind k = if (bypassed) { effect_change_kind::bypass } else { effect_change_kind::engage };
-            _ = this.send_effect(id, effect_change{ .kind = k });
+            this.send_effect(id, effect_change{ .kind = k });
         }
 
         void set_control(effect_id id, usize index, f32 value, f32 seconds, std::option<u64> at) mut {

@@ -199,7 +199,7 @@ i32 main() {
         std::audio::voice v1 = m.play(step, std::audio::voice_options{});
         std::audio::voice v2 = m.play(step, std::audio::voice_options{});
         std::audio::voice v3 = m.play(step, std::audio::voice_options{});
-        _ = o.render(2048);
+        o.render(2048);
         m.update();
         std::println(f"per sound 2: first {m.playing(v1)}, second {m.playing(v2)}, third {m.playing(v3)}");
         std::audio::voice v4 = m.play(other, std::audio::voice_options{});
@@ -222,8 +222,8 @@ i32 main() {
         std::audio::bus effects = m.add_bus(std::audio::bus::master());
         std::audio::bus steps = m.add_bus(effects);
         std::shared_ptr<std::audio::sound> dc = constant(96000, 0.1);
-        _ = m.play(dc, std::audio::voice_options{ .bus = music, .loop = true });
-        _ = m.play(dc, std::audio::voice_options{ .bus = steps, .volume = 2.0, .loop = true });
+        m.play(dc, std::audio::voice_options{ .bus = music, .loop = true });
+        m.play(dc, std::audio::voice_options{ .bus = steps, .volume = 2.0, .loop = true });
         m.set_bus_volume(music, 0.5, 0.0);
         mut std::darray<f32> out = o.render(4096);
         m.update();
@@ -279,7 +279,7 @@ i32 main() {
             });
         std::audio::bus fx = m.add_bus(std::audio::bus::master());
         std::shared_ptr<std::audio::sound> dc = constant(48000, 0.1);
-        _ = m.play(dc, std::audio::voice_options{ .bus = fx, .loop = true });
+        m.play(dc, std::audio::voice_options{ .bus = fx, .loop = true });
         std::audio::effect_id g = m.add_effect(fx, std::unique_ptr<std::audio::gain>::make(std::audio::gain::make(-6.0206)));
         std::shared_ptr<u32> marker = std::shared_ptr<u32>::make(7);
         std::audio::effect_id p = m.add_effect(fx, std::unique_ptr<probe>::make(probe{ .held = marker.clone() }));
@@ -318,10 +318,10 @@ i32 main() {
         std::audio::bus dialogue = m.add_bus(std::audio::bus::master());
         std::shared_ptr<std::audio::sound> song = constant(48000, 0.1);
         std::shared_ptr<std::audio::sound> line = constant(24000, 0.02);
-        _ = m.play(song, std::audio::voice_options{ .bus = music, .loop = true });
+        m.play(song, std::audio::voice_options{ .bus = music, .loop = true });
         m.set_ducking(music, std::audio::ducking{ .key = dialogue, .depth = -12.0, .attack = 0.02, .release = 0.1 });
         std::darray<f32> quiet = o.render(4800);
-        _ = m.play(line, std::audio::voice_options{ .bus = dialogue });
+        m.play(line, std::audio::voice_options{ .bus = dialogue });
         std::darray<f32> talking = o.render(24000);
         std::darray<f32> after = o.render(24000);
         std::println(f"ducking: before {hundredths(quiet[4000])}, while talking {(talking[20000] * 1000.0).round() / 1000.0} (0.1 at -12 dB: 0.025, and the dialogue 0.02), after {hundredths(after[23000])}");
@@ -336,9 +336,9 @@ i32 main() {
                 std::no_allocations ban = std::no_allocations::begin();
                 r.render(samples, bi);
             });
-        _ = m.add_effect(std::audio::bus::master(), std::unique_ptr<std::audio::limiter>::make(std::audio::limiter::make(-0.3)));
+        m.add_effect(std::audio::bus::master(), std::unique_ptr<std::audio::limiter>::make(std::audio::limiter::make(-0.3)));
         for (u32 i : 0..20) {
-            _ = m.play(a, std::audio::voice_options{ .pitch = 0.5 + cast::round<f32>(i) * 0.1, .loop = true });
+            m.play(a, std::audio::voice_options{ .pitch = 0.5 + cast::round<f32>(i) * 0.1, .loop = true });
         }
         std::darray<f32> out = o.render(48000);
         std::println(f"limiter on the master bus: 20 voices, the largest sample under -0.3 dB {std::audio::peak(out.as_span()) <= 0.966051}, loud {std::audio::peak(out.as_span()) > 0.9}");

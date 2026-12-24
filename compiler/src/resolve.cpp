@@ -155,9 +155,14 @@ std::string item_key(const Decl& d) { return join_ns(d.ns, d.name); }
 // "a::b" → {"a::b", "a", ""}: the namespaces searched for an unqualified name (spec 30).
 const std::vector<std::string>& enclosing_levels(const std::string& ns) {
     thread_local std::map<std::string, std::vector<std::string>, std::less<>> made;   // few namespaces, asked very often
-    if (auto it = made.find(ns); it != made.end()) return it->second;
+    thread_local const std::pair<const std::string, std::vector<std::string>>* last = nullptr;   // mostly the same one again
+    if (last && last->first == ns) return last->second;
+    if (auto it = made.find(ns); it != made.end()) {
+        last = &*it;
+        return it->second;
+    }
     std::vector<std::string>& out = made[ns];
-    std::string              cur = ns;
+    std::string               cur = ns;
     while (!cur.empty()) {
         out.push_back(cur);
         std::size_t p = cur.rfind("::");
@@ -1059,6 +1064,16 @@ private:
     // A name found at more than one level is ambiguous (spec 30, rule 3).
     Unqualified lookup_unqualified(const std::string& name, Span span, bool global, bool report) {
         Unqualified out;
+        memo_key_ = ns_;
+        memo_key_ += global ? '!' : '|';
+        memo_key_ += name;
+        sema::Module::PathMemo& memo = memo_at(memo_key_);
+        if (memo.unqualified) {
+            out.symbol       = memo.unqualified_symbol;
+            out.is_namespace = memo.is_namespace;
+            out.hidden       = memo.hidden;
+            return out;
+        }
         const std::vector<std::string>& levels = global ? global_level() : enclosing_levels(ns_);
         std::vector<std::pair<std::string, std::vector<Symbol*>>> hits;
         for (const std::string& level : levels) {
@@ -1092,6 +1107,12 @@ private:
             return out;
         }
         if (!hits.empty()) out.symbol = hits.front().second.front();
+        if (hits.empty() || hits.front().second.size() == 1) {
+            memo.unqualified        = true;
+            memo.unqualified_symbol = out.symbol;
+            memo.is_namespace       = out.is_namespace;
+            memo.hidden             = out.hidden;
+        }
         return out;
     }
 
@@ -2805,6 +2826,45 @@ private:
     // was given, so the head is replaced by that path (spec 26). Returns the namespace the
     // replacement must be looked up in (the alias's), or nullopt when nothing was replaced.
     std::optional<std::string> expand_type_alias_head(Path& path, bool whole = true) {
+        if (path.segments.empty() || is_builtin_type_name(path.segments[0].name)) return std::nullopt;
+        if (!path.global) {
+            if (find_template_param(path.segments[0].name)) return std::nullopt;
+            for (const Scope& sc : scopes_) {
+                if (sc.names.contains(path.segments[0].name)) return std::nullopt;
+            }
+        }
+        sema::Module::PathMemo& memo = memo_of(path);
+        if (memo.no_alias[whole ? 1 : 0]) return std::nullopt;
+        bool                       was_global = path.global;
+        std::optional<std::string> where      = replace_type_alias_head(path, whole);
+        if (!where && path.global == was_global) memo.no_alias[whole ? 1 : 0] = true;
+        return where;
+    }
+
+    // The memo of `path` as it is written, in the namespace being resolved.
+    sema::Module::PathMemo& memo_of(const Path& path) {
+        std::string& key = memo_key_;
+        key              = ns_;
+        key += path.global ? '!' : '|';
+        for (const PathSegment& seg : path.segments) {
+            key += seg.name;
+            key += seg.has_template_args ? '<' : ':';
+        }
+        return memo_at(key);
+    }
+    sema::Module::PathMemo& memo_at(const std::string& key) {
+        program_.refresh_index();
+        std::size_t side = in_header_ ? 1 : 0;
+        auto&       all  = module_->path_memo[side];
+        if (module_->path_memo_of[side] != program_.indexed_count) {
+            all.clear();
+            module_->path_memo_of[side] = program_.indexed_count;
+        }
+        return all[key];
+    }
+    std::string memo_key_;   // kept for its buffer
+
+    std::optional<std::string> replace_type_alias_head(Path& path, bool whole) {
         std::optional<std::string> where;
         for (int depth = 0; depth < 16 && !path.segments.empty(); ++depth) {
             auto& segs = path.segments;
@@ -2886,6 +2946,13 @@ private:
         return where;
     }
 
+    // The rest of lookup_path when segments 0..k of `path` name `sym`.
+    Symbol* found_on_path(Path& path, Symbol* sym, std::size_t k, Want want, Span span) {
+        if (k + 1 < path.segments.size()) return lookup_members(sym, path, k + 1, want, span);
+        bool wrong = want == Want::type && !sym->is_type_value && !sym->is_type();
+        return check_want(sym, want, span, wrong ? sym->key() : std::string());
+    }
+
     Symbol* lookup_path(Path& path, Want want, Span span) {
         if (path.segments.size() >= 2) {
             if (auto where = expand_type_alias_head(path, false)) {
@@ -2905,6 +2972,12 @@ private:
         if (!path.global && is_builtin_type_name(segs[0].name)) {
             return nullptr;   // `u32::max`: built-in members come with the type checker
         }
+        sema::Module::PathMemo* memo = nullptr;
+        if (path.global || !find_template_param(segs[0].name)) {
+            memo = &memo_of(path);
+            if (memo->symbol) return found_on_path(path, memo->symbol, memo->last, want, span);
+            if (memo->provided) return nullptr;
+        }
         // `vk::device` with `namespace vk = gfx::vulkan;`: the path is rewritten to its full form,
         // so later phases see `gfx::vulkan::device` (spec 30).
         bool shadowed = false;   // an alias that collides with a real name (reported) is not used
@@ -2923,6 +2996,7 @@ private:
                 for (std::size_t i = 1; i < segs.size(); ++i) full.push_back(std::move(segs[i]));
                 segs        = std::move(full);
                 path.global = true;
+                memo        = nullptr;   // it belongs to the path as it was
             }
         }
         const std::string& first = segs[0].name;
@@ -2941,6 +3015,7 @@ private:
             std::string level;
             std::size_t k   = 0;         // segs[0..k] name the declaration
             Symbol*     sym = nullptr;   // null: only the namespace segs[0] exists here
+            bool        one = false;     // its declarations are fine (check_one_module says nothing)
         };
         std::vector<Match>       matches;
         const std::vector<std::string>& levels = path.global ? global_level() : enclosing_levels(ns_);
@@ -2956,6 +3031,8 @@ private:
                     check_one_module(f.symbols, prefixes[k], segs[0].span);
                     m.k   = k;
                     m.sym = f.symbols.front();
+                    m.one = std::all_of(f.symbols.begin(), f.symbols.end(), [&](const Symbol* s) { return s->module == m.sym->module; }) ||
+                            std::all_of(f.symbols.begin(), f.symbols.end(), [](const Symbol* s) { return s->kind == SymbolKind::function; });
                     any   = true;
                     break;
                 }
@@ -3005,8 +3082,11 @@ private:
         }
         const Match& m = matches.front();
         if (m.sym) {
-            if (m.k + 1 == segs.size()) return check_want(m.sym, want, span, join_ns(m.level, ast::to_string(path)));
-            return lookup_members(m.sym, path, m.k + 1, want, span);
+            if (memo && m.one) {
+                memo->symbol = m.sym;
+                memo->last   = m.k;
+            }
+            return found_on_path(path, m.sym, m.k, want, span);
         }
         // Only namespaces: find how far they go, then report the missing name.
         std::string ns = join_ns(m.level, first);
@@ -3018,7 +3098,10 @@ private:
             }
             // Names the compiler provides itself (`std::println`, `std::meta::fields`) have no
             // declaration; any other name the library doesn't declare is reported like elsewhere.
-            if (compiler_provided(ns, segs[k].name)) return nullptr;
+            if (compiler_provided(ns, segs[k].name)) {
+                if (memo) memo->provided = true;
+                return nullptr;
+            }
         }
         const std::string& missing = segs[k].name;
         Found f = find_items(join_ns(ns, missing));
@@ -3270,7 +3353,8 @@ private:
             np.span = sp;
             Path path;
             path.span = sp;
-            path.segments.push_back(PathSegment{.name = np.name, .span = sp});
+            path.segments.emplace_back().name = np.name;
+            path.segments.back().span         = sp;
             ExprPtr arg = std::make_unique<PathExpr>(sp, std::move(path));
             if (prm.type->kind == TypeKind::reference) {
                 if (prm.type->as<ReferenceType>().is_mut) arg = std::make_unique<UnaryExpr>(sp, UnaryOp::mut_marker, std::move(arg));

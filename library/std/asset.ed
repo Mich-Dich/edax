@@ -592,7 +592,7 @@ namespace std::asset {
         }
 
         void take_values(std::asset::option_set& other) mut {
-            for (std::asset::option_field& f : other.fields) { _ = this.set(f.name.as_str(), f.value.clone()); }
+            for (std::asset::option_field& f : other.fields) { this.set(f.name.as_str(), f.value.clone()); }
         }
 
         bool same_values(std::asset::option_set& other) {

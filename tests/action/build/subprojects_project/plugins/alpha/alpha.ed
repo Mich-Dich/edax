@@ -7,7 +7,6 @@ namespace alpha {
 
     @std::plugin_entry
     class plugin : named {
-    public:
         std::str name() override { return "alpha"; }
         static plugin make() { return plugin{}; }
     }

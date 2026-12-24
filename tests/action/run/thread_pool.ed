@@ -70,7 +70,7 @@ i32 main() {
     std::println(f"tree {tree_sum(pool, root)} expected {next * (next + 1) / 2}");
     std::atomic<u64> counted = default;
     pool.for_index_chunks(1000000, 1024, [&counted](usize from, usize to) {
-        _ = counted.fetch_wrapping_add(cast<u64>(to - from), std::memory_order::relaxed);
+        counted.fetch_wrapping_add(cast<u64>(to - from), std::memory_order::relaxed);
     });
     std::println(f"indices {counted.load(std::memory_order::acquire)}");
     mut std::darray<u8> data = default;

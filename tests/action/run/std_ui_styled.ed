@@ -22,9 +22,9 @@ clicks frame_of(mut im::context& ctx, mut usize& chosen, mut bool& on, ui::input
             styled::section(mut w, "01", "Look");
             out.button = styled::button(mut w, ui::icon::plus, "New project", ui::variant::primary, 0.0);
             out.option = styled::options(mut w, ["Dark", "OLED", "Light"], mut chosen);
-            _ = styled::toggle(mut w, "Glow", mut on);
+            styled::toggle(mut w, "Glow", mut on);
             mut ui::painter p = w.painter();
-            _ = styled::tag(mut p, ui::vec2{ .x = 10.0, .y = 400.0 }, "demo", styled::tone::ok);
+            styled::tag(mut p, ui::vec2{ .x = 10.0, .y = 400.0 }, "demo", styled::tone::ok);
             styled::backdrop(mut p, ui::rect{ .x = 0.0, .y = 450.0, .width = 100.0, .height = 100.0 });
         }
         f.finish();
@@ -64,16 +64,16 @@ void main() {
     mut usize chosen = 0;
     mut bool on = false;
     clicks first = frame_of(mut ctx, mut chosen, mut on, at(790.0, 590.0, false));
-    _ = frame_of(mut ctx, mut chosen, mut on, at(790.0, 590.0, false));
+    frame_of(mut ctx, mut chosen, mut on, at(790.0, 590.0, false));
     std::println(f"drawn: {first.vertices > 0}, {ctx.duplicate_ids()} duplicate ids");
 
     // Changing the look fades: halfway the theme is between the two.
     styled::apply(mut ctx, lit);
-    _ = frame_of(mut ctx, mut chosen, mut on, at(790.0, 590.0, false));
+    frame_of(mut ctx, mut chosen, mut on, at(790.0, 590.0, false));
     bool between = ctx.theme().colors.background != lit.theme().colors.background;
     mut u32 frames = 0;
     while (frames < 60) {
-        _ = frame_of(mut ctx, mut chosen, mut on, at(790.0, 590.0, false));
+        frame_of(mut ctx, mut chosen, mut on, at(790.0, 590.0, false));
         frames += 1;
     }
     f32 off = (ctx.theme().colors.background.luminance() - lit.theme().colors.background.luminance()).abs();

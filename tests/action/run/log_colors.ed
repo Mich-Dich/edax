@@ -23,7 +23,7 @@ u32 main() {
     logs.flush();
     // The ready-made patterns are valid.
     std::println(f"[{std::log::pattern::problem(std::log::patterns::minimal.text)}{std::log::pattern::problem(std::log::patterns::standard.text)}{std::log::pattern::problem(std::log::patterns::source.text)}{std::log::pattern::problem(std::log::patterns::engine.text)}{std::log::pattern::problem(std::log::patterns::detailed.text)}{std::log::pattern::problem(std::log::patterns::file.text)}]");
-    _ = logs.add(std::log::console::make_with(std::log::colors::off), std::log::sink_options{ .pattern = std::log::patterns::minimal });
+    logs.add(std::log::console::make_with(std::log::colors::off), std::log::sink_options{ .pattern = std::log::patterns::minimal });
     std::log::info("two sinks: one colored, one not");
     return 0;
 }

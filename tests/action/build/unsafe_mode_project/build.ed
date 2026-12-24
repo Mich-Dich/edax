@@ -3,7 +3,6 @@ import std;
 
 namespace build {
     class reckless : std::build::mode::release {
-    public:
         compile_time std::build::bounds bounds() override { return std::build::bounds::unchecked; }
     }
 

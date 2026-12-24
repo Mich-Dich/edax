@@ -33,7 +33,7 @@ void main() {
                 .expect("a window");
             // Twice: switching renderers is unloading one and attaching the next to the same window.
             for (u32 i : 0..2) {
-                _ = round(mut sys, window, 10);
+                round(mut sys, window, 10);
                 std::println(f"renderer {i}: attached, drew, unloaded");
             }
         },

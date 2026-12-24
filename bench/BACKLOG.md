@@ -138,10 +138,10 @@ Status: **done** (in `bench/edax` and `bench/cpp`, or `bench/compile` for the co
 | 127 | Engine-shaped workloads | `event_queue_deferred` | queued and cross-thread events (std::event::router) | a mutex queue with deques, entt::dispatcher | done | 0.62x (cloud) | events of up to 8 plain bytes travel inside the parcel (no heap block per event and inbox), parcels are borrowed on the way to the inboxes, the routes of the last four types are kept; was 5.79x (cloud). Left: 64-byte parcels, an atomic load and store per inbox and event |
 | 128 | Engine-shaped workloads | `frame_simulation` | ECS update, culling, sorting, command recording | the same frame in plain C++ | done | 0.71x (cloud) |  |
 | 129 | Compiler-side | `compile_time_script` | bench/compile_time.py: cold and warm builds | - | done (separate script) |  |  |
-| 130 | Compiler-side | `compile_hello` | cold and warm compile of a tiny program | g++ -O0 | done | 9.77x (cloud) | cold debug build |
+| 130 | Compiler-side | `compile_hello` | cold and warm compile of a tiny program | g++ -O0 | done | 6.5x (cloud) | cold debug build |
 | 131 | Compiler-side | `compile_template_heavy` | many template instantiations | g++ -O0 | done | 0.52x (cloud) |  |
 | 132 | Compiler-side | `compile_std_only` | import and check the full std library | - | done |  | Edax only (`edaxc check`) |
-| 133 | Compiler-side | `incremental_rebuild` | one file touched in a 100-file project | g++ -O0 as make does it | done | 2.16x (cloud) | one of 100 modules changed; C++: that file compiled again and everything linked |
+| 133 | Compiler-side | `incremental_rebuild` | one file touched in a 100-file project | g++ -O0 as make does it | done | 1.33x (cloud) | one of 100 modules changed; C++: that file compiled again and everything linked |
 | 134 | Compiler-side | `binary_size` | release executable size for the same programs | g++ -O2 | done | 1.35x (cloud) | MB, not seconds |
 | 135 | Compiler-side | `startup_time` | an empty main | g++ -O2 | done | 1.00x (cloud) | 200 starts of an empty program |
 | 136 | Language features | `tuples_destructure` | 30M tuple returns taken apart; 2M pairs destructured 20 times | std::tuple, structured bindings | done | 0.85x (cloud) |  |
@@ -183,7 +183,7 @@ Status: **done** (in `bench/edax` and `bench/cpp`, or `bench/compile` for the co
 | 172 | Math, geometry and graphics | `render_graph` | std::graphics::graph: 30000 frames of 30 to 36 passes compiled and run | - (Edax only) | done |  |  |
 | 173 | Math, geometry and graphics | `spirv_reflect` | std::graphics::spirv: two shaders read and reflected 50k times | - (Edax only) | done |  |  |
 | 174 | Engine-shaped workloads | `ui_nodes` | std::ui::nodes: 30 frames of a 300-node editor | - (Edax only) | done |  |  |
-| 175 | Compiler-side | `compile_time_eval` | cold build of compile/time_eval.ed: a sieve, 4096 xorshift values, a CRC table at compile time | g++ -O0 with constexpr | done | 4.65x (cloud) |  |
+| 175 | Compiler-side | `compile_time_eval` | cold build of compile/time_eval.ed: a sieve, 4096 xorshift values, a CRC table at compile time | g++ -O0 with constexpr | done | 1.98x (cloud) |  |
 | 176 | Containers and algorithms | `select_median` | the median of 2M numbers and of 1M records by key | std::nth_element | done | 1.07x (cloud) | darray::select_nth, select_nth_by |
 | 177 | Strings and text | `hash_text_lengths` | std::hash of text of 8, 24 and 200 bytes | std::hash<std::string_view> | done | 0.95x (cloud) | two hash functions: output not compared |
 | 178 | Concurrency | `atomic_compare_exchange` | compare-exchange loops and exchange from 4 threads | std::atomic | done | 0.87x to 1.33x (cloud) | 4 threads on 2 cores: measure on the PC |

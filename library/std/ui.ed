@@ -274,6 +274,13 @@ namespace std::ui {
         return cast::round<f32>(cast<f64>(v));
     }
 
+    // How many fonts this program made: each takes its versions from a range of its own, so a renderer that drew
+    // with one fonts never takes another's atlas for the one it has uploaded
+    private struct fonts_counter {
+        std::atomic<u64> count = std::atomic<u64>::make(0);
+    }
+    private singleton fonts_counter fonts_made;
+
     class fonts {
         static fonts make() {
             return fonts::from_faces(std::text::font::default_sans(), std::text::font::default_sans_semibold(), std::text::font::default_mono());
@@ -281,6 +288,8 @@ namespace std::ui {
 
         static fonts from_faces(std::text::font regular, std::text::font semibold, std::text::font mono) {
             mut fonts f = fonts{ .regular_face = move regular, .semibold_face = move semibold, .mono_face = move mono };
+            // versions of its own: the number of this fonts in the high half, its changes in the low one
+            f.changes = (fonts_made.count.fetch_wrapping_add(1, std::memory_order::relaxed) + 1) << 32;
             f.atlas_data.resize(cast<usize>(atlas_columns) * 256, 0);
             f.rows = 256;
             return f;
@@ -3066,7 +3075,7 @@ namespace std::ui {
                 std::none => {},
             }
             if (this.back.length() > this.limit) {
-                _ = this.back.remove(0);
+                this.back.remove(0);
             }
             this.forward.clear();
             this.current = std::some(snapshot<T>(value));

@@ -9,7 +9,6 @@ namespace beta {
 
     @std::plugin_entry
     class plugin : valued {
-    public:
         i32 value() override { unsafe { return beta_glue_value(); } }
         static plugin make() { return plugin{}; }
     }

@@ -76,11 +76,11 @@ void main() {
     mut im::context ctx = im::context::create(ui::theme::dark());
     mut player p = default;
     p.name = std::string::from("Al");
-    _ = frame_of(mut ctx, mut p, idle(), false);
+    frame_of(mut ctx, mut p, idle(), false);
     seen plain = frame_of(mut ctx, mut p, idle(), false);
     std::println(f"plain: changed {plain.all.changed}, valid {plain.all.valid}, {ctx.duplicate_ids()} duplicate ids");
 
-    _ = frame_of(mut ctx, mut p, idle(), true);
+    frame_of(mut ctx, mut p, idle(), true);
     seen formed = frame_of(mut ctx, mut p, idle(), true);
     std::println(f"form: valid {formed.all.valid} (name shorter than 3), more drawn: {formed.drawn > plain.drawn}");
     p.name = std::string::from("Alice");
@@ -100,7 +100,7 @@ void main() {
     while (tabs < 30 && p.move.speed == before) {
         mut ui::input tab = idle();
         tab.keys.push(ui::key_press{ .key = ui::key::tab });
-        _ = frame_of(mut ctx, mut p, move tab, false);
+        frame_of(mut ctx, mut p, move tab, false);
         mut ui::input right = idle();
         right.keys.push(ui::key_press{ .key = ui::key::right });
         last = frame_of(mut ctx, mut p, move right, false);
@@ -113,7 +113,7 @@ void main() {
     while (tabs < 30 && p.health != 100) {
         mut ui::input tab = idle();
         tab.keys.push(ui::key_press{ .key = ui::key::tab });
-        _ = frame_of(mut ctx, mut p, move tab, false);
+        frame_of(mut ctx, mut p, move tab, false);
         mut ui::input enter = idle();
         enter.keys.push(ui::key_press{ .key = ui::key::enter });
         last = frame_of(mut ctx, mut p, move enter, false);

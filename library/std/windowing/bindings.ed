@@ -211,7 +211,7 @@ namespace std::windowing {
                 }
                 for (std::str piece : rest.split(',')) {
                     chord c = parse_chord(piece.trim()).or_error(binding_error::unknown_trigger)?;
-                    _ = out.bind(action, c);
+                    out.bind(action, c);
                 }
             }
             return std::ok(move out);

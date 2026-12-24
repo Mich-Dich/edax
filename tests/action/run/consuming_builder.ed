@@ -3,7 +3,6 @@
 // destroyed once (was a double free).
 import std;
 class holder {
-public:
     holder add(u32 f) move {
         this.fs.push(f);
         return this;

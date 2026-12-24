@@ -61,13 +61,13 @@ i32 main() {
     for (u32 i : 0..2000) {
         if (rng.next_u64() != same.next_u64()) { equal = false; }
         f64 u = rng.unit_f64();
-        _ = same.unit_f64();
+        same.unit_f64();
         if (u < 0.0 || u >= 1.0) { in_range = false; }
         m::vec3 p = rng.on_sphere();
-        _ = same.on_sphere();
+        same.on_sphere();
         if (m::abs(m::length(p) - 1.0) > 0.001) { on = false; }
         m::vec2 d = rng.in_disc();
-        _ = same.in_disc();
+        same.in_disc();
         if (m::length(d) > 1.0001) { inside = false; }
     }
     std::println(f"random: repeatable {equal} unit {in_range} sphere {on} disc {inside} other seed differs {m::random::make(43).next_u64() != m::random::make(42).next_u64()}");

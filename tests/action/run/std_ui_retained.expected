@@ -1,0 +1,55 @@
+file: 8 widgets, 1 root
+  screen: 0.0 0.0 640.0 x 360.0
+  bar: 20.0 58.0 600.0 x 6.0
+  buttons: 20.0 74.0 600.0 x 36.0
+  play: 20.0 74.0 395.0 x 36.0
+  quit: 423.0 74.0 197.0 x 36.0
+  title centred: true, failed hidden: true
+first update:
+  shown screen []
+  shown title []
+  shown bar []
+  shown buttons []
+  shown play [start_game]
+  shown quit [quit]
+  shown corner []
+error set: failed shown true, spinner moved down true
+  shown failed []
+pointer: over a button true, keyboard on play true
+  hovered play [start_game]
+  pressed play [start_game]
+  focused play [start_game]
+  animation_finished play (appear)
+  released play [start_game]
+  clicked play [start_game]
+keyboard: on quit true
+  unhovered play [start_game]
+  unfocused play [start_game]
+  focused quit [quit]
+  pressed quit [quit]
+  released quit [quit]
+  clicked quit [quit]
+after 0.5 s more:
+drawn: true (1 commands)
+hidden: 0 vertices
+  hidden screen []
+  hidden title []
+  hidden bar []
+  hidden buttons []
+  hidden play [start_game]
+  hidden quit [quit]
+  hidden failed []
+  hidden corner []
+round trip: 8 widgets, same text true
+code:
+  health: 424.0 284.0 200.0 x 60.0
+  middle: 240.0 180.0 160.0 x 40.0
+  slots: 0.0 0.0 98.0 x 50.0
+  fifth slot: 34.0 26.0 30.0 x 24.0
+  story: 120.0 wide, more than two lines true
+  health, in a view at (100, 50): 524.0 334.0 200.0 x 60.0
+  after remove and move: 4 widgets, story under health true, slots gone true
+design: background #101216FF, danger look hovered scale 0.8, pressed scale 0.95, 9 looks
+  written and read: 9 looks, same text true
+problem: line 1: 'width' needs a size (240px, fit, fill, fill 2, 50%), not 'wide'
+problem: line 1: 'nobody' isn't a widget above this one

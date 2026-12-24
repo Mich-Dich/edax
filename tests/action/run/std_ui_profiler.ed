@@ -49,7 +49,7 @@ std::exit_code main() {
 
     for (u32 f : 0..12) {
         std::trace::zone z = std::trace::begin("update");
-        _ = fib(6);
+        fib(6);
         std::trace::counter("value", cast<f64>(f % 4));
         std::trace::frame();
     }

@@ -19,7 +19,7 @@ std::exit_code main() {
         std::some(a) => std::println(f"space no longer does {a}"),
         std::none => {},
     }
-    _ = keys.bind(action::jump, wnd::chord::of(wnd::key::j));
+    keys.bind(action::jump, wnd::chord::of(wnd::key::j));
     std::string saved = keys.to_text();
     std::println(saved.as_str());
     match (wnd::bindings<action>::from_text(saved.as_str())) {

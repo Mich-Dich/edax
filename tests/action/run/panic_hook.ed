@@ -2,7 +2,7 @@
 // std::set_panic_hook: the hook gets the message, where, the function and the thread name before the panic ends the program.
 import std;
 std::exit_code main() {
-    _ = std::set_panic_hook([](std::panic_info& info) {
+    std::set_panic_hook([](std::panic_info& info) {
         std::eprintln(f"hook: '{info.message}' at {info.where.file_name}:{info.where.line} in {info.function} on '{info.thread_name}'");
     });
     std::darray<u32> empty = default;

@@ -10,6 +10,7 @@
 #include <format>
 #include <functional>
 #include <set>
+#include <unordered_map>
 
 namespace edax {
 
@@ -2410,6 +2411,8 @@ private:
     std::map<const Symbol*, std::vector<const void*>> kept_;
     std::set<const void*>                             lambda_keys_;   // the keys of callable_sources_ that are lambdas
     std::vector<const Symbol*>     all_types_;
+    std::unordered_map<const Symbol*, std::vector<const Symbol*>> derived_;   // of all_types_, by base (implementations_of)
+    bool                                                          derived_known_ = false;
     bool                           has_singletons_ = false;
 
     static bool is_singleton(const Symbol* s) {
@@ -2818,15 +2821,21 @@ private:
         std::vector<const FunctionDecl*> out;
         const Symbol*                    owner = m->parent;
         if (!owner) return out;
-        std::function<bool(const Symbol*, int)> derives = [&](const Symbol* t, int depth) {
-            if (depth > 32) return false;
-            for (const Symbol* b : t->bases) {
-                if (b == owner || derives(b, depth + 1)) return true;
+        if (!derived_known_) {
+            derived_known_ = true;
+            for (const Symbol* t : all_types_) {
+                std::vector<const Symbol*> above(t->bases.begin(), t->bases.end());
+                for (std::size_t i = 0; i < above.size(); ++i) {   // each once, also when several bases share one
+                    for (const Symbol* b : above[i]->bases) {
+                        if (std::find(above.begin(), above.end(), b) == above.end()) above.push_back(b);
+                    }
+                    derived_[above[i]].push_back(t);
+                }
             }
-            return false;
-        };
-        for (const Symbol* t : all_types_) {
-            if (!derives(t, 0)) continue;
+        }
+        auto derived = derived_.find(owner);
+        if (derived == derived_.end()) return out;
+        for (const Symbol* t : derived->second) {
             if (auto it = t->members.find(m->name); it != t->members.end()) {
                 for (const Symbol* impl : it->second) {
                     if (const FunctionDecl* f = body_of(impl); f && f->body) out.push_back(f);

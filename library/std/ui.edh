@@ -461,7 +461,8 @@ namespace std::ui {
         u32 atlas_width();
         u32 atlas_height();
         std::darray<u8>& atlas_pixels();
-        // Changes whenever glyphs were added to the atlas.
+        // Changes whenever glyphs were added to the atlas, and is never the same for two fonts: a renderer that is
+        // handed another fonts (a window that changes hands) uploads that one's atlas.
         u64 version();
     }
 

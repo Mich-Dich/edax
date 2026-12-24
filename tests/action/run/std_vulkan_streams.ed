@@ -27,7 +27,6 @@ struct instance {
 compile_time bool streams_fit = spirv::check_vertex_input<point, instance>(spirv::reflect(std::embed("vulkan_shaders/points.vert.spv")));
 
 class scene {
-public:
     vk::pipeline<vk13> points;
     vk::buffer<vk13> vertices;
     vk::buffer<vk13> instances;
@@ -85,7 +84,7 @@ std::exit_code main() {
             std::array<u64, 2> buffers = [s.vertices.handle(), s.instances.handle()];
             std::array<u64, 2> offsets = [0, 0];
             unsafe {
-                ctx.vk().vkCmdBindVertexBuffers(ctx.commands(), 0, 2, &buffers[0], &offsets[0]);
+                ctx.vk().vkCmdBindVertexBuffers(ctx.commands(), 0, 2, std::raw::address_of(buffers[0]), std::raw::address_of(offsets[0]));
                 ctx.vk().vkCmdDraw(ctx.commands(), 2, 2, 0, 0);
             }
             ctx.end_rendering();
@@ -99,7 +98,7 @@ std::exit_code main() {
             vk::VkBufferImageCopy region = vk::VkBufferImageCopy{
                 .imageSubresource = vk::VkImageSubresourceLayers{ .aspectMask = vk::VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1 },
                 .imageExtent = vk::VkExtent3D{ .width = 32, .height = 32, .depth = 1 } };
-            unsafe { ctx.vk().vkCmdCopyImageToBuffer(ctx.commands(), ctx.image(target), vk::VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, ctx.buffer_handle(out), 1, &region); }
+            unsafe { ctx.vk().vkCmdCopyImageToBuffer(ctx.commands(), ctx.image(target), vk::VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, ctx.buffer_handle(out), 1, std::raw::address_of(region)); }
         });
     }
     match (g.execute(f.commands, mut sc)) {
@@ -107,7 +106,7 @@ std::exit_code main() {
         std::error(e) => { std::print(f"graph errors:\n{e}"); return std::exit_code::failure; },
     }
     u64 value = frames.end(f).expect("submit");
-    _ = gpu.wait(value, std::time::duration::seconds(10));
+    gpu.wait(value, std::time::duration::seconds(10));
     std::darray<u8> px = readback.read<u8>(0, 32 * 32 * 4);
     for (usize y : 0..32) {
         for (usize x : 0..32) {

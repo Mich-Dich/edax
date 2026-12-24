@@ -1,0 +1,15 @@
+// A library of Edax modules on top of a C target, whose headers are the module `physics_c`.
+import std;
+
+namespace build {
+    compile_time void build(mut std::build::graph& g) {
+        std::build::target c = g.add_c_library(std::build::c_target{ .name = "physics_c" });
+        g.add_sources(c, "c/fall.c");
+        g.add_include_dir(c, "c", std::build::visibility::shared);
+        g.define(c, "GRAVITY", g.option("gravity", "10", "metres per second squared"));
+        g.import_c_headers(c, std::build::c_import{ .headers = ["fall.h"], .module = "physics_c", .namespace = "fall" });
+        std::build::target physics = g.add_library(std::build::edax_target{ .name = "physics", .root = "src/world.edh", .modules = "src" });
+        g.link(physics, c);
+        g.export_modules(physics, "physics", "src");
+    }
+}

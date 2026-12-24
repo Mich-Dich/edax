@@ -1,8 +1,91 @@
-# Edax changes (2026-12-22)
+# Edax changes (2026-12-23)
 
 Written straight into `~/workspace/edax`. Nothing was committed. **Rebuild and install edaxc, then rebuild programs and
 plugins:** the layout of vtables and interface tables changed (plugins of an older edaxc are refused when loaded).
 
+- **`std::ui::retained`** (new, `library/std/ui/retained.*`, `docs/design/stdlib/ui/retained.md`): a user interface
+  that is kept, for menus, a HUD and loading screens, beside `std::ui::immediate` for tools. A `tree` of widgets (one
+  kind of box that can have a look, a text, an image and children; kinds `panel`, `button`, `progress`, `spinner`),
+  layout by slots (free with anchors, row, column, grid), values shown in texts (`{name}`), animations, events with
+  the widget's name and action, and a `design` (a theme and looks with a box per state). Trees and designs are read
+  from and written to text files. Loaded when a program names `std::ui::retained`
+  (`compiler/CMakeLists.txt`, `compiler/src/modules.cpp`: it brings `std::text::scan` and `std::math::ease`).
+  Test `tests/action/run/std_ui_retained.ed` with its two files in `std_ui_retained_data/`. Made for Gluttony's
+  loading screen (`docs/roadmap/ui.md` there).
+- **`std::ui::fonts::version()` is never the same for two fonts** (`library/std/ui.ed`: the number of the fonts in
+  the high half, its changes in the low one). A renderer or presenter that is handed another fonts (a window that
+  changes hands) uploads that one's atlas; before, two fonts with as many glyphs looked alike to it and it kept the
+  wrong atlas.
+- **CI is green again** (`.github/workflows/ci.yml`; both jobs run in a clean Ubuntu 24.04 with only the workflow's packages).
+  It failed because 157 tests still spoke the language of early December: `public:` and `private:` labels, `&x`, `_ =` in
+  front of calls that need none. Their sources are moved along; what they expect stays, except for new messages and help
+  texts and shifted line numbers (16 files).
+  - *Found by the tests:* a function a plugin exports (`@std::plugin_export`) that returns a struct, such as a
+    `std::string`, crashed its caller: it was called with C's convention but didn't have it (`llvm_backend.cpp`).
+  - *std* had 23 needless `_ =` itself, which programs that used those functions got as W4151 warnings.
+  - *Runner* (`tests/run_tests.py`): the size of a target's sources is recorded as `<size>` and places in std as `<n>`
+    everywhere, so an edit of the library doesn't break tests that only show it. `docs/testing.md` says how.
+  - *Workflow:* warnings are errors again (`-DEDAX_WERROR=ON`; the old name `RIFT_WERROR` was ignored since the rename, five
+    warnings fixed). zlib, ALSA and shaderc are installed: LLVM's CMake files need the first, two tests the others.
+  - The projects of the tests `dependency_options`, `dependency_options_unknown` and `module_roots_c_import` were never
+    committed; they are written again from the tests' descriptions.
+- **A program its plugins link: `g.add_plugin_host`** (`library/std/build.edh/.ed`, `compile_time.cpp`, `driver.cpp`,
+  `llvm_backend.cpp`; `docs/design/stdlib/system/dynamic-libraries.md`, "A program its plugins link"). A program made
+  with it has its modules (those in its root's folder) for itself and for every plugin that links it
+  (`g.link(plugin, host)`): the plugin calls the program's code and shares its state, singletons included, with no
+  shared library between them. What `-rdynamic` gives a C++ engine. How it is done:
+  - The program is compiled like a shared Edax library with a `main`: everything its modules define that isn't generic
+    is emitted and exported under the program's name, and it is linked with `-rdynamic`. No link-time optimization
+    across it and no whole-program devirtualization, as for a shared library.
+  - The plugin declares the program's modules and is linked without them; the loader resolves them against the
+    program that loads the plugin. Only that program can load it.
+  - The rule for state held across calls works as through a library: E4235 when both are built together,
+    `state_conflict` from `std::plugin` when they were not.
+  - Only a plugin may link a host: another program or a test that links one is refused before anything is built
+    (it compiles the modules in instead, `g.import_modules`).
+  - A plugin's build never builds its host, also not when the host is another project's (`g.target_of`): it isn't
+    needed for the plugin, and a running program is not rewritten under itself. `g.depends_on(host, plugin)` still
+    builds the plugins with the program.
+- **A dependency that names a target of the project that depends on it** (a plugin project naming the program it
+  links) no longer makes that name ambiguous: `edaxc build engine` and `edaxc run engine` take the target itself.
+  - Tests: `tests/action/build/plugin_host` (the state is the program's, used from the plugin), `plugin_host_errors`
+    (E4235 through a host), `plugin_host_only_plugins`; project `plugin_host_project`. The shared library tests are
+    unchanged and pass.
+  - Linux only so far. Windows would need an import library of the program, macOS `-bundle_loader`.
+- **`vk::gpu_info.ray_tracing_emulated`** (`library/std/graphics/vulkan/device.edh/.ed`; `docs/design/stdlib/graphics/vulkan.md`):
+  set when the driver offers ray tracing without hardware for it (a software device, NVIDIA's cards without RTX: GTX,
+  TITAN X, Quadro P and M, told by the device's kind, vendor and name). Tracing a scene every frame on such a driver is
+  slow enough to lose the device, so a program can treat it as no ray tracing. The list of names is from what NVIDIA's
+  driver is known to do, not from a test on such a card.
+- **A setting a machine can't use: `registry.set_unavailable<T>(field, why)`** (`library/std/settings.edh/.ed`;
+  `docs/design/stdlib/io/settings.md`, "What a machine can't do"). `field_about.unavailable` carries the reason for a
+  settings window. The kept value and the file are not touched, so a settings file shared between machines keeps what
+  the machine that can use the field chose. Both are std library only (rebuild edaxc: the library is built into it).
+- **edaxc itself is faster.** On the cloud machine (2 cores), before → after:
+
+  | | before | after |
+  |---|---|---|
+  | Gluttony, nothing changed | 13.3 s | 1.1 s |
+  | Gluttony's core, one source changed (objects cached) | 32 s | 13 s |
+  | one plugin rebuilt (objects cached) | 4.9 s | 3.3 s |
+  | incremental_rebuild | 0.45 s | 0.25 s |
+  | compile_hello, cold / objects cached | 0.22 / 0.12 s | 0.18 / 0.08 s |
+  | compile_time_eval | 0.23 s | 0.19 s |
+  | checking all of std | 0.29 s | 0.17 s |
+
+  - *Bug: C libraries were made new in every build.* `import_c_headers` always rewrote its module, although it was the
+    same, and the `.a` or `.so` was always packed again. Every target that links one was then built again as well
+    (`assimp_factory`, `mesh_optimizer` and `physics` in Gluttony). Both now stay when nothing changed (`driver.cpp`).
+  - *Proving checks* (`eir_ranges.cpp`) copied everything known about every local for every block, which was 61 % of
+    core's build. Blocks now share what didn't change. The same checks are proven as before; core needs about 0.9 GB less memory.
+  - *Units* (`llvm_backend.cpp`): a unit's functions are moved into its module instead of copied. Writing the
+    units, looking them up in the object cache and compiling the missing ones happen on all cores. Only units that are
+    compiled have their IR verified.
+  - *Front end:* std's files are parsed in parallel, a template is parsed twice at most and copied for its other
+    instances (`Cloner::decl`), name lookups are remembered per module, a token takes 40 bytes instead of 128.
+  - *Start and end:* only the std texts a program needs are put together, edaxc is linked at a fixed address, and a
+    single file's syntax trees are left to the ending process.
+  - Test: unit test "a build with nothing changed keeps the C libraries and what links them".
 - **Optimization pass over the benchmark list** (22:23 run). Edax ÷ C++ on the cloud machine (2 cores), before → after:
   particles 1.38 → 0.43, ecs 1.36 → 0.91, event_queue_deferred 1.61 → 0.62, mutex_contention 1.47 → 0.68, synth_oscillators
   1.49 → 1.02, small_strings 1.17 → 0.75, parallel_sort 1.72 s → 1.0 s. In detail:

@@ -5,7 +5,6 @@ import std;
 namespace build {
     // Lockstep multiplayer: float results must be the same on every machine.
     class lockstep : std::build::mode::release {
-    public:
         compile_time std::build::float_determinism float_determinism() override { return std::build::float_determinism::strict; }
     }
 

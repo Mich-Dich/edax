@@ -123,7 +123,7 @@ i32 main() {
                 });
             // the source 100 m ahead (on -z); moving along z
             m.set_listener(std::audio::listener{ .velocity = at(0.0, 0.0, -listener_speed[k]) });
-            _ = m.play(tone(1000.0, 96000), std::audio::voice_options{ .emitter = std::some(std::audio::emitter{
+            m.play(tone(1000.0, 96000), std::audio::voice_options{ .emitter = std::some(std::audio::emitter{
                 .position = at(0.0, 0.0, -100.0), .velocity = at(0.0, 0.0, -source_speed[k]), .air = 0.0 }) });
             std::darray<f32> out = o.render(48000);
             f64 heard = hertz_of(out.as_span(), 1, 4800);
@@ -138,7 +138,7 @@ i32 main() {
         mut auto o = std::audio::offline(std::audio::stream_options{ .block = 256 },
             [mut move r](std::span<mut f32> samples, std::audio::block_info bi) { r.render(samples, bi); });
         m.set_listener(std::audio::listener{ .orientation = std::math::quat<f64>::rotation_y(std::math::deg_f64(90.0)) });
-        _ = m.play(level(0.5, 4800), std::audio::voice_options{ .emitter = std::some(std::audio::emitter{ .position = at(0.0, 0.0, -1.0) }) });
+        m.play(level(0.5, 4800), std::audio::voice_options{ .emitter = std::some(std::audio::emitter{ .position = at(0.0, 0.0, -1.0) }) });
         std::darray<f32> out = o.render(1000);
         std::println(f"listener facing left (-x), the source at -z: left {hundredths(out[1000]) + 0.0}, right {hundredths(out[1001])}");
     }
@@ -161,7 +161,7 @@ i32 main() {
             mut std::audio::mixer m2 = move made2;
             mut auto o2 = std::audio::offline(std::audio::stream_options{ .channels = 1, .block = 256 },
                 [mut move r2](std::span<mut f32> samples, std::audio::block_info bi) { r2.render(samples, bi); });
-            _ = m2.play(tone(tones[k], 48000), std::audio::voice_options{ .emitter = std::some(std::audio::emitter{
+            m2.play(tone(tones[k], 48000), std::audio::voice_options{ .emitter = std::some(std::audio::emitter{
                 .position = at(0.0, 0.0, -340.0), .distance = flat, .doppler = 0.0 }) });
             std::darray<f32> far = o2.render(9600);
             f64 air_db = std::audio::decibels(cast<f64>(rms_of(far.as_span(), 1, 0, 4800, 9600)) / 0.35355339);
@@ -187,7 +187,7 @@ i32 main() {
         a.paths[0] = std::audio::sound_path{ .delay = 0.03, .bands = [0.5, 0.5, 0.5], .from = at(0.0, 0.0, 3.0) };
         a.sends[0] = std::audio::send{ .target = room, .level = 0.25 };
         m.set_acoustics(v, a);
-        _ = o.render(512);
+        o.render(512);
         // a click, on a voice of its own placed the same way
         mut std::audio::buffer click = std::audio::buffer::silent(48000, 1, 4800);
         click.samples[0] = 1.0;
@@ -218,7 +218,7 @@ i32 main() {
                 [mut move r](std::span<mut f32> samples, std::audio::block_info bi) { r.render(samples, bi); });
             f64 x0 = origins[k];
             m.set_listener(std::audio::listener{ .position = at(x0, 0.0, x0) });
-            _ = m.play(tone(440.0, 4800), std::audio::voice_options{ .emitter = std::some(std::audio::emitter{ .position = at(x0 + 0.3, 0.0, x0 - 1.7) }) });
+            m.play(tone(440.0, 4800), std::audio::voice_options{ .emitter = std::some(std::audio::emitter{ .position = at(x0 + 0.3, 0.0, x0 - 1.7) }) });
             outs[k] = o.render(4000);
         }
         mut f32 diff = 0.0;

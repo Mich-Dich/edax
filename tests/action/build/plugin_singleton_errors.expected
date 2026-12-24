@@ -50,4 +50,4 @@ error[E4210]: the plugin imports the singleton 'registry' of a module outside th
   |
 6 |     singleton shared::table registry;
   |                             ^^^^^^^^ would be a second copy
-  = note: a plugin is a binary of its own: a module compiled into it has its own state, not the program's. Put the module into a shared library that the program and the plugin link (g.add_shared_library, g.link), or declare the state in the plugin's own files
+  = note: a plugin is a binary of its own: a module compiled into it has its own state, not the program's. Put the module into what the plugin links: the program that loads it (g.add_plugin_host, g.link) or a shared library that the program and the plugin link (g.add_shared_library, g.link). Or declare the state in the plugin's own files

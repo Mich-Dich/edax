@@ -55,9 +55,9 @@ void main() {
     ui::theme t = ui::theme::studio(ui::color::hex(0x3b82f6), ui::brightness::dark);
     f32 h = (t.controls.row_height * t.density).round();
     mut im::context ctx = im::context::create(t);
-    _ = frame_of(mut ctx, 400.0, false, at(ui::vec2{}));
+    frame_of(mut ctx, 400.0, false, at(ui::vec2{}));
     seen a = frame_of(mut ctx, 400.0, true, at(ui::vec2{}));
-    _ = frame_of(mut ctx, 400.0, false, at(ui::vec2{}));
+    frame_of(mut ctx, 400.0, false, at(ui::vec2{}));
     seen b = frame_of(mut ctx, 400.0, false, at(middle_of(a.new_row, h)));
     seen c = frame_of(mut ctx, 400.0, false, at(middle_of(a.new_row, h)));
     std::println(f"popup open {a.popup_open}, submenu opens on hover {c.sub_open}, beside the row on the right {ctx.submenu_box.x > a.new_row.right()}");
@@ -69,17 +69,17 @@ void main() {
     seen after = frame_of(mut ctx, 400.0, false, at(prefab));
     std::println(f"still open while pointing in it {d.sub_open && e.popup_open}, chosen {g.chosen}, both closed after {!after.popup_open && !after.sub_open}");
     // open again, hover the submenu, then the row after it: the submenu closes, the popup stays
-    _ = frame_of(mut ctx, 400.0, true, at(ui::vec2{}));
-    _ = frame_of(mut ctx, 400.0, false, at(middle_of(a.new_row, h)));
+    frame_of(mut ctx, 400.0, true, at(ui::vec2{}));
+    frame_of(mut ctx, 400.0, false, at(middle_of(a.new_row, h)));
     seen k = frame_of(mut ctx, 400.0, false, at(middle_of(a.new_row, h)));
-    _ = frame_of(mut ctx, 400.0, false, at(middle_of(a.after_row, h)));
+    frame_of(mut ctx, 400.0, false, at(middle_of(a.after_row, h)));
     seen m = frame_of(mut ctx, 400.0, false, at(middle_of(a.after_row, h)));
     std::println(f"open {k.sub_open}; another row hovered: submenu closed {!m.sub_open}, popup open {m.popup_open}");
     // near the right edge: it opens to the left
-    _ = frame_of(mut ctx, 400.0, true, at(ui::vec2{}));
-    _ = frame_of(mut ctx, 790.0, true, at(ui::vec2{}));
+    frame_of(mut ctx, 400.0, true, at(ui::vec2{}));
+    frame_of(mut ctx, 790.0, true, at(ui::vec2{}));
     seen n = frame_of(mut ctx, 790.0, false, at(ui::vec2{}));
-    _ = frame_of(mut ctx, 790.0, false, at(middle_of(n.new_row, h)));
+    frame_of(mut ctx, 790.0, false, at(middle_of(n.new_row, h)));
     seen o = frame_of(mut ctx, 790.0, false, at(middle_of(n.new_row, h)));
     std::println(f"at the right edge: open {o.sub_open}, to the left {ctx.submenu_box.right() < n.new_row.x}");
 }

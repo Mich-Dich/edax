@@ -22,6 +22,7 @@
 #include <limits>
 #include <memory>
 #include <span>
+#include <unordered_map>
 #include <set>
 
 namespace edax {
@@ -588,8 +589,9 @@ public:
                                        singleton ? "singleton" : "changeable variable", item->name),
                            "would be a second copy"),
                      "a plugin is a binary of its own: a module compiled into it has its own state, not the program's. Put the "
-                     "module into a shared library that the program and the plugin link (g.add_shared_library, g.link), or "
-                     "declare the state in the plugin's own files");
+                     "module into what the plugin links: the program that loads it (g.add_plugin_host, g.link) or a shared "
+                     "library that the program and the plugin link (g.add_shared_library, g.link). Or declare the state in "
+                     "the plugin's own files");
             }
         }
         find_plugin_exports();
@@ -9235,10 +9237,32 @@ private:
         bool defer = (templ.kind == SymbolKind::struct_ || templ.kind == SymbolKind::class_) && templ.decl &&
                      std::none_of(templ.decl->template_params.begin(), templ.decl->template_params.end(),
                                   [](const TemplateParam& p) { return p.is_pack; });
-        Decl* copy = reparse(templ.definition ? *templ.definition : *templ.decl, defer);
-        if (copy && templ.source_block) merge_source_block(*copy, reparse(*templ.source_block, defer));
-        return copy;
+        // The second instance's is kept as it was parsed; that instance and the later ones copy it.
+        Parsed& known = parsed_[&templ];
+        if (known.pristine) {
+            if (DeclPtr copy = Cloner([](const Symbol&) { return static_cast<Symbol*>(nullptr); }).decl(*known.pristine)) {
+                ast::File& holder = program_.instance_files.emplace_back();
+                holder.file = known.pristine->span.file;
+                holder.decls.push_back(std::move(copy));
+                return holder.decls.front().get();
+            }
+            known.pristine = nullptr;
+            known.uses     = -1;   // of a kind that isn't copied
+        }
+        Decl* made = reparse(templ.definition ? *templ.definition : *templ.decl, defer);
+        if (made && templ.source_block) merge_source_block(*made, reparse(*templ.source_block, defer));
+        if (made && known.uses >= 0 && ++known.uses == 2) {
+            known.pristine = made;
+            return copy_of(templ);
+        }
+        return made;
     }
+
+    struct Parsed {
+        const Decl* pristine = nullptr;   // never resolved
+        int         uses     = 0;
+    };
+    std::unordered_map<const Symbol*, Parsed> parsed_;
 
     Decl* reparse(const Decl& src, bool defer = false) {
         const SourceFile& file    = sources_.file(src.span.file);

@@ -36,7 +36,7 @@ i32 main() {
     std::darray<u8> bytes = out.finish();
 
     mut ecs::world fresh = ecs::world::make();
-    _ = fresh.spawn(name_tag{});   // so handles differ
+    fresh.spawn(name_tag{});   // so handles differ
     fresh.register_component<position>();
     fresh.register_component<follows>();
     mut std::archive::reader in = std::archive::reader::of(bytes.as_span());
@@ -64,7 +64,7 @@ i32 main() {
     // merge
     mut ecs::world side = ecs::world::make();
     ecs::entity s1 = side.spawn(position{ .x = 7.0 });
-    _ = side.spawn(follows{ .target = s1 });
+    side.spawn(follows{ .target = s1 });
     std::darray<ecs::moved_entity> moved = fresh.merge(move side);
     std::println(f"merged {moved.length()}; follows target right: {fresh.get<follows>(moved[1].to).target == moved[0].to}; total {fresh.count()}");
 

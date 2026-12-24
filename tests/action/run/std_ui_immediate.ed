@@ -24,11 +24,11 @@ struct settings {
             mut im::scope w = f.window("Settings", ui::rect{ .x = 20.0, .y = 20.0, .width = 360.0 });
             w.heading("Video");
             w.text(f"{s.clicks} saves");
-            _ = w.boolean("vsync", mut s.vsync);
-            _ = w.checkbox("shadows", mut s.shadows);
+            w.boolean("vsync", mut s.vsync);
+            w.checkbox("shadows", mut s.shadows);
             slider = w.allocate(ui::vec2{ .x = 0.0, .y = 0.0 });
-            _ = w.slider("speed", mut s.speed, 0.0, 10.0);
-            _ = w.slider("lives", mut s.lives, 0, 9);
+            w.slider("speed", mut s.speed, 0.0, 10.0);
+            w.slider("lives", mut s.lives, 0, 9);
             {
                 mut im::scope more = w.section("More", false);
                 more.text(f"hidden unless open");
@@ -41,7 +41,7 @@ struct settings {
                 if (bar.button("Save", ui::variant::primary)) {
                     s.clicks += 1;
                 }
-                _ = bar.set_inert(was);
+                bar.set_inert(was);
                 _ = bar.button("Cancel");
             }
         }
@@ -58,27 +58,27 @@ void main() {
     mut im::context ctx = im::context::create(ui::theme::dark());
     mut settings s = default;
     (ui::rect save, ui::rect slider) = frame_of(mut ctx, mut s, idle(ui::vec2{}));
-    _ = frame_of(mut ctx, mut s, idle(ui::vec2{}));
+    frame_of(mut ctx, mut s, idle(ui::vec2{}));
     std::println(f"drawn: {ctx.draw_data().vertices.length() > 0}, duplicates {ctx.duplicate_ids()}, wants mouse {ctx.wants_mouse()}");
 
     // Click "Save": press and release over it.
     ui::vec2 on_save = ui::vec2{ .x = save.x + 20.0, .y = save.y + 10.0 };
-    _ = frame_of(mut ctx, mut s, idle(on_save));
-    _ = frame_of(mut ctx, mut s, ui::input{ .cursor = on_save, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
-    _ = frame_of(mut ctx, mut s, ui::input{ .cursor = on_save, .mouse_released = true, .dt = 0.016 });
+    frame_of(mut ctx, mut s, idle(on_save));
+    frame_of(mut ctx, mut s, ui::input{ .cursor = on_save, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
+    frame_of(mut ctx, mut s, ui::input{ .cursor = on_save, .mouse_released = true, .dt = 0.016 });
     std::println(f"clicks after one click on Save: {s.clicks}, wants mouse over the window {ctx.wants_mouse()}");
 
     // Locked (set_inert): the same click does nothing
     s.locked = true;
-    _ = frame_of(mut ctx, mut s, ui::input{ .cursor = on_save, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
-    _ = frame_of(mut ctx, mut s, ui::input{ .cursor = on_save, .mouse_released = true, .dt = 0.016 });
+    frame_of(mut ctx, mut s, ui::input{ .cursor = on_save, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
+    frame_of(mut ctx, mut s, ui::input{ .cursor = on_save, .mouse_released = true, .dt = 0.016 });
     s.locked = false;
     std::println(f"clicks after a click while locked: {s.clicks}");
 
     // Drag the speed slider to its right end.
     ui::vec2 on_track = ui::vec2{ .x = slider.x + 200.0, .y = slider.y + 15.0 };
-    _ = frame_of(mut ctx, mut s, ui::input{ .cursor = on_track, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
-    _ = frame_of(mut ctx, mut s, ui::input{ .cursor = ui::vec2{ .x = 790.0, .y = on_track.y }, .mouse_down = true, .dt = 0.016 });
+    frame_of(mut ctx, mut s, ui::input{ .cursor = on_track, .mouse_down = true, .mouse_pressed = true, .dt = 0.016 });
+    frame_of(mut ctx, mut s, ui::input{ .cursor = ui::vec2{ .x = 790.0, .y = on_track.y }, .mouse_down = true, .dt = 0.016 });
     std::println(f"speed after dragging right: {s.speed}");
 
     // The bool widget follows the theme: a checkbox now.
@@ -86,10 +86,10 @@ void main() {
     boxes.controls.boolean = ui::bool_widget::checkbox;
     boxes.radius = ui::radius_scale::sharp();
     ctx.set_theme(boxes);
-    _ = frame_of(mut ctx, mut s, idle(ui::vec2{}));
+    frame_of(mut ctx, mut s, idle(ui::vec2{}));
     std::println(f"fading: radius between {ctx.theme().radius.medium > 0.0 && ctx.theme().radius.medium < 8.0}");
     for (u32 i : 0..40) {
-        _ = frame_of(mut ctx, mut s, idle(ui::vec2{}));
+        frame_of(mut ctx, mut s, idle(ui::vec2{}));
     }
     std::println(f"after the fade: radius {ctx.theme().radius.medium}, bool widget {ctx.theme().controls.boolean}");
 
@@ -97,10 +97,10 @@ void main() {
     ctx.skin().slider_knob = [](mut ui::painter& p, ui::slider_part& k) {
         p.list.star(k.knob_center(), 12.0, 5.0, 5, 0.0, p.tokens.colors.warning);
     };
-    _ = frame_of(mut ctx, mut s, idle(ui::vec2{}));
+    frame_of(mut ctx, mut s, idle(ui::vec2{}));
     usize with_stars = ctx.draw_data().vertices.length();
     ctx.skin() = ui::skin::standard();
-    _ = frame_of(mut ctx, mut s, idle(ui::vec2{}));
+    frame_of(mut ctx, mut s, idle(ui::vec2{}));
     std::println(f"star knobs change the drawing: {with_stars != ctx.draw_data().vertices.length()}, duplicates {ctx.duplicate_ids()}");
 
     // A program's own floating picture on the overlay: drawn after (over) every window, though the window drew it.

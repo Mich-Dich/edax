@@ -3,7 +3,6 @@
 // tree_map first/last; methods returning `mut T&` are places; std::option<mut T&>.
 import std;
 class counter {
-public:
     std::darray<u32> items = default;
     mut u32& at(usize i) mut { return this.items[i]; }
 }

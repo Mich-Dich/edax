@@ -3,12 +3,10 @@ import std;
 
 namespace build {
     class asan : std::build::mode::debug {
-    public:
         compile_time std::build::sanitizer sanitize() override { return std::build::sanitizer::address; }
     }
 
     class tsan : std::build::mode::debug {
-    public:
         compile_time std::build::sanitizer sanitize() override { return std::build::sanitizer::thread; }
     }
 

@@ -25,18 +25,18 @@ i32 main() {
         return std::event::flow::pass;
     });
     std::println(f"active {plain.is_active()} {once.is_active()} {until_three.is_active()}");
-    for (u32 n : 1..6) { _ = events.send(mut s, ping{ .n = n }); }
+    for (u32 n : 1..6) { events.send(mut s, ping{ .n = n }); }
     std::println(f"pings {s.pings} lasts {s.lasts}");
     std::println(f"active {plain.is_active()} {once.is_active()} {until_three.is_active()}");
     plain.cancel();
-    _ = events.send(mut s, ping{ .n = 1000 });
+    events.send(mut s, ping{ .n = 1000 });
     std::println(f"pings {s.pings} after the cancel");
 
     mut std::event::router router = std::event::router::make();
     mut std::event::inbox<note> notes = router.subscribe<note>(std::event::inbox_options{});
     router.post(note{ .n = 4 });
     router.post(note{ .n = 5 });
-    _ = router.deliver();
+    router.deliver();
     mut u32 sum = 0;
     for (note n : notes) { sum += n.n; }
     std::println(f"connected {notes.is_connected()} sum {sum} dropped {notes.dropped()} rejected {router.rejected()} unclaimed {router.unclaimed()}");

@@ -11,14 +11,21 @@ namespace {
 std::uint32_t to_u32(std::size_t value) { return static_cast<std::uint32_t>(value); }
 } // namespace
 
-SourceFile::SourceFile(std::string path, std::string text)
-    : path_(std::move(path)), text_(std::move(text)) {
+SourceFile::SourceFile(std::string path, std::string text) : path_(std::move(path)), text_(std::move(text)) { find_lines(); }
+
+SourceFile SourceFile::of_lasting(std::string path, std::string_view text) {
+    SourceFile out(std::move(path), std::string());
+    out.lasting_ = text;
+    out.line_starts_.clear();
+    out.find_lines();
+    return out;
+}
+
+void SourceFile::find_lines() {
+    std::string_view all = text();
+    line_starts_.reserve(all.size() / 32 + 1);
     line_starts_.push_back(0);
-    for (std::size_t i = 0; i < text_.size(); ++i) {
-        if (text_[i] == '\n') {
-            line_starts_.push_back(to_u32(i + 1));
-        }
-    }
+    for (std::size_t i = all.find('\n'); i != std::string_view::npos; i = all.find('\n', i + 1)) line_starts_.push_back(to_u32(i + 1));
 }
 
 std::uint32_t SourceFile::line_count() const { return to_u32(line_starts_.size()); }
@@ -28,18 +35,18 @@ std::uint32_t SourceFile::line_start(std::uint32_t line) const {
 }
 
 LineCol SourceFile::line_col(std::uint32_t offset) const {
-    offset          = std::min(offset, to_u32(text_.size()));
+    offset          = std::min(offset, to_u32(text().size()));
     auto it         = std::upper_bound(line_starts_.begin(), line_starts_.end(), offset);
     auto line_index = static_cast<std::size_t>(it - line_starts_.begin()) - 1;
     std::uint32_t start = line_starts_[line_index];
-    std::string_view before(text_.data() + start, offset - start);
+    std::string_view before(text().data() + start, offset - start);
     return LineCol{to_u32(line_index + 1), count_code_points(before) + 1};
 }
 
 std::string_view SourceFile::line_text(std::uint32_t line) const {
     std::uint32_t start = line_start(line);
-    std::uint32_t end   = line < line_count() ? line_starts_[line] : to_u32(text_.size());
-    std::string_view result(text_.data() + start, end - start);
+    std::uint32_t end   = line < line_count() ? line_starts_[line] : to_u32(text().size());
+    std::string_view result(text().data() + start, end - start);
     while (!result.empty() && (result.back() == '\n' || result.back() == '\r')) {
         result.remove_suffix(1);
     }
@@ -48,6 +55,11 @@ std::string_view SourceFile::line_text(std::uint32_t line) const {
 
 FileId SourceManager::add(std::string path, std::string text) {
     files_.emplace_back(std::move(path), std::move(text));
+    return to_u32(files_.size() - 1);
+}
+
+FileId SourceManager::add_lasting(std::string path, std::string_view text) {
+    files_.push_back(SourceFile::of_lasting(std::move(path), text));
     return to_u32(files_.size() - 1);
 }
 

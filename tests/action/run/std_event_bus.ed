@@ -34,7 +34,7 @@ i32 main() {
             return std::event::flow::pass;
         });
 
-    _ = events.send(mut w, damage{ .amount = 30 });
+    events.send(mut w, damage{ .amount = 30 });
     std::println(f"health {w.health}");
     w.god = true;
     std::event::flow f = events.send(mut w, damage{ .amount = 30 });

@@ -17,7 +17,8 @@ Three suites:
   action   End-to-end runs of edaxc: tests/action/**/*.ed whose first lines hold
            `// RUN: edaxc <args>` (%s = this file, relative to the repo root; %t = a fresh
            temporary directory, spelled `%t` again in the recorded output). Durations in
-           the output (`12.4 s`, from the build checklist) are recorded as `<t>`.
+           the output (`12.4 s`, from the build checklist) are recorded as `<t>`, the size of
+           a target's sources as `<size>` and places in the standard library as `<n>`.
            `edaxc run` tests record the compiled program's own output and exit status.
            stdout, stderr and the exit code are compared with the golden file
            <name>.expected next to the test. `--update` (re)writes the golden files.
@@ -67,16 +68,20 @@ ANNOTATION = re.compile(
 )
 # Durations in build output ("  12.4 s") differ from run to run: recorded as " <t>".
 DURATION = re.compile(r"[ \t]+\d+\.\d+ s\b")
+# The size of a target's sources (`7 units, 2.05 KiB`) changes with every edit of them: recorded as `<size>`.
+SOURCE_SIZE = re.compile(r"(\d+ units?, )\d+(?:\.\d+)? (?:B|KiB|MiB)\b")
 
 
 def normalize_times(text: str) -> str:
-    return normalize_std_lines(DURATION.sub(" <t>", text))
+    return normalize_std_lines(SOURCE_SIZE.sub(r"\1<size>", DURATION.sub(" <t>", text)))
 
 
-# Diagnostics that show a place in the standard library (`::: <std>/ui.ed:1401:17` and the
-# snippet under it) would otherwise change with every edit of that file: its line numbers are
-# recorded as `<n>`.
+# What shows a place in the standard library (`::: <std>/ui.ed:1401:17` with the snippet under it, a
+# panic's `<std>/std.ed:123:24: panic in ...`) would otherwise change with every edit of that file: its
+# line numbers are recorded as `<n>`.
 STD_PLACE = re.compile(r"(<std>/[^\s:]+):\d+:\d+")
+# `edaxc definition` answers with a place in the library's folder: recorded with the line found there.
+STD_DEFINITION = re.compile(r"^(library/std/[^\s:]+):(\d+):\d+$")
 GUTTER = re.compile(r"^(\s*)\d+( \|)")
 
 
@@ -84,8 +89,11 @@ def normalize_std_lines(text: str) -> str:
     out = []
     in_std = False
     for line in text.split("\n"):
-        if "--> " in line or "::: " in line:
-            in_std = "<std>/" in line
+        if m := STD_DEFINITION.match(line):
+            source = (REPO / m.group(1)).read_text(encoding="utf-8").split("\n")
+            line = f"{m.group(1)}:<n>  {source[int(m.group(2)) - 1].strip()}"
+        elif "--> " in line or "::: " in line or line.startswith("<std>/"):
+            in_std = "<std>/" in line and not line.startswith("<std>/")
             line = STD_PLACE.sub(r"\1:<n>", line)
         elif in_std:
             line = GUTTER.sub(lambda m: m.group(1) + "<n>".rjust(len(m.group(0)) - len(m.group(1)) - 2) + m.group(2), line)
@@ -134,7 +142,8 @@ def run(cmd: list[str], timeout: int = TIMEOUT_SECONDS) -> subprocess.CompletedP
     # EDAX_PANIC_EXIT: a panicking program exits with 134 instead of raising SIGABRT (core dumps
     # are off for the whole run, see main): tests that crash on purpose leave no core files and no
     # crash reports on the desktop.
-    env = dict(os.environ, NO_COLOR="1", LC_ALL="C.UTF-8", EDAX_PANIC_EXIT="1")
+    # PIPEWIRE_DEBUG: libpipewire itself complains on stderr where it has no configuration files.
+    env = dict(os.environ, NO_COLOR="1", LC_ALL="C.UTF-8", EDAX_PANIC_EXIT="1", PIPEWIRE_DEBUG="0")
     try:
         return subprocess.run(cmd, cwd=REPO, capture_output=True, text=True,
                               timeout=timeout, env=env, errors="replace")

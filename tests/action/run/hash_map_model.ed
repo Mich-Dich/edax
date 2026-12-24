@@ -19,7 +19,7 @@ i32 main() {
             std::option<u64> before = map.insert(key, x);
             std::option<u64> expected = model.insert(key, x);
             if (before.is_some() != expected.is_some() || before.value_or(0) != expected.value_or(0)) { wrong += 1; }
-            _ = texts.insert(std::format(f"key number {key} of the model"), x);
+            texts.insert(std::format(f"key number {key} of the model"), x);
         } else if (action < 8) {
             std::option<u64> taken = map.remove(key);
             std::option<u64> expected = model.remove(key);

@@ -3165,7 +3165,7 @@ namespace std::ui::nodes {
         while (!reader_done(r)) {
             std::string word = take_word(mut r);
             if (word.as_str() == "edax_graph") {
-                _ = take_word(mut r);
+                take_word(mut r);
             } else if (word.as_str() == "node") {
                 u64 id = take_number<u64>(mut r).value_or(0);
                 std::string name = take_word(mut r);
@@ -3284,7 +3284,7 @@ namespace std::ui::nodes {
                     mut graph_node<K> copy = move n;
                     u64 id = g.next_id;
                     g.next_id += 1;
-                    _ = renamed.insert(copy.id, id);
+                    renamed.insert(copy.id, id);
                     g.view.selected.push(id);
                     copy.id = id;
                     copy.at = copy.at + offset;

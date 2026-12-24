@@ -17,6 +17,6 @@ i32 main() {
     bool e = list.empty();
     std::array<u32, 2> pair = [1, 2];
     u32 s = sum(pair);
-    std::fn_ptr<void(u32)> f = shout;
+    u32 f = shout;
     return 0;
 }

@@ -1,0 +1,7 @@
+import std;
+import state;
+
+i32 main() {
+    std::println(f"{core::bump()}");
+    return 0;
+}

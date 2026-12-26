@@ -1,0 +1,25 @@
+// The Edax standard library: module std::modeling::simplify (geometry/modeling.md).
+//
+// Fewer triangles for the same shape, for the levels of detail of a mesh and for simpler colliders. `simplify` takes away
+// the edges whose loss changes the surface least (quadric error metrics: how far the new surface is from the planes of
+// the old one), and keeps the borders between materials and colours and the open edges where they are. Leaves, blades of
+// grass and other small loose parts can't be made of fewer triangles without falling apart: there it takes whole parts
+// away, evenly over the geometry, and lets the others grow so that as much is covered as before.
+//
+// Loaded when a program names `std::modeling`.
+import std;
+
+namespace std::modeling {
+    // How simplify works
+    struct simplify_settings {
+        f32                                         keep = 0.5;             // the share of the triangles to keep, 0 to 1
+        f32                                         error = 0.0;            // never farther than this off the surface (a share of the geometry's size; 0: any)
+        bool                                        thin = true;            // small loose parts (leaves) go as a whole, the others grow
+        u32                                         loose = 16;             // triangles a small part has at most
+        f32                                         cusp = 0.0;             // degrees: normals made anew, sharper edges stay sharp (0: the corners keep theirs)
+    }
+
+    // Takes triangles of `g` away until `settings.keep` of them are left (or nothing can go any more). Everything becomes
+    // triangles; attributes and groups stay with their corners, points and primitives. How many triangles are left
+    u32 simplify(mut std::modeling::geometry& g, std::modeling::simplify_settings settings);
+}

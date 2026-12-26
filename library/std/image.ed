@@ -823,6 +823,252 @@ namespace std::image {
         push_be32(mut out, crc);
     }
 
+    // Byte `i` of row `y` as PNG's filter number `filter` writes it.
+    private u8 png_filtered(rgba8& image, usize stride, usize y, usize i, u8 filter) {
+        u8 own = image.pixels[y * stride + i];
+        if (filter == 0) { return own; }
+        i32 left = if (i >= 4) { cast<i32>(image.pixels[y * stride + i - 4]) } else { 0 };
+        i32 up = if (y > 0) { cast<i32>(image.pixels[(y - 1) * stride + i]) } else { 0 };
+        i32 corner = if (y > 0 && i >= 4) { cast<i32>(image.pixels[(y - 1) * stride + i - 4]) } else { 0 };
+        i32 guess = match (filter) {
+            1 => left,
+            2 => up,
+            3 => (left + up) / 2,
+            _ => {
+                i32 p = left + up - corner;
+                i32 a = (p - left).abs();
+                i32 b = (p - up).abs();
+                i32 c = (p - corner).abs();
+                if (a <= b && a <= c) { left } else if (b <= c) { up } else { corner }
+            },
+        };
+        return cast::truncate<u8>(cast<i32>(own) - guess);
+    }
+
+    // Writes bits, least significant first.
+    private struct bit_writer {
+        u64 held = 0;
+        u32 count = 0;
+    }
+
+    private void put_bits(mut bit_writer& w, mut std::darray<u8>& out, u32 value, u32 bits) {
+        w.held |= cast<u64>(value) << cast<u64>(w.count);
+        w.count += bits;
+        while (w.count >= 8) {
+            out.push(cast::truncate<u8>(w.held));
+            w.held >>= 8;
+            w.count -= 8;
+        }
+    }
+
+    // The lengths of the codes of symbols used `counts` times, none longer than `most` bits: a Huffman tree, made
+    // again from flatter counts while it is too deep.
+    private std::darray<u8> code_lengths(std::span<u32> counts, u32 most) {
+        mut std::darray<u32> weights = std::darray<u32>::from(counts);
+        mut usize used = 0;
+        for (u32 c : counts) { if (c > 0) { used += 1; } }
+        // (a decoder wants at least two codes)
+        for (usize i : 0..weights.length()) {
+            if (used >= 2) { break; }
+            if (weights[i] == 0) {
+                weights[i] = 1;
+                used += 1;
+            }
+        }
+        while (true) {
+            mut std::darray<u8> lengths = default;
+            lengths.resize(counts.length(), 0);
+            mut std::darray<u32> parent = default;
+            mut std::priority_queue<u64> open = std::priority_queue<u64>::with_capacity(used);
+            for (usize i : 0..weights.length()) {
+                parent.push(0);
+                if (weights[i] > 0) { open.push((cast<u64>(weights[i]) << 16) | cast<u64>(i)); }
+            }
+            while (open.length() > 1) {
+                u64 a = open.pop().expect("two are left");
+                u64 b = open.pop().expect("two are left");
+                u32 node = cast::truncate<u32>(parent.length());
+                parent.push(0);
+                parent[cast::truncate<usize>(a & 0xffff)] = node;
+                parent[cast::truncate<usize>(b & 0xffff)] = node;
+                open.push((((a >> 16) + (b >> 16)) << 16) | cast<u64>(node));
+            }
+            mut u32 deepest = 0;
+            for (usize i : 0..weights.length()) {
+                if (weights[i] == 0) { continue; }
+                mut u32 depth = 0;
+                mut u32 at = parent[i];
+                while (at != 0) {
+                    depth += 1;
+                    at = parent[cast<usize>(at)];
+                }
+                lengths[i] = cast::truncate<u8>(depth);
+                deepest = deepest.max(depth);
+            }
+            if (deepest <= most) { return lengths; }
+            for (mut u32& w : weights.as_mut_span()) { if (w > 0) { w = w / 4 + 1; } }
+        }
+    }
+
+    // The codes of those lengths, their bits turned round as deflate writes them.
+    private std::darray<u32> codes_of(std::span<u8> lengths) {
+        mut std::array<u32, 17> count = default;
+        for (u8 l : lengths) { count[cast<usize>(l)] += 1; }
+        count[0] = 0;
+        mut std::array<u32, 17> next = default;
+        mut u32 code = 0;
+        for (usize bits : 1..17) {
+            code = (code + count[bits - 1]) << 1;
+            next[bits] = code;
+        }
+        mut std::darray<u32> out = default;
+        for (u8 l : lengths) {
+            mut u32 turned = 0;
+            if (l > 0) {
+                u32 own = next[cast<usize>(l)];
+                next[cast<usize>(l)] += 1;
+                for (u32 i : 0..cast<u32>(l)) { if (((own >> i) & 1) != 0) { turned |= 1 << (cast<u32>(l) - 1 - i); } }
+            }
+            out.push(turned);
+        }
+        return out;
+    }
+
+    // Which of deflate's length (or distance) codes `value` belongs to: its number, extra bits and what they hold.
+    private (u32, u32, u32) deflate_code(u32 value, bool distance) {
+        // lengths from 3 with four codes per number of extra bits, distances from 1 with two
+        u32 per = if (distance) { 1 } else { 2 };
+        u32 v = value - (if (distance) { 1 } else { 3 });
+        if (!distance && value == 258) { return (28, 0, 0); }
+        if (v < (2 << per)) { return (v, 0, 0); }
+        mut u32 top = 0;
+        while ((v >> top) > 1) { top += 1; }
+        u32 extra = top - per;
+        return (((extra + 1) << per) + ((v >> extra) - (1 << per)), extra, v & ((1 << extra) - 1));
+    }
+
+    // `data` as deflate blocks after what `out` holds: earlier places that start the same are found by a hash of three
+    // bytes and a short chain, each block has its own Huffman codes.
+    private void deflate(std::span<u8> data, mut std::darray<u8>& out) {
+        mut bit_writer w = bit_writer{};
+        mut std::darray<i32> head = default;
+        head.resize(65536, -1);
+        mut std::darray<i32> before = default;
+        before.resize(32768, -1);
+        mut usize at = 0;
+        while (true) {
+            // what the block says: a byte, or a length and a distance (distance << 16 | length)
+            mut std::darray<u32> said = std::darray<u32>::with_capacity(32768);
+            mut std::darray<u32> literal_counts = default;
+            literal_counts.resize(286, 0);
+            mut std::darray<u32> distance_counts = default;
+            distance_counts.resize(30, 0);
+            literal_counts[256] = 1;
+            while (at < data.length() && said.length() < 32768) {
+                mut u32 length = 0;
+                mut u32 distance = 0;
+                usize left = data.length() - at;
+                if (left >= 4) {
+                    mut i32 candidate = head[png_hash(data, at)];
+                    for (u32 tries : 0..24) {
+                        if (candidate < 0) { break; }
+                        usize from = cast::truncate<usize>(candidate);
+                        if (from >= at || at - from > 32768) { break; }
+                        usize most = left.min(258);
+                        mut usize same = 0;
+                        while (same < most && data[from + same] == data[at + same]) { same += 1; }
+                        if (cast::truncate<u32>(same) > length) {
+                            length = cast::truncate<u32>(same);
+                            distance = cast::truncate<u32>(at - from);
+                        }
+                        if (same == most) { break; }
+                        candidate = before[from & 32767];
+                    }
+                }
+                usize steps = if (length >= 4) { cast<usize>(length) } else { 1 };
+                if (length >= 4) {
+                    said.push((distance << 9) | length);
+                    literal_counts[cast<usize>(257 + deflate_code(length, false).0)] += 1;
+                    distance_counts[cast<usize>(deflate_code(distance, true).0)] += 1;
+                } else {
+                    said.push(cast<u32>(data[at]));
+                    literal_counts[cast<usize>(data[at])] += 1;
+                }
+                for (usize k : 0..steps) {
+                    if (data.length() - at >= 4) {
+                        usize h = png_hash(data, at);
+                        before[at & 32767] = head[h];
+                        head[h] = cast::truncate<i32>(at);
+                    }
+                    at += 1;
+                }
+            }
+            bool last = at >= data.length();
+            put_bits(mut w, mut out, if (last) { 5 } else { 4 }, 3);
+            std::darray<u8> literal_lengths = code_lengths(literal_counts.as_span(), 15);
+            std::darray<u8> distance_lengths = code_lengths(distance_counts.as_span(), 15);
+            std::darray<u32> literal_codes = codes_of(literal_lengths.as_span());
+            std::darray<u32> distance_codes = codes_of(distance_lengths.as_span());
+            // the lengths of both, one after the other, as a code of their own (without run lengths but for zeros)
+            mut std::darray<u8> all = std::darray<u8>::from(literal_lengths.as_span());
+            for (u8 l : distance_lengths) { all.push(l); }
+            mut std::darray<(u32, u32, u32)> runs = default;    // symbol, extra bits, what they hold
+            mut std::darray<u32> run_counts = default;
+            run_counts.resize(19, 0);
+            mut usize i = 0;
+            while (i < all.length()) {
+                mut usize zeros = 0;
+                while (i + zeros < all.length() && zeros < 138 && all[i + zeros] == 0) { zeros += 1; }
+                if (zeros >= 11) {
+                    runs.push((18, 7, cast::truncate<u32>(zeros - 11)));
+                    run_counts[18] += 1;
+                    i += zeros;
+                } else if (zeros >= 3) {
+                    runs.push((17, 3, cast::truncate<u32>(zeros - 3)));
+                    run_counts[17] += 1;
+                    i += zeros;
+                } else {
+                    runs.push((cast<u32>(all[i]), 0, 0));
+                    run_counts[cast<usize>(all[i])] += 1;
+                    i += 1;
+                }
+            }
+            std::darray<u8> run_lengths = code_lengths(run_counts.as_span(), 7);
+            std::darray<u32> run_codes = codes_of(run_lengths.as_span());
+            std::array<usize, 19> order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+            put_bits(mut w, mut out, 29, 5);
+            put_bits(mut w, mut out, 29, 5);
+            put_bits(mut w, mut out, 15, 4);
+            for (usize k : order) { put_bits(mut w, mut out, cast<u32>(run_lengths[k]), 3); }
+            for ((u32 symbol, u32 extra, u32 holds) : runs) {
+                put_bits(mut w, mut out, run_codes[cast<usize>(symbol)], cast<u32>(run_lengths[cast<usize>(symbol)]));
+                if (extra > 0) { put_bits(mut w, mut out, holds, extra); }
+            }
+            for (u32 one : said) {
+                if (one < 256) {
+                    put_bits(mut w, mut out, literal_codes[cast<usize>(one)], cast<u32>(literal_lengths[cast<usize>(one)]));
+                    continue;
+                }
+                (u32 code, u32 extra, u32 holds) = deflate_code(one & 511, false);
+                usize symbol = cast<usize>(257 + code);
+                put_bits(mut w, mut out, literal_codes[symbol], cast<u32>(literal_lengths[symbol]));
+                if (extra > 0) { put_bits(mut w, mut out, holds, extra); }
+                (u32 far_code, u32 far_extra, u32 far_holds) = deflate_code(one >> 9, true);
+                put_bits(mut w, mut out, distance_codes[cast<usize>(far_code)], cast<u32>(distance_lengths[cast<usize>(far_code)]));
+                if (far_extra > 0) { put_bits(mut w, mut out, far_holds, far_extra); }
+            }
+            put_bits(mut w, mut out, literal_codes[256], cast<u32>(literal_lengths[256]));
+            if (last) { break; }
+        }
+        if (w.count > 0) { put_bits(mut w, mut out, 0, 8 - w.count); }
+    }
+
+    // A place of deflate's table for the four bytes at `at`.
+    private usize png_hash(std::span<u8> data, usize at) {
+        u32 v = cast<u32>(data[at]) | (cast<u32>(data[at + 1]) << 8) | (cast<u32>(data[at + 2]) << 16) | (cast<u32>(data[at + 3]) << 24);
+        return cast<usize>((v *% 0x9E3779B1) >> 16);
+    }
+
     std::darray<u8> encode_png(rgba8& image) {
         mut std::darray<u8> out = std::darray<u8>::from([137, 80, 78, 71, 13, 10, 26, 10]);
         mut std::darray<u8> header = default;
@@ -835,35 +1081,31 @@ namespace std::image {
         header.push(0);
         push_chunk(mut out, 0x49484452, header.as_span());
 
-        // Filter 0 on every row, then stored deflate blocks of at most 65535 bytes.
+        // Every row with the filter that leaves the smallest numbers (their sum, signed), then deflate.
         usize stride = cast<usize>(image.width) * 4;
         mut std::darray<u8> raw = std::darray<u8>::with_capacity((stride + 1) * cast<usize>(image.height));
+        mut std::darray<u8> filtered = std::darray<u8>::with_capacity(stride);
         for (usize y : 0..cast<usize>(image.height)) {
-            raw.push(0);
-            for (usize i : 0..stride) {
-                raw.push(image.pixels[y * stride + i]);
+            mut u8 best = 0;
+            mut u64 least = u64::max;
+            for (u8 filter : 0..5) {
+                mut u64 sum = 0;
+                for (usize i : 0..stride) {
+                    u8 v = png_filtered(image, stride, y, i, filter);
+                    sum += cast<u64>(if (v < 128) { v } else { 255 - v + 1 });
+                }
+                if (sum < least) {
+                    least = sum;
+                    best = filter;
+                }
             }
+            raw.push(best);
+            for (usize i : 0..stride) { raw.push(png_filtered(image, stride, y, i, best)); }
         }
-        mut std::darray<u8> z = std::darray<u8>::with_capacity(raw.length() + raw.length() / 65535 * 5 + 16);
+        mut std::darray<u8> z = std::darray<u8>::with_capacity(raw.length() / 2 + 16);
         z.push(0x78);
         z.push(0x01);
-        mut usize at = 0;
-        while (true) {
-            usize n = (raw.length() - at).min(65535);
-            bool last = at + n == raw.length();
-            z.push(if (last) { 1 } else { 0 });
-            z.push(cast::truncate<u8>(n));
-            z.push(cast::truncate<u8>(n >> 8));
-            z.push(cast::truncate<u8>(~n));
-            z.push(cast::truncate<u8>(~n >> 8));
-            for (usize i : 0..n) {
-                z.push(raw[at + i]);
-            }
-            at += n;
-            if (last) {
-                break;
-            }
-        }
+        deflate(raw.as_span(), mut z);
         push_be32(mut z, adler32_of(raw.as_span()));
         push_chunk(mut out, 0x49444154, z.as_span());
         std::darray<u8> nothing = default;

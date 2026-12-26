@@ -156,8 +156,38 @@ i32 main() {
     }
     std::println(f"texts that came back: {same} of {texts.length()}, written again the same: {std::yaml::write(odd_back) == odd_text}");
 
+    // texts over several lines, and comments: read, and written as they were
+    std::str written = "# what the file is for\n# in two lines\nabout: |-\n  first\n    second, further in\n\n  last\n# how big\nsize: 3\n";
+    std::yaml::node lines = std::yaml::parse(written).expect("texts over lines");
+    std::println(f"over lines: {lines.items[0].text.as_str()}|");
+    std::println(f"comments: [{lines.comment.as_str()}] [{lines.items[1].comment.as_str()}], written again the same: {std::yaml::write(lines).as_str() == written}");
+    std::yaml::node folded = std::yaml::parse("a: >\n  one\n  line\n\n  and another\n").expect("a folded text");
+    std::println(f"folded: {folded.items[0].text.as_str()}|");
+    mut std::yaml::node told = std::yaml::node::of_map();
+    told.set("text", std::yaml::node::of_quoted("wide"));
+    told.set("word", std::yaml::node::of_scalar("wide"));
+    std::println(f"told apart: {std::yaml::write(told).as_str().trim()} | plain: {std::yaml::is_plain("$size * 2")} {std::yaml::is_plain("a: b")}");
+
+    // a serializer leaves out what is as usual, and keeps the comment
+    mut std::string said = std::string::from("two values");
+    mut i32 usual = 5;
+    mut i32 other = 6;
+    i32 five = 5;
+    mut std::serialize::yaml short = std::serialize::yaml::save_text();
+    short.comment(mut said);
+    short.entry_unless("usual", mut usual, five);
+    short.entry_unless("other", mut other, five);
+    std::string short_text = short.text();
+    std::println(f"left out:\n{short_text.as_str()}---");
+    mut std::string heard = default;
+    usual = 0;
+    mut std::serialize::yaml shorter = std::serialize::yaml::load_text(short_text.as_str());
+    shorter.comment(mut heard);
+    shorter.entry_unless("usual", mut usual, five);
+    std::println(f"loaded: [{heard.as_str()}] {usual}, keys {shorter.keys().length()}");
+
     // what is not read says so, with its line
-    std::array<std::str, 6> broken = ["a: 1\n  b: 2\n", "a: |\n  text\n", "a: [1, 2\n", "a: 1\na: 2\n", "a: \"open\n", "\ta: 1\n"];
+    std::array<std::str, 6> broken = ["a: 1\n  b: 2\n", "a: &anchor 1\n", "a: [1, 2\n", "a: 1\na: 2\n", "a: \"open\n", "\ta: 1\n"];
     for (std::str bad : broken) {
         match (std::yaml::parse(bad)) {
             std::ok(_) => std::println("read, but should not have been"),

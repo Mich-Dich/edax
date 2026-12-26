@@ -49,8 +49,8 @@ namespace std::image {
     // PNG, QOI or JPEG, told apart by the file's first bytes.
     std::result<rgba8, decode_error> decode(std::span<u8> file);
 
-    // A PNG of `image` (RGBA, 8 bits; the data in stored deflate blocks, so it is not compressed:
-    // for screenshots and tests, not for shipping assets).
+    // A PNG of `image` (RGBA, 8 bits, compressed: each row filtered, deflate with codes of its own per
+    // block).
     std::darray<u8> encode_png(rgba8& image);
     std::darray<u8> encode_qoi(rgba8& image);
 

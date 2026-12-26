@@ -33,6 +33,13 @@ namespace std::serialize {
         template<type T>
         void entry(std::str key, mut T& value) mut;
 
+        // The same, but a value that is `usual` isn't saved.
+        template<type T>
+        void entry_unless(std::str key, mut T& value, T& usual) mut;
+
+        // Bytes hold no comments: nothing happens (one function serves both serializers).
+        void comment(mut std::string& said) mut;
+
         // A struct under its type's name (std::serialize::name_of). Several structs, one call each.
         template<type T>
         void object(mut T& value) mut;
@@ -56,6 +63,9 @@ namespace std::serialize {
 
         // (loading) Whether there is a value under `key` here.
         bool has(std::str key);
+
+        // Adds a problem of the program's own.
+        void problem(std::str key, std::str message) mut;
 
         // What went wrong so far: the file that couldn't be read or written, bytes that end too early or are no
         // value of the type asked for. The line is always 0.

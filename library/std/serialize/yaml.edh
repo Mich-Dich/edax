@@ -14,8 +14,9 @@
 //
 // What is read of YAML: maps (`key: value`, nested by indentation), lists (`- item`, also of maps), lists and maps
 // on one line (`[1, 2, 3]`, `{x: 1, y: 2}`), plain values, texts in double quotes (with \n, \t, \", \\, \xHH,
-// \uHHHH) and in single quotes, `~` and `null`, comments, one document. Not read (a problem with its line):
-// texts over several lines (`|`, `>`), anchors, aliases and tags.
+// \uHHHH) and in single quotes, texts over several lines (`|`, `>`), `~` and `null`, one document. Comments are kept: the
+// lines above a key or a list's item and the one at its line's end belong to its value, those at the top to the whole
+// text. Not read (a problem with its line): anchors, aliases and tags.
 //
 // Loaded when a program names `std::serialize::yaml` or `std::yaml`.
 import std;
@@ -38,13 +39,18 @@ namespace std::yaml {
         // A scalar's text, quotes and escapes resolved.
         std::string                                 text = default;
         // A scalar that is a text and nothing else: written in quotes when it could be read as something else
-        // ("12", "true", "", "a: b"). Read: it stood in quotes.
+        // ("12", "true", "", "a: b"), over lines of its own after a `|` when it has several. Read: it stood in quotes or
+        // over lines.
         bool                                        quoted = false;
+        // (`quoted`) Its quotes say something to who reads it: they are written even where YAML could do without.
+        bool                                        keeps_quotes = false;
         // A list or a map on one line: `[1, 2, 3]`, `{x: 1, y: 2}`. A list of plain values is written so anyway
         // while it fits on a line.
         bool                                        flow = false;
         std::darray<std::string>                    keys = default;
         std::darray<std::yaml::node>                items = default;
+        // The comment above it, its lines without their `#`; the root's is the one the text starts with.
+        std::string                                 comment = default;
         // The line it was read from (from 1); 0 for a node the program made.
         u32                                         line = 0;
 
@@ -52,6 +58,8 @@ namespace std::yaml {
         static std::yaml::node of_scalar(std::str said);
         // A text.
         static std::yaml::node of_text(std::str said);
+        // A text that always stands in quotes, for files that tell it apart from a word or an expression by them.
+        static std::yaml::node of_quoted(std::str said);
         static std::yaml::node of_list();
         static std::yaml::node of_map();
 
@@ -62,6 +70,9 @@ namespace std::yaml {
         // (a list) Adds an item.
         void add(std::yaml::node item) mut;
     }
+
+    // Whether `text` can stand as a scalar that isn't `quoted`, after a key or a dash, and is read back as it is.
+    bool is_plain(std::str text);
 
     // The tree of a YAML text; an empty text is a node of kind `nothing`. The problem says the line.
     std::result<std::yaml::node, std::text::problem> parse(std::str text);
@@ -92,6 +103,7 @@ namespace std::yaml {
     //   an enum's alternative with a value       a map of one: the alternative's name and its value
     //   a struct                                 a map of its fields, without those marked @std::serialize::skip; on
     //                                            one line when it is up to four numbers (a vector, a color)
+    //   std::yaml::node                          itself
     // Anything else is a compile error that names the field.
     template<type T>
     std::yaml::node node_of(T& value);
@@ -124,6 +136,13 @@ namespace std::serialize {
         template<type T>
         void entry(std::str key, mut T& value) mut;
 
+        // The same, but a value that is `usual` isn't written: files that show only what is different.
+        template<type T>
+        void entry_unless(std::str key, mut T& value, T& usual) mut;
+
+        // The comment here: the one a file starts with, or the one above the section or the list's item that is open.
+        void comment(mut std::string& said) mut;
+
         // A struct under its type's name (std::serialize::name_of): `object(mut window)` is
         // `entry("window_settings", mut window)`. Several structs, one call each.
         template<type T>
@@ -149,6 +168,12 @@ namespace std::serialize {
 
         // (loading) Whether there is a value under `key` here.
         bool has(std::str key);
+
+        // The keys there are here, in their order: for a map whose keys are data.
+        std::darray<std::string> keys();
+
+        // Adds a problem of the program's own, at the line of the value under `key` (without one: of what it is in).
+        void problem(std::str key, std::str message) mut;
 
         // What went wrong so far: the file that couldn't be read or written, YAML that isn't read, values that
         // don't fit. A problem's line is the file's (0 when it isn't about a line).

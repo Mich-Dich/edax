@@ -321,6 +321,13 @@ namespace std::graph {
         }
     }
 
+    std::graph::setting_spec setting_of_parameter(std::graph::parameter& p) {
+        mut std::darray<std::string> choices = default;
+        for (std::str one : p.choices.as_str().split(' ')) { if (!one.is_empty()) { choices.push(std::string::from(one)); } }
+        return std::graph::setting_spec{ .name = p.name.clone(), .value_type = p.value_type.clone(), .text = p.text.clone(), .tooltip = p.tooltip.clone(),
+            .choices = move choices, .assets = p.assets.clone(), .min = cast<f64>(p.min), .max = cast<f64>(p.max), .step = cast<f64>(p.step) };
+    }
+
     std::graph::value transform_value(std::math::mat4x3 m) {
         std::math::vec3 size = std::math::vec3::make(std::math::length(m.c0), std::math::length(m.c1), std::math::length(m.c2));
         std::math::vec3 x = if (size.x > 1e-6) { m.c0 * (1.0 / size.x) } else { std::math::vec3::make(1.0, 0.0, 0.0) };

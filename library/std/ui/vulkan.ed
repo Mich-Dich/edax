@@ -493,10 +493,10 @@ namespace std::ui::vulkan {
                     std::none => { },
                 }
                 vk::image_barrier(fns, f.commands, f.image, whole_color(), vk::VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, vk::VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-                                  vk::VK_PIPELINE_STAGE_2_COPY_BIT, vk::VK_ACCESS_2_TRANSFER_READ_BIT, vk::VK_PIPELINE_STAGE_2_NONE, 0);
+                                  vk::VK_PIPELINE_STAGE_2_COPY_BIT, vk::VK_ACCESS_2_TRANSFER_READ_BIT, vk::VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0);
             } else {
                 vk::image_barrier(fns, f.commands, f.image, whole_color(), vk::VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, vk::VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-                                  vk::VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, vk::VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, vk::VK_PIPELINE_STAGE_2_NONE, 0);
+                                  vk::VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, vk::VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, vk::VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0);
             }
             // the frame is submitted even when the list failed, so the swapchain's image goes back
             chain.end_frame(f)?;

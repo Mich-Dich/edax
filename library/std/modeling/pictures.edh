@@ -1,0 +1,97 @@
+// The Edax standard library: module std::modeling::pictures (geometry/modeling.md).
+//
+// Pictures of a geometry, for showing it from far away as a flat card instead of its triangles (a billboard, an impostor).
+// `photograph` looks at a geometry from one side without perspective and gives what it sees: the colours (sRGB, with how
+// much of each pixel is covered) and the normals, on the processor, on any thread. `stitch` puts pictures from many sides
+// into one image (an atlas) with a small map that says for every direction which two of them come closest, for a shader
+// to pick by. `card` is the flat geometry that shows a picture, which it carries (geometry::pictures, the primitive
+// integer attribute "picture"), so cards are merged, looped over and kept in variables like any geometry.
+//
+//     mut std::darray<std::shared_ptr<std::modeling::picture>> seen = default;
+//     for (u32 i : 0..8) {
+//         std::math::vec3 from = std::modeling::direction_at(cast<f32>(i) * 45.0, 10.0);
+//         seen.push(std::shared_ptr<std::modeling::picture>::make(std::modeling::photograph(tree, looks, from, settings)));
+//     }
+//     std::modeling::geometry impostor = std::modeling::card(std::shared_ptr<...>::make(std::modeling::stitch(seen)));
+//
+// Loaded when a program names `std::modeling`.
+import std;
+
+namespace std::modeling {
+    // The primitive integer attribute of a card: the picture it shows, an index into its geometry's `pictures` (-1: none)
+    compile_time std::static_str picture_name = "picture";
+
+    // The side of an atlas's direction map in texels
+    compile_time u32 direction_map_side = 64;
+
+    // How polygons look to photograph, by the name of their material (the primitive text attribute "material"): a colour
+    // (linear, alpha its opacity) times a picture laid over by the texture coordinates times the geometry's own colours.
+    // With a `cutoff` over 0 texels whose alpha is under it aren't there
+    struct look {
+        std::string                                 material = default;
+        std::math::vec4                             color = std::math::vec4::make(1.0, 1.0, 1.0, 1.0);
+        std::option<std::shared_ptr<std::image::rgba8>> image = std::none;
+        std::math::vec2                             uv_scale = std::math::vec2::make(1.0, 1.0);
+        std::math::vec2                             uv_offset = default;
+        bool                                        own_colors = true;      // times the attributes "Cd" and "Alpha"
+        f32                                         cutoff = 0.0;
+        bool                                        two_sided = false;      // its back is seen too (else a hole)
+    }
+
+    // How a picture is taken
+    struct photograph_settings {
+        u32                                         size = 128;             // pixels the whole geometry's longest side gets (each side at most 4096)
+        u32                                         samples = 4;            // samples along a side of each pixel
+        f32                                         cusp = 30.0;            // degrees: sharper edges stay sharp, for a geometry without normals
+    }
+
+    // What was seen from one side, or an atlas of what was seen from many: images (rows top to bottom) and where they
+    // belong. All of an atlas's tiles are as large as its largest picture, whose middle is the tile's
+    struct picture {
+        u32                                         width = 0;
+        u32                                         height = 0;
+        std::darray<u8>                             color = default;        // RGBA: sRGB, alpha how much is covered
+        std::darray<u8>                             normal = default;       // RGBA: x to the right, y up, z towards the viewer (0.5 is 0)
+        std::math::vec3                             center = default;       // what the middle shows (in the geometry's space)
+        std::math::vec3                             direction = std::math::vec3::make(0.0, 0.0, 1.0);  // from there to the viewer
+        std::math::vec3                             right = std::math::vec3::make(1.0, 0.0, 0.0);
+        std::math::vec3                             up = std::math::vec3::make(0.0, 1.0, 0.0);
+        std::math::vec2                             half = default;         // half the width and height it shows (of an atlas: one tile's)
+        // an atlas: how many tiles across and down (the views fill them row by row), and per texel of the map of all
+        // directions (octahedral, +y in its middle) the nearest view, the second nearest, how much of that one is mixed in
+        std::darray<std::math::vec3>                views = default;        // empty: not an atlas
+        u32                                         columns = 1;
+        u32                                         rows = 1;
+        std::darray<u8>                             directions = default;   // RGBA, direction_map_side squared
+
+        bool is_atlas();
+        // The images as files need them
+        std::image::rgba8 color_image();
+        std::image::rgba8 normal_image();
+        std::image::rgba8 direction_image();
+    }
+
+    // The direction from a thing to a viewer standing `yaw` degrees around it (0: at +z, 90: at +x) and `pitch` degrees
+    // above it
+    std::math::vec3 direction_at(f32 yaw, f32 pitch);
+
+    // The axes of a picture taken from `direction`: to its right and up in it (+y is up; from right above, -z)
+    (std::math::vec3, std::math::vec3) axes_of(std::math::vec3 direction);
+
+    // `g` seen from `direction` (from the geometry to the viewer), as `looks` say its materials look (one of a material they
+    // don't name: white times the geometry's colours). Polygons of the group "collider" aren't seen. An empty picture when
+    // there is nothing to see
+    std::modeling::picture photograph(std::modeling::geometry& g, std::span<std::modeling::look> looks, std::math::vec3 direction,
+        std::modeling::photograph_settings settings);
+
+    // The pictures in one atlas, at most 255 (the others are left out), `gap` pixels around each. Their colours run on into the
+    // gaps, so smaller mip levels of the atlas don't pick up the empty space
+    std::modeling::picture stitch(std::span<std::shared_ptr<std::modeling::picture>> pictures, u32 gap);
+
+    // The flat polygon that shows `p`: where it was taken, facing the viewer it was taken for (an atlas: facing +z, its
+    // renderer turns it), texture coordinates over the whole image, its material `material`
+    std::modeling::geometry card(std::shared_ptr<std::modeling::picture> p, std::str material);
+
+    // The pictures `g`'s primitives show, each once, in the order they first come
+    std::darray<std::shared_ptr<std::modeling::picture>> pictures_shown(std::modeling::geometry& g);
+}

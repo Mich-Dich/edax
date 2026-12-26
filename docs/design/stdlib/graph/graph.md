@@ -7,19 +7,42 @@ Graphs of nodes as a program's own little language: a file format, expressions i
 ## Rules
 
 ### The file: `std::graph::document`
+A graph is a YAML file, written and read with [`std::serialize::yaml`](../io/serialize.md):
+```yaml
+# What the graph is for
+script:
+  base: actor
+parameters:
+  - name: speed
+    type: f32
+    value: 4
+    min: 0.0
+    max: 20.0
+nodes:
+  - id: 1
+    kind: on_start
+    at: [0, 0]
+  - id: 2
+    kind: say
+    label: greeting
+    at: [240, 0]
+    settings:
+      text: "hello"             # in quotes: a text
+      size: $speed * 0.5        # without: a value or an expression
+steps: [1 -> 2]                 # the white step line
+links:
+  - 3 -> 2.0                    # output 0 of 3 into input 0 of 2
+  - 3.1 -> 2.length             # output 1 of 3 into the setting `length` of 2
+comments:
+  - id: 4
+    at: [-20, -60]
+    size: [780, 200]
+    text: The start
+    color: "#00000080"
+    holds: [1, 2]
 ```
-parameter speed { type = f32; value = 4; min = 0; max = 20; }
-variable built { type = bool; value = false; }
-node 1 on_start at (0, 0) {
-}
-node 2 say at (240, 0) called "greeting" {
-    text = "hello";
-}
-step 1 -> 2;                // the white step line
-link 3 -> 2.0;              // output 0 of 3 into input 0 of 2
-link 3.1 -> 2.length;       // output 1 of 3 into the setting `length` of 2
-comment 4 at (-20, -60) size (780, 200) color #00000080 holds (1, 2) "The start";
-```
+- An expression YAML can't hold without quotes is a quoted text that starts with `= `: `"= {a: 1}"`.
+- The comment at the top is the document's `header`. Older files (blocks in braces) are read as well; written, they are YAML.
 - **`read_document(text)`** gives the document or a `std::text::problem` with its line; **`write_document(doc)`** writes it again. A file written, read and written again is the same text.
 - A document holds `nodes`, `links`, `steps`, `comments`, `parameters`, `variables` and `blocks` (settings only one kind of graph reads, such as `script { ... }`).
 - The document knows nothing of what nodes do. Types are the texts they are written as (`f32`, `vec3<f32>`, `entity`).
@@ -44,7 +67,7 @@ comment 4 at (-20, -60) size (780, 200) color #00000080 holds (1, 2) "The start"
 std::graph::editor::look look = settings.get<std::graph::editor::look>();
 changed = std::graph::editor::canvas_panel(mut panel, mut doc, lib, mut canvas, look, look_version, input) || changed;
 changed = std::graph::editor::details_panel(mut side, mut doc, lib, mut canvas, extra, mut files, 1.0) || changed;
-changed = std::graph::editor::members_panel(mut side, mut doc, lib, mut canvas, 1.0) || changed;
+changed = std::graph::editor::members_panel(mut side, mut doc, lib, mut canvas, mut view, 1.0) || changed;
 ```
 - The library decides everything the editor offers: the add menu, the colours of pins, which links fit, the control of each setting.
 - `canvas` keeps the view, the selection, the undo steps (`remember`, `undo`) and the requests of the tool's keys (`copy_request`, `paste_request`, `undo_request`, ...).

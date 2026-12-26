@@ -2,43 +2,63 @@
 //
 // A graph as its file has it, for every kind of graph a program has (scripts, procedural meshes, materials,
 // dialogues): nodes with their settings, the white step line between them, data links, comments, the graph's
-// parameters and local variables, and blocks of settings only one kind of graph reads (`procedural_graph { ... }`, `tiles { ... }`, `script { ... }`).
+// parameters and local variables, and blocks of settings only one kind of graph reads (`procedural_graph`, `tiles`,
+// `script`).
 // The document knows nothing of what the nodes do or what the types mean: a library (graph::library) says which kinds
 // of nodes there are and how their pins fit, a runner (graph::flow, or a kind's own) runs them. Types are kept as the
 // texts they are written as ("f32", "vec3<f32>", "geometry", "entity").
 //
-//     // A comment before the first block is kept as the header
-//     script {
-//         description = "Builds the boat";
-//     }
-//     parameter speed {
-//         type = f32;
-//         value = 4;
-//         min = 0;
-//         max = 20;
-//         tooltip = "How fast it goes";
-//     }
-//     variable built {
-//         type = bool;
-//         value = false;
-//     }
-//     node 1 on_start at (0, 0) {
-//     }
-//     node 2 set_procedural_mesh at (240, 0) called "the hull" {
-//         recipe = "boat/boat.gpgraph";
-//     }
-//     node 3 number at (0, 120) split (o0) {
-//         value = 2.5;
-//     }
-//     step 1 -> 2;                        // step output 0 of 1 to 2 (`step 4.1 -> 5`: step output 1)
-//     link 3 -> 2.0;                      // output 0 of 3 into input 0 of 2
-//     link 3.1 -> 2.length;               // output 1 of 3 into the setting `length` of 2
-//     link 3.0.y -> 2.size.x;             // a part of an output (by its name) into a part of a setting
-//     comment 4 at (-20, -60) size (780, 200) color #00000080 holds (1, 2) "The start";
+//     # The comment at the top is kept as the header
+//     script:
+//       description: Builds the boat
+//     parameters:
+//       - name: speed
+//         type: f32
+//         value: 4
+//         max: 20.0
+//         tooltip: How fast it goes
+//     variables:
+//       - name: built
+//         type: bool
+//         value: false
+//     nodes:
+//       - id: 1
+//         kind: on_start
+//         at: [0, 0]
+//       - id: 2
+//         kind: set_procedural_mesh
+//         label: the hull
+//         at: [240, 0]
+//         settings:
+//           recipe: "boat/boat.gpgraph"      # a text stands in quotes
+//           length: $speed * 2 + 1           # an expression doesn't
+//           from: [(0, 0, 0), (1, 0, 0)]     # a list is a list, its items written by the same rules
+//       - id: 3
+//         kind: number
+//         at: [0, 120]
+//         split: [o0]
+//         settings:
+//           value: 2.5
+//     steps: [1 -> 2]                        # step output 0 of 1 to 2 (`4.1 -> 5`: step output 1)
+//     links:
+//       - 3 -> 2.0                           # output 0 of 3 into input 0 of 2
+//       - 3.1 -> 2.length                    # output 1 of 3 into the setting `length` of 2
+//       - 3.0.y -> 2.size.x                  # a part of an output (by its name) into a part of a setting
+//     comments:
+//       - id: 4
+//         at: [-20, -60]
+//         size: [780, 200]
+//         text: The start
+//         color: "#00000080"
+//         holds: [1, 2]
 //
-// A node's line holds its id, kind, place (canvas units), label (`called "..."`) and the pins shown as their parts
-// (`split (o0, size)`: "o" and an output's index, or a setting's name); its block the settings written (each a plain
-// value or an expression, graph::expression). Settings not written keep their defaults.
+// It is YAML, saved and loaded by std::serialize::yaml. A key that isn't one of those is a block only one kind of graph
+// reads. A node says its id, kind, label, place (canvas units), the pins shown as their parts (`split`: "o" and an
+// output's index, or a setting's name) and the settings written, each a plain value or an expression
+// (graph::expression); settings not written keep their defaults. An expression that YAML would read as something else
+// stands in quotes after a `=`: `"= @width * 2"`.
+//
+// Files of the format before YAML (`node 2 box at (0, 0) { size = 1; }`) are still read; they are written as YAML.
 //
 // Loaded when a program names `std::graph::`.
 import std;
@@ -101,6 +121,9 @@ namespace std::graph {
         f32                                         step = 0.0;
         std::string                                 tooltip = default;
         std::string                                 choices = default;
+        // the extensions of the assets it names, split by spaces (a content path picked with the asset picker): set by the
+        // kind of graph for its own types, not written to the file
+        std::string                                 assets = default;
     }
 
     // A local variable: set and read by the graph's nodes; every run (a script: every instance) starts from its value.
@@ -125,7 +148,7 @@ namespace std::graph {
 
     // A whole graph
     struct document {
-        std::string                                 header = default;       // the comment lines before the first block
+        std::string                                 header = default;       // the comment at the top, without its marks
         std::darray<std::graph::block>              blocks = default;
         std::darray<std::graph::parameter>          parameters = default;
         std::darray<std::graph::variable>           variables = default;
@@ -192,4 +215,22 @@ namespace std::graph {
     // The file of `doc`: the header, its blocks, parameters, variables, nodes, steps, links and comments, in that order
     // (read_document reads it back the same)
     std::string write_document(std::graph::document& doc);
+
+    // The same for a file that holds more than one graph: `doc`'s keys saved or loaded where `file` stands (in a section, a
+    // list's item). Every key there that isn't one of a graph's own becomes one of its blocks. And a place on the canvas,
+    // `[240, 0]`, under `key`
+    void document_entries(mut std::serialize::yaml& file, mut std::graph::document& doc);
+    void place_entry(mut std::serialize::yaml& file, std::str key, mut std::math::vec2& at);
+
+    // What a setting says (`"rock"`, `$size * 0.5`, `[(0, 0), (1, 2)]`) as a YAML value, and back; none when a map stands
+    // where a value should. For other files that keep settings as they are written
+    std::yaml::node node_of_written(std::str text);
+    std::option<std::string> written_of_node(std::yaml::node& from);
+
+    // One such text under `key`, and a map of settings under `key`, saved or loaded
+    void written_entry(mut std::serialize::yaml& file, std::str key, mut std::string& text);
+    void settings_entry(mut std::serialize::yaml& file, std::str key, mut std::darray<std::graph::setting>& settings);
+
+    // Whether `text` is of the format these files had before YAML: blocks in braces, comments after `//`
+    bool is_blocks_text(std::str text);
 }

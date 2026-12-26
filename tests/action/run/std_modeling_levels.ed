@@ -1,0 +1,79 @@
+// RUN: edaxc run %s
+// Levels of detail: std::modeling::simplify (as many triangles as asked, the shape kept, small loose parts go whole and
+// the others grow), photograph (what is seen where, its normals, a material's picture and colours), stitch (the tiles,
+// the map of directions) and card; std::image::encode_png and load_png give the same pixels back, in far fewer bytes.
+import std;
+import std::modeling;
+
+u32 triangles_of(std::modeling::geometry& g) {
+
+    mut u32 n = 0;
+    for (u32 p : 0..g.primitive_count()) { if (g.is_closed(p)) { n += g.size_of(p) - 2; } }
+    return n;
+}
+
+i32 main() {
+
+    // a ball with a third of its triangles is still that ball
+    mut std::modeling::geometry ball = std::modeling::sphere(1.0, 32, 16);
+    u32 whole = triangles_of(ball);
+    u32 left = std::modeling::simplify(mut ball, std::modeling::simplify_settings{ .keep = 0.3 });
+    std::math::aabb<f32> b = ball.bounds();
+    run_time check (left == triangles_of(ball) && left <= whole * 32 / 100 && left > whole / 5) else f"a third left ({left} of {whole})";
+    run_time check ((b.max.x - 1.0).abs() < 0.08 && (b.min.y + 1.0).abs() < 0.08) else f"as large as before ({b.max.x}, {b.min.y})";
+    for (std::math::vec3 p : ball.positions) { run_time check ((std::math::length(p) - 1.0).abs() < 0.1) else "on its surface"; }
+
+    // a hundred leaves of two triangles: whole leaves go, the others grow
+    mut std::modeling::geometry leaves = default;
+    for (u32 i : 0..100) {
+        mut std::modeling::geometry leaf = std::modeling::grid(std::math::vec2::make(0.1, 0.1), 1, 1);
+        std::modeling::transform(mut leaf, std::math::mat4x3::translation(std::math::vec3::make(cast::round<f32>(i % 10), 0.0, cast::round<f32>(i / 10))), "");
+        leaves.append(leaf);
+    }
+    std::modeling::simplify(mut leaves, std::modeling::simplify_settings{ .keep = 0.25 });
+    u32 leaf_triangles = triangles_of(leaves);
+    f32 side = std::math::distance(leaves.positions[cast<usize>(leaves.point_of(0, 0))], leaves.positions[cast<usize>(leaves.point_of(0, 1))]);
+    run_time check (leaf_triangles >= 40 && leaf_triangles <= 60 && leaf_triangles % 2 == 0) else f"a quarter of the leaves ({leaf_triangles} triangles)";
+    run_time check (side > 0.12) else f"larger ones ({side})";
+
+    // a red box taken from the front: its middle covered and red, looking at the camera
+    mut std::modeling::geometry box = std::modeling::box(std::math::vec3::make(2.0, 1.0, 0.5));
+    std::array<std::modeling::look, 1> looks = [std::modeling::look{ .color = std::math::vec4::make(1.0, 0.0, 0.0, 1.0) }];
+    std::darray<std::math::vec3> sides = std::darray<std::math::vec3>::from([std::modeling::direction_at(0.0, 0.0), std::modeling::direction_at(90.0, 0.0),
+        std::modeling::direction_at(180.0, 0.0), std::modeling::direction_at(270.0, 0.0)]);
+    mut std::darray<std::shared_ptr<std::modeling::picture>> seen = default;
+    for (std::math::vec3 from : sides) {
+        seen.push(std::shared_ptr<std::modeling::picture>::make(std::modeling::photograph(box, looks.as_span(), from,
+            std::modeling::photograph_settings{ .size = 64 })));
+    }
+    std::modeling::picture& front = *seen[0];
+    usize middle = cast<usize>(front.height / 2 * front.width + front.width / 2) * 4;
+    run_time check (front.color[middle] > 250 && front.color[middle + 1] < 5 && front.color[middle + 3] == 255) else "red in the middle";
+    run_time check (front.normal[middle + 2] > 250 && (cast<i32>(front.normal[middle]) - 128).abs() < 3) else "facing the camera";
+    run_time check (front.half.x > front.half.y * 1.5 && front.width > front.height) else "wider than high";
+    run_time check ((*seen[1]).half.x < front.half.x * 0.5) else "narrow from the side";
+    run_time check (std::math::distance(sides[1], std::math::vec3::make(1.0, 0.0, 0.0)) < 0.0001) else "90 degrees around: at +x";
+
+    // the four in one image, the map telling which one a viewer sees
+    std::shared_ptr<std::modeling::picture> atlas = std::shared_ptr<std::modeling::picture>::make(std::modeling::stitch(seen.as_span(), 2));
+    run_time check ((*atlas).is_atlas() && (*atlas).views.length() == 4 && (*atlas).columns * (*atlas).rows >= 4) else "an atlas of four";
+    run_time check ((*atlas).color.length() == cast<usize>((*atlas).width) * cast<usize>((*atlas).height) * 4
+        && (*atlas).directions.length() == cast<usize>(std::modeling::direction_map_side * std::modeling::direction_map_side) * 4) else "its images";
+    std::modeling::geometry card = std::modeling::card(atlas.clone(), "far");
+    std::darray<std::shared_ptr<std::modeling::picture>> shown = std::modeling::pictures_shown(card);
+    run_time check (card.primitive_count() == 1 && shown.length() == 1 && (*shown[0]).is_atlas()) else "a card that shows it";
+    // two geometries with a picture each in one: each card keeps its own
+    mut std::modeling::geometry both = std::modeling::card(seen[0].clone(), "a");
+    both.append(std::modeling::card(seen[1].clone(), "b"));
+    run_time check (std::modeling::pictures_shown(both).length() == 2) else "two cards, two pictures";
+
+    // an image as PNG and back
+    std::image::rgba8 image = (*atlas).color_image();
+    std::darray<u8> file = std::image::encode_png(image);
+    std::image::rgba8 again = std::image::decode(file.as_span()).expect("it reads");
+    run_time check (again.width == image.width && again.height == image.height) else "as large";
+    for (usize i : 0..image.pixels.length()) { run_time check (again.pixels[i] == image.pixels[i]) else "the same pixels"; }
+    run_time check (file.length() * 8 < image.pixels.length()) else f"packed ({file.length()} of {image.pixels.length()} bytes)";
+    std::println("levels: every check passed");
+    return 0;
+}

@@ -30,6 +30,10 @@ namespace std::yaml {
             return std::yaml::node{ .kind = std::yaml::kind::scalar, .text = std::string::from(said), .quoted = true };
         }
 
+        static std::yaml::node of_quoted(std::str said) {
+            return std::yaml::node{ .kind = std::yaml::kind::scalar, .text = std::string::from(said), .quoted = true, .keeps_quotes = true };
+        }
+
         static std::yaml::node of_list() {
             return std::yaml::node{ .kind = std::yaml::kind::list };
         }
@@ -73,6 +77,10 @@ namespace std::yaml {
         usize                                       indent = 0;
         std::string                                 content = default;
         u32                                         number = 0;
+        // the comment above it and the one at its end, line by line, without their marks
+        std::string                                 comment = default;
+        // the text over the lines after it, when its value is a `|` or a `>`
+        std::option<std::string>                    block = std::none;
     }
 
     // A line's key: the key itself (quotes and escapes resolved) and where the rest of the line starts, after the
@@ -106,6 +114,77 @@ namespace std::yaml {
             at += 1;
         }
         return raw.slice(0, at.min(raw.length())).trim();
+    }
+
+    // Adds a comment's line (from its `#` on) to `comment`
+    private void add_comment(mut std::string& comment, std::str written) {
+        mut std::str said = written.slice(1, written.length());
+        if (said.starts_with(" ")) { said = said.slice(1, said.length()); }
+        if (!comment.is_empty()) { comment.push('\n'); }
+        comment.push_str(said);
+    }
+
+    // Where the `|` or `>` is (with its `+`, `-` or indentation) that ends a line whose value is a text over the lines
+    // after it: alone, after a key's colon or after a list's dashes
+    private std::option<usize> block_mark(std::str content) {
+        mut usize at = content.length();
+        while (at > 0 && content.length() - at < 2 && (content.byte(at - 1) == std::yaml::byte_dash || content.byte(at - 1) == 43 ||
+            (content.byte(at - 1) >= 49 && content.byte(at - 1) <= 57))) { at -= 1; }
+        if (at == 0 || (content.byte(at - 1) != 124 && content.byte(at - 1) != 62)) { return std::none; }
+        at -= 1;
+        std::str before = content.slice(0, at);
+        if (before.is_empty()) { return std::some(at); }
+        if (!before.ends_with(" ")) { return std::none; }
+        if (before.trim().ends_with(":")) { return std::some(at); }
+        for (usize index : 0..before.length()) {
+            if (before.byte(index) != std::yaml::byte_dash && before.byte(index) != std::yaml::byte_space) { return std::none; }
+        }
+        return std::some(at);
+    }
+
+    // The text over lines that starts at `lines[at]`, below a line indented by `outside`: every line further in than
+    // that. `mark` is what the line ended with (`|`, `>-`, `|2`). `at` is moved behind it
+    private std::string block_text(std::span<std::str> lines, mut usize& at, usize outside, std::str mark) {
+        bool folded = mark.starts_with(">");
+        bool cut = mark.contains("-");
+        bool keep = mark.contains("+");
+        mut usize inside = 0;
+        for (usize index : 1..mark.length()) {
+            if (mark.byte(index) >= 49 && mark.byte(index) <= 57) { inside = outside + cast<usize>(mark.byte(index)) - 48; }
+        }
+        mut std::string out = default;
+        mut usize empty_lines = 0;
+        mut bool any = false;
+        mut bool joins = false;
+        while (at < lines.length()) {
+            std::str raw = if (lines[at].ends_with("\r")) { lines[at].slice(0, lines[at].length() - 1) } else { lines[at] };
+            mut usize indent = 0;
+            while (indent < raw.length() && raw.byte(indent) == std::yaml::byte_space) { indent += 1; }
+            if (indent == raw.length() && (inside == 0 || indent <= inside)) {
+                empty_lines += 1;
+                at += 1;
+                continue;
+            }
+            if (indent <= outside) { break; }
+            if (inside == 0) { inside = indent; }
+            std::str said = raw.slice(inside.min(indent), raw.length());
+            // (folded: a line's end between two lines that aren't indented further is a blank)
+            bool plain = folded && !said.starts_with(" ");
+            if (any) {
+                if (plain && joins) {
+                    if (empty_lines == 0) { out.push(' '); }
+                } else { out.push('\n'); }
+            }
+            for (usize line : 0..empty_lines) { out.push('\n'); }
+            empty_lines = 0;
+            out.push_str(said);
+            any = true;
+            joins = plain;
+            at += 1;
+        }
+        if (any && !cut) { out.push('\n'); }
+        if (keep) { for (usize line : 0..empty_lines) { out.push('\n'); } }
+        return out;
     }
 
     // The quoted text that starts at `text[at]` (a `"` with escapes, or a `'` in which `''` is a quote), `at` moved
@@ -266,6 +345,13 @@ namespace std::yaml {
     private std::result<std::yaml::node, std::text::problem> value_on_line(mut std::darray<std::yaml::text_line>& lines, mut usize& at) {
         u32 line = lines[at].number;
         mut std::string content = lines[at].content.clone();
+        match (std::take(mut lines[at].block)) {
+            std::some(said) => {
+                at += 1;
+                return std::ok(std::yaml::node{ .kind = std::yaml::kind::scalar, .text = move said, .quoted = true, .line = line });
+            },
+            std::none => { },
+        }
         at += 1;
         u8 first = content.as_str().byte(0);
         if (first == std::yaml::byte_open_list || first == std::yaml::byte_open_map) {
@@ -306,7 +392,7 @@ namespace std::yaml {
             return std::ok(std::yaml::node{ .kind = std::yaml::kind::scalar, .text = move text_read, .quoted = true, .line = line });
         }
         if (first == 124 || first == 62) {
-            return std::error(std::text::problem::at(line, "texts over several lines ('|' and '>') are not read: write the text in quotes, with \\n for a line's end"));
+            return std::error(std::text::problem::at(line, "a value can't start with '|' or '>': put it in quotes"));
         }
         if (first == 38 || first == 42 || first == 33) {
             return std::error(std::text::problem::at(line, "anchors ('&'), aliases ('*') and tags ('!') are not read"));
@@ -324,6 +410,7 @@ namespace std::yaml {
             while (at < lines.length() && lines[at].indent == indent && std::yaml::is_item(lines[at].content.as_str())) {
                 // what follows the dash on its line starts the item: that line then counts as indented to there
                 mut usize after_dash = 1;
+                std::string comment = std::take(mut lines[at].comment);
                 std::string content = lines[at].content.clone();
                 while (after_dash < content.length() && content.as_str().byte(after_dash) == std::yaml::byte_space) { after_dash += 1; }
                 if (after_dash >= content.length()) {
@@ -331,11 +418,15 @@ namespace std::yaml {
                     at += 1;
                     if (at < lines.length() && lines[at].indent > indent) { list.items.push(std::yaml::block_at(mut lines, mut at, lines[at].indent)?); }
                     else { list.items.push(std::yaml::node{ .line = item_line }); }
+                    usize added = list.items.length() - 1;
+                    list.items[added].comment = move comment;
                     continue;
                 }
                 lines[at].indent = indent + after_dash;
                 lines[at].content = std::string::from(content.as_str().slice(after_dash, content.length()));
-                list.items.push(std::yaml::block_at(mut lines, mut at, indent + after_dash)?);
+                mut std::yaml::node item = std::yaml::block_at(mut lines, mut at, indent + after_dash)?;
+                item.comment = move comment;
+                list.items.push(move item);
             }
             if (at < lines.length() && lines[at].indent > indent) {
                 return std::error(std::text::problem::at(lines[at].number, "this line is indented further than the list it follows"));
@@ -347,6 +438,7 @@ namespace std::yaml {
         while (at < lines.length() && lines[at].indent == indent) {
             u32 key_line = lines[at].number;
             std::string content = lines[at].content.clone();
+            std::string comment = std::take(mut lines[at].comment);
             std::yaml::key_of_line split = std::yaml::key_of(content.as_str(), key_line)?;
             if (!split.found) { return std::error(std::text::problem::at(key_line, "expected 'key: value'")); }
             if (map.find(split.key.as_str()).is_some()) {
@@ -354,9 +446,11 @@ namespace std::yaml {
             }
             std::str rest = content.as_str().slice(split.rest_from, content.length()).trim();
             map.keys.push(split.key.clone());
+            usize added = map.items.length();
             if (!rest.is_empty()) {
                 lines[at].content = std::string::from(rest);
                 map.items.push(std::yaml::value_on_line(mut lines, mut at)?);
+                map.items[added].comment = move comment;
                 continue;
             }
             at += 1;
@@ -366,6 +460,7 @@ namespace std::yaml {
             } else {
                 map.items.push(std::yaml::node{ .line = key_line });
             }
+            map.items[added].comment = move comment;
         }
         if (at < lines.length() && lines[at].indent > indent) {
             return std::error(std::text::problem::at(lines[at].number, "this line is indented further than the lines before it"));
@@ -374,16 +469,33 @@ namespace std::yaml {
     }
 
     std::result<std::yaml::node, std::text::problem> parse(std::str text) {
+        mut std::darray<std::str> written = default;
+        for (std::str raw : text.split('\n')) { written.push(raw); }
         mut std::darray<std::yaml::text_line> lines = default;
-        mut u32 number = 0;
         mut bool started = false;
-        for (std::str raw : text.split('\n')) {
-            number += 1;
+        mut std::string top = default;              // the comment the text starts with
+        mut std::string comment = default;          // the one before the next line
+        mut usize next = 0;
+        while (next < written.length()) {
+            std::str raw = written[next];
+            next += 1;
+            u32 number = cast::truncate<u32>(next);
             std::str unended = if (raw.ends_with("\r")) { raw.slice(0, raw.length() - 1) } else { raw };
             mut usize indent = 0;
             while (indent < unended.length() && unended.byte(indent) == std::yaml::byte_space) { indent += 1; }
-            std::str content = std::yaml::without_comment(unended.slice(indent, unended.length()));
-            if (content.is_empty()) { continue; }
+            std::str said = unended.slice(indent, unended.length());
+            std::str content = std::yaml::without_comment(said);
+            std::str after = said.slice(content.length(), said.length()).trim();
+            if (after.starts_with("#")) { std::yaml::add_comment(mut comment, after); }
+            if (content.is_empty()) {
+                // (an empty line ends the comment that is the whole text's)
+                if (!started && after.is_empty() && !comment.is_empty()) {
+                    if (!top.is_empty()) { top.push_str("\n\n"); }
+                    top.push_str(comment.as_str());
+                    comment = std::string{};
+                }
+                continue;
+            }
             if (unended.byte(indent) == std::yaml::byte_tab) {
                 return std::error(std::text::problem::at(number, "a tab indents this line: indent with spaces"));
             }
@@ -394,16 +506,33 @@ namespace std::yaml {
             }
             if (indent == 0 && content == "...") { break; }
             if (content.byte(0) == 37 && !started) { continue; }
+            if (!started && top.is_empty()) { top = std::take(mut comment); }
             started = true;
-            lines.push(std::yaml::text_line{ .indent = indent, .content = std::string::from(content), .number = number });
+            mut std::yaml::text_line line = std::yaml::text_line{ .indent = indent, .content = std::string::from(content), .number = number, .comment = std::take(mut comment) };
+            match (std::yaml::block_mark(content)) {
+                std::some(at) => {
+                    // (what follows is further in than the key it belongs to, which may stand after dashes)
+                    mut usize outside = indent;
+                    mut usize look = 0;
+                    while (look + 1 < at && content.byte(look) == std::yaml::byte_dash && content.byte(look + 1) == std::yaml::byte_space) {
+                        look += 1;
+                        while (look < at && content.byte(look) == std::yaml::byte_space) { look += 1; }
+                        if (look < at) { outside = indent + look; }
+                    }
+                    line.block = std::some(std::yaml::block_text(written.as_span(), mut next, outside, content.slice(at, content.length())));
+                },
+                std::none => { },
+            }
+            lines.push(move line);
         }
-        if (lines.is_empty()) { return std::ok(std::yaml::node{}); }
+        if (lines.is_empty()) { return std::ok(std::yaml::node{ .comment = if (top.is_empty()) { move comment } else { move top } }); }
         mut usize at = 0;
         usize indent = lines[0].indent;
-        std::yaml::node root = std::yaml::block_at(mut lines, mut at, indent)?;
+        mut std::yaml::node root = std::yaml::block_at(mut lines, mut at, indent)?;
         if (at < lines.length()) {
             return std::error(std::text::problem::at(lines[at].number, "this line belongs to nothing before it (its indentation fits none of the lines above)"));
         }
+        root.comment = move top;
         return std::ok(move root);
     }
 
@@ -438,6 +567,44 @@ namespace std::yaml {
             if (here == std::yaml::byte_hash && at > 0 && text.byte(at - 1) == std::yaml::byte_space) { return true; }
         }
         return false;
+    }
+
+    bool is_plain(std::str text) {
+        if (text.is_empty() || std::yaml::says_nothing(text) || text.length() != text.trim().length()) { return false; }
+        u8 first = text.byte(0);
+        std::str starters = ",[]{}#&*!|>'\"%@`";
+        for (usize index : 0..starters.length()) { if (first == starters.byte(index)) { return false; } }
+        if ((first == std::yaml::byte_dash || first == 63 || first == std::yaml::byte_colon) && (text.length() == 1 || text.byte(1) == std::yaml::byte_space)) { return false; }
+        if (text.starts_with("---") || text.starts_with("...")) { return false; }
+        for (usize at : 0..text.length()) {
+            u8 here = text.byte(at);
+            if (here < 32) { return false; }
+            if (here == std::yaml::byte_colon && (at + 1 == text.length() || text.byte(at + 1) == std::yaml::byte_space)) { return false; }
+            if (here == std::yaml::byte_hash && text.byte(at - 1) == std::yaml::byte_space) { return false; }
+        }
+        return true;
+    }
+
+    // Whether a plain value can stand in a `[...]` or a `{...}`, where commas and brackets end it
+    private bool is_plain_in_flow(std::str text) {
+        for (usize at : 0..text.length()) {
+            u8 here = text.byte(at);
+            if (here == std::yaml::byte_comma || here == std::yaml::byte_open_list || here == std::yaml::byte_close_list ||
+                here == std::yaml::byte_open_map || here == std::yaml::byte_close_map) { return false; }
+        }
+        return true;
+    }
+
+    // Whether `text` is written over lines of its own after a `|`: it has several, and all of it survives that
+    private bool goes_over_lines(std::str text) {
+        if (!text.contains("\n") || text.starts_with(" ") || text.starts_with("\n") || text.ends_with("\n\n") || text.ends_with(" ") || text.ends_with("\t") || text.length() < 3) { return false; }
+        for (usize at : 0..text.length()) {
+            u8 here = text.byte(at);
+            if (here < 32 && here != 10 && here != std::yaml::byte_tab) { return false; }
+            // (blanks at a line's end can't be seen: they stand in quotes)
+            if (here == 10 && at > 0 && (text.byte(at - 1) == std::yaml::byte_space || text.byte(at - 1) == std::yaml::byte_tab)) { return false; }
+        }
+        return true;
     }
 
     // `text` in double quotes, with escapes for what a line can't hold
@@ -478,14 +645,18 @@ namespace std::yaml {
         match (value.kind) {
             std::yaml::kind::nothing => { out.push_str("null"); },
             std::yaml::kind::scalar => {
-                if (value.quoted) { std::yaml::push_text(mut out, value.text.as_str()); }
+                if (value.quoted && !inside_flow && std::yaml::goes_over_lines(value.text.as_str())) { return std::none; }
+                if (value.keeps_quotes) { std::yaml::push_quoted(mut out, value.text.as_str()); }
+                else if (value.quoted) { std::yaml::push_text(mut out, value.text.as_str()); }
+                else if (inside_flow && !std::yaml::is_plain_in_flow(value.text.as_str())) { std::yaml::push_quoted(mut out, value.text.as_str()); }
                 else if (value.text.is_empty()) { out.push_str("\"\""); }
                 else { out.push_str(value.text.as_str()); }
             },
             std::yaml::kind::list => {
                 mut bool plain = true;
                 for (std::yaml::node& item : value.items) {
-                    plain = plain && (item.kind == std::yaml::kind::scalar || item.kind == std::yaml::kind::nothing);
+                    plain = plain && item.comment.is_empty() && (item.kind == std::yaml::kind::nothing || (item.kind == std::yaml::kind::scalar &&
+                        (if (item.quoted) { !std::yaml::goes_over_lines(item.text.as_str()) } else { std::yaml::is_plain_in_flow(item.text.as_str()) })));
                 }
                 if (!value.items.is_empty() && !value.flow && !inside_flow && !plain) { return std::none; }
                 out.push('[');
@@ -517,14 +688,29 @@ namespace std::yaml {
         return std::some(move out);
     }
 
+    // A comment over lines of its own, each indented by `indent` spaces
+    private void push_comment(mut std::string& out, std::str comment, usize indent) {
+        if (comment.is_empty()) { return; }
+        for (std::str line : comment.split('\n')) {
+            for (usize space : 0..indent) { out.push(' '); }
+            out.push_str(if (line.is_empty()) { "#" } else { "# " });
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+
     // A list or a map over lines of its own, each indented by `indent` spaces. `first_is_indented`: the first line's
     // indentation is there already (a map that starts on the line of its list's dash)
     private void push_lines(mut std::string& out, std::yaml::node& value, usize indent, bool first_is_indented) {
         for (usize index : 0..value.items.length()) {
-            if (index > 0 || !first_is_indented) {
+            std::yaml::node& item = value.items[index];
+            // (the first key after a list's dash has no line above it: its comment goes to the line's end)
+            bool above = index > 0 || !first_is_indented;
+            if (above) {
+                std::yaml::push_comment(mut out, item.comment.as_str(), indent);
                 for (usize space : 0..indent) { out.push(' '); }
             }
-            std::yaml::node& item = value.items[index];
+            std::string at_end = if (above || item.comment.is_empty()) { std::string{} } else { std::format(f"  # {item.comment.replace("\n", " ").as_str()}") };
             if (value.kind == std::yaml::kind::map) {
                 std::yaml::push_text(mut out, value.keys[index].as_str());
                 out.push(':');
@@ -535,14 +721,29 @@ namespace std::yaml {
                 std::some(line) => {
                     out.push(' ');
                     out.push_str(line.as_str());
+                    out.push_str(at_end.as_str());
                     out.push('\n');
                 },
                 std::none => {
+                    if (item.kind == std::yaml::kind::scalar) {
+                        // a text over lines
+                        out.push_str(if (item.text.ends_with("\n")) { " |" } else { " |-" });
+                        out.push_str(at_end.as_str());
+                        out.push('\n');
+                        std::str said = if (item.text.ends_with("\n")) { item.text.as_str().slice(0, item.text.length() - 1) } else { item.text.as_str() };
+                        for (std::str line : said.split('\n')) {
+                            if (!line.is_empty()) { for (usize space : 0..indent + 2) { out.push(' '); } }
+                            out.push_str(line);
+                            out.push('\n');
+                        }
+                        continue;
+                    }
                     // (a map in a list starts on the line of its dash)
                     if (value.kind == std::yaml::kind::list && item.kind == std::yaml::kind::map) {
                         out.push(' ');
                         std::yaml::push_lines(mut out, item, indent + 2, true);
                     } else {
+                        out.push_str(at_end.as_str());
                         out.push('\n');
                         std::yaml::push_lines(mut out, item, indent + 2, false);
                     }
@@ -553,6 +754,14 @@ namespace std::yaml {
 
     std::string write(std::yaml::node& root) {
         mut std::string out = default;
+        std::yaml::push_comment(mut out, root.comment.as_str(), 0);
+        // (an empty line keeps it apart from the first key's own)
+        if (!root.comment.is_empty() && !root.items.is_empty() && !root.items[0].comment.is_empty()) { out.push('\n'); }
+        if (root.kind == std::yaml::kind::scalar && root.quoted && std::yaml::goes_over_lines(root.text.as_str())) {
+            std::yaml::push_quoted(mut out, root.text.as_str());
+            out.push('\n');
+            return out;
+        }
         match (std::yaml::on_one_line(root, false)) {
             std::some(line) => {
                 out.push_str(line.as_str());
@@ -571,7 +780,7 @@ namespace std::yaml {
     template<type T>
     compile_time bool supports() {
         compile_time std::static_str made_from = std::meta::template_name<T>();
-        if compile_time (std::implements<T, std::yaml::convertible>()) {
+        if compile_time (std::implements<T, std::yaml::convertible>() || std::is_same<T, std::yaml::node>()) {
             return true;
         } else if compile_time (std::is_same<T, bool>() || std::is_integer<T>() || std::is_float<T>() || std::is_same<T, char>() || std::is_same<T, std::string>() ||
             std::is_same<T, std::filesystem::path>()) {
@@ -631,7 +840,9 @@ namespace std::yaml {
     template<type T>
     std::yaml::node node_of(T& value) {
         compile_time std::static_str made_from = std::meta::template_name<T>();
-        if compile_time (std::implements<T, std::yaml::convertible>()) {
+        if compile_time (std::is_same<T, std::yaml::node>()) {
+            return value.clone();
+        } else if compile_time (std::implements<T, std::yaml::convertible>()) {
             return value.to_yaml();
         } else if compile_time (std::is_same<T, bool>()) {
             return std::yaml::node::of_scalar(if (value) { "true" } else { "false" });
@@ -717,7 +928,9 @@ namespace std::yaml {
     template<type T>
     void read(std::yaml::node& from, mut T& into, std::str what, mut std::darray<std::text::problem>& problems) {
         compile_time std::static_str made_from = std::meta::template_name<T>();
-        if compile_time (std::implements<T, std::yaml::convertible>()) {
+        if compile_time (std::is_same<T, std::yaml::node>()) {
+            into = from.clone();
+        } else if compile_time (std::implements<T, std::yaml::convertible>()) {
             into.from_yaml(from, what, mut problems);
         } else if compile_time (made_from == "std::option") {
             compile_time type inner = std::meta::template_args<T>()[0];
@@ -939,6 +1152,29 @@ namespace std::serialize {
                 std::some(index) => { std::yaml::read(open_levels[level].items[index], mut value, key, mut found); },
                 std::none => { },
             }
+        }
+
+        template<type T>
+        void entry_unless(std::str key, mut T& value, T& usual) mut {
+            if (going == std::serialize::direction::save && value == usual) { return; }
+            this.entry(key, mut value);
+        }
+
+        void comment(mut std::string& said) mut {
+            usize level = open_levels.length() - 1;
+            if (going == std::serialize::direction::save) { open_levels[level].comment = said.clone(); }
+            else { said = open_levels[level].comment.clone(); }
+        }
+
+        std::darray<std::string> keys() { return open_levels[open_levels.length() - 1].keys.clone(); }
+
+        void problem(std::str key, std::str message) mut {
+            std::yaml::node& here = open_levels[open_levels.length() - 1];
+            u32 line = match (here.find(key)) {
+                std::some(index) => here.items[index].line,
+                std::none => here.line,
+            };
+            found.push(std::text::problem::at(line, message));
         }
 
         template<type T>

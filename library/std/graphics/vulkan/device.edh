@@ -84,6 +84,9 @@ namespace std::graphics::vulkan {
         bool descriptor_indexing = false;
         bool anisotropy = false;
         bool memory_budget = false;
+        // The GPU can note in a buffer how far it is (VK_AMD_buffer_marker): what was running when it was lost
+        // (std::graphics::graph: vulkan_graph.unfinished_passes).
+        bool markers = false;
         bool debug_utils = false;
         bool swapchain = false;
         // Pipelines can rasterize triangles as lines or points (graphics_pipeline_desc.polygon).
@@ -148,6 +151,8 @@ namespace std::graphics::vulkan {
         std::span<u64> command_buffers;
         std::span<semaphore_use> waits;
         std::span<semaphore_use> signals;
+        // The recording (device.open_recording) the command buffers were made in; 0: none was opened.
+        u64 recording = 0;
     }
 
     // An object that is destroyed once the GPU is done with it (device.retire).
@@ -204,8 +209,14 @@ namespace std::graphics::vulkan {
         // The newest value submit() returned, and the newest the GPU has reached.
         u64 submitted();
         u64 completed();
-        // Waits until the GPU has reached `value`; false on timeout.
+        // Waits until the GPU has reached `value`; false on timeout, and at once when the device is lost.
         bool wait(u64 value, std::time::duration timeout);
+        // Whether the GPU stopped (VK_ERROR_DEVICE_LOST: work that took too long, a driver or hardware fault). It stays
+        // so: nothing submitted runs any more, submit() answers the error, waits return at once and no swapchain gives a
+        // frame. What is left is to say so and end, or to make everything again on a new device.
+        bool is_lost();
+        // Remembers a VkResult of a call made through vk() or handle(): is_lost() when it is VK_ERROR_DEVICE_LOST.
+        void note(i32 result);
         // Waits until the queue is idle, then destroys every retired object.
         void wait_idle();
 
@@ -213,12 +224,17 @@ namespace std::graphics::vulkan {
         // (vkQueuePresentKHR, thread-safe like submit()). The VkResult.
         i32 present(u64 swapchain_handle, u32 image_index, u64 wait_semaphore);
 
-        // Destroys `handle` (and frees `memory`) once every submission made so far, and the next
-        // one, have finished: an object may be retired while a command buffer that uses it is
-        // still being recorded, as long as that command buffer goes out with the next submit().
+        // Destroys `handle` (and frees `memory`) once the GPU can't use it any more: when every submission made so far, the
+        // next one, and those of every recording open now have finished. So an object may be retired while a command buffer
+        // that uses it is still being recorded, whichever thread records it and whatever other threads submit meanwhile.
         void retire(retired_kind kind, u64 object, allocation memory_in);
         // Destroys the retired objects the GPU is done with. Called by submit().
         void collect();
+        // Tells the device that a command buffer is being recorded, before anything is recorded into it: what is retired
+        // from now on is kept until it has run. submit() closes the recording (submission.recording); one that is thrown
+        // away instead is closed with drop_recording(). `frames`, `swapchain` and `uploader` do this for theirs.
+        u64 open_recording();
+        void drop_recording(u64 ticket);
 
         // Validation messages printed so far (warnings and errors), for tests and asserts.
         u64 validation_messages();

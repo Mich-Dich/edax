@@ -44,12 +44,16 @@ A value is found by its key, so a file may have its values in any order, and a v
 | Function | What it does |
 |---|---|
 | `entry(key, mut value)` | One value under `key`. Any type the format knows (below): a number, a text, a list, a whole struct. |
+| `entry_unless(key, mut value, usual)` | An `entry` that is left out of the file while the value is `usual`; loading without it keeps what the value was, as for an `entry`. |
 | `object(mut value)` | A struct under its type's name without namespaces (`std::serialize::name_of<T>()`: `game::window_settings` is `window_settings`). Several structs, one call each. |
 | `fields(mut value)` | A struct's fields as entries of their own at this place: a file that is one struct. |
 | `section(name, inside)` | `inside(mut serializer&)` gets the same serializer; its calls stand under `name`. Loading a section the file doesn't have, `inside` still runs and finds nothing. |
 | `list(key, mut items, each)` | A list with an item for each of a `std::darray`: `each(mut serializer&, mut item&)` saves or loads one item with its own calls. Loading, `items` becomes what the file has (each made with its defaults, then `each`). A list that needs no calls of its own is an `entry`. |
 | `saving()` | Whether it saves: for the rare call that only one way needs. |
 | `has(key)` | Loading: whether there is a value under `key` here. |
+| `comment(mut text)` | The comment at this place: the one the file starts with, or the one above the section or list item that is open. Lines without their `#`. A binary file has none. |
+| `keys()` | Loading YAML: the keys there are here, for files that hold more than the program knows by name. |
+| `problem(key, message)` | Adds a problem of the program's own, with the line of `key`. |
 | `problems()` | What went wrong so far, as `std::text::problem` (a line and a message; the line is the file's for YAML, 0 otherwise). |
 | `text()` / `bytes()` | What was saved so far. |
 | `close()` | Writes the file (saving) and returns the first problem. A serializer that goes out of scope without it is closed there. |
@@ -83,30 +87,32 @@ line 7: window_settings.shadows: 'ultra' is no game::quality
 | Type | Written as |
 |---|---|
 | `bool`, integers, floats | `true`, `12`, `0.5` (`.nan`, `.inf`, `-.inf`) |
-| `std::string`, `char`, `std::filesystem::path` | a text; in double quotes when it would be read as something else (`"12"`, `"true"`, `""`, `"a: b"`) |
+| `std::string`, `char`, `std::filesystem::path` | a text; in double quotes when it would be read as something else (`"12"`, `"true"`, `""`, `"a: b"`), over lines of its own after a `|` when it has several |
 | enums | the alternative's name; an alternative with a value is a map of one (`image: icons/rope.png`) |
 | `std::option<T>` | `null`, or the value |
 | `std::darray<T>`, `std::array<T, N>`, `std::span<T>` | a list: on one line while its items are plain values and it fits in 100 characters (`[ctrl, shift]`), else one `- item` per line |
 | `std::hash_map<K, V>`, `std::tree_map<K, V>` | a map, sorted by its keys |
 | `std::shared_ptr<T>`, `std::unique_ptr<T>` | the value they point to |
 | structs | a map of their fields; on one line when it is up to four numbers (`position: {x: 40.0, y: 60.5}`) |
+| `std::yaml::node` | itself |
 | types implementing `std::yaml::convertible` | what their `to_yaml` returns |
 
 Anything else (views, references, raw pointers, classes without `std::yaml::convertible`) is a compile error that names the field.
 
 ### YAML: what is read
-Maps (`key: value`, nested by indentation), lists (`- item`, also of maps, also with their dashes under the key), lists and maps on one line (`[1, 2]`, `{x: 1, y: 2}`, which may go on over lines), plain values, texts in double quotes (`\n`, `\t`, `\r`, `\"`, `\\`, `\0`, `\xHH`, `\uHHHH`) and single quotes (`''` is a quote), `~` and `null`, comments, a `---` at the start. One document a text.
+Maps (`key: value`, nested by indentation), lists (`- item`, also of maps, also with their dashes under the key), lists and maps on one line (`[1, 2]`, `{x: 1, y: 2}`, which may go on over lines), plain values, texts in double quotes (`\n`, `\t`, `\r`, `\"`, `\\`, `\0`, `\xHH`, `\uHHHH`) and single quotes (`''` is a quote), texts over several lines (`|` keeps the lines, `>` joins them; `-` and `+` after it), `~` and `null`, comments (those above a key or an item are kept), a `---` at the start. One document a text.
 
-Not read, each a problem with its line: texts over several lines (`|`, `>`), anchors (`&`), aliases (`*`), tags (`!`), tabs as indentation, a key twice in one map.
+Not read, each a problem with its line: anchors (`&`), aliases (`*`), tags (`!`), tabs as indentation, a key twice in one map.
 
 ### YAML without a serializer: `std::yaml`
 | | |
 |---|---|
-| `std::yaml::node` | A node of the tree: `kind` (`nothing`, `scalar`, `list`, `map`), `text`, `quoted`, `flow` (on one line), `keys`, `items`, `line`. `node::of_scalar`, `of_text`, `of_list`, `of_map`; `find(key)`, `set(key, value)`, `add(item)`. |
+| `std::yaml::node` | A node of the tree: `kind` (`nothing`, `scalar`, `list`, `map`), `text`, `quoted`, `keeps_quotes`, `flow` (on one line), `comment`, `keys`, `items`, `line`. `node::of_scalar`, `of_text`, `of_quoted` (always in quotes, for files that tell a text from a word by them), `of_list`, `of_map`; `find(key)`, `set(key, value)`, `add(item)`. |
 | `std::yaml::parse(text)` | `std::result<std::yaml::node, std::text::problem>` |
 | `std::yaml::write(node)` | The text, two spaces in per level; `parse` reads it back as the same tree. |
 | `std::yaml::node_of(value)` | A value's node, by reflection. |
 | `std::yaml::read(node, mut into, what, mut problems)` | A node into a value; `what` names it in problems. |
+| `std::yaml::is_plain(text)` | Whether a text can stand without quotes and is read back as it is. |
 | `std::yaml::supports<T>()` | `compile_time bool` |
 
 ### Binary: the bytes are `std::archive`'s

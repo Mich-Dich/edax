@@ -183,10 +183,10 @@ namespace std::graph::editor {
     bool details_panel(mut std::ui::immediate::scope& w, mut std::graph::document& doc, std::graph::library& lib,
         mut std::graph::editor::canvas& c, std::span<std::graph::parameter> extra, mut std::ui::files::folder_view& view, f32 dense);
 
-    // The graph's parameters and local variables, added, renamed, typed and removed (as its rules allow); whether the
-    // document changed
+    // The graph's parameters and local variables, added, renamed, typed and removed (as its rules allow, under the titles
+    // they give); `view` is what a value that is a file is picked from. Whether the document changed
     bool members_panel(mut std::ui::immediate::scope& w, mut std::graph::document& doc, std::graph::library& lib,
-        mut std::graph::editor::canvas& c, f32 dense);
+        mut std::graph::editor::canvas& c, mut std::ui::files::folder_view& view, f32 dense);
 
     // Keeps the document as it is for undo, before an edit; more edits of the same `what` ("" never the same) after
     // it make no further step

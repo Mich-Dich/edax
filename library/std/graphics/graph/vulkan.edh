@@ -116,6 +116,9 @@ namespace std::graphics::graph {
         // The GPU times of the newest finished frame.
         std::darray<pass_timing>& timings();
         std::string dump();
+        // The passes the GPU had begun and not finished, in words, after a loss of the device (device.is_lost): what to look
+        // at. Empty when everything had finished, or the GPU can't tell (gpu_info.markers).
+        std::string unfinished_passes();
         // Bytes of device memory the transient textures of the newest frame share.
         u64 transient_bytes();
         ~vulkan_graph();

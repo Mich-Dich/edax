@@ -171,12 +171,40 @@ namespace std::graphics::vulkan {
 
     // ---- the device ---------------------------------------------------------------------------
 
-    // An object the GPU may still use, and the timeline value after which it can go.
+    // An object the GPU may still use: the timeline value after which it can go, known once every recording open when
+    // it was retired has been submitted or dropped (those with a ticket up to `ticket`; 0: it is known).
     private struct retired_entry {
         retired_kind kind = retired_kind::memory_only;
         u64 handle = 0;
         allocation memory = allocation{};
         u64 value = 0;
+        u64 ticket = 0;
+    }
+
+    // The retired objects and the recordings that are open.
+    private struct retired_objects {
+        std::darray<retired_entry> entries = default;
+        std::darray<u64> open = default;
+        u64 last_ticket = 0;
+
+        // Whether a recording that began before or with `ticket` is still open.
+        bool is_open(u64 ticket) {
+            for (u64 t : open) {
+                if (t <= ticket) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        void close(u64 ticket) mut {
+            for (usize i : 0..open.length()) {
+                if (open[i] == ticket) {
+                    open.swap_remove(i);
+                    return;
+                }
+            }
+        }
     }
 
     // The instance, the device and the objects of both; destroyed after everything else of the
@@ -224,7 +252,9 @@ namespace std::graphics::vulkan {
         // external synchronization).
         std::mutex<u64> queue_lock;
         std::atomic<u64> last_submitted;
-        std::mutex<std::darray<retired_entry>> graveyard;
+        // A call answered VK_ERROR_DEVICE_LOST (device.is_lost).
+        std::atomic<bool> lost;
+        std::mutex<retired_objects> graveyard;
         // The last field: destroyed first, before the device it allocates from.
         memory_allocator<A> memory;
 
@@ -234,18 +264,27 @@ namespace std::graphics::vulkan {
             return value;
         }
 
-        // Destroys the retired objects whose value the GPU has reached (all of them with
-        // `everything`).
-        void bury(bool everything) {
-            u64 done = if (everything) { 0xffffffffffffffff } else { reached() };
+        // Destroys the retired objects whose value the GPU has reached. `idle`: the queue has nothing left, so all but those
+        // an open recording may use go (a swapchain and its semaphores are only its own frames'). `last`: all of them.
+        void bury(bool idle, bool last) {
+            u64 done = if (idle) { 0xffffffffffffffff } else { reached() };
             mut std::darray<retired_entry> ready = default;
             {
-                mut std::mutex_guard<std::darray<retired_entry>> g = graveyard.lock();
+                mut std::mutex_guard<retired_objects> g = graveyard.lock();
+                u64 newest = last_submitted.load(std::memory_order::acquire);
                 mut usize i = 0;
-                while (i < (*g).length()) {
-                    if ((*g)[i].value <= done) {
-                        ready.push((*g)[i]);
-                        (*g).swap_remove(i);
+                while (i < (*g).entries.length()) {
+                    mut retired_entry e = (*g).entries[i];
+                    if (e.ticket != 0 && !(*g).is_open(e.ticket)) {
+                        // The last of its recordings went out with the newest submission or an earlier one.
+                        e.ticket = 0;
+                        e.value = e.value.max(newest);
+                        (*g).entries[i] = e;
+                    }
+                    bool own_frames = e.kind == retired_kind::swapchain_object || e.kind == retired_kind::semaphore;
+                    if (last || (e.value <= done && (e.ticket == 0 || (idle && own_frames)))) {
+                        ready.push(e);
+                        (*g).entries.swap_remove(i);
                     } else {
                         i += 1;
                     }
@@ -284,13 +323,17 @@ namespace std::graphics::vulkan {
 
         ~device_core() {
             if (owner.vk_device != 0) {
-                unsafe { (*owner.f).vkDeviceWaitIdle(owner.vk_device); }
-                bury(true);
+                if (!lost.load(std::memory_order::acquire)) {
+                    unsafe { (*owner.f).vkDeviceWaitIdle(owner.vk_device); }
+                }
+                bury(true, true);
             }
         }
     }
 
     private compile_time u64 seconds_to_ns = 1000000000;
+    // How long one wait of device.wait may take before it looks whether the device was lost (100 ms).
+    private compile_time u64 wait_step = 100000000;
 
     template<std::graphics::api A>
     class device {
@@ -325,6 +368,12 @@ namespace std::graphics::vulkan {
 
         std::result<u64, i32> submit(submission work) {
             device_core<A>& c = *core;
+            if (is_lost()) {
+                if (work.recording != 0) {
+                    drop_recording(work.recording);
+                }
+                return std::error(VK_ERROR_DEVICE_LOST);
+            }
             mut std::darray<VkCommandBufferSubmitInfo> buffers = default;
             for (u64 cb : work.command_buffers) {
                 buffers.push(VkCommandBufferSubmitInfo{ .commandBuffer = cb });
@@ -353,13 +402,20 @@ namespace std::graphics::vulkan {
                     submit_info.pSignalSemaphoreInfos = std::raw::address_of(signals[0]);
                     i32 r = (*c.owner.f).vkQueueSubmit2(c.queue, 1, std::raw::address_of(submit_info), 0);
                     if (r != VK_SUCCESS) {
+                        note(r);
+                        if (work.recording != 0) {
+                            drop_recording(work.recording);
+                        }
                         return std::error(r);
                     }
                 }
                 *g = value;
                 c.last_submitted.store(value, std::memory_order::release);
             }
-            c.bury(false);
+            if (work.recording != 0) {
+                drop_recording(work.recording);
+            }
+            c.bury(false, false);
             return std::ok(value);
         }
 
@@ -369,7 +425,9 @@ namespace std::graphics::vulkan {
                 .waitSemaphoreCount = 1, .pWaitSemaphores = std::raw::address_of(wait_semaphore),
                 .swapchainCount = 1, .pSwapchains = std::raw::address_of(swapchain_handle), .pImageIndices = std::raw::address_of(image_index) };
             std::mutex_guard<u64> g = c.queue_lock.lock();
-            return unsafe { (*c.owner.f).vkQueuePresentKHR(c.queue, std::raw::address_of(info_in)) };
+            i32 r = unsafe { (*c.owner.f).vkQueuePresentKHR(c.queue, std::raw::address_of(info_in)) };
+            note(r);
+            return r;
         }
 
         u64 submitted() { return (*core).last_submitted.load(std::memory_order::acquire); }
@@ -378,17 +436,41 @@ namespace std::graphics::vulkan {
         bool wait(u64 value, std::time::duration timeout) {
             device_core<A>& c = *core;
             VkSemaphoreWaitInfo wait_info = VkSemaphoreWaitInfo{ .semaphoreCount = 1, .pSemaphores = std::raw::address_of(c.owner.timeline), .pValues = std::raw::address_of(value) };
-            i32 r = unsafe { (*c.owner.f).vkWaitSemaphores(c.owner.vk_device, std::raw::address_of(wait_info), timeout.as_nanoseconds()) };
-            return r == VK_SUCCESS;
+            // In short waits: the loss may be found by another thread meanwhile, and some drivers never end a wait then.
+            mut u64 left = timeout.as_nanoseconds();
+            while (true) {
+                if (is_lost()) {
+                    return false;
+                }
+                u64 now = left.min(wait_step);
+                i32 r = unsafe { (*c.owner.f).vkWaitSemaphores(c.owner.vk_device, std::raw::address_of(wait_info), now) };
+                if (r == VK_SUCCESS) {
+                    return true;
+                }
+                note(r);
+                left -= now;
+                if (r != VK_TIMEOUT || left == 0) {
+                    return false;
+                }
+            }
+            return false;
+        }
+
+        bool is_lost() { return (*core).lost.load(std::memory_order::acquire); }
+
+        void note(i32 result) {
+            if (result == VK_ERROR_DEVICE_LOST) {
+                (*core).lost.store(true, std::memory_order::release);
+            }
         }
 
         void wait_idle() {
             device_core<A>& c = *core;
-            {
+            if (!is_lost()) {
                 std::mutex_guard<u64> g = c.queue_lock.lock();
-                unsafe { (*c.owner.f).vkQueueWaitIdle(c.queue); }
+                note(unsafe { (*c.owner.f).vkQueueWaitIdle(c.queue) });
             }
-            c.bury(true);
+            c.bury(true, false);
         }
 
         void retire(retired_kind kind, u64 object, allocation memory_in) {
@@ -396,12 +478,26 @@ namespace std::graphics::vulkan {
             if (object == 0 && !memory_in.is_valid()) {
                 return;
             }
+            mut std::mutex_guard<retired_objects> g = c.graveyard.lock();
             u64 value = c.last_submitted.load(std::memory_order::acquire) + 1;
-            mut std::mutex_guard<std::darray<retired_entry>> g = c.graveyard.lock();
-            (*g).push(retired_entry{ .kind = kind, .handle = object, .memory = memory_in, .value = value });
+            u64 ticket = if ((*g).open.is_empty()) { 0u64 } else { (*g).last_ticket };
+            (*g).entries.push(retired_entry{ .kind = kind, .handle = object, .memory = memory_in, .value = value, .ticket = ticket });
         }
 
-        void collect() { (*core).bury(false); }
+        void collect() { (*core).bury(false, false); }
+
+        u64 open_recording() {
+            mut std::mutex_guard<retired_objects> g = (*core).graveyard.lock();
+            (*g).last_ticket += 1;
+            u64 ticket = (*g).last_ticket;
+            (*g).open.push(ticket);
+            return ticket;
+        }
+
+        void drop_recording(u64 ticket) {
+            mut std::mutex_guard<retired_objects> g = (*core).graveyard.lock();
+            (*g).close(ticket);
+        }
 
         u64 validation_messages() { return validation_count.load(std::memory_order::relaxed); }
 
@@ -592,6 +688,10 @@ namespace std::graphics::vulkan {
             if (ray_query) {
                 device_extensions.push(c"VK_KHR_ray_query");
             }
+            bool markers = device_has_extension(fi, physical, c"VK_AMD_buffer_marker");
+            if (markers) {
+                device_extensions.push(c"VK_AMD_buffer_marker");
+            }
             f32 priority = 1.0;
             VkDeviceQueueCreateInfo queue_info = VkDeviceQueueCreateInfo{ .queueFamilyIndex = pick.family, .queueCount = 1, .pQueuePriorities = std::raw::address_of(priority) };
             mut VkDeviceCreateInfo device_info = VkDeviceCreateInfo{
@@ -660,6 +760,7 @@ namespace std::graphics::vulkan {
                 .descriptor_indexing = indexing,
                 .anisotropy = wanted.base.features.samplerAnisotropy != 0,
                 .memory_budget = budget,
+                .markers = markers,
                 .debug_utils = debug_utils,
                 .swapchain = wants_window,
                 .wireframe = wanted.base.features.fillModeNonSolid != 0,
@@ -694,8 +795,8 @@ namespace std::graphics::vulkan {
                 .queue = queue,
                 .surface = surface,
                 .queue_lock = std::mutex<u64>::make(0),
-                .last_submitted = std::atomic<u64>::make(0),
-                .graveyard = std::mutex<std::darray<retired_entry>>::make(std::darray<retired_entry>{}),
+                .last_submitted = std::atomic<u64>::make(0), .lost = std::atomic<bool>::make(false),
+                .graveyard = std::mutex<retired_objects>::make(retired_objects{}),
                 .memory = move memory,
             };
             return std::ok(device<A>{ .core = std::shared_ptr<device_core<A>>::make(move c) });

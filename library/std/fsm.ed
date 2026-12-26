@@ -150,6 +150,62 @@ namespace std::fsm {
         }
     }
 
+    struct change {
+        f32 share() { return if (this.duration > 0.0) { (this.elapsed / this.duration).clamp(0.0, 1.0) } else { 1.0 }; }
+    }
+
+    struct follower {
+        static std::fsm::follower make(u32 entry) { return std::fsm::follower{ .state = entry }; }
+
+        template<type F>
+        std::option<usize> step(std::span<std::fsm::way> ways, f32 step_seconds, F may_take) mut {
+            this.seconds += step_seconds;
+            this.cut = std::none;
+            mut std::option<std::fsm::change> running = this.under_way;
+            match (mut running) {
+                std::some(c) => {
+                    c.elapsed += step_seconds;
+                    if (c.elapsed >= c.duration) { this.under_way = std::none; } else { this.under_way = std::some(c); }
+                },
+                std::none => {},
+            }
+            // what may cut the change under way short
+            mut usize last = ways.length();
+            match (this.under_way) {
+                std::some(c) => {
+                    if (cast<usize>(c.taken) < ways.length()) {
+                        match (ways[cast<usize>(c.taken)].interrupted) {
+                            std::fsm::interruption::no => return std::none,
+                            std::fsm::interruption::by_earlier => { last = cast<usize>(c.taken); },
+                            std::fsm::interruption::by_any => {},
+                        }
+                    }
+                },
+                std::none => {},
+            }
+            for (usize i : 0..last) {
+                std::fsm::way w = ways[i];
+                bool leaves = if (w.from < 0) { w.to != this.state } else { cast::saturate<u32>(w.from) == this.state };
+                if (!leaves || !may_take(i)) { continue; }
+                this.cut = this.under_way;
+                this.under_way = if (w.duration > 0.0) {
+                    std::some(std::fsm::change{ .taken = cast::truncate<u32>(i), .from = this.state, .duration = w.duration })
+                } else { std::none };
+                this.state = w.to;
+                this.seconds = 0.0;
+                return std::some(i);
+            }
+            return std::none;
+        }
+
+        void go(u32 next) mut {
+            this.state = next;
+            this.seconds = 0.0;
+            this.under_way = std::none;
+            this.cut = std::none;
+        }
+    }
+
     template<type S>
     std::darray<std::option<S>> bind_names(std::span<std::string> names) {
         mut std::darray<std::option<S>> out = std::darray<std::option<S>>::with_capacity(names.length());

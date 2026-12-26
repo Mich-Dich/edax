@@ -114,8 +114,10 @@ namespace std::modeling {
         std::darray<u8>                             closed = default;       // per primitive: 1 a polygon, 0 an open polyline
         std::darray<std::modeling::attribute>       attributes = default;
         std::darray<std::modeling::group>           groups = default;
+        // the pictures its cards show (std::modeling::pictures): the primitive integer attribute "picture" names one
+        std::darray<std::shared_ptr<std::modeling::picture>> pictures = default;
 
-        // A copy of everything
+        // A copy of everything (the pictures are shared)
         std::modeling::geometry clone();
 
         u32 point_count();
@@ -192,6 +194,8 @@ namespace std::modeling {
 
         // Takes away the points no vertex uses (their attributes and groups too)
         void remove_unused_points() mut;
+        // Only the points `keep` says (one per point), and only the primitives that lose none of theirs
+        void keep_points(std::span<bool> keep) mut;
 
         // Adds everything of `other`: its points, vertices and primitives after these, its attributes merged by name
         // (elements of the one that lacks an attribute get its fallback), its groups too

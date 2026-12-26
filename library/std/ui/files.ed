@@ -13,32 +13,40 @@ namespace std::ui::files {
 
     std::darray<std::string> list(mut std::ui::files::folder_view& view, std::str extensions) {
         u64 wanted = std::hash(extensions);
-        if (view.files_for != wanted) {
-            view.files = std::darray<std::string>{};
-            view.files_for = wanted;
-            std::str root = view.root.as_str();
-            if (!root.is_empty()) {
-                match (std::filesystem::walk_all(view.root.clone(), std::filesystem::walk_options{ .include_directories = false })) {
-                    std::ok(entries) => {
-                        for (std::filesystem::walk_entry<std::filesystem::path>& e : entries) {
-                            std::str p = e.path.as_str();
-                            if (!std::ui::files::fits(p, extensions) || !p.starts_with(root)) { continue; }
-                            mut usize from = root.length();
-                            while (from < p.length() && p.byte(from) == 47) { from += 1; }       // past '/'
-                            view.files.push(std::string::from(p.slice(from, p.length())));
-                        }
-                    },
-                    std::error(_) => {},
-                }
+        if (view.listed.get(wanted) is std::some(known)) { return known.clone(); }
+        mut std::darray<std::string> files = default;
+        std::string root = std::string::from(view.root.as_str());
+        if (!root.is_empty()) {
+            match (std::filesystem::walk_all(view.root.clone(), std::filesystem::walk_options{ .include_directories = false })) {
+                std::ok(entries) => {
+                    for (std::filesystem::walk_entry<std::filesystem::path>& e : entries) {
+                        std::str p = e.path.as_str();
+                        if (!std::ui::files::fits(p, extensions) || !p.starts_with(root.as_str())) { continue; }
+                        mut usize from = root.length();
+                        while (from < p.length() && p.byte(from) == 47) { from += 1; }       // past '/'
+                        files.push(std::string::from(p.slice(from, p.length())));
+                    }
+                },
+                std::error(_) => {},
             }
-            view.files.sort_by([](std::string& a, std::string& b) { return a.as_str() < b.as_str(); });
         }
-        return view.files.clone();
+        files.sort_by([](std::string& a, std::string& b) { return a.as_str() < b.as_str(); });
+        view.listed.insert(wanted, files.clone());
+        return files;
+    }
+
+    struct folder_view {
+        void forget() mut { listed.clear(); }
     }
 
     std::darray<std::ui::files::choice> choices(mut std::ui::files::folder_view& view, std::str extensions) {
         mut std::darray<std::ui::files::choice> out = default;
-        for (std::string& f : std::ui::files::list(mut view, extensions)) { out.push(std::ui::files::choice{ .value = f.clone() }); }
+        for (std::string& f : std::ui::files::list(mut view, extensions)) {
+            out.push(std::ui::files::choice{ .value = f.clone() });
+            if (view.parts.get(f) is std::some(parts)) {
+                for (std::string& part : parts) { out.push(std::ui::files::choice{ .value = std::format(f"{f.as_str()}#{part.as_str()}") }); }
+            }
+        }
         return out;
     }
 

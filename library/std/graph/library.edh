@@ -118,7 +118,18 @@ namespace std::graph {
         bool                                        variables = true;
         std::darray<std::string>                    categories = default;   // the add menu's groups, in order
         std::string                                 reroute = default;      // the dot kind put on a link (a double click on it; "": none)
+        // what the editor calls its parameters and variables, and what it says about them
+        std::string                                 parameters_title = std::string::from("Parameters");
+        std::string                                 parameters_note = std::string::from("Set from outside (per entity, in the Inspector); read as $name");
+        std::string                                 variables_title = std::string::from("Variables");
+        std::string                                 variables_note = std::string::from("The graph's own values: every run starts with these and its set variable nodes change them");
+        // the types a parameter and a variable may have (empty: every type of the library)
+        std::darray<std::string>                    parameter_types = default;
+        std::darray<std::string>                    variable_types = default;
     }
+
+    // A parameter as a setting of its name, for an editor's control
+    std::graph::setting_spec setting_of_parameter(std::graph::parameter& p);
 
     // What check() found wrong with a graph: the node (0: the graph) and why
     struct finding {

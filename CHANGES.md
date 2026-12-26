@@ -1,3 +1,58 @@
+# Edax changes (2026-12-26)
+
+**Rebuild and install edaxc**, then rebuild programs and plugins. No change to the language. Nothing was committed. Made while Gluttony got its animation graphs.
+
+- **`std::graphics::graph`, fixed:** two races. When several passes read a texture one after another, the later ones waited for the write but not for the layout change made for the first reader, so they could read while it still ran. And nothing told a later submission
+  when the change into an imported texture's promised end state was over. The UI's last change before it presents had the same gap (`std::ui::vulkan`).
+- **`vulkan_graph.unfinished_passes()`:** which passes the GPU had begun and not ended when it was lost. Needs `VK_AMD_buffer_marker` (`device.features().markers`), empty without it.
+- **`std::fsm`:** `std::fsm::follower`, for changes that take time: ways between states, each with how long it takes and whether another may cut it short. It keeps the state, the change under way and how far that is.
+- **`std::graph`:** a library can name its parameters and variables otherwise (`parameters_title`, `variables_title` and a note each) and say which types they may have (`parameter_types`, `variable_types`). A parameter that is an asset gets a file picker. `members_panel` takes the
+  `folder_view` its pickers show.
+- **`std::ui::files::folder_view`:** remembers what it listed for its pickers until `forget()`; `parts` offers the parts of a file as choices (`file#part`).
+- **`std::ui`, fixed:** a tooltip after a line of text belongs to the text. It showed when the widget before the text was hovered.
+- **Test:** `std_fsm_follower`.
+
+# Edax changes (2026-12-25)
+
+## Night: a lost GPU is noticed
+
+**Rebuild and install edaxc**, then rebuild programs and plugins. No change to the language. Nothing was committed.
+
+- **`std::graphics::vulkan::device::is_lost()`:** the device remembers that a call answered `VK_ERROR_DEVICE_LOST`. From then on `submit()` answers the error, `wait()` and `wait_idle()` return at once, also those that another thread
+  already waits in, and a swapchain gives no more frames. Before, a program could wait up to a minute at a time, or forever for the swapchain's next image. `note(result)` tells the device about a loss that a direct Vulkan call answered.
+
+## Evening: a crash in the Vulkan layer, levels of detail for std::modeling, small PNGs
+
+**Rebuild and install edaxc**, then rebuild programs and plugins. No change to the language. Nothing was committed.
+
+- **Fixed: `std::graphics::vulkan::device::retire()` could free too early.** An object was destroyed once the *next* submission had finished. With two threads on one device (an editor's window and its scene) the next submission is
+  often the other thread's, and the object went while the frame that used it was still being recorded. Now the device knows the recordings that are open (`open_recording`, `drop_recording`, `submission.recording`; `frames`, `swapchain` and
+  `uploader` do it by themselves) and waits for them. New: `frames::abandon(f)`. `wait_idle()` on one thread no longer destroys what another is recording with.
+- **`std::modeling::simplify`:** fewer triangles for the same shape (quadric edge collapse; small loose parts such as leaves go as a whole and the others grow).
+- **`std::modeling` pictures:** `photograph` (a geometry seen from a direction: colour and normals), `stitch` (an atlas of them with a map of directions), `card` (the polygon that shows one), `pictures_shown`. A geometry carries its pictures.
+- **`std::image::encode_png`** really compresses (row filters, LZ77, dynamic Huffman codes): files about as large as libpng's.
+- **Test:** `std_modeling_levels`.
+
+## Morning
+
+**Rebuild and install edaxc** (the standard library is part of it), then rebuild programs and plugins. No change to the
+language. Nothing was committed. Made while Gluttony's graphs moved to YAML.
+
+- **`std::graph::document` is written as YAML** (`library/std/graph/document.*`), through `std::serialize::yaml`: one function
+  names the entries for both ways. Texts stand in quotes, expressions don't, so `label: "wide"` is a text and `size: $width * 2`
+  is worked out. Files in the format of before are still read.
+  `compiler/src/modules.cpp`: `std::graph::` brings the serializer along.
+- **`std::yaml` reads texts over several lines** (`|` and `>`, with `-` and `+`) and writes a text of several lines as `|`.
+  Comments above a key or an item are kept (`node.comment`) and written again. New: `node::of_quoted`
+  (a text whose quotes say something), `std::yaml::is_plain`. A plain value with a comma no longer lands in a list on one line,
+  where it would have been read as two.
+- **`std::serialize::yaml` and `binary`:** `entry_unless(key, mut value, usual)` leaves out what is as usual, `comment(mut text)` is the
+  comment at this place (nothing in a binary file), `problem(key, message)` adds one of your own. YAML only: `keys()`. An entry may be a `std::yaml::node`.
+- **`std::modeling`:** `drop_points(mut points, surface, direction, facing)` puts points onto a surface along a direction (its time goes with the
+  polygons, not with polygons times points); `geometry::keep_points(keep)`. **Fixed:** `merge` turned parts black that had their colour
+  (`Cd`, `Alpha`) on polygons when another part had it on points.
+- **Tests:** `std_serialize_yaml` has the texts over several lines, comments and `entry_unless`.
+
 # Edax changes (2026-12-24)
 
 Written straight into `~/workspace/edax`. Nothing was committed. **Rebuild and install edaxc** (the standard library

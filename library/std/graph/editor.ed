@@ -966,7 +966,8 @@ namespace std::graph::editor {
     // edited with the control its type wants (value_field: a number bar between a parameter's bounds, a checkbox, a
     // combo of its choices, a field per part); whether it changed
     private bool member_row(mut std::ui::immediate::scope& w, std::graph::library& lib, mut std::string& name, mut std::string& value_type,
-        mut std::string& text, mut bool& remove, f32 dense, std::graph::setting_spec bounds) {
+        mut std::string& text, mut bool& remove, f32 dense, std::graph::setting_spec bounds, std::span<std::string> allowed,
+        mut std::ui::files::folder_view& view) {
         mut bool changed = false;
         mut std::ui::immediate::scope row = w.row();
         {
@@ -990,23 +991,23 @@ namespace std::graph::editor {
         row.tooltip("Its name ($name in expressions)");
         std::string current = value_type.clone();
         mut std::darray<std::str> types = default;
-        mut usize chosen = lib.types.length();
-        for (usize i : 0..lib.types.length()) {
-            types.push(lib.types[i].name.as_str());
-            if (lib.types[i].name == current) { chosen = i; }
-        }
-        if (chosen == lib.types.length()) { types.push(current.as_str()); }
+        if (allowed.is_empty()) { for (std::graph::type_spec& t : lib.types) { types.push(t.name.as_str()); } }
+        else { for (std::string& t : allowed) { types.push(t.as_str()); } }
+        usize known = types.length();
+        mut usize chosen = known;
+        for (usize i : 0..known) { if (types[i] == current.as_str()) { chosen = i; } }
+        if (chosen == known) { types.push(current.as_str()); }
         usize before = chosen;
         row.width(std::ui::px((110.0 * dense).round())).combo("", mut chosen, types.as_span());
-        if (chosen != before && chosen < lib.types.length()) {
-            value_type = lib.types[chosen].name.clone();
+        if (chosen != before && chosen < known) {
+            value_type = std::string::from(types[chosen]);
             changed = true;
         }
         row.tooltip("Its type");
         // what it starts as, with its type's control
         std::graph::setting_spec spec = std::graph::setting_spec{ .name = name.clone(), .value_type = value_type.clone(), .text = std::string::from("0"),
-            .tooltip = bounds.tooltip.clone(), .choices = bounds.choices.clone(), .min = bounds.min, .max = bounds.max, .step = bounds.step };
-        mut std::ui::files::folder_view view = default;
+            .tooltip = bounds.tooltip.clone(), .choices = bounds.choices.clone(), .assets = bounds.assets.clone(), .min = bounds.min, .max = bounds.max,
+            .step = bounds.step };
         mut bool expression = false;
         match (std::graph::editor::value_field(mut row, lib, spec, text.as_str(), mut view, mut expression, false)) {
             std::some(t) => {
@@ -1771,10 +1772,7 @@ namespace std::graph::editor {
         if (open) {
             for (std::graph::parameter& p : extra) {
                 if (rows.any([&p](std::graph::setting_spec& r) { return r.name == p.name; })) { continue; }
-                mut std::darray<std::string> choices = default;
-                for (std::str one : p.choices.as_str().split(' ')) { if (!one.is_empty()) { choices.push(std::string::from(one)); } }
-                rows.push(std::graph::setting_spec{ .name = p.name.clone(), .value_type = p.value_type.clone(), .text = p.text.clone(),
-                    .tooltip = p.tooltip.clone(), .choices = move choices, .min = cast<f64>(p.min), .max = cast<f64>(p.max), .step = cast<f64>(p.step) });
+                rows.push(std::graph::setting_of_parameter(p));
             }
             // written ones nothing lists (a parameter the recipe hasn't got any more)
             for (std::graph::setting& s : n.settings) {
@@ -1829,11 +1827,11 @@ namespace std::graph::editor {
     }
 
     bool members_panel(mut std::ui::immediate::scope& w, mut std::graph::document& doc, std::graph::library& lib,
-        mut std::graph::editor::canvas& c, f32 dense) {
+        mut std::graph::editor::canvas& c, mut std::ui::files::folder_view& view, f32 dense) {
         mut bool changed = false;
         if (lib.rules.parameters) {
-            w.heading("Parameters");
-            w.muted(f"Set from outside (per entity, in the Inspector); read as $name");
+            w.heading(lib.rules.parameters_title.as_str());
+            w.muted(f"{lib.rules.parameters_note.as_str()}");
             mut std::option<usize> remove = std::none;
             for (usize i : 0..doc.parameters.length()) {
                 mut std::graph::parameter p = doc.parameters[i].clone();
@@ -1842,8 +1840,9 @@ namespace std::graph::editor {
                 mut std::darray<std::string> choices = default;
                 for (std::str word : p.choices.as_str().split(' ')) { if (!word.is_empty() && !word.ends_with(".genum")) { choices.push(std::string::from(word)); } }
                 std::graph::setting_spec bounds = std::graph::setting_spec{ .tooltip = p.tooltip.clone(), .choices = move choices,
-                    .min = cast<f64>(p.min), .max = cast<f64>(p.max), .step = cast<f64>(p.step) };
-                mut bool edited = std::graph::editor::member_row(mut one, lib, mut p.name, mut p.value_type, mut p.text, mut gone, dense, move bounds);
+                    .assets = p.assets.clone(), .min = cast<f64>(p.min), .max = cast<f64>(p.max), .step = cast<f64>(p.step) };
+                mut bool edited = std::graph::editor::member_row(mut one, lib, mut p.name, mut p.value_type, mut p.text, mut gone, dense, move bounds,
+                    lib.rules.parameter_types.as_span(), mut view);
                 if (std::graph::editor::parameter_details(mut one, mut p, dense)) { edited = true; }
                 if (edited) {
                     std::graph::editor::remember(mut c, doc, std::format(f"parameter {i}").as_str());
@@ -1860,22 +1859,23 @@ namespace std::graph::editor {
                 },
                 std::none => {},
             }
-            if (w.button("Add a parameter")) {
+            if (w.button(std::format(f"Add to {lib.rules.parameters_title.as_str().to_lower().as_str()}").as_str())) {
                 std::graph::editor::remember(mut c, doc, "");
-                doc.parameters.push(std::graph::parameter{ .name = std::graph::editor::free_name(doc, "parameter"), .text = std::string::from("0") });
+                doc.parameters.push(std::graph::parameter{ .name = std::graph::editor::free_name(doc, "value"), .text = std::string::from("0") });
                 changed = true;
             }
             std::ui::styled::gap(mut w, 8.0);
         }
         if (lib.rules.variables) {
-            w.heading("Variables");
-            w.muted(f"The graph's own values: every run starts with these and its set variable nodes change them");
+            w.heading(lib.rules.variables_title.as_str());
+            w.muted(f"{lib.rules.variables_note.as_str()}");
             mut std::option<usize> remove = std::none;
             for (usize i : 0..doc.variables.length()) {
                 mut std::graph::variable v = doc.variables[i].clone();
                 mut bool gone = false;
                 mut std::ui::immediate::scope one = w.id(1000000 + i);
-                if (std::graph::editor::member_row(mut one, lib, mut v.name, mut v.value_type, mut v.text, mut gone, dense, std::graph::setting_spec{})) {
+                if (std::graph::editor::member_row(mut one, lib, mut v.name, mut v.value_type, mut v.text, mut gone, dense, std::graph::setting_spec{},
+                    lib.rules.variable_types.as_span(), mut view)) {
                     std::graph::editor::remember(mut c, doc, std::format(f"variable {i}").as_str());
                     doc.variables[i] = move v;
                     changed = true;
@@ -1890,7 +1890,7 @@ namespace std::graph::editor {
                 },
                 std::none => {},
             }
-            if (w.button("Add a variable")) {
+            if (w.button(std::format(f"Add to {lib.rules.variables_title.as_str().to_lower().as_str()}").as_str())) {
                 std::graph::editor::remember(mut c, doc, "");
                 doc.variables.push(std::graph::variable{ .name = std::graph::editor::free_name(doc, "variable"), .text = std::string::from("0") });
                 changed = true;

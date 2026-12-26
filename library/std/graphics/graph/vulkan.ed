@@ -335,6 +335,15 @@ namespace std::graphics::graph {
         u64 recorded_ns = 0;
     }
 
+    // How many frames' pass names are kept for the marks the GPU leaves (vulkan_graph.unfinished_passes).
+    private compile_time u32 marked_frames = 4;
+
+    // The names of one frame's passes, for its marks.
+    private struct marked_frame {
+        std::darray<std::static_str> names = default;
+        u64 number = 0;
+    }
+
     template<std::graphics::api A, type C>
     class vulkan_graph {
         static std::result<vulkan_graph<A, C>, std::string> make(std::graphics::vulkan::device<A>& gpu, vulkan_graph_options options) {
@@ -356,6 +365,11 @@ namespace std::graphics::graph {
                     }
                     made.timing_slots.push(timing_slot{ .pool = pool });
                 }
+            }
+            if (gpu.info().markers) {
+                made.marks = std::some(vk::buffer<A>::make(gpu, vk::buffer_desc{
+                    .size = cast<u64>(marked_frames) * 8, .usage = vk::VK_BUFFER_USAGE_TRANSFER_DST_BIT, .memory = vk::memory_usage::readback, .name = "frame graph marks" })?);
+                made.marked.resize(cast<usize>(marked_frames), marked_frame{});
             }
             return std::ok(move made);
         }
@@ -449,9 +463,28 @@ namespace std::graphics::graph {
                 std::darray<transition> none = default;
                 record(command_buffer, none, start);
             }
+            // Two marks a frame: the pass begun last and the pass finished last, counted from 1.
+            u64 mark_at = (core.frame_number() % cast<u64>(marked_frames)) * 8;
+            u64 mark_buffer = match (marks) {
+                std::some(b) => b.handle(),
+                std::none => 0,
+            };
+            if (mark_buffer != 0) {
+                usize kept = cast::truncate<usize>(mark_at / 8);
+                marked[kept].names.clear();
+                marked[kept].number = core.frame_number();
+                unsafe {
+                    f.vkCmdWriteBufferMarkerAMD(command_buffer, vk::VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, mark_buffer, mark_at, 0);
+                    f.vkCmdWriteBufferMarkerAMD(command_buffer, vk::VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, mark_buffer, mark_at + 4, 0);
+                }
+            }
             for (usize i : 0..p.passes.length()) {
                 planned_pass pp = p.passes[i];
                 record_barriers(command_buffer, p, pp);
+                if (mark_buffer != 0) {
+                    marked[cast::truncate<usize>(mark_at / 8)].names.push(core.pass_name(pp.pass));
+                    unsafe { f.vkCmdWriteBufferMarkerAMD(command_buffer, vk::VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, mark_buffer, mark_at, cast::truncate<u32>(i + 1)); }
+                }
                 state.colors = core.colors_of(pp.pass).clone();
                 state.depth = core.depth_of(pp.pass);
                 state.pass_name = core.pass_name(pp.pass);
@@ -474,6 +507,9 @@ namespace std::graphics::graph {
                     core.function_of(pp.pass)(mut context, mut ctx);
                 }
                 gpu.end_label(command_buffer);
+                if (mark_buffer != 0) {
+                    unsafe { f.vkCmdWriteBufferMarkerAMD(command_buffer, vk::VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, mark_buffer, mark_at + 4, cast::truncate<u32>(i + 1)); }
+                }
                 if (timed) {
                     usize slot = cast::truncate<usize>(core.frame_number() % cast<u64>(timing_slots.length()));
                     usize n = timing_slots[slot].names.length();
@@ -489,6 +525,23 @@ namespace std::graphics::graph {
 
         std::darray<pass_timing>& timings() { return latest_timings; }
         std::string dump() { return core.dump(); }
+
+        std::string unfinished_passes() {
+            mut std::string out = default;
+            std::darray<u32> read = match (marks) {
+                std::some(b) => b.read<u32>(0, cast<usize>(marked_frames) * 2),
+                std::none => return move out,
+            };
+            for (usize k : 0..marked.length()) {
+                usize begun = cast<usize>(read[k * 2]).min(marked[k].names.length());
+                usize finished = cast<usize>(read[k * 2 + 1]);
+                for (usize i : finished.min(begun)..begun) {
+                    if (!out.is_empty()) { out.push_str(", "); }
+                    out.push_str(std::format(f"'{marked[k].names[i]}' of frame {marked[k].number}").as_str());
+                }
+            }
+            return move out;
+        }
         u64 transient_bytes() { return core.compiled().transient_bytes; }
 
         ~vulkan_graph() {
@@ -528,6 +581,9 @@ namespace std::graphics::graph {
         std::darray<u64> imported_addresses = default;
         std::darray<u64> imported_buffer_addresses_frame = default;
         std::darray<timing_slot> timing_slots = default;
+        // How far the GPU is (gpu_info.markers): two numbers for each of the last frames, and those frames' passes.
+        std::option<vk::buffer<A>> marks = std::none;
+        std::darray<marked_frame> marked = default;
         std::darray<pass_timing> latest_timings = default;
         // The GPU clock's distance to the trace clock (nanoseconds), and the largest seen in this
         // window of frames.
@@ -886,8 +942,14 @@ namespace std::graphics::graph {
                     src_stages |= read_stages(start_waits);
                     src_access |= accesses_of(start_writes, true);
                 }
-                u64 dst_stages = stages_of(t.accesses, t.kind);
-                u64 dst_access = accesses_of(t.accesses, false);
+                mut u64 dst_stages = stages_of(t.accesses, t.kind);
+                mut u64 dst_access = accesses_of(t.accesses, false);
+                // The state an imported texture is promised to end in: whoever uses it next (a later submission) isn't
+                // known here, and starts after the change only when the change ends before everything.
+                if (t.accesses == 0) {
+                    dst_stages = vk::VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+                    dst_access = vk::VK_ACCESS_2_MEMORY_READ_BIT | vk::VK_ACCESS_2_MEMORY_WRITE_BIT;
+                }
                 if (t.is_texture) {
                     images.push(vk::VkImageMemoryBarrier2{
                         .srcStageMask = src_stages, .srcAccessMask = src_access, .dstStageMask = dst_stages, .dstAccessMask = dst_access,

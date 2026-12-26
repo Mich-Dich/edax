@@ -284,18 +284,21 @@ namespace std::graphics::vulkan {
             staged.clear();
             gpu.retire(retired_kind::command_pool, this.pool, allocation{});
             u64 cmd = command_buffer;
+            u64 recorded = open;
             this.pool = 0;
             command_buffer = 0;
+            open = 0;
             std::array<u64, 1> buffers = [cmd];
             std::darray<semaphore_use> none = default;
-            return gpu.submit(submission{ .command_buffers = buffers.as_span(), .waits = none.as_span(), .signals = none.as_span() })
+            return gpu.submit(submission{ .command_buffers = buffers.as_span(), .waits = none.as_span(), .signals = none.as_span(),
+                                         .recording = recorded })
                 .map_error([](i32 r) { return std::format(f"vkQueueSubmit2 failed ({r})"); });
         }
 
         std::result<void, std::string> submit_and_wait() mut {
             u64 value = submit()?;
             if (!gpu.wait(value, std::time::duration::seconds(30))) {
-                return std::error(std::string::from("the upload didn't finish within 30 s"));
+                return std::error(std::string::from(if (gpu.is_lost()) { "the device is lost" } else { "the upload didn't finish within 30 s" }));
             }
             gpu.collect();
             return std::ok();
@@ -303,6 +306,7 @@ namespace std::graphics::vulkan {
 
         ~uploader() {
             if (this.pool != 0) {
+                gpu.drop_recording(open);
                 staged.clear();
                 gpu.retire(retired_kind::command_pool, this.pool, allocation{});
             }
@@ -311,6 +315,8 @@ namespace std::graphics::vulkan {
         device<A> gpu;
         u64 pool = 0;
         u64 command_buffer = 0;
+        // The batch's recording (device.open_recording); 0: none.
+        u64 open = 0;
         std::darray<buffer<A>> staged = default;
 
         // The batch's command buffer, begun.
@@ -318,6 +324,7 @@ namespace std::graphics::vulkan {
             if (this.pool != 0) {
                 return command_buffer;
             }
+            open = gpu.open_recording();
             VkCommandPoolCreateInfo pool_info = VkCommandPoolCreateInfo{
                 .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT, .queueFamilyIndex = gpu.info().queue_family };
             unsafe {

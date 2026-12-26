@@ -80,8 +80,24 @@ nested:
       list: []
 ---
 texts that came back: 12 of 12, written again the same: true
+over lines: first
+  second, further in
+
+last|
+comments: [what the file is for
+in two lines] [how big], written again the same: true
+folded: one line
+and another
+|
+told apart: text: "wide"
+word: wide | plain: true false
+left out:
+# two values
+other: 6
+---
+loaded: [two values] 0, keys 1
 not read: line 2: this line is indented further than the lines before it
-not read: line 1: texts over several lines ('|' and '>') are not read: write the text in quotes, with \n for a line's end
+not read: line 1: anchors ('&'), aliases ('*') and tags ('!') are not read
 not read: line 1: expected ',' or ']' in a list
 not read: line 2: the key 'a' is there twice
 not read: line 1: a quoted text without its closing quote

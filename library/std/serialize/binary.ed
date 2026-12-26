@@ -111,6 +111,16 @@ namespace std::serialize {
         }
 
         template<type T>
+        void entry_unless(std::str key, mut T& value, T& usual) mut {
+            if (going == std::serialize::direction::save && value == usual) { return; }
+            this.entry(key, mut value);
+        }
+
+        void comment(mut std::string& said) mut { }
+
+        void problem(std::str key, std::str message) mut { found.push(std::text::problem::at(0, std::format(f"{key}: {message}").as_str())); }
+
+        template<type T>
         void object(mut T& value) mut {
             this.entry(std::serialize::name_of<T>(), mut value);
         }

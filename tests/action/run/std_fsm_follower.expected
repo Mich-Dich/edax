@@ -1,0 +1,13 @@
+exit: 0
+--- stdout
+-: in 0 for 0.25 s, still, cut false
+way 1: in 1 for 0.00 s, from 0 0.00, cut false
+-: in 1 for 0.25 s, from 0 0.50, cut false
+way 0: in 2 for 0.00 s, from 1 0.00, cut false
+-: in 2 for 0.25 s, still, cut false
+-: in 2 for 0.50 s, still, cut false
+way 3: in 1 for 0.00 s, still, cut false
+way 2: in 0 for 0.00 s, from 1 0.00, cut false
+way 1: in 1 for 0.00 s, from 0 0.00, cut true
+-: in 1 for 0.00 s, still, cut false
+--- stderr

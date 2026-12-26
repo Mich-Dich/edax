@@ -1,0 +1,34 @@
+// std::fsm::follower: changes that take time, tried in order, cut short as their ways allow
+import std;
+
+i32 main() {
+    // 0 rest, 1 swim, 2 flee
+    std::array<std::fsm::way, 4> ways = [
+        std::fsm::way{ .from = -1, .to = 2, .duration = 0.1, .interrupted = std::fsm::interruption::no },
+        std::fsm::way{ .from = 0, .to = 1, .duration = 0.5, .interrupted = std::fsm::interruption::by_earlier },
+        std::fsm::way{ .from = 1, .to = 0, .duration = 0.5 },
+        std::fsm::way{ .from = 2, .to = 1 },
+    ];
+    mut std::fsm::follower f = std::fsm::follower::make(0);
+    mut u32 allowed = 0;
+    auto show = [](std::fsm::follower& at, std::option<usize> took) {
+        std::string way = match (took) {
+            std::some(i) => std::format(f"way {i}"),
+            std::none => std::string::from("-"),
+        };
+        std::string running = match (at.under_way) {
+            std::some(c) => std::format(f"from {c.from} {c.share():.2}"),
+            std::none => std::string::from("still"),
+        };
+        std::println(f"{way.as_str()}: in {at.state} for {at.seconds:.2} s, {running.as_str()}, cut {at.cut.is_some()}");
+    };
+    std::array<u32, 9> asks = [0, 2, 4, 1, 1, 0, 8, 4, 2];       // the ways that hold, a bit each
+    for (u32 a : asks) {
+        allowed = a;
+        std::option<usize> took = f.step(ways.as_span(), 0.25, [&allowed](usize i) -> bool { return (allowed & (1u32 << cast::truncate<u32>(i))) != 0; });
+        show(f, took);
+    }
+    f.go(1);
+    show(f, std::none);
+    return 0;
+}

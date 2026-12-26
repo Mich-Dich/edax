@@ -59,7 +59,8 @@ namespace std::modeling {
     // and a mirroring `m` reverses the primitives so they still face out
     void transform(mut std::modeling::geometry& g, std::math::mat4x3 m, std::str group);
 
-    // Everything of `parts` in one geometry
+    // Everything of `parts` in one geometry. Colours that some hold per point and others per primitive all become the
+    // corners' (vertices), so none is lost
     std::modeling::geometry merge(std::span<std::modeling::geometry> parts);
 
     // Pushes the polygons of `group` out along their normals and builds walls between them and where they were
@@ -114,6 +115,12 @@ namespace std::modeling {
     // concave ones too), no farther than `reach` (0: any distance); none when it meets fewer
     std::option<std::modeling::ray_hit_result> ray_hit(std::modeling::geometry& g, std::math::vec3 origin, std::math::vec3 direction,
         f32 reach, u32 nth);
+
+    // Moves every point of `points` along the line through it in `direction` onto the first place of `g`'s polygons (either
+    // side) met when coming from far away: with (0, -1, 0) things fall onto the highest ground below or above them. Which
+    // points met something; the others stay where they are. `facing` (not empty): the point attribute that gets the normal
+    // of the polygon met. The time goes with the polygons, not with polygons times points
+    std::darray<bool> drop_points(mut std::modeling::geometry& points, std::modeling::geometry& g, std::math::vec3 direction, std::str facing);
 
     // Puts the primitives whose centre is inside `box` into the primitive group `name` (made when missing); how many
     u32 group_by_box(mut std::modeling::geometry& g, std::str name, std::math::aabb<f32> box);

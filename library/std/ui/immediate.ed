@@ -2276,6 +2276,14 @@ namespace std::ui::immediate {
     }
 
     // One line of text in `role`, muted or in the text colour.
+    // A line of text takes no input, but a tooltip after it is its own (not the widget's before it).
+    private void offer_tooltip(mut scope& s, std::ui::rect r) {
+        std::ui::vec2 cursor = s.ctx.in.cursor;
+        s.ctx.last_item = std::hash_combine(s.window, std::hash_combine(cast<u64>(std::bit_cast<u32>(r.x)), cast<u64>(std::bit_cast<u32>(r.y)))).max(1);
+        s.ctx.last_item_hovered = s.ctx.hover_window == s.window && r.contains(cursor) && !s.ctx.in.mouse_down
+            && s.ctx.layers[s.layer_index].list.current_clip().contains(cursor);
+    }
+
     private void write_line(mut scope& s, std::str content, std::ui::text_role role, bool faint) {
         if (!s.visible) {
             return;
@@ -2287,11 +2295,13 @@ namespace std::ui::immediate {
         f32 line = s.ctx.faces.line_height(style);
         if (extent.x <= room || s.ctx.top().row) {
             std::ui::rect r = s.ctx.place(extent.x, extent.y.max(line));
+            offer_tooltip(mut s, r);
             s.ctx.layers[s.layer_index].list.text(mut s.ctx.faces, r.origin(), content, style);
             return;
         }
         usize lines = s.ctx.faces.wrap(content, style, room).length();
         std::ui::rect r = s.ctx.place(room, line * cast::round<f32>(lines));
+        offer_tooltip(mut s, r);
         s.ctx.layers[s.layer_index].list.paragraph(mut s.ctx.faces, r.origin(), room, content, style);
     }
 

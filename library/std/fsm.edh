@@ -1,4 +1,4 @@
-// The Edax standard library: module std::fsm (fsm.md). State machines, two kinds:
+// The Edax standard library: module std::fsm (fsm.md). State machines, three kinds:
 //
 //   std::fsm::machine     made from data (an asset, a file, a tool): states and transitions by
 //                         index, conditions on an array of values, exit times and events. Read-only
@@ -7,6 +7,10 @@
 //   std::fsm::tracker<S>  for code: the states are the alternatives of a payload-free enum S; it
 //                         keeps the state, the one before, how long it has been in it and whether it
 //                         changed in this step. Code decides with `match`.
+//   std::fsm::follower    for changes that take time: ways between states, each with how long it takes
+//                         and whether another may cut it short; the caller says which may be taken
+//                         (a function, a graph, a script). It keeps the state, the change under way
+//                         and how far that is: what an animation, a menu or a music track blends by.
 //
 // Data and code meet once: `std::fsm::bind_names<S>(names)` maps a machine's state names (or a
 // value's, an event's) to S, so code reads a data machine through its own enum and nothing is
@@ -103,6 +107,52 @@ namespace std::fsm {
         // Whether `s` was entered, or left, in this step.
         bool entered(S s);
         bool left(S s);
+    }
+
+    // Whether a change under way may be cut short by another one.
+    enum interruption : u8 {
+        no,                     // it runs to its end first
+        by_earlier,             // by a way that stands before it in the list
+        by_any,                 // by every way
+    }
+
+    // A way from one state to another that takes `duration` seconds. Ways are tried in their order.
+    struct way {
+        i32                     from = -1;          // -1: from any state but `to`
+        u32                     to = 0;
+        f32                     duration = 0.0;
+        std::fsm::interruption  interrupted = std::fsm::interruption::by_any;
+    }
+
+    // A change under way: the way taken, the state it came from, and its time.
+    struct change {
+        u32                     taken = 0;
+        u32                     from = 0;
+        f32                     elapsed = 0.0;
+        f32                     duration = 0.0;
+
+        // How far it is, 0 to 1.
+        f32 share();
+    }
+
+    // Follows a list of ways: the state it is in (or goes to), and the change that leads there.
+    struct follower {
+        u32                     state = 0;
+        f32                     seconds = 0.0;      // since `state` was entered
+        std::option<std::fsm::change> under_way = std::none;
+        std::option<std::fsm::change> cut = std::none; // the change the last step cut short; none when it didn't
+
+        // One in `entry`.
+        static std::fsm::follower make(u32 entry);
+
+        // Moves by `seconds`: the time in the state grows, a change that is through ends, and the first way that
+        // leaves the state and `may_take(usize way) -> bool` allows is taken (its index is the result). `may_take` is
+        // asked only for ways that could be taken now.
+        template<type F>
+        std::option<usize> step(std::span<std::fsm::way> ways, f32 seconds, F may_take) mut;
+
+        // Goes to `next` at once, whatever is under way.
+        void go(u32 next) mut;
     }
 
     // For each of `names`, the alternative of S with that name (none for a name S hasn't): how a

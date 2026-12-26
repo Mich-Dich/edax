@@ -1,0 +1,4 @@
+exit: 0
+--- stdout
+levels: every check passed
+--- stderr

@@ -890,7 +890,9 @@ namespace std::graphics::graph {
                             .base_layer = cast::truncate<u32>(s) % d.layers, .layer_count = 1,
                             .old_state = if (keeps_old[s]) { now.state } else { image_state::undefined }, .new_state = wanted,
                             .after_write = now.written, .write_accesses = now.write_accesses, .write_kind = now.write_kind,
-                            .reads = if (writes || layout_change) { now.reads } else { 0u64 },
+                            // (the readers so far for a further reader too: the layout change made for them ends where they
+                            // begin, so waiting for the write alone could read while it still runs)
+                            .reads = now.reads,
                             .after_external = now.external, .accesses = accesses, .kind = e.kind };
                         per_sub.push(tr);
                         needs.push(needed);

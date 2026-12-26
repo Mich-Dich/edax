@@ -611,7 +611,7 @@ namespace std::ui::immediate {
         template<type T>
         std::ui::edit field(mut T& value, compile_time std::static_str path) mut;
 
-        // A small label shown next to the cursor when the widget before it is hovered for a moment.
+        // A small label shown next to the cursor when the widget or the text before it is hovered for a moment.
         void tooltip(std::str message) mut;
 
         // A bar filled to `fraction` (0 to 1).

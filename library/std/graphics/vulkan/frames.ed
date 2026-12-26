@@ -7,7 +7,12 @@ namespace std::graphics::vulkan {
         u64 pool = 0;
         u64 commands = 0;
         u64 value = 0;
+        // The recording that is open (device.open_recording); 0: none.
+        u64 recording = 0;
     }
+
+    // How long one wait for a swapchain's image may take before it looks whether the device was lost (100 ms).
+    private compile_time u64 acquire_step = 100000000;
 
     template<std::graphics::api A>
     class frames {
@@ -35,7 +40,12 @@ namespace std::graphics::vulkan {
             if (s.value > 0) {
                 gpu.wait(s.value, std::time::duration::seconds(60));
             }
+            // A frame that was begun and never ended is thrown away.
+            if (s.recording != 0) {
+                gpu.drop_recording(s.recording);
+            }
             gpu.collect();
+            slots[cast<usize>(slot)].recording = gpu.open_recording();
             unsafe {
                 gpu.vk().vkResetCommandPool(gpu.handle(), s.pool, 0);
                 VkCommandBufferBeginInfo begin_info = VkCommandBufferBeginInfo{ .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
@@ -52,8 +62,10 @@ namespace std::graphics::vulkan {
                 return std::error(ended);
             }
             std::array<u64, 1> buffers = [f.commands];
-            u64 value = gpu.submit(submission{ .command_buffers = buffers.as_span(), .waits = waits, .signals = signals })?;
+            u64 value = gpu.submit(submission{ .command_buffers = buffers.as_span(), .waits = waits, .signals = signals,
+                                               .recording = slots[cast<usize>(f.slot)].recording })?;
             slots[cast<usize>(f.slot)].value = value;
+            slots[cast<usize>(f.slot)].recording = 0;
             return std::ok(value);
         }
 
@@ -72,8 +84,19 @@ namespace std::graphics::vulkan {
 
         u32 count() { return cast::truncate<u32>(slots.length()); }
 
+        void abandon(frame f) mut {
+            u64 recording = slots[cast<usize>(f.slot)].recording;
+            if (recording != 0) {
+                gpu.drop_recording(recording);
+                slots[cast<usize>(f.slot)].recording = 0;
+            }
+        }
+
         ~frames() {
             for (frame_slot s : slots) {
+                if (s.recording != 0) {
+                    gpu.drop_recording(s.recording);
+                }
                 gpu.retire(retired_kind::command_pool, s.pool, allocation{});
             }
         }
@@ -102,7 +125,7 @@ namespace std::graphics::vulkan {
         }
 
         std::option<frame> begin_frame(u32 frame_width, u32 frame_height) mut {
-            if (frame_width == 0 || frame_height == 0) {
+            if (frame_width == 0 || frame_height == 0 || gpu.is_lost()) {
                 return std::none;
             }
             if (vk_swapchain == 0 || stale || frame_width != extent_width || frame_height != extent_height) {
@@ -113,15 +136,16 @@ namespace std::graphics::vulkan {
             mut frame f = inflight.begin();
             u64 acquire = acquire_semaphores[cast<usize>(f.slot)];
             mut u32 index = 0;
-            mut i32 r = unsafe { gpu.vk().vkAcquireNextImageKHR(gpu.handle(), vk_swapchain, 0xffffffffffffffff, acquire, 0, std::raw::address_of(mut index)) };
+            mut i32 r = next_image(acquire, mut index);
             if (r == VK_ERROR_OUT_OF_DATE_KHR) {
                 if (rebuild(frame_width, frame_height).is_error()) {
+                    inflight.abandon(f);
                     return std::none;
                 }
-                r = unsafe { gpu.vk().vkAcquireNextImageKHR(gpu.handle(), vk_swapchain, 0xffffffffffffffff, acquire, 0, std::raw::address_of(mut index)) };
+                r = next_image(acquire, mut index);
             }
             if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
-                // The begun command buffer is reset when its slot comes round again.
+                inflight.abandon(f);
                 return std::none;
             }
             if (r == VK_SUBOPTIMAL_KHR) {
@@ -184,6 +208,18 @@ namespace std::graphics::vulkan {
         u32 extent_width = 0;
         u32 extent_height = 0;
         bool stale = false;
+
+        // The next image to draw into, waited for until there is one or the device is lost. The VkResult.
+        i32 next_image(u64 acquire, mut u32& index) {
+            while (!gpu.is_lost()) {
+                i32 r = unsafe { gpu.vk().vkAcquireNextImageKHR(gpu.handle(), vk_swapchain, acquire_step, acquire, 0, std::raw::address_of(mut index)) };
+                gpu.note(r);
+                if (r != VK_TIMEOUT) {
+                    return r;
+                }
+            }
+            return VK_ERROR_DEVICE_LOST;
+        }
 
         std::result<u64, std::string> new_semaphore() {
             VkSemaphoreCreateInfo info_in = VkSemaphoreCreateInfo{};

@@ -348,9 +348,52 @@ namespace std::modeling {
         }
     }
 
+    // Number attribute `name` of `g`'s points or primitives moved to its vertices (its corners), each with what it had there
+    private void to_vertices(mut std::modeling::geometry& g, std::str name) {
+        std::modeling::handle of_point = g.find(std::modeling::owner::point, name);
+        std::modeling::handle of_primitive = g.find(std::modeling::owner::primitive, name);
+        if (g.find(std::modeling::owner::vertex, name).valid() || (!of_point.valid() && !of_primitive.valid())) { return; }
+        std::modeling::handle from = if (of_point.valid()) { of_point } else { of_primitive };
+        std::modeling::attribute held = g.attributes[cast<usize>(from.index)].clone();
+        if (held.kind != std::modeling::attribute_kind::number) { return; }
+        std::modeling::handle to = g.add_attribute(std::modeling::owner::vertex, name, held.width, held.fallback.as_span());
+        usize width = cast<usize>(held.width);
+        for (u32 p : 0..g.primitive_count()) {
+            for (u32 k : 0..g.size_of(p)) {
+                u32 v = g.first_vertex(p) + k;
+                usize element = cast<usize>(if (of_point.valid()) { g.vertex_points[cast<usize>(v)] } else { p });
+                for (usize c : 0..width) {
+                    g.attributes[cast<usize>(to.index)].numbers[cast<usize>(v) * width + c] = held.numbers[element * width + c];
+                }
+            }
+        }
+        g.remove_attribute(held.owner, name);
+    }
+
+    // Whether `parts` hold number attribute `name` on different kinds of elements
+    private bool held_differently(std::span<std::modeling::geometry> parts, std::str name) {
+        mut u32 kinds = 0;
+        std::array<std::modeling::owner, 3> owners = [std::modeling::owner::vertex, std::modeling::owner::point, std::modeling::owner::primitive];
+        for (std::modeling::owner o : owners) {
+            if (parts.any([o, name](std::modeling::geometry& part) { return part.find(o, name).valid(); })) { kinds += 1; }
+        }
+        return kinds > 1;
+    }
+
     std::modeling::geometry merge(std::span<std::modeling::geometry> parts) {
         mut std::modeling::geometry out = std::modeling::geometry{};
-        for (std::modeling::geometry& part : parts) { out.append(part); }
+        bool colors = std::modeling::held_differently(parts, std::modeling::color_name);
+        bool alphas = std::modeling::held_differently(parts, std::modeling::alpha_name);
+        for (std::modeling::geometry& part : parts) {
+            if (!colors && !alphas) {
+                out.append(part);
+                continue;
+            }
+            mut std::modeling::geometry even = part.clone();
+            if (colors) { std::modeling::to_vertices(mut even, std::modeling::color_name); }
+            if (alphas) { std::modeling::to_vertices(mut even, std::modeling::alpha_name); }
+            out.append(even);
+        }
         return out;
     }
 
@@ -867,6 +910,127 @@ namespace std::modeling {
         usize wanted = cast<usize>(nth.max(1)) - 1;
         if (wanted >= apart.length()) { return std::none; }
         return std::some(apart[wanted].clone());
+    }
+
+    std::darray<bool> drop_points(mut std::modeling::geometry& points, std::modeling::geometry& g, std::math::vec3 direction, std::str facing) {
+        u32 n = points.point_count();
+        mut std::darray<bool> met = default;
+        met.resize(cast<usize>(n), false);
+        std::math::vec3 d = std::math::normalize_or_zero(direction);
+        if (n == 0 || std::math::length(d) < 0.5) { return met; }
+        // the points seen along the direction: across (u, v) and along it (w), filed in a square of cells
+        std::math::vec3 side = if (d.x.abs() < 0.7) { std::math::vec3::make(1.0, 0.0, 0.0) } else { std::math::vec3::make(0.0, 0.0, 1.0) };
+        std::math::vec3 v_axis = std::math::normalize_or_zero(std::math::cross(d, side));
+        std::math::vec3 u_axis = std::math::cross(v_axis, d);
+        mut std::darray<f32> us = default;
+        mut std::darray<f32> vs = default;
+        mut f32 low_u = 1.0e30;
+        mut f32 low_v = 1.0e30;
+        mut f32 high_u = -1.0e30;
+        mut f32 high_v = -1.0e30;
+        for (std::math::vec3 at : points.positions.as_span()) {
+            f32 u = std::math::dot(at, u_axis);
+            f32 v = std::math::dot(at, v_axis);
+            us.push(u);
+            vs.push(v);
+            low_u = low_u.min(u);
+            high_u = high_u.max(u);
+            low_v = low_v.min(v);
+            high_v = high_v.max(v);
+        }
+        u32 across = cast::truncate<u32>(std::math::sqrt(cast::round<f32>(n))).clamp(1, 512);
+        f32 per_u = cast::round<f32>(across) / (high_u - low_u).max(1.0e-6);
+        f32 per_v = cast::round<f32>(across) / (high_v - low_v).max(1.0e-6);
+        mut std::darray<u32> first = default;
+        first.resize(cast<usize>(across * across), 0xffffffff);
+        mut std::darray<u32> next = default;
+        for (u32 i : 0..n) {
+            u32 cu = cast::saturate<u32>((us[cast<usize>(i)] - low_u) * per_u).min(across - 1);
+            u32 cv = cast::saturate<u32>((vs[cast<usize>(i)] - low_v) * per_v).min(across - 1);
+            usize cell = cast<usize>(cv * across + cu);
+            next.push(first[cell]);
+            first[cell] = i;
+        }
+        mut std::darray<f32> nearest = default;
+        nearest.resize(cast<usize>(n), 1.0e30);
+        mut std::darray<u32> polygon = default;
+        polygon.resize(cast<usize>(n), 0);
+        for (u32 p : 0..g.primitive_count()) {
+            u32 size = g.size_of(p);
+            if (!g.is_closed(p) || size < 3) { continue; }
+            // most polygons lie over no point at all: out by their bounds
+            mut f32 from_u = 1.0e30;
+            mut f32 from_v = 1.0e30;
+            mut f32 to_u = -1.0e30;
+            mut f32 to_v = -1.0e30;
+            for (u32 k : 0..size) {
+                std::math::vec3 at = g.positions[cast<usize>(g.point_of(p, k))];
+                f32 u = std::math::dot(at, u_axis);
+                f32 v = std::math::dot(at, v_axis);
+                from_u = from_u.min(u);
+                to_u = to_u.max(u);
+                from_v = from_v.min(v);
+                to_v = to_v.max(v);
+            }
+            if (to_u < low_u || from_u > high_u || to_v < low_v || from_v > high_v) { continue; }
+            u32 u0 = cast::saturate<u32>((from_u - low_u) * per_u).min(across - 1);
+            u32 u1 = cast::saturate<u32>((to_u - low_u) * per_u).min(across - 1);
+            u32 v0 = cast::saturate<u32>((from_v - low_v) * per_v).min(across - 1);
+            u32 v1 = cast::saturate<u32>((to_v - low_v) * per_v).min(across - 1);
+            mut std::darray<u32> corners = default;
+            for (u32 cv : v0..v1 + 1) {
+                for (u32 cu : u0..u1 + 1) {
+                    mut u32 i = first[cast<usize>(cv * across + cu)];
+                    while (i != 0xffffffff) {
+                        usize at = cast<usize>(i);
+                        f32 u = us[at];
+                        f32 v = vs[at];
+                        i = next[at];
+                        if (u < from_u || u > to_u || v < from_v || v > to_v) { continue; }
+                        if (corners.is_empty()) {
+                            if (size == 3) { corners.push(0); corners.push(1); corners.push(2); }
+                            else { corners = std::modeling::ears_of(g, p); }
+                        }
+                        for (usize t : 0..corners.length() / 3) {
+                            std::math::vec3 a = g.positions[cast<usize>(g.point_of(p, corners[t * 3]))];
+                            std::math::vec3 b = g.positions[cast<usize>(g.point_of(p, corners[t * 3 + 1]))];
+                            std::math::vec3 c = g.positions[cast<usize>(g.point_of(p, corners[t * 3 + 2]))];
+                            f32 au = std::math::dot(a, u_axis) - u;
+                            f32 av = std::math::dot(a, v_axis) - v;
+                            f32 bu = std::math::dot(b, u_axis) - u;
+                            f32 bv = std::math::dot(b, v_axis) - v;
+                            f32 ku = std::math::dot(c, u_axis) - u;
+                            f32 kv = std::math::dot(c, v_axis) - v;
+                            f32 wa = bu * kv - bv * ku;
+                            f32 wb = ku * av - kv * au;
+                            f32 wc = au * bv - av * bu;
+                            f32 sum = wa + wb + wc;
+                            if (sum.abs() < 1.0e-12) { continue; }
+                            f32 slack = -1.0e-5;
+                            if (wa / sum < slack || wb / sum < slack || wc / sum < slack) { continue; }
+                            f32 along = (std::math::dot(a, d) * wa + std::math::dot(b, d) * wb + std::math::dot(c, d) * wc) / sum;
+                            if (along < nearest[at]) {
+                                nearest[at] = along;
+                                polygon[at] = p;
+                                met[at] = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (u32 i : 0..n) {
+            usize at = cast<usize>(i);
+            if (!met[at]) { continue; }
+            std::math::vec3 was = points.positions[at];
+            points.positions[at] = was + d * (nearest[at] - std::math::dot(was, d));
+        }
+        if (!facing.is_empty()) {
+            std::math::vec3 back = -d;
+            std::modeling::handle h = points.add_attribute(std::modeling::owner::point, facing, 3, [back.x, back.y, back.z]);
+            for (u32 i : 0..n) { if (met[cast<usize>(i)]) { points.set_vec3(h, i, g.primitive_normal(polygon[cast<usize>(i)])); } }
+        }
+        return met;
     }
 
     void triangulate(mut std::modeling::geometry& g, std::str group) {

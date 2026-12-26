@@ -254,7 +254,8 @@ private:
         if (name == "std::ui::audio") return {"std::ui::audio"};
         // std::geometry (mesh bounds and statistics) is built on std::math: naming it brings both.
         if (name == "std::math") return {name, "std::ui", "std::geometry", "std::audio", "std::ui::audio", "std::settings", "std::graph::", "std::modeling"};
-        if (name == "std::image" || name == "std::text::font") return {name, "std::ui", "std::settings", "std::graph::"};
+        if (name == "std::image") return {name, "std::ui", "std::settings", "std::graph::", "std::modeling"};
+        if (name == "std::text::font") return {name, "std::ui", "std::settings", "std::graph::"};
         if (name == "std::geometry") return {name};
         // Easing curves, noise and packed formats, for programs that name std::math (std::ui alone doesn't need them).
         if (name == "std::math::ease") return {"std::math", "std::ui::retained", "ui::retained::"};   // the widgets' animations
@@ -299,7 +300,7 @@ private:
         // Serializers as objects with functions (std::serialize::yaml, std::serialize::binary). What they share (the
         // annotations std::archive honours too) comes with std::archive; each serializer for programs that name it.
         if (name == "std::serialize") return {"std::serialize", "std::yaml", "std::archive", "std::ecs", "std::asset", "std::settings", "std::graph::", "std::ui::files"};
-        if (name == "std::serialize::yaml") return {"std::serialize::yaml", "std::yaml"};
+        if (name == "std::serialize::yaml") return {"std::serialize::yaml", "std::yaml", "std::graph::"};
         if (name == "std::serialize::binary") return {"std::serialize::binary"};
         // Assets as files (kinds, handlers, factories, the registry), for programs that name it.
         if (name == "std::asset") return {"std::asset"};

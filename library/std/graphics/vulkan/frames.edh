@@ -50,6 +50,8 @@ namespace std::graphics::vulkan {
         // too. The value is the device timeline value of the frame.
         std::result<u64, i32> end_with(frame f, std::span<semaphore_use> waits, std::span<semaphore_use> signals) mut;
         std::result<u64, i32> end(frame f) mut;
+        // Gives up a begun frame that won't be ended.
+        void abandon(frame f) mut;
         // Waits until every frame has finished.
         void wait_all();
 
@@ -79,7 +81,7 @@ namespace std::graphics::vulkan {
         static std::result<swapchain<A>, std::string> make_on(device<A>& gpu, u64 surface_handle, swapchain_options options);
 
         // The next frame for a framebuffer of `frame_width` x `frame_height` pixels, or none while the window
-        // is minimized (0 x 0). Remakes the swapchain when the size changed or the surface says
+        // is minimized (0 x 0) and when the device is lost (device.is_lost). Remakes the swapchain when the size changed or the surface says
         // so.
         std::option<frame> begin_frame(u32 frame_width, u32 frame_height) mut;
         // Submits the frame (waiting for the image) and presents it.

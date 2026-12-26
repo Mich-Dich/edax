@@ -1,0 +1,72 @@
+// Engine lesson 3: a helm. See README.md.
+//
+// One way to do it.
+import std;
+import engine::script::script;
+import engine::input::definition;
+import engine::input::runtime;
+import stage;
+
+// Steers its entity by player 0's actions: `drive` (x: the rudder, y: the throttle), `horn` and `anchor`
+@GLT::script::behaviour
+class helm : GLT::script::script {
+    @GLT::script::editable{ .min = 1.0, .max = 20.0, .tooltip = "Metres a second at full throttle" }
+    f32 top_speed = 4.0;
+    f32 heading = 0.0;              // degrees from +x
+    bool anchored = false;
+
+    void on_start(mut GLT::script::context& ctx) mut override {
+        ctx.world.resource_mut<GLT::input::players>().add_context(0, "boat.gmapping", 0);
+    }
+
+    void on_update(mut GLT::script::context& ctx, f32 seconds) mut override {
+        GLT::input::players& players = ctx.world.resource<GLT::input::players>();
+        std::math::vec3 drive = players.value(0, "boat/drive.gaction");
+        if (players.triggered(0, "boat/horn.gaction")) { std::println("  toot"); }
+        if (players.triggered(0, "boat/anchor.gaction")) {
+            anchored = !anchored;
+            std::println(f"  anchor {if (anchored) { "down" } else { "up" }}");
+        }
+        if (anchored) { return; }
+        heading += drive.x * 90.0 * seconds;
+        std::math::vec3 ahead = std::math::vec3{ .x = std::math::cos(std::math::deg(heading)), .z = std::math::sin(std::math::deg(heading)) };
+        ctx.set_position(ctx.self, ctx.position(ctx.self) + ahead * (drive.y * top_speed * seconds));
+    }
+
+    void on_stop(mut GLT::script::context& ctx) mut override {
+        ctx.world.resource_mut<GLT::input::players>().remove_context(0, "boat.gmapping");
+    }
+}
+
+void tell(std::str when, std::math::vec3 at) { std::println(f"{when}: ({at.x:.1}, {at.z:.1})"); }
+
+i32 main() {
+    mut GLT::input::input_library input = GLT::input::input_library::make();
+    input.add_action("boat/drive.gaction", GLT::input::input_action{ .value = GLT::input::value_type::axis2, .accumulate = GLT::input::accumulation::add });
+    input.add_action("boat/horn.gaction", GLT::input::input_action{});
+    input.add_action("boat/anchor.gaction", GLT::input::input_action{});
+    match (GLT::input::parse_mapping(std::embed_text("solution.gmapping"))) {
+        std::ok(c) => input.add_context("boat.gmapping", move c),
+        std::error(p) => {
+            std::println(f"the mapping, line {p.line}: {p.message}");
+            return 1;
+        },
+    }
+
+    mut stage::scene s = stage::scene::make();
+    GLT::script::register_all(mut s.scripts);
+    std::ecs::entity boat = s.add("boat", std::math::vec3{});
+    s.attach(boat, "helm");
+    s.run(1, 0.0);                                          // on_start turns the context on
+
+    s.play(mut input, [std::windowing::key::w], 20, 0.1);
+    tell("ahead", s.place_of(boat));
+    s.play(mut input, [std::windowing::key::d], 10, 0.1);
+    s.play(mut input, [std::windowing::key::w, std::windowing::key::space], 10, 0.1);
+    tell("turned", s.place_of(boat));
+    s.play(mut input, [std::windowing::key::f], 10, 0.1);
+    s.play(mut input, [std::windowing::key::w], 10, 0.1);
+    tell("at anchor", s.place_of(boat));
+    s.end();
+    return 0;
+}

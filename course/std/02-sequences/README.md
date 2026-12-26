@@ -98,6 +98,14 @@ Example: [`bitset_array.ed`](examples/bitset_array.ed).
 
 ---
 
+## In the engine
+
+The forward renderer keeps a frame's draws in [`plugin/forward_plus/src/frame/state.edh`](https://github.com/Mich-Dich/Gluttony/blob/main/plugin/forward_plus/src/frame/state.edh) as one darray: solid surfaces first, then the see-through ones from back to front, because those have to be painted over what is behind them. `split_at` gives both halves, each sorted its own way.
+
+Example: [`engine_draw_order.ed`](examples/engine_draw_order.ed).
+
+---
+
 ## C++ → Edax at a glance
 
 | C++ | Edax |
@@ -163,7 +171,7 @@ swap-removed 0:12, first is now 2:18
 4. Print `std::darray<u32>::with_capacity(5).capacity()`, and the capacity of a `default` darray after five `push`es.
 
 <details>
-<summary>What happens</summary>
+<summary>Answers</summary>
 
 1. `error[E5002]: 'values' is used after it was moved`. A `std::span<mut T>` isn't a copy type (two copies would be two writers), so `slice` **consumes** it, and the second `slice` has nothing left to cut. `split_at` consumes it once and gives both halves.
 2. Maybe, maybe not: `sort_by` is not stable, so the readings of one sensor may come out in another order. On small inputs it often happens to match, which is why relying on it is a bug.

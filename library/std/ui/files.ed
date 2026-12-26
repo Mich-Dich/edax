@@ -80,8 +80,12 @@ namespace std::ui::files {
         std::string hint = if (extensions.is_empty()) { std::string::from("Search…") } else { std::format(f"Search {extensions}…") };
         std::ui::rect before = s.allocate(std::ui::vec2{ .x = 1.0, .y = 0.0 });
         mut std::string search = std::take(mut view.search);
+        std::str file = match (now.as_str().find("#")) { std::some(cut) => now.as_str().slice(0, cut), std::none => now.as_str(), };
+        bool can_open = !file.is_empty() && !view.opens.is_empty() && std::ui::files::fits(file, view.opens.as_str());
+        if (can_open) { s.icon_in_next_combo(std::ui::icon::maximize); }
         bool picked = s.search_combo(label, mut at, items.as_span(), mut search, hint.as_str(), if (none.is_empty()) { "-" } else { none });
         view.search = move search;
+        if (can_open && s.combo_icon_clicked()) { view.open_request = std::string::from(file); }
         std::ui::rect after = s.allocate(std::ui::vec2{ .x = 1.0, .y = 0.0 });
         if (picked && stored[at].as_str() != now.as_str()) {
             value = stored[at].clone();

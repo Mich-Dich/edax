@@ -1,0 +1,10 @@
+import std;
+namespace ecs = std::ecs;
+
+struct wind { f32 speed = 0.0; }                // no @ecs::resource
+
+i32 main() {
+    mut ecs::world w = ecs::world::make();
+    w.set_resource(wind{});                     //~ error[E4210]
+    return 0;
+}

@@ -65,7 +65,7 @@ In C++ the second line compiles and becomes a use-after-return as soon as the fu
 
 Example: [`err_view_lambda.ed`](examples/err_view_lambda.ed).
 
-## 3. Which callable type?
+## 3. Choosing a callable type
 
 | Type | Cost | Use for |
 |---|---|---|
@@ -125,6 +125,14 @@ Example: [`algorithms.ed`](examples/algorithms.ed).
 
 ---
 
+## In the engine
+
+A plugin can be unloaded while the engine runs, so everything it registered has to go first: `forget_code(owns)` in [`core/src/script/script.edh`](https://github.com/Mich-Dich/Gluttony/blob/main/core/src/script/script.edh) takes a predicate and drops each entry whose code the predicate claims. It is a template parameter, called and gone, so it may borrow. Work that is left for later is stored, so it owns its captures.
+
+Example: [`engine_main_thread_jobs.ed`](examples/engine_main_thread_jobs.ed).
+
+---
+
 ## C++ → Edax at a glance
 
 | C++ | Edax |
@@ -135,7 +143,7 @@ Example: [`algorithms.ed`](examples/algorithms.ed).
 | `[](auto x)` | a template that takes `F` |
 | `std::function<void(int)>` | `std::function<void(i32)>` (move-only) |
 | `void(*)(int)` | `std::fn_ptr<void(i32)>` |
-| `&shout` | `[](u32 v) { shout(v); }` |
+| `&shout` | `shout` |
 | `v.erase(std::remove_if(...), v.end())` | `v.retain(keep)` |
 | `std::sort(v.begin(), v.end(), less)` | `v.sort_by(less)` |
 | `std::stable_sort` by a key | `v.sort_by_key(std::sort_order::ascending, key)` |
@@ -178,7 +186,7 @@ Requirements:
 <details>
 <summary>Hint 3: the four handlers</summary>
 
-`[](u32 v) { ... }` for `log`, `[bonus](u32 v)` for `bonus`, `[move tag](u32 v)` for `tagged`. For `plain`, first `std::fn_ptr<void(u32)> plain = [](u32 v) { shout(v); };`, then a handler that captures `plain` by copy (a function pointer is a copy type) and calls it.
+`[](u32 v) { ... }` for `log`, `[bonus](u32 v)` for `bonus`, `[move tag](u32 v)` for `tagged`. For `plain`, first `std::fn_ptr<void(u32)> plain = shout;`, then a handler that captures `plain` by copy (a function pointer is a copy type) and calls it.
 </details>
 
 ---
@@ -191,7 +199,7 @@ Requirements:
 4. Make `handlers` a `std::darray<std::inline_function<void(u32), 8>>` and capture a 16-byte value.
 
 <details>
-<summary>What happens</summary>
+<summary>Answers</summary>
 
 1. One error, at your call: `error[E4210]: sort_by takes less(a, b) returning bool; a three-way comparison is (a <=> b) == std::ordering::less`. The message is `sort_by`'s own entry check (lesson 8 shows how to write those).
 2. `error[E5015]: a std::function cannot hold a lambda with reference captures`. `each` takes the lambda as a template parameter and calls it before returning, so the reference can't outlive `total`. The bus *stores* it.
@@ -204,6 +212,6 @@ Requirements:
 - Every capture is named: copy, `move`, `&`, `mut &`, or a new variable.
 - A lambda with reference captures is a view: call it, pass it down, never store it.
 - Templates for callables you call, `std::function` for callables you store, `std::fn_ptr` for plain functions, `std::inline_function` when allocation matters.
-- A function's name isn't a value: wrap it in a lambda.
+- A function's name works as the lambda that calls it, as long as it names exactly one function.
 
 Next: [lesson 8](../08-compile-time/README.md), compile-time code and checks.

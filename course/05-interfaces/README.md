@@ -121,6 +121,14 @@ Example: [`interfaces.ed`](examples/interfaces.ed).
 
 ---
 
+## In the engine
+
+All of Gluttony's plugins implement `GLT::api::module` from [`core/src/plugin_system/i_plugin.edh`](https://github.com/Mich-Dich/Gluttony/blob/main/core/src/plugin_system/i_plugin.edh), and a renderer implements an interface that extends it. Hooks that few plugins need have an empty default body, so a plugin only writes the ones it uses, and a new hook leaves every plugin's source as it is.
+
+Example: [`engine_plugin_module.ed`](examples/engine_plugin_module.ed).
+
+---
+
 ## C++ → Edax at a glance
 
 | C++ | Edax |
@@ -193,7 +201,7 @@ A `struct coin : entity` with its two fields, `update` and `describe`. It doesn'
 5. Call `step_twice` with an `enemy`. What does `T` become, and which `update` runs?
 
 <details>
-<summary>What happens</summary>
+<summary>Answers</summary>
 
 1. `error[E3040]: class 'actor' is not open and cannot be inherited from`, once for `player` and once for `enemy`, and before them `error[E3042]: 'speed' is abstract but 'actor' is not an open class`.
 2. `error[E4010]: expected 'actor', found 'player'` with the note about slicing. Use `actor& a = p;` instead.

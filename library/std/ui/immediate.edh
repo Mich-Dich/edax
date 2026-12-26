@@ -263,6 +263,10 @@ namespace std::ui::immediate {
         // (scope.edit_next_field), and how the last text field ended (scope.text_done, scope.text_editing).
         std::string     next_hint = default;
         bool            edit_next = false;
+        // The icon inside the next search_combo (scope.icon_in_next_combo), and whether the last one's was clicked
+        // (scope.combo_icon_clicked).
+        std::option<std::ui::icon> next_combo_icon = std::none;
+        bool            combo_icon = false;
         // The next two-column menu item is the chosen one (scope.choose_next_item), the last item chosen so (brought
         // into view once, when it became the chosen one, so the list can be scrolled away from it), and the box of an
         // item to bring into view: the scroll area it is in scrolls to it when it ends.
@@ -546,6 +550,10 @@ namespace std::ui::immediate {
         // `selected` is past its end
         bool search_combo(std::str label, mut usize& selected, std::span<std::str> items, mut std::string& search, std::str hint,
                           std::str empty, implicit compile_time std::call_site where) mut;
+        // The next search_combo shows `mark` left of its arrow, a button of its own ("open what is chosen")
+        void icon_in_next_combo(std::ui::icon mark) mut;
+        // Whether the icon in the last search_combo was clicked this frame
+        bool combo_icon_clicked();
         // An enum's alternatives (without payloads) in a combo, by name.
         template<type E>
         bool choice(std::str label, mut E& value, implicit compile_time std::call_site where) mut;

@@ -1,0 +1,70 @@
+// Std lesson 14: a harbour in a storm, as an entity world. See README.md.
+//
+// One way to do it.
+import std;
+namespace ecs = std::ecs;
+
+struct name { std::string text = default; }
+struct position { f32 x = 0.0; f32 z = 0.0; }
+struct velocity { f32 x = 0.0; f32 z = 0.0; }
+struct towed { f32 rope = 5.0; }                // follows its parent, `rope` metres behind it
+struct in_harbour { }
+
+@ecs::resource
+struct pass { f32 seconds = 0.0; u32 number = 0; }
+
+struct arrived { std::string who = default; u32 pass = 0; }
+
+ecs::entity add_boat(mut ecs::world& w, std::str called, f32 x, f32 speed) {
+    return w.spawn(name{ .text = std::string::from(called) }, position{ .x = x }, velocity{ .x = speed });
+}
+
+void add_systems(mut ecs::world& w) {
+    w.add_system("update", "count", [](mut pass& p) { p.number += 1; });
+    w.add_system("update", "move", [](mut position& at, velocity& v, pass& p) {
+        at.x += v.x * p.seconds;
+        at.z += v.z * p.seconds;
+    });
+    w.add_system("update", "arrive", ecs::filter::make().without<in_harbour>(),
+        [](ecs::entity e, name& n, position& at, velocity& v, pass& p, mut ecs::commands& cmd) {
+            if (at.x < 0.0) { return; }
+            cmd.send(arrived{ .who = n.text.clone(), .pass = p.number });
+            cmd.add(e, in_harbour{});
+            cmd.remove<velocity>(e);
+        });
+}
+
+// Places every towed entity behind its parent
+void follow(mut ecs::world& w) {
+    mut std::darray<(ecs::entity, f32)> places = default;
+    w.each([mut &places](ecs::entity e, towed& t) { places.push((e, t.rope)); });
+    for ((ecs::entity e, f32 rope) : places) {
+        if (w.parent_of(e) is std::some(puller)) {
+            f32 x = w.get<position>(puller).x;
+            w.get_mut<position>(e).x = x - rope;
+        }
+    }
+}
+
+i32 main() {
+    mut ecs::world w = ecs::world::make();
+    w.set_resource(pass{ .seconds = 1.0 });
+    ecs::entity tug = add_boat(mut w, "tug", -6.0, 2.0);
+    add_boat(mut w, "ferry", -20.0, 8.0);
+    ecs::entity barge = w.spawn(name{ .text = std::string::from("barge") }, position{}, towed{});
+    w.set_parent(barge, tug);
+    add_systems(mut w);
+
+    for (u32 i : 0..4) {
+        w.run("update");
+        follow(mut w);
+        for (arrived& a : w.events<arrived>()) {
+            if (a.pass == w.resource<pass>().number) { std::println(f"pass {a.pass}: {a.who} is in the harbour"); }
+        }
+        w.update();
+    }
+    std::println(f"the barge lies at {w.get<position>(barge).x:.1}, {w.count_with<in_harbour>()} in the harbour, {w.count_with<velocity>()} under way");
+    w.destroy_recursive(tug);
+    std::println(f"{w.count()} left, barge alive: {w.alive(barge)}");
+    return 0;
+}

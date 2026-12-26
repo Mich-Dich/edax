@@ -1,0 +1,49 @@
+// Data a shader reads, checked while compiling: the wind field of Gluttony's core/src/wind/wind.edh (14 vec4) and a
+// check on a frame's block like the one in forward_plus/src/plugin.ed.
+import std;
+namespace m = std::math;
+
+compile_time usize gust_waves = 6;
+
+@std::layout{ .no_implicit_padding = true }
+struct shader_field {
+    m::vec4 flow = default;                         // the wind (x, z), gustiness, veer
+    m::vec4 ground = default;
+    std::array<m::vec4, gust_waves> strength = default;
+    std::array<m::vec4, gust_waves> turning = default;
+
+    compile_time check (std::size_of<shader_field>() == (2 + 2 * gust_waves) * 16)
+        else f"shader_field is {std::size_of<shader_field>()} bytes, the shader reads {(2 + 2 * gust_waves) * 16}";
+}
+
+// A type that can go into a uniform block: whole vec4s
+template<type T>
+usize block_size() {
+    compile_time check (std::size_of<T>() % 16 == 0) else f"{std::type_name<T>()} is {std::size_of<T>()} bytes, no multiple of 16";
+    return std::size_of<T>();
+}
+
+struct frame_globals {
+    m::vec4 eye = default;
+    f32 seconds = 0.0;
+    u32 lights = 0;
+    std::padding<8> rest = default;                 // without it: "frame_globals is 24 bytes, no multiple of 16"
+}
+
+compile_time std::array<f32, 8> fade_table() {
+    mut std::array<f32, 8> out = default;
+    for (usize i : 0..8) {
+        f32 t = cast<f32>(cast::truncate<u16>(i)) / 7.0;
+        out[i] = t * t * (3.0 - 2.0 * t);
+    }
+    return out;
+}
+compile_time std::array<f32, 8> fade = fade_table();
+
+i32 main() {
+    std::println(f"the wind field takes {block_size<shader_field>()} bytes, the frame's block {block_size<frame_globals>()}");
+    std::println(f"a fog edge fades {fade[0]:.2} {fade[2]:.2} {fade[4]:.2} {fade[7]:.2}");
+    return 0;
+}
+//> the wind field takes 224 bytes, the frame's block 32
+//> a fog edge fades 0.00 0.20 0.61 1.00

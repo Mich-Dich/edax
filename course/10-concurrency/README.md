@@ -38,7 +38,7 @@ A scoped handle **is** a borrow, the same as a reference: while it exists, `tota
 
 Example: [`threads.ed`](examples/threads.ed).
 
-## 2. Why races don't compile
+## 2. Races as compile errors
 
 ```edax
 mut u32 hits = 0;
@@ -91,7 +91,7 @@ When several threads really must change one thing, use a type that synchronizes:
 ```edax
 std::mutex<std::darray<u32>> log = std::mutex<std::darray<u32>>::make(default);
 std::thread::scoped_handle<void> a = std::thread::spawn([&hits, &log]() {
-    _ = hits.fetch_wrapping_add(1, std::memory_order::relaxed);
+    hits.fetch_wrapping_add(1, std::memory_order::relaxed);
     log.lock()->push(1);                     // the guard unlocks at the end of the statement
 });
 ```
@@ -119,6 +119,14 @@ Example: [`sharing.ed`](examples/sharing.ed).
 **Parallel algorithms:** `std::parallel::sort / sort_by / find / any / all / transform(pool, span, ...)`.
 
 Example: [`channels.ed`](examples/channels.ed).
+
+---
+
+## In the engine
+
+The loading screen shows what another thread sets up. [`core/src/loading/report.edh`](https://github.com/Mich-Dich/Gluttony/blob/main/core/src/loading/report.edh) keeps the current step, how far it is, and a version that grows with each change. The loader writes, the main thread reads a copy, and the finished data travels through a channel, because only the main thread hands it to the GPU.
+
+Example: [`engine_loading_report.ed`](examples/engine_loading_report.ed).
 
 ---
 
@@ -187,7 +195,7 @@ Send the ten jobs through `jobs.sender()`, then `jobs.close()`. Receive exactly 
 4. Use `std::parallel::sort` on `samples` and time it against `samples.sort()` with `std::time` (see `docs/design/stdlib/time/time.md`).
 
 <details>
-<summary>What happens</summary>
+<summary>Answers</summary>
 
 1. `error[E5023]`: the second worker's `mut &jobs_done` overlaps the first one's, and the note suggests an atomic or a mutex.
 2. The same error: two scoped threads may not both borrow the darray mutably.

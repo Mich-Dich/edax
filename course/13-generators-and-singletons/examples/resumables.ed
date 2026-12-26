@@ -1,0 +1,40 @@
+// A function that waits without blocking: it stops at every `await` until what it awaits is ready.
+import std;
+
+// Ready once the counter reached `at`
+struct tick {
+    std::shared_ptr<std::atomic<u32>> now;
+    u32 at = 0;
+
+    std::option<u32> poll(mut std::waker& w) mut {
+        u32 t = now->load(std::memory_order::relaxed);
+        if (t >= at) { return std::some(t); }
+        w.wake();                                       // not yet: ask again
+        return std::none;
+    }
+}
+
+resumable<u32> open_gate(std::shared_ptr<std::atomic<u32>> now) {
+    std::println("the winch starts");
+    u32 half = await tick{ .now = now.clone(), .at = 2 };
+    std::println(f"half open at {half}");
+    u32 full = await tick{ .now = now.clone(), .at = 4 };
+    return full;
+}
+
+i32 main() {
+    std::shared_ptr<std::atomic<u32>> now = std::shared_ptr<std::atomic<u32>>::make(std::atomic<u32>::make(0));
+    mut auto gate = open_gate(now.clone());             // nothing has run yet
+    mut std::waker waker = default;
+    for (u32 frame : 0..10) {
+        now->store(frame, std::memory_order::relaxed);
+        if (gate.poll(mut waker) is std::some(at)) {
+            std::println(f"open at {at}, asked again {waker.take_wakes()} times");
+            break;                                      // polling it again would panic
+        }
+    }
+    return 0;
+}
+//> the winch starts
+//> half open at 2
+//> open at 4, asked again 4 times

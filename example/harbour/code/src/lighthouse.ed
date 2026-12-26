@@ -1,0 +1,20 @@
+
+import std;
+import engine::script::script;
+
+
+
+namespace game {
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    class lighthouse {
+
+        void on_update(mut GLT::script::context& ctx, f32 seconds) mut override {
+
+            angle = (angle + turns_per_minute * 6.0 * seconds) % 360.0;
+            ctx.set_rotation(ctx.self, std::math::quat::rotation_y(std::math::deg(angle)));
+        }
+    }
+
+}

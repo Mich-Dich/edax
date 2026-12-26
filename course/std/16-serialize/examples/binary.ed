@@ -1,0 +1,32 @@
+// The same calls for bytes, and a list whose items have calls of their own.
+import std;
+import std::serialize;
+import std::serialize::binary;
+
+struct crate { std::string what = default; u32 count = 1; f32 weight = 0.0; }
+
+template<type S>
+void hold(mut S& file, mut std::darray<crate>& crates) {
+    file.list("crates", mut crates, [](mut S& one, mut crate& c) {
+        one.entry("what", mut c.what);
+        one.entry_unless("count", mut c.count, 1);                  // left out while it is 1, the default a loaded crate starts with
+    });
+}
+
+i32 main() {
+    mut std::darray<crate> crates = default;
+    crates.push(crate{ .what = std::string::from("rope"), .count = 3, .weight = 12.0 });
+    crates.push(crate{ .what = std::string::from("anchor"), .count = 1, .weight = 80.0 });
+    mut std::serialize::binary out = std::serialize::binary::save_bytes();
+    hold(mut out, mut crates);
+
+    mut std::darray<crate> back = default;
+    mut std::serialize::binary in = std::serialize::binary::load_bytes(out.bytes().as_span());
+    hold(mut in, mut back);
+    for (crate& c : back) { std::println(f"{c.what} x{c.count}, {c.weight:.0} kg"); }
+    std::println(f"{in.problems().length()} problems");
+    return 0;
+}
+//> rope x3, 0 kg
+//> anchor x1, 0 kg
+//> 0 problems

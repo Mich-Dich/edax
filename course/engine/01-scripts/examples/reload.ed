@@ -1,0 +1,41 @@
+// What a hot reload of the game code keeps: the editor builds code/ again and the engine swaps the plugin.
+import std;
+import engine::script::script;
+import stage;
+
+@GLT::script::behaviour
+class fuel_tank : GLT::script::script {
+    @GLT::script::editable
+    f32 size = 50.0;
+    @GLT::script::persist
+    f32 left = 0.0;
+    u32 updates = 0;                    // neither: starts again
+
+    void on_start(mut GLT::script::context& ctx) mut override {
+        if (!ctx.reloaded) { left = size; }
+        std::println(f"reloaded {ctx.reloaded}: {left:.0} of {size:.0} left, {updates} updates");
+    }
+
+    void on_update(mut GLT::script::context& ctx, f32 seconds) mut override {
+        updates += 1;
+        left -= seconds;
+    }
+}
+
+i32 main() {
+    mut stage::scene s = stage::scene::make();
+    GLT::script::register_all(mut s.scripts);
+    std::ecs::entity boat = s.add("boat", std::math::vec3{});
+    s.attach(boat, "fuel_tank");
+    s.run(8, 1.0);
+
+    // the plugin manager does this around loading the new build: the state waits, the classes go and come back
+    GLT::script::release_code(mut s.world, [](std::raw_ptr<u8> code) { return true; });
+    s.scripts.forget_code([](std::raw_ptr<u8> code) { return true; });
+    GLT::script::register_all(mut s.scripts);
+    s.run(1, 1.0);
+    s.end();
+    return 0;
+}
+//> reloaded false: 50 of 50 left, 0 updates
+//> reloaded true: 42 of 50 left, 0 updates

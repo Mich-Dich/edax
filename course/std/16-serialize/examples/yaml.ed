@@ -1,0 +1,47 @@
+// One function that saves and loads.
+import std;
+import std::serialize;
+import std::serialize::yaml;
+
+enum quality : u8 { low, medium, high }
+
+struct view_settings {
+    u32 width = 1280;
+    u32 height = 720;
+    quality shadows = quality::medium;
+    std::darray<std::string> recent = default;
+    @std::serialize::skip u64 frames_drawn = 0;
+    @std::serialize::renamed{ .from = "gamma" } f32 brightness = 1.0;
+}
+
+void settings(mut std::serialize::yaml& file, mut view_settings& view, mut f32& volume) {
+    file.object(mut view);
+    file.section("sound", [mut &volume](mut std::serialize::yaml& inside) { inside.entry("volume", mut volume); });
+}
+
+i32 main() {
+    mut view_settings view = view_settings{ .width = 1600, .shadows = quality::high, .frames_drawn = 900 };
+    view.recent.push(std::string::from("harbour"));
+    view.recent.push(std::string::from("12"));                      // quoted: a text that looks like a number
+    mut f32 volume = 0.8;
+    mut std::serialize::yaml out = std::serialize::yaml::save_text();
+    settings(mut out, mut view, mut volume);
+    std::print(f"{out.text()}");
+
+    // an older file, written by hand: another order, an old name, a value missing
+    mut view_settings loaded = default;
+    mut f32 loud = 0.5;
+    mut std::serialize::yaml in = std::serialize::yaml::load_text("sound: {volume: 0.25}\nview_settings:\n  gamma: 1.5   # was called that\n  width: 800\n");
+    settings(mut in, mut loaded, mut loud);
+    std::println(f"{loaded.width}x{loaded.height}, brightness {loaded.brightness:.1}, volume {loud:.2}");
+    return 0;
+}
+//> view_settings:
+//>   width: 1600
+//>   height: 720
+//>   shadows: high
+//>   recent: [harbour, "12"]
+//>   brightness: 1.0
+//> sound:
+//>   volume: 0.8
+//> 800x720, brightness 1.5, volume 0.25

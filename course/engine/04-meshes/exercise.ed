@@ -1,0 +1,73 @@
+// Engine lesson 4: a jetty. See README.md.
+//
+// It builds as it is and makes an empty geometry. Fill in the TODOs in `build`; `main` is complete.
+import std;
+import engine::procmesh::recipe;
+import engine::script::script;
+import stage;
+namespace m = std::math;
+namespace model = std::modeling;
+
+// A box of `size` with its middle at `at`
+model::geometry block(m::vec3 size, m::vec3 at) {
+    mut model::geometry g = model::box(size);
+    model::transform(mut g, m::mat4x3::translation(at), "");
+    return g;
+}
+
+// Planks along x on pairs of posts. The deck's top is at y = 0, the posts go down to the sea floor
+@GLT::procmesh::generator{ .name = "jetty", .description = "Planks on posts" }
+struct jetty {
+    @GLT::procmesh::parameter{ .min = 1.0, .max = 60.0, .tooltip = "How far it goes out (m)" }
+    f32 length = 6.0;
+    @GLT::procmesh::parameter{ .min = 1.0, .max = 6.0, .tooltip = "Across (m)" }
+    f32 width = 2.0;
+    @GLT::procmesh::parameter{ .min = 0.0, .max = 20.0, .tooltip = "How deep the water is (m)" }
+    f32 depth = 3.0;
+    bool railing = false;
+
+    model::geometry build(mut GLT::procmesh::context& ctx) {
+        // TODO: a length below 1 fails with "a jetty of 0.5 m is no jetty"
+        mut model::geometry g = default;
+        // TODO: planks 0.45 long (x) and 0.1 thick, one every 0.5 m from x = 0.25 on, their top at y = 0. Each is `width`
+        // across, give or take 0.1, by the random stream "planks"
+        // TODO: a pair of posts (0.2 by 0.2) every 2 m from x = 0.5 on, at z = -width / 2 and width / 2, from -depth up to
+        // the deck, or 1 m above it with a railing
+        // Ask ctx.check(1) in every loop and return what there is when it says false
+        return g;
+    }
+}
+
+void show(std::str label, std::result<model::geometry, std::string> made) {
+    match (move made) {
+        std::ok(g) => {
+            m::aabb<f32> box = g.bounds();
+            std::println(f"{label}: {g.primitive_count() / 6} blocks, from {box.min.y:.1} to {box.max.y:.1} m, {box.max.x - box.min.x:.1} m long");
+        },
+        std::error(why) => std::println(f"{label}: {why}"),
+    }
+}
+
+i32 main() {
+    mut GLT::procmesh::generator_registry generators = GLT::procmesh::generator_registry::make();
+    GLT::procmesh::register_all(mut generators);
+    mut std::darray<GLT::script::field_value> values = default;
+    show("plain", stage::build_mesh(generators, "jetty", values.as_span(), 1));
+
+    f32 long = 12.0;
+    bool with_railing = true;
+    values.push(GLT::script::encode<f32>("length", long));
+    values.push(GLT::script::encode<bool>("railing", with_railing));
+    show("long, with posts to hold on to", stage::build_mesh(generators, "jetty", values.as_span(), 1));
+
+    f32 stub = 0.5;
+    values[0] = GLT::script::encode<f32>("length", stub);
+    show("too short", stage::build_mesh(generators, "jetty", values.as_span(), 1));
+    if (generators.find("jetty").is_none()) { return 0; }
+    values.clear();
+    f32 one = stage::build_mesh(generators, "jetty", values.as_span(), 7).expect("made").primitive_area(0);
+    f32 again = stage::build_mesh(generators, "jetty", values.as_span(), 7).expect("made").primitive_area(0);
+    f32 other = stage::build_mesh(generators, "jetty", values.as_span(), 8).expect("made").primitive_area(0);
+    std::println(f"the same seed, the same planks: {one == again}; another seed: {one == other}");
+    return 0;
+}

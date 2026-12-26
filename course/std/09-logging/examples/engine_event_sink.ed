@@ -1,0 +1,39 @@
+// A sink of one's own: Gluttony posts every log record as an event, and the editor's console panel drains its inbox
+// (core/src/util/logging: `event_sink`).
+import std;
+
+struct log_record {
+    std::log::level level = std::log::level::info;
+    std::string message = default;
+}
+
+class event_sink : std::log::sink {
+    std::event::poster target;
+
+    bool colored() override { return false; }
+    void write(std::log::record& r, std::str line) mut override {
+        _ = target.post(log_record{ .level = r.level, .message = std::string::from(r.message) });     // an error: the router is gone
+    }
+    void flush() mut override { }
+}
+
+i32 main() {
+    mut std::event::router events = std::event::router::make();
+    mut std::event::inbox<log_record> console = events.subscribe<log_record>(std::event::inbox_options{});
+    mut std::log::session logs = std::log::start(std::log::options{});
+    logs.add(std::unique_ptr<event_sink>::make(event_sink{ .target = events.poster() }),
+        std::log::sink_options{ .min_level = std::log::level::warn });
+
+    std::log::info("project opened");
+    std::log::warn("rope.gmesh has no normals");
+    u32 texture = 3;
+    std::log::validate(texture < 2, f"texture {texture} of 2") else { std::println("skipped the texture"); }
+    logs.flush();
+
+    events.deliver();                               // where the pass chooses, on the main thread
+    for (log_record r : console) { std::println(f"console: {r.level}: {r.message}"); }
+    return 0;
+}
+//> skipped the texture
+//> console: warn: rope.gmesh has no normals
+//> console: error: texture 3 of 2

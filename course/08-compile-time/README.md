@@ -94,7 +94,7 @@ compile_time check (condition) else "message";
 
 The message is an f-string, formatted by the compiler (for a compile error) or at the panic.
 
-### Where a check is written decides when it runs
+### Position of a check
 
 | Position | Runs | Typical use |
 |---|---|---|
@@ -155,6 +155,14 @@ Examples: [`checks.ed`](examples/checks.ed), [`err_checks.ed`](examples/err_chec
 ## 4. Annotations, briefly
 
 `@std::derive::formattable` before a type generates its `format` method, so the type can go into an f-string hole. Annotations are ordinary structs that the compiler evaluates; they can check the type they're attached to and generate members. Library authors write their own, see `docs/design/language/compile-time/annotations.md`. (`edaxc expand file.ed type` shows what an annotation generates.)
+
+---
+
+## In the engine
+
+Shaders read structs byte by byte. A field too many shifts everything after it, and the picture is wrong without any error. [`core/src/wind/wind.edh`](https://github.com/Mich-Dich/Gluttony/blob/main/core/src/wind/wind.edh) forbids hidden padding in its `shader_field`, and [`plugin/forward_plus/src/plugin.ed`](https://github.com/Mich-Dich/Gluttony/blob/main/plugin/forward_plus/src/plugin.ed) checks the size of its frame's block while compiling.
+
+Example: [`engine_gpu_layout.ed`](examples/engine_gpu_layout.ed).
 
 ---
 
@@ -226,7 +234,7 @@ Make the parameter `compile_time u32 bits`. Its entry check refuses 0 and anythi
 5. Turn the run-time check into `run_time(std::build::mode::debug) check`, and build with `--mode=release`.
 
 <details>
-<summary>What happens</summary>
+<summary>Answers</summary>
 
 1. Three `error[E4210]`s, each at its call, each with your message.
 2. Your layout check fails: `error[E4210]` with the size you print in the message.

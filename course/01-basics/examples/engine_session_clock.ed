@@ -1,0 +1,41 @@
+// The clock of a play session, reduced from Gluttony's core/src/game/clock.edh: it scales, pauses
+// and counts the passes of the game loop.
+import std;
+
+struct session_clock {
+    f32 delta = 0.0;            // what the simulation uses: 0 while paused
+    f64 elapsed = 0.0;          // simulated seconds since the start
+    f32 scale = 1.0;
+    bool paused = false;
+    u64 passes = 0;             // simulated passes
+}
+
+void begin_pass(mut session_clock& clock, f32 seconds) {
+    clock.delta = if (clock.paused) { 0.0 } else { seconds * clock.scale };
+    clock.elapsed += cast<f64>(clock.delta);
+    if (!clock.paused) { clock.passes += 1; }
+}
+
+std::static_str state_of(session_clock& clock) {
+    return if (clock.paused) { "paused" } else if (clock.scale < 1.0) { "slow motion" } else { "running" };
+}
+
+i32 main() {
+    mut session_clock clock = default;
+    for (u32 pass : 0..6) {
+        clock.scale = if (pass >= 2) { 0.5 } else { 1.0 };
+        clock.paused = pass == 4;
+        begin_pass(mut clock, 0.25);
+        std::println(f"pass {pass}: {state_of(clock)}, delta {clock.delta:.3}, elapsed {clock.elapsed:.3}");
+    }
+    f64 mean = clock.elapsed / cast::round<f64>(clock.passes);     // u64 to f64 may round: say so
+    std::println(f"{clock.passes} simulated passes, {mean:.3} s each");
+    return 0;
+}
+//> pass 0: running, delta 0.250, elapsed 0.250
+//> pass 1: running, delta 0.250, elapsed 0.500
+//> pass 2: slow motion, delta 0.125, elapsed 0.625
+//> pass 3: slow motion, delta 0.125, elapsed 0.750
+//> pass 4: paused, delta 0.000, elapsed 0.750
+//> pass 5: slow motion, delta 0.125, elapsed 0.875
+//> 5 simulated passes, 0.175 s each

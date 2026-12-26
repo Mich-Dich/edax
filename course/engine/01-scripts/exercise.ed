@@ -1,0 +1,35 @@
+// Engine lesson 1: a buoy and a lighthouse. See README.md.
+//
+// It builds as it is and finds no script classes. Write the two classes; `main` is complete.
+import std;
+import engine::script::script;
+import stage;
+
+// TODO: `buoy` bobs on the water: `height` metres (editable, 0 to 5, 0.5 at first) up and down around where it was put,
+// one wave every `period` seconds (editable, 0.5 to 30, 4 at first). The height it was put at outlives a reload
+
+// TODO: `lighthouse` flashes `flashes` times (editable, 1 to 9, 2 at first), once a pass, telling
+//     std::println(f"{ctx.elapsed:>4.0} s  flash");
+// then sleeps for `dark` seconds (editable, 1 to 60, 3 at first). When it stops it prints "the lamp goes out"
+
+i32 main() {
+    mut stage::scene s = stage::scene::make();
+    GLT::script::register_all(mut s.scripts);
+    std::println(f"{s.scripts.classes().length()} script classes");
+
+    std::ecs::entity marker = s.add("marker", std::math::vec3{ .x = 10.0, .y = 2.0 });
+    std::ecs::entity tower = s.add("tower", std::math::vec3{ .y = 30.0 });
+    if (s.scripts.find("buoy").is_some()) {
+        s.attach(marker, "buoy");
+        s.set(marker, "buoy", "height", 1.0f32);
+    }
+    if (s.scripts.find("lighthouse").is_some()) { s.attach(tower, "lighthouse"); }
+
+    for (u32 second : 1..=3) {
+        s.run(1, 1.0);
+        std::println(f"{s.elapsed:>4.0} s  the buoy is at {s.place_of(marker).y:.1}");
+    }
+    s.run(7, 1.0);
+    s.end();
+    return 0;
+}

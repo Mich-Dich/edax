@@ -1,0 +1,8 @@
+// Driving the boat
+map "Forward" {
+    key = w;
+    action = "boat/drive.gaction";
+    modifier = swizzle(order = yxz);
+}
+// TODO: S goes back, D turns right, A turns left
+// TODO: Space sounds the horn once when it is pressed; F held for half a second works the anchor

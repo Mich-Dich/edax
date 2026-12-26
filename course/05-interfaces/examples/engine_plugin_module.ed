@@ -1,0 +1,57 @@
+// The interface every Gluttony plugin implements, reduced from core/src/plugin_system/i_plugin.edh: two hooks a
+// plugin must write, one with an empty default, and a second interface that extends it for renderers.
+import std;
+
+struct pass {
+    u64 frame = 0;
+    f32 seconds = 0.0;
+}
+
+interface module {
+    std::static_str name();
+    void on_activate() mut;
+    void on_update(pass& p) mut { }                 // most plugins don't tick
+}
+
+interface renderer : module {
+    void draw(u64 frame) mut;
+}
+
+class forward_plus : renderer {
+    u32 drawn = 0;
+
+    std::static_str name() override { return "forward_plus"; }
+    void on_activate() mut override { std::println("forward_plus: pipelines made"); }
+    void draw(u64 frame) mut override {
+        drawn += 1;
+        std::println(f"forward_plus: frame {frame} drawn, {drawn} so far");
+    }
+}
+
+class weather : module {
+    f32 rain = 0.0;
+
+    std::static_str name() override { return "weather"; }
+    void on_activate() mut override { std::println("weather: dry"); }
+    void on_update(pass& p) mut override { rain = (rain + p.seconds).min(1.0); }
+    ~weather() { std::println(f"weather: went with rain at {rain:.2}"); }
+}
+
+i32 main() {
+    mut std::darray<std::unique_ptr<module>> plugins = default;
+    plugins.push(std::unique_ptr<forward_plus>::make(forward_plus{}));
+    plugins.push(std::unique_ptr<weather>::make(weather{}));
+    for (mut std::unique_ptr<module>& p : plugins) { p->on_activate(); }
+    for (u64 frame : 0..2) {
+        for (mut std::unique_ptr<module>& p : plugins) {
+            p->on_update(pass{ .frame = frame, .seconds = 0.25 });
+            if (cast::dynamic<mut renderer&>(mut *p) is std::some(r)) { r.draw(frame); }
+        }
+    }
+    return 0;
+}
+//> forward_plus: pipelines made
+//> weather: dry
+//> forward_plus: frame 0 drawn, 1 so far
+//> forward_plus: frame 1 drawn, 2 so far
+//> weather: went with rain at 0.50

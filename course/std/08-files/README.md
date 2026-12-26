@@ -36,6 +36,8 @@ std::result<void, std::io_error> write_notes(fs::path& at) {
 
 Example: [`files.ed`](examples/files.ed).
 
+**Whole files** have shortcuts: `fs::read_text(path)` and `fs::write_text(path, text)`, both with a `std::result`. `fs::walk(folder, fs::walk_options{})` is a stream of everything under a folder, each entry with its `path` and `is_file()`. For a file of settings or a struct you don't write lines by hand at all: that is [std lesson 16](../16-serialize/README.md).
+
 ## 2. Errors: `std::io_error`
 
 `std::io_error` is a simple enum: `not_found`, `permission_denied`, `already_exists`, `is_directory`, `invalid_data`, `other`. Simple enums print their alternative's name (`f"{e}"` gives `not_found`), and you can match on the ones you handle:
@@ -54,7 +56,7 @@ That's the shape of "load or create": the *expected* failure is handled where it
 
 Example: [`errors.ed`](examples/errors.ed).
 
-## 3. Paths, and where files are
+## 3. Paths and folders
 
 | Call | Gives |
 |---|---|
@@ -90,6 +92,14 @@ Example: [`relative.ed`](examples/relative.ed).
 `is_terminal` decides whether colours and redrawn progress lines make sense. Under `check.py` the output is a pipe, so it's `false` there; `std::log` (next lesson) uses exactly this to decide on colours.
 
 Example: [`environment.ed`](examples/environment.ed).
+
+---
+
+## In the engine
+
+A project's folders have one owner each: `content/` belongs to the people who make the game, `cache/` holds what the engine can work out again, so deleting it is always safe. Assets are named by their path in `content/`, which is why the example cuts the front off each path it finds.
+
+Example: [`engine_project_folder.ed`](examples/engine_project_folder.ed).
 
 ---
 
@@ -152,7 +162,7 @@ missing.txt: not_found
 4. Run the exercise twice with `edaxc build` and run the built program twice. What does the second run print first?
 
 <details>
-<summary>What happens</summary>
+<summary>Answers</summary>
 
 1. `warning[W4210]` at the literal, with the two ways to fix it.
 2. `error[E4150]`: the result returned by `write` is ignored. `_ = f.write(...)` would compile, but then a full disk goes unnoticed: write the `?`.

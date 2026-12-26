@@ -43,6 +43,8 @@ if compile_time (std::meta::is_enum<ft>()) { ... }
 std::option<ft> parsed = v.parse<ft>();
 ```
 
+**All types with an annotation:** `std::meta::types_with<A>()` is the compile-time list of every type of the program's modules that carries `@A`. Loop over it with `for compile_time`, and a registry fills itself: Gluttony finds its script classes this way.
+
 Useful questions about a type: `std::is_integer<T>()`, `std::is_float<T>()`, `std::is_same<A, B>()`, `std::implements<T, I>()`, `std::meta::is_struct<T>()`, `is_class`, `is_enum`, `std::size_of<T>()`, `std::type_name<T>()`. All compile-time, all usable in `if compile_time`.
 
 ## 3. Enums
@@ -116,6 +118,14 @@ Examples: [`annotations.ed`](examples/annotations.ed), [`err_annotations.ed`](ex
 
 ---
 
+## In the engine
+
+[`core/src/script/script.edh`](https://github.com/Mich-Dich/Gluttony/blob/main/core/src/script/script.edh) declares `@GLT::script::editable` and `@GLT::script::persist`. The first makes a script's field a row of the Inspector, the second carries it over a hot reload. Both are read by one reflective loop, so a script class needs no registration code at all.
+
+Example: [`engine_inspector.ed`](examples/engine_inspector.ed).
+
+---
+
 ## C++ → Edax at a glance
 
 | C++ | Edax |
@@ -184,7 +194,7 @@ The run-time loop goes over lines; inside it, the `for compile_time` loop goes o
 4. Run `build/compiler/edaxc expand course/std/11-meta/examples/generate.ed counters`.
 
 <details>
-<summary>What happens</summary>
+<summary>Answers</summary>
 
 1. `error[E4210]: @key: the name can't be empty`, at that annotation.
 2. `to_text` does: a string can be formatted. `from_text` doesn't: `parse` only reads numbers and `bool`, and for `ft` = `std::string` the error is a confusing `expected 'std::option<std::string>', found 'std::option<f64>'`. Add a branch `if compile_time (std::is_same<ft, std::string>())` that assigns `std::string::from(v)`.

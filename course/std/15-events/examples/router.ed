@@ -1,0 +1,36 @@
+// Events between threads and program parts: posted anywhere, delivered at one point, drained by each inbox.
+import std;
+
+struct loaded { std::string file = default; u32 bytes = 0; }
+
+@std::event::request
+struct save_requested { std::string slot = default; }
+
+i32 main() {
+    mut std::event::router events = std::event::router::make();
+    mut std::event::inbox<loaded> screen = events.subscribe<loaded>(std::event::inbox_options{});
+    mut std::event::inbox<loaded> statistics = events.subscribe<loaded>(std::event::inbox_options{ .capacity = 1 });
+    mut std::event::inbox<save_requested> saves = events.claim<save_requested>(std::event::inbox_options{}).expect("nobody else saves");
+    std::println(f"a second claim: {events.claim<save_requested>(std::event::inbox_options{}).is_ok()}");
+    //> a second claim: false
+
+    std::event::poster from_loader = events.poster();
+    std::thread::spawn([move from_loader]() {
+        _ = from_loader.post(loaded{ .file = std::string::from("rope.gmesh"), .bytes = 400 });
+        _ = from_loader.post(loaded{ .file = std::string::from("sea.gmat"), .bytes = 90 });
+        _ = from_loader.post(save_requested{ .slot = std::string::from("quick") });
+    }).join();
+
+    std::println(f"waiting before deliver: {screen.next().is_some()}");
+    //> waiting before deliver: false
+    std::println(f"{events.deliver()} events delivered");
+    //> 3 events delivered
+    for (loaded l : screen) { std::println(f"screen: {l.file}, {l.bytes} bytes"); }
+    //> screen: rope.gmesh, 400 bytes
+    //> screen: sea.gmat, 90 bytes
+    for (save_requested s : saves) { std::println(f"saving into {s.slot}"); }
+    //> saving into quick
+    std::println(f"statistics missed {statistics.dropped()}");
+    //> statistics missed 1
+    return 0;
+}

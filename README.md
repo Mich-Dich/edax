@@ -44,7 +44,7 @@ sum = 49
 | You want to | Read |
 |---|---|
 | Install edaxc and write a first program or project | [Wiki: Getting started](https://github.com/Mich-Dich/edax/wiki/Getting-Started) |
-| Learn the language coming from C++ | [The course](course/README.md) (12 language lessons + 13 standard-library lessons, with a checker) |
+| Learn the language coming from C++ | [The course](course/README.md) (13 language lessons, 16 on the standard library and 5 on writing a game for the Gluttony engine, with a checker) |
 | Look up how something works and why | [Language design](docs/design/README.md), the reference: one page per topic, with rules, examples and rationale |
 | Find the right part of the standard library | [Standard library map](docs/design/stdlib/README.md) |
 | Copy a working program | [`example/`](example/README.md) |
@@ -162,7 +162,7 @@ Formats and the `XFAIL` workflow: [`docs/testing.md`](docs/testing.md). CTest ru
 | `library/std/` | The standard library's Edax source, compiled into `edaxc` |
 | `docs/design/` | The language and library design: the reference |
 | `docs/compiler/` | Compiler status and notes |
-| `course/` | The course for C++ developers (language track and `std/` track) |
+| `course/` | The course for C++ developers (language track, `std/` track and `engine/` track) |
 | `example/` | Example programs and their `build.ed` |
 | `editors/vscode/` | The VS Code extension and LLDB formatters |
 | `bench/` | Standard library benchmarks against libstdc++, Abseil and Boost |

@@ -1,0 +1,78 @@
+// Reading a project's plugin line with errors as values, after Gluttony's core/src/plugin_system/catalog: a plugin
+// fills one of the engine's targets or is an extension. Here the line says which; in the engine each plugin does.
+import std;
+
+enum target : u8 { renderer, world, physics, audio, game_loop }
+
+enum plugin_role : u8 {
+    fills(target),              // the one plugin of a target
+    extension,                  // any number of these
+}
+
+struct chosen {
+    std::string name = default;
+    plugin_role role = plugin_role::extension;
+}
+
+enum project_error : u8 {
+    no_plugins,
+    unknown_target(std::string),
+    target_taken(target),
+}
+
+// `forward_plus:renderer` fills a target, `editor` is an extension
+std::result<chosen, project_error> read_plugin(std::str text) {
+    usize colon = match (text.find(":")) {
+        std::some(at) => at,
+        std::none => { return std::ok(chosen{ .name = std::string::from(text) }); },
+    };
+    std::str word = text.slice(colon + 1, text.length());
+    target t = std::meta::from_name<target>(word).or_error(project_error::unknown_target(std::string::from(word)))?;
+    return std::ok(chosen{ .name = std::string::from(text.slice(0, colon)), .role = plugin_role::fills(t) });
+}
+
+std::result<std::darray<chosen>, project_error> read_project(std::str line) {
+    if (line.trim().is_empty()) { return std::error(project_error::no_plugins); }
+    mut std::darray<chosen> out = default;
+    mut std::darray<target> taken = default;
+    for (std::str part : line.split(',')) {
+        chosen c = read_plugin(part.trim())?;
+        if (c.role is plugin_role::fills(t)) {
+            if (taken.contains(t)) { return std::error(project_error::target_taken(t)); }
+            taken.push(t);
+        }
+        out.push(move c);
+    }
+    return std::ok(move out);
+}
+
+i32 main() {
+    std::array<std::static_str, 4> lines = [
+        "forward_plus:renderer, world:world, editor",
+        "forward_plus:rendrer, editor",
+        "forward_plus:renderer, path_tracer:renderer",
+        "",
+    ];
+    for (std::static_str line : lines) {
+        match (read_project(line)) {
+            std::ok(plugins) => {
+                std::print("runs");
+                for (chosen& c : plugins) {
+                    match (c.role) {
+                        plugin_role::fills(t) => std::print(f" {c.name} ({t})"),
+                        plugin_role::extension => std::print(f" {c.name}"),
+                    }
+                }
+                std::println("");
+            },
+            std::error(project_error::no_plugins) => std::println("no plugins: the engine picks its own"),
+            std::error(project_error::unknown_target(word)) => std::println(f"'{word}' is no target"),
+            std::error(project_error::target_taken(t)) => std::println(f"two plugins for {t}"),
+        }
+    }
+    return 0;
+}
+//> runs forward_plus (renderer) world (world) editor
+//> 'rendrer' is no target
+//> two plugins for renderer
+//> no plugins: the engine picks its own

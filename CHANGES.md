@@ -1,5 +1,15 @@
 # Edax changes (2026-12-26)
 
+## Course and examples
+
+No change to the compiler or the library. `python3 course/check.py --solutions` and `--examples` check all of it.
+
+- **Course:** a third track, `course/engine/` (`e1` to `e5`), whose lessons use the real modules of Gluttony without a window: scripts, messages, input, meshes, a plugin. New lessons: 13 (generators, resumable functions, singletons), s14 (`std::ecs`), s15 (`std::event`, `std::fsm`), s16 (`std::serialize`). Most
+  lessons have a section "In the engine" with a program reduced from Gluttony's code (`examples/engine_*`).
+- **Corrected in the lessons:** zero padding (`{x:06}`), `std::log::ensure`, a function's name as a lambda, needless `_ =`, `replace`, `rfind`, `count` and `join`; headings are no questions.
+- **`course/check.py`:** `e3`-style names, `--track engine`, `--engine=<Gluttony>` (or `GLT_ENGINE`, or a folder Gluttony next to this one). Without the engine its track is skipped.
+- **Examples:** `mini_engine` and `harbour` (a game project for Gluttony) are new. `editor` and `windowing` build again.
+
 **Rebuild and install edaxc**, then rebuild programs and plugins. No change to the language. Nothing was committed. Made while Gluttony got its animation graphs.
 
 - **`std::graphics::graph`, fixed:** two races. When several passes read a texture one after another, the later ones waited for the write but not for the layout change made for the first reader, so they could read while it still ran. And nothing told a later submission

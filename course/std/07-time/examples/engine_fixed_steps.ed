@@ -1,0 +1,46 @@
+// A physics that steps at a fixed rate inside passes of any length, with a limit on the steps of one pass. Time comes
+// in as a parameter, so the loop is tested without waiting.
+import std;
+namespace t = std::time;
+
+struct stepper {
+    t::duration step = t::duration::milliseconds(20);
+    t::duration waiting = default;          // time no step has covered yet
+    u32 most = 4;                           // steps in one pass: a long pause doesn't make a longer one
+
+    // How many steps to run for a pass that took `passed`
+    u32 steps(t::duration passed) mut {
+        waiting = waiting + passed;
+        mut u32 n = 0;
+        while (waiting >= step && n < most) {
+            waiting = waiting - step;
+            n += 1;
+        }
+        if (n == most) { waiting = t::duration{}; }
+        return n;
+    }
+
+    // Where the pass stands between two steps, 0 to 1: drawing blends the last two states by it
+    f64 between() { return waiting.as_seconds_f64() / step.as_seconds_f64(); }
+}
+
+i32 main() {
+    mut stepper physics = default;
+    std::array<u64, 5> passes = [16, 16, 16, 300, 16];         // ms: the fourth loaded something
+    mut t::instant now = t::instant{};
+    t::instant start = now;
+    for (u64 ms : passes) {
+        t::duration passed = t::duration::milliseconds(ms);
+        now = now + passed;
+        u32 steps = physics.steps(passed);
+        std::println(f"{passed}: {steps} steps, {physics.between():.2} on the way to the next");
+    }
+    std::println(f"{now.since(start)} played");
+    return 0;
+}
+//> 16ms: 0 steps, 0.80 on the way to the next
+//> 16ms: 1 steps, 0.60 on the way to the next
+//> 16ms: 1 steps, 0.40 on the way to the next
+//> 300ms: 4 steps, 0.00 on the way to the next
+//> 16ms: 0 steps, 0.80 on the way to the next
+//> 364ms played

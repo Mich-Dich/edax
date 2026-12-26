@@ -15,7 +15,7 @@ namespace graph {
     material car_paint() {
         mut material mat = default;
         u64 uv = mat.paint.add(material_node::uv(uv_node{}), ui::vec2{ .x = 30.0, .y = 230.0 });
-        u64 time = mat.paint.add(material_node::time(time_node{}), ui::vec2{ .x = 30.0, .y = 380.0 });
+        mat.paint.add(material_node::time(time_node{}), ui::vec2{ .x = 30.0, .y = 380.0 });
         u64 color = mat.paint.add(material_node::color(color_node{}), ui::vec2{ .x = 260.0, .y = 40.0 });
         u64 noise = mat.paint.add(material_node::noise(noise_node{}), ui::vec2{ .x = 260.0, .y = 250.0 });
         u64 mix = mat.paint.add(material_node::mix(mix_node{ .t = 0.35 }), ui::vec2{ .x = 500.0, .y = 110.0 });
@@ -25,8 +25,7 @@ namespace graph {
         u64 noisy = mat.paint.connect(noise, "value", mix, "t").value_or(0);
         _ = mat.paint.connect(mix, "result", out, "base_color");
         mat.paint.add_frame("Base color", ui::rect{ .x = 240.0, .y = 0.0, .width = 240.0, .height = 400.0 }, 0xe5484d);
-        // Time isn't used yet: collapsed. The noise goes into the mix through a reroute point.
-        _ = mat.paint.view.collapsed.insert(time, true);
+        // The noise goes into the mix through a reroute point.
         for (usize k : 0..mat.paint.links.length()) {
             if (mat.paint.links[k].id == noisy) {
                 mat.paint.links[k].via.push(ui::vec2{ .x = 465.0, .y = 330.0 });
@@ -48,20 +47,29 @@ namespace graph {
         };
     }
 
+    // The paint's node graph saved in `file`, or why it can't be read.
+    private std::result<nodes::graph<material_node>, std::string> load_paint(std::str file) {
+        std::string text = match (std::filesystem::read_text(std::filesystem::path::from(file))) {
+            std::ok(t) => move t,
+            std::error(why) => { return std::error(std::format(f"{file}: {why}")); },
+        };
+        return nodes::graph<material_node>::from_text(text.as_str());
+    }
+
     void edit(mut im::scope& s, mut material& mat) {
         mut bool changed = false;
         {
             mut im::scope bar = s.row();
             node_style chosen = mat.style_choice;
             mut node_style picked = chosen;
-            _ = bar.width(ui::px(330.0)).segmented("", mut picked);
+            bar.width(ui::px(330.0)).segmented("", mut picked);
             if (picked != chosen) {
                 use_style(mut mat, picked);
             }
             bar.bar_separator();
-            _ = bar.width(ui::px(190.0)).segmented("", mut mat.paint.view.look.link.shape);
-            _ = bar.chip("Round", mut mat.paint.view.look.link.round_corners);
-            _ = bar.width(ui::px(140.0)).slider("", mut mat.paint.view.look.link.corner_radius, 0.0, 40.0);
+            bar.width(ui::px(190.0)).segmented("", mut mat.paint.view.look.link.shape);
+            bar.chip("Round", mut mat.paint.view.look.link.round_corners);
+            bar.width(ui::px(140.0)).slider("", mut mat.paint.view.look.link.corner_radius, 0.0, 40.0);
             bar.bar_separator();
             {
                 // Lining up the selected nodes (two or more).
@@ -86,13 +94,13 @@ namespace graph {
                 changed = true;
             }
             if (bar.icon_button(ui::icon::save, "Save to car_paint.graph")) {
-                mat.status = match (mat.paint.save(file_name)) {
+                mat.status = match (std::filesystem::write_text(std::filesystem::path::from(file_name), mat.paint.to_text().as_str())) {
                     std::ok(_) => std::format(f"saved {file_name}"),
-                    std::error(why) => move why,
+                    std::error(why) => std::format(f"{file_name}: {why}"),
                 };
             }
             if (bar.icon_button(ui::icon::folder, "Load car_paint.graph")) {
-                match (nodes::graph<material_node>::load(file_name)) {
+                match (load_paint(file_name)) {
                     std::ok(loaded) => {
                         mut nodes::graph<material_node> fresh = move loaded;
                         fresh.view = std::take(mut mat.paint.view);

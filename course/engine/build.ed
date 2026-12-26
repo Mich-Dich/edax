@@ -1,0 +1,19 @@
+import std;
+
+// Builds one program of the engine track with Gluttony's modules compiled in, so it runs without a window and without
+// the engine's plugins. From the repository root:
+//
+//   edaxc run --root=course/engine --out-dir=build/course -Dprogram=01-scripts/examples/spinner.ed app
+//
+// `python3 course/check.py e1` does the same with your exercise.
+
+namespace build {
+    compile_time void build(mut std::build::graph& graph) {
+        std::static_str core = graph.option<std::static_str>("engine", "../../../Gluttony/core", "the engine's core folder (Gluttony/core)");
+        std::static_str program = graph.option<std::static_str>("program", "01-scripts/exercise.ed", "the lesson's program to build");
+
+        std::build::project engine = graph.dependency(std::build::local{ .path = core });
+        std::build::target app = graph.add_executable(std::build::edax_target{ .name = "app", .root = program, .modules = "module" });
+        graph.import_modules(app, engine, "engine");
+    }
+}

@@ -1,0 +1,56 @@
+// The height of the sea at many points, worked out in chunks on a thread pool: what floating bodies ask a sea for
+// (Gluttony's plugin/water, buoyancy). The sum of the lift is the same with any number of threads.
+import std;
+namespace m = std::math;
+
+struct wave {
+    m::vec2 way = default;          // where it runs, times its wave number
+    f32 height = 0.0;
+    f32 speed = 0.0;
+}
+
+f32 sea_at(std::span<wave> waves, m::vec2 at, f32 seconds) {
+    mut f32 h = 0.0;
+    for (wave& w : waves) { h += w.height * (m::dot(w.way, at) - w.speed * seconds).sin(); }
+    return h;
+}
+
+struct sensor {
+    m::vec2 at = default;
+    f32 bottom = 0.0;               // its height in the world
+    f32 under = 0.0;                // how deep it is under water
+}
+
+i32 main() {
+    std::array<wave, 3> waves = [
+        wave{ .way = m::vec2{ .x = 0.10, .y = 0.02 }, .height = 1.2, .speed = 1.0 },
+        wave{ .way = m::vec2{ .x = 0.31, .y = -0.12 }, .height = 0.4, .speed = 1.8 },
+        wave{ .way = m::vec2{ .x = -0.7, .y = 0.9 }, .height = 0.1, .speed = 3.3 },
+    ];
+    mut std::darray<sensor> sensors = default;
+    for (u16 i : 0..10000) {
+        sensors.push(sensor{ .at = m::vec2{ .x = cast<f32>(i % 100), .y = cast<f32>(i / 100) }, .bottom = -0.5 });
+    }
+
+    mut std::array<f32, 2> lifts = default;
+    std::array<usize, 2> threads = [1, 4];
+    for (usize run : 0..2) {
+        std::thread_pool workers = std::thread_pool::make(std::thread_pool::options{ .threads = threads[run] });
+        workers.for_chunks(sensors.as_mut_span(), 512, [&waves](std::span<mut sensor> chunk) {
+            for (mut sensor& s : chunk) { s.under = (sea_at(waves.as_span(), s.at, 2.5) - s.bottom).max(0.0); }
+        });
+        lifts[run] = workers.reduce_chunks(sensors.as_span(), 512, 0.0f32,
+            [](std::span<sensor> chunk) {
+                mut f32 sum = 0.0;
+                for (sensor& s : chunk) { sum += s.under; }
+                return sum;
+            }, [](f32 a, f32 b) { return a + b; });
+    }
+    mut u32 wet = 0;
+    for (sensor& s : sensors) { if (s.under > 0.0) { wet += 1; } }
+    std::println(f"{wet} of {sensors.length()} sensors are under water");
+    std::println(f"the same lift on 1 and on 4 threads: {lifts[0] == lifts[1]}");
+    return 0;
+}
+//> 6626 of 10000 sensors are under water
+//> the same lift on 1 and on 4 threads: true

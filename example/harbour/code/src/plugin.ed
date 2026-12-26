@@ -1,0 +1,68 @@
+import std;
+import engine::plugin_system::i_plugin;
+import engine::script::script;
+import engine::script::c_api;
+import engine::procmesh::recipe;
+import scripts;
+
+
+
+// FORWARD DECLARATIONS ================================================================================================
+
+// The game plugin: registers every script class of the game code (Edax classes with @GLT::script::behaviour, C and C++
+// classes made with GLT_SCRIPT_CLASS / GLT_SCRIPT) so entities can attach them, and every procedural mesh generator
+// (structs with @GLT::procmesh::generator) so .gpmesh assets can use them. The engine runs them; building the code
+// again reloads it, and the scripts keep their @persist fields. `scripts` imports every module of src/ (the editor
+// writes it before each build), so register_all sees their classes
+
+namespace game {
+
+    // CONSTANTS =======================================================================================================
+
+    @std::plugin_export
+    compile_time GLT::api::plugin_info info = GLT::api::plugin_info{
+        .name = "game",
+        .display_name = "Game code",
+        .description = "The scripts of this project",
+        .category = "game",
+        .version = std::version{ .major = 0, .minor = 1 },
+        .load_phase = GLT::api::phase::application_init,
+        .ticks = false,
+        .dependencies = [],
+        .target = "",
+    };
+
+    // FUNCTION DECLARATION ============================================================================================
+
+    // The classes of the C and C++ scripts (core/c/script_runtime.c)
+    extern(std::build::language::c) {
+        std::raw_ptr<u8> glt_script_classes(std::raw_ptr<mut u32> count);
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    @std::plugin_entry
+    class game_entry : GLT::api::module {
+
+        static game_entry make() { return game_entry{}; }
+
+
+        void on_activate(mut GLT::api::lifecycle_context& ctx) mut override {
+
+            GLT::script::register_all(mut ctx.services.scripts);
+            GLT::procmesh::register_all(mut ctx.services.generators);
+            unsafe {
+                std::raw_ptr<mut u32> count = std::raw::allocate<u32>(1);
+                std::raw_ptr<u8> list = glt_script_classes(count);
+                GLT::script::register_c_classes(mut ctx.services.scripts, list, *count);
+                std::raw::free(count);
+            }
+        }
+
+
+        void on_deactivate(mut GLT::api::lifecycle_context& ctx) mut override { }
+
+        void on_update(mut GLT::api::update_context& ctx) mut override { }
+    }
+
+}

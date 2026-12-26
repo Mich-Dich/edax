@@ -1,0 +1,18 @@
+// The engine: its modules, one session, and the pass that runs them.
+import std;
+import mini_engine::module;
+
+namespace mini {
+    class engine {
+        static engine make();
+
+        // Adds a module. A second one for a target that is filled is refused
+        std::result<void, std::string> add(std::unique_ptr<mini::module> m) mut;
+
+        // Starts the modules and runs passes of `seconds` until something asks to quit, `most` at most; how many ran
+        u64 run(f32 seconds, u64 most) mut;
+
+        // The session's entities, to put something into it before it runs
+        mut std::ecs::world& world() mut;
+    }
+}

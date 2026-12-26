@@ -12,14 +12,14 @@ Examples are in [`examples/`](examples); `python3 course/check.py s4 --examples`
 
 ## 1. Reading text without copying
 
-Every method of `std::str` works on `std::string` and literals too (they convert for free), and none of them allocates except `split`, which returns a darray of views.
+Every method of `std::str` works on `std::string` and literals too (they convert for free), and none of them allocates except `split`, which returns a darray of views, and `replace(from, to)`, which makes a new `std::string`.
 
 | Method | Gives |
 |---|---|
 | `length()`, `is_empty()` | length in **bytes** |
 | `trim()` | a `std::str` without the surrounding whitespace |
-| `starts_with(s)`, `ends_with(s)`, `contains(s)` | `bool` |
-| `find(s)` | `std::option<usize>`: the byte offset of the first match |
+| `starts_with(s)`, `ends_with(s)`, `contains(s)`, `count(s)` | `bool`, and how often it occurs |
+| `find(s)`, `rfind(s)` | `std::option<usize>`: the byte offset of the first and of the last match |
 | `slice(from, to)` | the bytes `from..to` as a `std::str`; panics out of range or inside a UTF-8 character |
 | `split(c)` | `std::darray<std::str>`: views between the separators |
 | `parse<T>()` | `std::option<T>` for numbers and `bool` |
@@ -47,6 +47,7 @@ Example: [`str_methods.ed`](examples/str_methods.ed).
 | `std::string::from(s)` | a new string from any text (allocates, unless it fits in 23 bytes) |
 | `std::string::with_capacity(n)`, `reserve(n) mut`, `capacity()` | room before you write |
 | `push_str(s) mut`, `push(c) mut` | append text, append one `char` |
+| `std::join(parts, ", ")` | the texts of a span with a separator between them |
 | `clear() mut`, `clone()` | |
 | `std::format(f"...")` | a new `std::string` from an f-string |
 
@@ -58,18 +59,19 @@ Example: [`building.ed`](examples/building.ed), [`err_text.ed`](examples/err_tex
 
 ## 3. Format specs
 
-A hole is `{expression}` or `{expression:spec}`. The spec is `[<>^][+][width][.precision][x|X|b|o]`, checked at compile time against the value's type:
+A hole is `{expression}` or `{expression:spec}`. The spec is `[<>^][+][0][width][.precision][x|X|b|o]`, checked at compile time against the value's type:
 
 | Spec | Means | `255` / `3.14159` |
 |---|---|---|
 | `<6`, `>6`, `^7` | left, right, centre in that many columns | `[255   ]`, `[   255]`, `[  255  ]` |
 | `.3` | decimals (floats) | `3.142` |
+| `08`, `08.2` | zeros in front, up to that many columns | `00000255`, `00003.14` |
 | `>8.2` | combined | `[    3.14]` |
 | `x`, `X`, `b`, `o` | hex, upper hex, binary, octal (integers) | `ff`, `FF`, `11111111`, `377` |
 | `+` | always a sign | `+255` |
 | `{{`, `}}` | literal braces | |
 
-Not there, coming from C++/Python: a **fill character** (`{:-<31}` is `error[E2030]: invalid format spec`) and **zero padding** (`{x:06}` is read as width 6, padded with spaces). Pad by hand where you need it.
+Not there, coming from C++/Python: a **fill character** other than a space or a leading zero (`{:-<31}` is `error[E2030]: invalid format spec`). Pad by hand where you need one.
 
 A hole may hold string and char literals (`{"total":>8}`), which is how a table header lines up with its rows.
 
@@ -99,7 +101,7 @@ For a debug-style `point { x: 1.5, y: -2.0 }`, put `@std::derive::formattable` o
 
 Example: [`formattable.ed`](examples/formattable.ed).
 
-## 5. What an f-string is
+## 5. F-strings as values
 
 `f"..."` doesn't build a string. It makes a **`std::format_args`**: a small view of the holes, formatted by whoever receives it. Consequences:
 
@@ -120,6 +122,14 @@ Example: [`lazy.ed`](examples/lazy.ed).
 
 ---
 
+## In the engine
+
+[`core/src/loading/report.ed`](https://github.com/Mich-Dich/Gluttony/blob/main/core/src/loading/report.ed) writes how long each loading step took, one `name = seconds` a line, and reads it back at the next start to say how far the load is. Lines that don't read are skipped: a broken cache file must never stop a start.
+
+Example: [`engine_step_times.ed`](examples/engine_step_times.ed).
+
+---
+
 ## C++ → Edax at a glance
 
 | C++ | Edax |
@@ -129,7 +139,7 @@ Example: [`lazy.ed`](examples/lazy.ed).
 | `std::from_chars` / `std::stoi` | `s.parse<i32>()` |
 | `a + b` on strings | `std::format(f"{a}{b}")` or `push_str` |
 | `std::format("{:>8.2f}", x)` | `f"{x:>8.2}"` |
-| `std::format("{:06}", x)` | pad by hand |
+| `std::format("{:06}", x)` | `f"{x:06}"` |
 | `std::formatter<T>` specialization | a `void format(mut std::formatter& out)` method |
 | `std::cerr <<` | `std::eprintln(f"...")` |
 
@@ -177,7 +187,7 @@ Header: `f"{"item":<10} {"qty":>3} {"price":>7} {"total":>8}"`. Rows: the same s
 4. Write `std::println(f"{lines}")`.
 
 <details>
-<summary>What happens</summary>
+<summary>Answers</summary>
 
 1. `error[E5011]`: the field `name` is a `std::str`, so the struct must be a `view struct`.
 2. It compiles and prints the same: alignment and width are applied around your `format`; the precision is yours to read with `out.spec()`, and `money` ignores it.
@@ -189,7 +199,7 @@ Header: `f"{"item":<10} {"qty":>3} {"price":>7} {"total":>8}"`. Rows: the same s
 
 - `std::str` methods cut and search without copying; results are views of the input; `find` and `parse` give options.
 - Build with `std::string` (`with_capacity`, `push_str`) or `std::format`; there's no `+`.
-- Specs: align, width, precision, radix, sign; no fill character, no zero padding.
+- Specs: align, width, zeros in front, precision, radix, sign; no other fill character.
 - `void format(mut std::formatter& out)` makes a type printable; the formatter aligns it.
 - An f-string is a lazy, non-allocating view; unformatted holes never run.
 

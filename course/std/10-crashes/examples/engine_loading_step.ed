@@ -1,0 +1,41 @@
+// A crash report that names what the engine was doing: the hook reads the current loading step.
+//! panic: index 9 out of bounds (length 3)
+import std;
+
+struct progress {
+    std::static_str step = "nothing";
+    u32 done = 0;
+}
+
+singleton std::mutex<progress> loading = std::mutex<progress>::make(progress{});      // made before main (language lesson 13)
+
+void step(std::static_str name) {
+    mut std::mutex_guard<progress> p = loading.lock();
+    p->step = name;
+    p->done += 1;
+}
+
+void report(std::panic_info& info) {
+    std::println(f"crash in thread '{info.thread_name}'");
+    // try_lock: the panic may have come while the lock was held, and waiting for it would hang
+    match (loading.try_lock()) {
+        std::some(p) => std::println(f"while loading: {p->step} (step {p->done})"),
+        std::none => std::println("while a loading step was being told"),
+    }
+    std::println(f"at {info.where.file_name}:{info.where.line}");
+}
+
+i32 main() {
+    std::thread::set_current_name("main");
+    std::set_panic_hook([](std::panic_info& info) { report(info); });
+    step("plugins");
+    step("world regions");
+    std::array<u32, 3> regions = [4, 8, 15];
+    mut usize wanted = 3;
+    wanted *= 3;
+    std::println(f"region {regions[wanted]}");
+    return 0;
+}
+//> crash in thread 'main'
+//> while loading: world regions (step 2)
+//> at engine_loading_step.ed:36

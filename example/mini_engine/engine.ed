@@ -1,0 +1,66 @@
+import std;
+import mini_engine::module;
+
+namespace mini {
+    class engine {
+        static engine make() {
+            mut engine e = engine{ .session = std::ecs::world::make(), .router = std::event::router::make() };
+            e.session.set_resource(mini::clock{});
+            e.session.set_resource(mini::sea{});
+            return e;
+        }
+
+        std::result<void, std::string> add(std::unique_ptr<mini::module> m) mut {
+            mini::module_info info = m->info();
+            for (std::unique_ptr<mini::module>& other : modules) {
+                if (info.target != mini::target::none && other->info().target == info.target) {
+                    return std::error(std::format(f"{info.name} and {other->info().name} both want to be the {info.target}"));
+                }
+            }
+            mut usize at = 0;
+            while (at < modules.length() && modules[at]->info().order <= info.order) { at += 1; }
+            modules.insert(at, move m);
+            return std::ok();
+        }
+
+        u64 run(f32 seconds, u64 most) mut {
+            mut std::event::inbox<mini::quit_requested> quits =
+                router.claim<mini::quit_requested>(std::event::inbox_options{}).expect("the engine's own request");
+            each_module([](mut mini::module& m, mut mini::context& ctx) { m.on_start(mut ctx); });
+            mut u64 passes = 0;
+            mut bool running = true;
+            while (running && passes < most) {
+                {
+                    mut mini::clock& c = session.resource_mut<mini::clock>();
+                    c.delta = seconds;
+                    c.elapsed += cast<f64>(seconds);
+                    c.pass = passes;
+                }
+                router.deliver();                       // one moment for everything that was posted
+                each_module([](mut mini::module& m, mut mini::context& ctx) { m.on_update(mut ctx); });
+                session.update();
+                passes += 1;
+                for (mini::quit_requested q : quits) {
+                    std::println(f"quit: {q.reason}");
+                    running = false;
+                }
+            }
+            each_module([](mut mini::module& m, mut mini::context& ctx) { m.on_stop(mut ctx); });
+            return passes;
+        }
+
+        mut std::ecs::world& world() mut { return session; }
+
+        std::darray<std::unique_ptr<mini::module>> modules = default;
+        std::ecs::world session;
+        std::event::router router;
+
+        template<type F>
+        void each_module(F hook) mut {
+            for (mut std::unique_ptr<mini::module>& m : modules) {
+                mut mini::context ctx = mini::context{ .world = session, .events = router };
+                hook(mut *m, mut ctx);
+            }
+        }
+    }
+}

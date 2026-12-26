@@ -10,7 +10,7 @@ Examples are in [`examples/`](examples); `python3 course/check.py 12 --examples`
 
 ---
 
-## 1. Why the defaults are already fast
+## 1. Fast by default
 
 - **No aliasing between parameters.** A `mut T&` is the only way to its object (lesson 2), so the compiler marks every mutable reference parameter `noalias` for LLVM, like C's `restrict` on every pointer. Separate fields are separate places, so `integrate(mut p.x, mut p.y, ...)` hands out four columns of one struct at once, each known not to overlap the others.
 - **Moves are `memcpy`.** A `darray` grows by copying bytes, with no per-element move constructor calls.
@@ -60,7 +60,7 @@ void add_into(mut std::darray<f32>& out, std::darray<f32>& a, std::darray<f32>& 
 
   This error comes from code generation, so `edaxc check` doesn't report it: build or run.
 
-### Seeing what the compiler does
+### Tools that show the compiler's work
 
 | Command | Shows |
 |---|---|
@@ -119,7 +119,15 @@ g.reload(dir / "game.so")?;             // the new build of the same plugin, sta
 
 - `load` checks the interface (a hash of it) and the compiler version: a mismatch is an error value, never a crash at the first call.
 - On `reload`, a field whose type changed refuses the reload (`state_changed`), and the old build stays loaded.
-- `std::filesystem::watch(dir)` tells you when to rebuild. The project in `tests/action/build/reload_project` is a complete example.
+- `std::filesystem::watch(dir)` tells you when to rebuild. The project in `tests/action/build/reload_project` is a complete example, and [`example/harbour`](../../example/harbour/README.md) is a game plugin that Gluttony reloads while it runs.
+
+---
+
+## In the engine
+
+A renderer asks for every object of a frame whether the camera can see it. Kept as columns (all x, all y, all z, all radii) the test runs on eight objects at once, and the masked last block takes care of the rest.
+
+Example: [`engine_frustum_cull.ed`](examples/engine_frustum_cull.ed).
 
 ---
 
@@ -150,7 +158,7 @@ first particle at (2.000, 0.002)
 Then run it with `--mode=release` as well. The output must be the same.
 
 <details>
-<summary>Hint 1: which checks survive, and why</summary>
+<summary>Hint 1: the checks that survive</summary>
 
 Run `build/compiler/edaxc explain-checks course/12-performance/exercise.ed`. The loop runs `i` over `0..x.length()`, so `x[i]` is proven. `y`, `vx` and `vy` could be shorter than `x` as far as the optimizer knows.
 </details>
@@ -177,7 +185,7 @@ Section 3's `dot`, twice in one loop: `sum = a.mul_add(a, b.mul_add(b, sum));` w
 4. Write `energy` with a plain loop and compare `edaxc simd-report` for both versions.
 
 <details>
-<summary>What happens</summary>
+<summary>Answers</summary>
 
 1. Before: 5 checks kept, 3 of them in `integrate` (the indexes of `y`, `vx`, `vy`). After: the indexes in `integrate` are all removed, and the only checks kept there are your three `std::assume`s, which run once per call.
 2. `error[E5020]: 'p.x' is passed as a mutable reference and also as another argument`. That rule is what lets the compiler mark the four columns `noalias`.
@@ -192,4 +200,4 @@ Section 3's `dot`, twice in one loop: `sum = a.mul_add(a, b.mul_add(b, sum));` w
 - `f32x8` and friends with `std::simd::blocks<N>` for SIMD on any CPU level.
 - Plugins load with a checked interface, and reload with their state.
 
-That's the language course. Next comes the [standard-library track](../std/README.md). The full reference is [`docs/design/`](../../docs/design/README.md), and [`ERRORS.md`](../ERRORS.md) collects the errors you met along the way.
+Next: [lesson 13](../13-generators-and-singletons/README.md), generators, resumable functions and singletons.

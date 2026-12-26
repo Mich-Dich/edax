@@ -1,0 +1,79 @@
+// Scripts that know each other only by messages, a call by name and the board.
+import std;
+import engine::script::script;
+import stage;
+
+@GLT::script::message_type{ .name = "hit" }
+struct hit { f32 damage = 0.0; std::ecs::entity by = std::ecs::entity::null(); }
+
+@GLT::script::message_type{ .name = "repair" }
+struct repair { f32 amount = 0.0; }
+
+@GLT::script::message_type{ .name = "repaired" }
+struct repaired { f32 hull = 0.0; }
+
+@GLT::script::behaviour
+class hull : GLT::script::script {
+    @GLT::script::editable
+    f32 strength = 100.0;
+
+    void on_message(mut GLT::script::context& ctx, GLT::script::message& m) mut override {
+        if (m.as<hit>() is std::some(h)) {
+            strength -= h.damage;
+            ctx.set_value(ctx.self, "hull", cast<f64>(strength));           // for whoever wants to show it
+        }
+    }
+
+    @GLT::script::callable
+    void mend(mut GLT::script::context& ctx, mut GLT::script::call& c) mut {
+        if (c.args_as<repair>() is std::some(r)) {
+            strength = (strength + r.amount).min(100.0);
+            c.answer(repaired{ .hull = strength });
+        }
+    }
+}
+
+@GLT::script::behaviour
+class rock : GLT::script::script {
+    void on_contact(mut GLT::script::context& ctx, GLT::script::contact& c) mut override {
+        if (c.began) { ctx.send(c.other, hit{ .damage = 40.0, .by = ctx.self }); }          // arrives in the next pass
+    }
+}
+
+@GLT::script::behaviour
+class shipyard : GLT::script::script {
+    @GLT::script::editable
+    GLT::script::ref<hull> customer = default;
+
+    void on_update(mut GLT::script::context& ctx, f32 seconds) mut override {
+        std::option<f64> shown = ctx.get_value<f64>(customer.entity, "hull");
+        if (shown.is_none()) { return; }
+        std::println(f"the board says {shown.value_or(0.0):.0}");
+        if (customer.get(mut ctx) is std::some(h)) { std::println(f"the script says {h.strength:.0}"); }
+        if (ctx.call(customer.entity, "hull", "mend", repair{ .amount = 25.0 }) is std::some(reply)) {
+            if (reply.as<repaired>() is std::some(r)) { std::println(f"mended to {r.hull:.0}"); }
+        }
+        ctx.sleep();
+    }
+}
+
+i32 main() {
+    mut stage::scene s = stage::scene::make();
+    GLT::script::register_all(mut s.scripts);
+    std::ecs::entity boat = s.add("boat", std::math::vec3{});
+    s.attach(boat, "hull");
+    std::ecs::entity reef = s.add("reef", std::math::vec3{ .x = 3.0 });
+    s.attach(reef, "rock");
+    std::ecs::entity yard = s.add("yard", std::math::vec3{ .x = 90.0 });
+    s.attach(yard, "shipyard");
+    s.set(yard, "shipyard", "customer", GLT::script::ref<hull>{ .entity = boat });
+
+    s.run(2, 0.1);
+    s.touch(boat, reef);
+    s.run(3, 0.1);
+    s.end();
+    return 0;
+}
+//> the board says 60
+//> the script says 60
+//> mended to 85

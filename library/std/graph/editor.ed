@@ -1211,6 +1211,13 @@ namespace std::graph::editor {
                 bar.text(f"{c.findings.length()} problem{if (c.findings.length() == 1) { "" } else { "s" }}");
                 bar.tooltip("Pick a node to see what's wrong with it (the Details panel lists them all while nothing is picked)");
             }
+            if (lib.rules.steps && bar.icon_button(std::ui::icon::layout, "Tidy up: a line for each thing the graph does, its steps from left to right, values under the step that uses them")) {
+                std::graph::editor::remember(mut c, doc, "");
+                std::graph::tidy(mut doc, lib, std::graph::tidy_look{});
+                c.view.selected.clear();                                // the whole graph in sight, not only the picked node
+                c.view.fit_next = true;
+                changed = true;
+            }
             if (bar.icon_button(std::ui::icon::undo, "Undo the last edit of the graph")) { changed = std::graph::editor::undo(mut c, mut doc, true) || changed; }
             if (bar.icon_button(std::ui::icon::redo, "Redo")) { changed = std::graph::editor::undo(mut c, mut doc, false) || changed; }
         }

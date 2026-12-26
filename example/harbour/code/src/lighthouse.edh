@@ -1,0 +1,23 @@
+
+import std;
+import engine::script::script;
+
+
+
+namespace game {
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // Turns its entity around the y axis: put it on the lamp, a child of the tower, with a spot light under it
+    @GLT::script::behaviour
+    class lighthouse : GLT::script::script {
+
+        void on_update(mut GLT::script::context& ctx, f32 seconds) mut override;
+
+        @GLT::script::editable{ .min = 0.0, .max = 60.0, .step = 0.5, .tooltip = "Turns a minute" }
+        f32                                         turns_per_minute = 6.0;
+        @GLT::script::persist
+        f32                                         angle = 0.0;            // degrees
+    }
+
+}

@@ -2,7 +2,7 @@
 
 In C++, logging is a library decision (spdlog, glog, your own) and its cost is a guess: does a disabled `LOG_DEBUG << expensive()` still call `expensive()`? `std::log` answers those questions in the language's terms. A log call is an ordinary function call. Whether it **exists** is decided at compile time, per function, type, file and build target, and a removed call leaves no code at all. Calls that exist are filtered at run time with one atomic load, and their f-string holes run only if the message is actually written. One thread owns all the outputs, so sinks never need locks.
 
-**You will learn:** the levels, a session and its sinks (console, file, memory), patterns, compile-time levels with `@std::log::level_override`, `validate` and `assert`, live status lines, and what happens to the log on a panic.
+**You will learn:** the levels, a session and its sinks (console, file, memory), patterns, compile-time levels with `@std::log::level_override`, `validate` and `ensure`, live status lines, and what happens to the log on a panic.
 
 **You will build:** the logging of an asset importer, with a console and a "problems panel" (`exercise.ed`).
 
@@ -30,13 +30,13 @@ std::log::info(f"loaded {count} meshes in {elapsed.as_milliseconds()} ms");
 
 ```edax
 mut std::log::session logs = std::log::start(std::log::options{});
-_ = logs.add(std::log::console::make(), std::log::sink_options{
+logs.add(std::log::console::make(), std::log::sink_options{
     .min_level = std::log::level::debug,
     .pattern   = std::log::pattern::from("{level:<5} {file_name}:{line} {message}"),
 });
 ```
 
-- `start` launches **one thread**, named `log`, which owns every sink. A log call formats its message on the calling thread and queues it; the log thread renders and writes. Sinks need no locks, and slow output never blocks the caller (unless the queue is full: `when_full::wait`, the default, or `drop`).
+- `start` launches **one thread**, named `log`, which owns every sink. A log call puts its record into a queue; the log thread renders and writes. Sinks need no locks, and slow output never blocks the caller (unless the queue is full: `when_full::wait`, the default, or `drop`).
 - Each sink has its own **minimum level**, **pattern**, filter and colours, so each sink is a channel: a console from `info`, a file with everything, a panel with only problems.
 - `logs.flush()` returns once everything sent before it is written. **Destroying the session** writes the rest, flushes, and joins the log thread: shutdown happens exactly once, at the end of the session's scope.
 - Because writing is asynchronous, a `std::println` right after a log call can come out first. Flush before printing directly to the same stream.
@@ -64,7 +64,7 @@ Ready-made: `std::log::patterns::minimal` (`INFO  loaded 12 meshes`), `standard`
 
 Example: [`err_logging.ed`](examples/err_logging.ed).
 
-## 4. Which calls exist: compile-time levels
+## 4. Compile-time levels
 
 Every call has a compile-time level; a call below it is **removed** (no code, no string in the binary, holes never evaluated). The most specific setting wins:
 
@@ -82,7 +82,7 @@ So a chatty subsystem can be silenced at compile time without touching its code 
 
 Then, at run time, each sink's minimum filters what exists; the lowest of them is one `std::atomic<u8>`, so a filtered call costs one load and one branch.
 
-## 5. `validate` and `assert`
+## 5. `validate` and `ensure`
 
 | | `std::log::validate` | `std::log::ensure` | `run_time check` |
 |---|---|---|---|
@@ -118,6 +118,14 @@ On a terminal, the line at the bottom is redrawn in place (rate-limited, never f
 ## 7. On a panic
 
 `start` installs the panic hook (next lesson): on a panic in any thread, the hook logs the panic message as a `fatal` record, makes the log thread write and flush everything queued, and only then lets the runtime print the panic and end the process. The last lines before a crash are therefore never lost in a queue.
+
+---
+
+## In the engine
+
+`event_sink` in [`core/src/util/logging.ed`](https://github.com/Mich-Dich/Gluttony/blob/main/core/src/util/logging.ed) is a sink of the engine's own: it posts each record as an event. The editor's console drains them on the main thread, at a moment of its choosing, and the log thread never touches the UI.
+
+Example: [`engine_event_sink.ed`](examples/engine_event_sink.ed).
 
 ---
 
@@ -178,7 +186,7 @@ problems panel (2):
 4. Write `std::log::info("done\n");`.
 
 <details>
-<summary>What happens</summary>
+<summary>Answers</summary>
 
 1. Colours are off (`make_with(colors::off)`), but the status line now appears and is rewritten in place while the assets are imported, and the `ERROR` line shows up among the others (stderr and stdout share the terminal).
 2. Five `DEBUG checking ...` lines appear: the calls exist again.
@@ -190,7 +198,7 @@ problems panel (2):
 
 - Log calls are function calls; compile-time levels decide whether they exist at all.
 - One session, one log thread, many sinks; each sink has its level, pattern and colours.
-- Patterns are checked at compile time; `validate` and `assert` log and return; `status` draws live lines only where it can.
+- Patterns are checked at compile time; `validate` and `ensure` log and return; `status` draws live lines only where it can.
 - On a panic, the log is flushed before the process ends.
 
 Next: [std lesson 10](../10-crashes/README.md), panics and crash handling.

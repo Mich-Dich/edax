@@ -1,0 +1,13 @@
+// A component is asked for by reference. The message comes from the library's own check.
+//! build error: E4210
+import std;
+namespace ecs = std::ecs;
+
+struct position { f32 x = 0.0; }
+
+i32 main() {
+    mut ecs::world w = ecs::world::make();
+    w.spawn(position{});
+    w.each([](position p) { });
+    return 0;
+}

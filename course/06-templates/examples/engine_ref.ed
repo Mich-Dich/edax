@@ -1,0 +1,55 @@
+// A typed handle, reduced from Gluttony's GLT::script::ref<T> (core/src/script/script.edh): an id that knows which
+// type it leads to, and a message packer that refuses what isn't plain data.
+import std;
+
+type object_id = u32;
+
+template<type T>
+struct ref {
+    object_id id = 0;                   // 0: none
+
+    bool is_set() { return id != 0; }
+
+    std::option<T&> get(pool<T>& from) {
+        if (!is_set() || cast<usize>(id) > from.items.length()) { return std::none; }
+        return std::some(from.items[cast<usize>(id) - 1]);
+    }
+}
+
+template<type T>
+struct pool {
+    std::darray<T> items = default;
+
+    ref<T> add(T item) mut {
+        items.push(move item);
+        return ref<T>{ .id = cast::truncate<u32>(items.length()) };
+    }
+}
+
+struct lamp { f32 power = 0.0; }
+struct door { bool open = false; }
+
+// The bytes a message of type T takes between two scripts
+template<type T : std::plain_bits>
+usize message_bytes(T& value) {
+    return std::size_of<T>();
+}
+
+i32 main() {
+    mut pool<lamp> lamps = default;
+    mut pool<door> doors = default;
+    ref<lamp> beacon = lamps.add(lamp{ .power = 60.0 });
+    ref<door> hatch = doors.add(door{ .open = true });
+    ref<lamp> nowhere = default;
+
+    if (beacon.get(lamps) is std::some(l)) { std::println(f"the beacon has {l.power:.0} W"); }
+    if (hatch.get(doors) is std::some(d)) { std::println(f"the hatch is open: {d.open}"); }
+    std::println(f"nowhere leads to a lamp: {nowhere.get(lamps).is_some()}");
+    std::println(f"a ref is {std::size_of<ref<lamp>>()} bytes, a lamp message {message_bytes(lamps.items[0])}");
+    // beacon.get(doors) doesn't compile: a ref<lamp> asks for a pool<lamp>
+    return 0;
+}
+//> the beacon has 60 W
+//> the hatch is open: true
+//> nowhere leads to a lamp: false
+//> a ref is 4 bytes, a lamp message 4

@@ -1,0 +1,73 @@
+// An extension of the engine: a component the Inspector shows, a resource for each session, and work in every pass.
+import std;
+import engine::plugin_system::i_plugin;
+import engine::game::services;
+import engine::inspect::registry;
+import stage;
+
+@std::ecs::tracked
+@std::ecs::persist{ .name = "course.tide" }
+struct tide {
+    @std::ui::unit{ .text = "m" }
+    f32 height = 1.5;
+    @std::ui::unit{ .text = "s" }
+    f32 period = 40.0;
+}
+
+@std::ecs::resource
+struct water_level {
+    f64 seconds = 0.0;
+    f32 level = 0.0;
+}
+
+@std::plugin_export
+compile_time GLT::api::plugin_info info = GLT::api::plugin_info{
+    .name = "tide",
+    .display_name = "Tide",
+    .description = "The sea rises and falls",
+    .category = "world",
+    .version = std::version{ .major = 0, .minor = 1 },
+    .load_phase = GLT::api::phase::application_init,
+    .ticks = true,
+    .dependencies = [],
+};
+
+@std::plugin_entry
+class tide_plugin : GLT::api::module {
+    static tide_plugin make() { return tide_plugin{}; }
+
+    void on_activate(mut GLT::api::lifecycle_context& ctx) mut override {
+        GLT::inspect::register_component<tide>(mut ctx.services.inspectors);
+    }
+    void on_deactivate(mut GLT::api::lifecycle_context& ctx) mut override { }
+    void on_update(mut GLT::api::update_context& ctx) mut override { }
+
+    void on_session_start(mut GLT::api::session_context& ctx) mut override {
+        ctx.world.register_component<tide>();           // with the plugin's code: its values come back after a reload
+        ctx.world.set_resource(water_level{});
+    }
+
+    void on_session_update(mut GLT::api::session_context& ctx) mut override {
+        if (!ctx.running) { return; }                   // paused, or an editor's world
+        f32 seconds = ctx.delta_time;
+        ctx.world.each([seconds](tide& t, mut water_level& w) {
+            w.seconds += cast<f64>(seconds);
+            f32 turn = cast::round<f32>(w.seconds) / t.period;
+            w.level = t.height * (turn * std::math::tau).sin();
+        });
+    }
+
+    void on_session_end(mut GLT::api::session_context& ctx) mut override {
+        std::println(f"{info.display_name}: ends at {ctx.world.resource<water_level>().level:.2} m");
+    }
+}
+
+i32 main() {
+    mut stage::scene s = stage::scene::make();
+    mut GLT::game::services services = stage::make_services();
+    s.world.spawn(tide{ .height = 2.0 });
+    mut tide_plugin plugin = tide_plugin::make();
+    s.run_plugin(mut plugin, mut services, 20, 0.5);           // 10 s of a 40 s tide: high water
+    return 0;
+}
+//> Tide: ends at 2.00 m

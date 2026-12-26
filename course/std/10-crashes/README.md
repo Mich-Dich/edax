@@ -34,7 +34,7 @@ That one is an **entry check** (language lesson 8): it's reported at the **calle
 
 Examples: [`panic_message.ed`](examples/panic_message.ed), [`expect.ed`](examples/expect.ed).
 
-## 2. What panics, and what to use instead
+## 2. Panics and their alternatives
 
 | Situation | Tool | On failure |
 |---|---|---|
@@ -110,6 +110,14 @@ std::thread::spawn(std::thread::options{ .name = "loader" }, [move l]() { ... })
 
 ---
 
+## In the engine
+
+A line number says where a program stopped, not what it was busy with. An engine that tells its loading steps to one board can put the current one into the crash report. The hook uses `try_lock`: a panic may come while the lock is held.
+
+Example: [`engine_loading_step.ed`](examples/engine_loading_step.ed).
+
+---
+
 ## C++ → Edax at a glance
 
 | C++ | Edax |
@@ -153,7 +161,7 @@ The process then ends with the panic, as it should. `check.py` compares only std
 <details>
 <summary>Hint 3: installing it, naming the thread</summary>
 
-`_ = std::set_panic_hook([](std::panic_info& info) { report(info); });` and `std::thread::spawn(std::thread::options{ .name = "loader" }, [move l]() { ... })`.
+`std::set_panic_hook([](std::panic_info& info) { report(info); });` and `std::thread::spawn(std::thread::options{ .name = "loader" }, [move l]() { ... })`.
 </details>
 
 ---
@@ -166,7 +174,7 @@ The process then ends with the panic, as it should. `check.py` compares only std
 4. Call `std::panic("inside")` in your hook.
 
 <details>
-<summary>What happens</summary>
+<summary>Answers</summary>
 
 1. `where:  lambda in main`: an entry check is reported in the caller, here the thread's lambda. And `what:` now spans two lines, because the message carries the `note:` about the check.
 2. No: `std::log::start` replaced your hook. Install yours after it and chain (section 3).

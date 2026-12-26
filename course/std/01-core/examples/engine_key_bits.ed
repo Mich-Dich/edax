@@ -1,0 +1,49 @@
+// The keys held in a pass as bits, reduced from Gluttony's core/src/input/runtime (frame_input): 128 keys in two
+// words, and what was pressed or let go worked out for all of them at once.
+import std;
+
+struct key_set {
+    std::array<u64, 2> words = [0, 0];
+
+    void set(u8 key) mut { words[cast<usize>(key / 64)] |= bit<u64>(cast<u32>(key % 64)); }
+    bool has(u8 key) { return words[cast<usize>(key / 64)] & bit<u64>(cast<u32>(key % 64)) != 0; }
+    u32 count() { return std::count_ones(words[0]) + std::count_ones(words[1]); }
+
+    // The keys that are in here and not in `other`
+    key_set without(key_set& other) {
+        return key_set{ .words = [words[0] & ~other.words[0], words[1] & ~other.words[1]] };
+    }
+
+    // The lowest key in the set
+    std::option<u8> first() {
+        for (u8 w : 0..2) {
+            u64 word = words[cast<usize>(w)];
+            if (word != 0) { return std::some(w * 64 + cast::truncate<u8>(std::trailing_zeros(word))); }
+        }
+        return std::none;
+    }
+}
+
+compile_time u8 key_w = 22;
+compile_time u8 key_shift = 100;
+
+i32 main() {
+    mut key_set before = default;
+    before.set(key_w);
+    mut key_set now = default;
+    now.set(key_w);
+    now.set(key_shift);
+
+    key_set pressed = now.without(before);
+    std::println(f"{now.count()} held, {pressed.count()} pressed: key {pressed.first().value_or(255)}");
+    std::println(f"w still held: {now.has(key_w)}, let go: {before.without(now).count()}");
+
+    mut u8 volume = 250;
+    volume = std::saturating_add(volume, 10);                               // a slider stops at its end
+    u32 frame = u32::max;
+    std::println(f"volume {volume}, the frame counter wraps to {frame +% 1}");
+    return 0;
+}
+//> 2 held, 1 pressed: key 100
+//> w still held: true, let go: 0
+//> volume 255, the frame counter wraps to 0

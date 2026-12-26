@@ -1,0 +1,51 @@
+import std;
+
+namespace build {
+
+    // The game code of this project: one plugin, `game`, built into ../build/plugin, where the engine finds it and runs
+    // it with the plugins project.edp names. Scripts in Edax go into src/, in C into c/, in C++ into cpp/. The editor
+    // builds it again when a file here changes and reloads it while the engine runs
+    compile_time void build(mut std::build::graph& graph) {
+
+        // the engine (its modules as `engine::...`, the C and C++ script headers): the editor passes the core of the
+        // engine it runs in as -Dengine=, so the project builds on every machine; by hand without it, the engine this
+        // project was made with
+        std::static_str core_folder = graph.option<std::static_str>("engine", "../../../../Gluttony/core", "the engine's core folder (Gluttony/core)");
+        std::build::project engine = graph.dependency(std::build::local{ .path = core_folder });
+
+        std::build::target game = graph.add_plugin(std::build::edax_target{
+            .name = "game",
+            .root = "src/plugin.ed",
+            .modules = "src"
+        });
+        graph.import_modules(game, engine, "engine");
+        graph.link(game, graph.target_of(engine, "engine"));   // the engine's code and state: in the program that loads the plugin
+        std::build::target runtime = graph.target_of(engine, "script_runtime");
+
+        // C scripts (c/**/*.c)
+        mut bool any_c = false;
+        for (std::build::path f : graph.glob("c/**/*.c")) { any_c = true; }
+        if (any_c) {
+            std::build::target c_scripts = graph.add_c_library(std::build::c_target{ .name = "game_c",
+                .language = std::build::language::c, .standard = std::build::cpp_standard::c17, .whole = true });
+            graph.add_sources(c_scripts, graph.glob("c/**/*.c"));
+            graph.link(c_scripts, runtime);
+            graph.link(game, c_scripts);
+        }
+
+        // C++ scripts (cpp/**/*.cpp)
+        mut bool any_cpp = false;
+        for (std::build::path f : graph.glob("cpp/**/*.cpp")) { any_cpp = true; }
+        if (any_cpp) {
+            std::build::target cpp_scripts = graph.add_c_library(std::build::c_target{ .name = "game_cpp",
+                .language = std::build::language::cpp, .standard = std::build::cpp_standard::cpp17, .whole = true });
+            graph.add_sources(cpp_scripts, graph.glob("cpp/**/*.cpp"));
+            graph.link(cpp_scripts, runtime);
+            graph.link(game, cpp_scripts);
+        }
+        graph.link(game, runtime);
+
+        graph.output_dir("../build/{name}/{mode}");
+        graph.output_dir(game, "../build/plugin");
+    }
+}

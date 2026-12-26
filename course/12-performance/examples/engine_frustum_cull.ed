@@ -1,0 +1,56 @@
+// Culling spheres against a view's planes, eight at a time: the test a renderer runs for every object of a frame.
+// The centres are columns, one per axis, as a renderer keeps them.
+import std;
+
+struct plane {
+    f32 x = 0.0;
+    f32 y = 0.0;
+    f32 z = 0.0;
+    f32 w = 0.0;
+}
+
+struct spheres {
+    std::darray<f32> x = default;
+    std::darray<f32> y = default;
+    std::darray<f32> z = default;
+    std::darray<f32> radius = default;
+
+    void add(f32 px, f32 py, f32 pz, f32 r) mut {
+        x.push(px);
+        y.push(py);
+        z.push(pz);
+        radius.push(r);
+    }
+}
+
+// How far each sphere is inside of all `planes` (below 0: outside of one)
+void inside(std::span<plane> planes, std::span<f32> x, std::span<f32> y, std::span<f32> z, std::span<f32> radius, std::span<mut f32> out) {
+    run_time check (x.length() == out.length() && y.length() == out.length() && z.length() == out.length() && radius.length() == out.length())
+        else "columns of different lengths";
+    for (std::simd::block<8> at : std::simd::blocks<8>(out.length())) {
+        f32x8 cx = x.load(at);
+        f32x8 cy = y.load(at);
+        f32x8 cz = z.load(at);
+        f32x8 r = radius.load(at);
+        mut f32x8 least = f32x8::splat(1000000.0);
+        for (plane& p : planes) {
+            f32x8 d = cx.mul_add(f32x8::splat(p.x), cy.mul_add(f32x8::splat(p.y), cz.mul_add(f32x8::splat(p.z), f32x8::splat(p.w)))) + r;
+            least = least.min(d);
+        }
+        out.store(at, least);
+    }
+}
+
+i32 main() {
+    mut spheres world = default;
+    for (u16 i : 0..21) { world.add(cast<f32>(i) - 10.0, 0.0, -5.0, 0.5); }
+    std::array<plane, 2> view = [plane{ .x = 1.0, .w = 4.0 }, plane{ .x = -1.0, .w = 4.0 }];      // -4 <= x <= 4
+    mut std::darray<f32> depth = default;
+    depth.resize(world.x.length(), 0.0);
+    inside(view.as_span(), world.x.as_span(), world.y.as_span(), world.z.as_span(), world.radius.as_span(), depth.as_mut_span());
+    mut u32 drawn = 0;
+    for (f32 d : depth) { if (d > 0.0) { drawn += 1; } }
+    std::println(f"{drawn} of {depth.length()} spheres are in view");
+    return 0;
+}
+//> 9 of 21 spheres are in view

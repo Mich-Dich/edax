@@ -1,0 +1,8 @@
+import std;
+
+generator<u32> countdown(u32 n) {
+    yield n;
+    for (u32 m : countdown(n - 1)) { yield m; }         //~ error[E4261]
+}
+
+i32 main() { return 0; }

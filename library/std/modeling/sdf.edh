@@ -1,10 +1,10 @@
 // The Edax standard library: module std::modeling::sdf (geometry/modeling.md).
 //
 // Signed distance fields: a shape as the distance from any point to its surface (negative inside), for what a box
-// modeller can't make well: rocks, cliffs, blobs, smooth joins. Shapes are made (sphere, box, capsule, torus,
-// cylinder), combined (union, difference, intersection, each smooth by `smooth` metres), moved, turned and scaled, and
-// roughened by noise; mesh_sdf turns a field into a closed quad mesh (surface nets: a point per grid cell the surface
-// passes, placed where the surface crosses the cell's edges, a quad per crossed edge) with normals from the field.
+// modeller can't make well: rocks, cliffs, blobs, smooth joins. Shapes are made (sphere, ellipsoid, box, capsule, cone,
+// limb, torus, cylinder), combined (union, difference, intersection, each smooth by `smooth` metres), moved, turned and scaled, mirrored,
+// and roughened by noise; mesh_sdf turns a field into a closed quad mesh (surface nets: a point per grid cell the surface
+// passes, moved onto the surface, a quad per crossed edge) with normals from the field.
 //
 //     std::modeling::sdf rock = std::modeling::sdf_combine(std::modeling::sdf_sphere(std::math::vec3::make(0.0, 0.6, 0.0), 1.0),
 //         std::modeling::sdf_box(std::math::vec3::make(0.0, -0.5, 0.0), std::math::vec3::make(2.0, 0.5, 2.0), 0.0),
@@ -23,7 +23,7 @@ namespace std::modeling {
     compile_time std::static_str sdf_name = "sdf";
 
     // The most samples along an axis mesh_sdf takes (a smaller cell is made bigger to fit)
-    compile_time u32 sdf_max_samples = 192;
+    compile_time u32 sdf_max_samples = 384;
 
     // What an op of a field does
     enum sdf_kind : u8 {
@@ -36,6 +36,10 @@ namespace std::modeling {
         begin_move,                                 // translate (3), rotation (quaternion, 4), scale: the ops up to end_move moved
         end_move,
         noise,                                      // amplitude, size, octaves, seed
+        cone,                                       // from (3), to (3), radius at from, radius at to
+        ellipsoid,                                  // center (3), radii (3)
+        limb,                                       // 11 for each place along it: where (3), its side (3), half width, half height, the way of its height (3)
+        begin_mirror,                               // axis (0 x, 1 y, 2 z): the ops up to end_move at both sides of it
     }
 
     // An op of a field and its numbers
@@ -49,11 +53,21 @@ namespace std::modeling {
         std::darray<std::modeling::sdf_op>          ops = default;
     }
 
-    // The shapes: a sphere, a box with its edges rounded by `rounding`, a capsule from `from` to `to`, a torus around Y,
-    // a cylinder along Y with rounded rims
+    // The shapes: a sphere, an ellipsoid (a sphere with a radius of its own along each axis; its distance is a good guess,
+    // exact on its surface), a box with its edges rounded by `rounding`, a capsule from `from` to `to`, a cone between two
+    // points whose ends are round (as a limb: a ball of `radius` at `from` that shrinks or grows to one of `radius_to` at
+    // `to`; 0: it ends in a point), a torus around Y, a cylinder along Y with rounded rims
     std::modeling::sdf sdf_sphere(std::math::vec3 center, f32 radius);
+    std::modeling::sdf sdf_ellipsoid(std::math::vec3 center, std::math::vec3 radii);
     std::modeling::sdf sdf_box(std::math::vec3 center, std::math::vec3 half, f32 rounding);
     std::modeling::sdf sdf_capsule(std::math::vec3 from, std::math::vec3 to, f32 radius);
+    std::modeling::sdf sdf_cone(std::math::vec3 from, std::math::vec3 to, f32 radius, f32 radius_to);
+    // A limb: a round, oval or flat shape along a smooth curve through `points`, for what lives (a body, a leg, a neck, a
+    // fin). `sizes` says how thick it is at each point: half its width, half its height, and how far it is turned around
+    // the curve there (degrees); fewer sizes than points: the last goes on. Its height goes along `up` (as far as the
+    // curve lets it), its width across; its ends are round. A fin is a limb with a small width:
+    // the height of such a flat one is measured straight along `up`, however slanted it runs
+    std::modeling::sdf sdf_limb(std::span<std::math::vec3> points, std::span<std::math::vec3> sizes, std::math::vec3 up);
     std::modeling::sdf sdf_torus(std::math::vec3 center, f32 major, f32 minor);
     std::modeling::sdf sdf_cylinder(std::math::vec3 center, f32 radius, f32 half_height, f32 rounding);
 
@@ -63,6 +77,10 @@ namespace std::modeling {
     // `a` scaled by `scale` (the same on every axis, so it stays a distance), turned (degrees about X, then Y, then Z)
     // and moved by `translate`
     std::modeling::sdf sdf_moved(std::modeling::sdf& a, std::math::vec3 translate, std::math::vec3 rotate, f32 scale);
+
+    // `a` and its mirror image across the plane through the origin that `axis` (0: x, 1: y, 2: z) stands on: only what is on
+    // the axis' positive side counts, a leg made once is there twice
+    std::modeling::sdf sdf_mirrored(std::modeling::sdf& a, u32 axis);
 
     // `a` with its surface pushed in and out by noise of `amplitude` metres, features about `size` metres across
     std::modeling::sdf sdf_noisy(std::modeling::sdf& a, f32 amplitude, f32 size, u32 octaves, u32 seed);

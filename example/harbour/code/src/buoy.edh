@@ -1,0 +1,27 @@
+
+import std;
+import engine::script::script;
+
+
+
+namespace game {
+
+    // CLASS DECLARATION ===============================================================================================
+
+    // Bobs on the water: `height` metres up and down around where it was put, one wave every `period` seconds
+    @GLT::script::behaviour
+    class buoy : GLT::script::script {
+
+        void on_start(mut GLT::script::context& ctx) mut override;
+
+        void on_update(mut GLT::script::context& ctx, f32 seconds) mut override;
+
+        @GLT::script::editable{ .min = 0.0, .max = 5.0, .step = 0.05, .tooltip = "How far it goes up and down (m)" }
+        f32                                         height = 0.5;
+        @GLT::script::editable{ .min = 0.5, .max = 30.0, .step = 0.1, .tooltip = "Seconds from wave to wave" }
+        f32                                         period = 4.0;
+        @GLT::script::persist
+        f32                                         rest = 0.0;             // the height it was put at
+    }
+
+}

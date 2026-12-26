@@ -1,0 +1,41 @@
+// Systems under a schedule, with a resource, an event and commands.
+import std;
+namespace ecs = std::ecs;
+
+struct boat { u32 number = 0; f32 hull = 10.0; }
+struct leaking { f32 rate = 0.0; }
+
+@ecs::resource
+struct sea_clock { f32 step = 1.0; u32 passes = 0; }
+
+struct sunk { u32 number = 0; }                 // an event
+
+i32 main() {
+    mut ecs::world w = ecs::world::make();
+    w.set_resource(sea_clock{});
+    w.spawn(boat{ .number = 1 });
+    w.spawn(boat{ .number = 2 }, leaking{ .rate = 4.0 });
+
+    w.add_system("update", "leak", [](mut boat& b, leaking& l, sea_clock& c) { b.hull -= l.rate * c.step; });
+    w.add_system("update", "sink", [](ecs::entity e, boat& b, mut ecs::commands& cmd) {
+        if (b.hull <= 0.0) {
+            cmd.send(sunk{ .number = b.number });
+            cmd.destroy(e);                     // carried out after this stage, not in the middle of the query
+        }
+    });
+    w.add_system("update", "tell", [](ecs::events<sunk>& all, sea_clock& c) {
+        for (sunk& s : all.all()) { std::println(f"pass {c.passes}: boat {s.number} sank"); }
+    });
+    w.add_system("update", "count", [](mut sea_clock& c) { c.passes += 1; });
+
+    std::println(f"{w.stages("update").length()} stages");
+    //> 3 stages
+    for (u32 pass : 0..4) {
+        w.run("update");
+        w.update();                             // the end of a frame: old events go
+    }
+    //> pass 3: boat 2 sank
+    std::println(f"{w.count_with<boat>()} boat left after {w.resource<sea_clock>().passes} passes");
+    //> 1 boat left after 4 passes
+    return 0;
+}

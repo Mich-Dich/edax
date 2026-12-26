@@ -1,0 +1,60 @@
+// The folders of a Gluttony project, made and looked through: content/ is the project's, cache/ the engine can work out
+// again, log/ it writes.
+import std;
+namespace fs = std::filesystem;
+
+struct project {
+    fs::path root;
+    fs::path content;
+    fs::path cache;
+}
+
+std::result<project, std::io_error> open_project(fs::path root) {
+    fs::path content = root / "content";
+    fs::path cache = root / "cache";
+    fs::create_directories(content / "world")?;
+    fs::create_directories(cache)?;
+    fs::write_text(content / "world" / "main.world", "seed = 3\n")?;
+    fs::write_text(content / "rope.gmesh", "mesh")?;
+    fs::write_text(cache / "rope.analysis", "old")?;
+    return std::ok(project{ .root = move root, .content = move content, .cache = move cache });
+}
+
+// The content paths of the files with `extension`, as the engine names assets: relative to content/
+std::darray<std::string> assets(project& p, std::str extension) {
+    mut std::darray<std::string> out = default;
+    for (auto e : fs::walk(p.content, fs::walk_options{}).expect("a content folder")) {
+        if (e.is_file() && e.path.extension() == extension) {
+            out.push(std::string::from(e.path.as_str().slice(p.content.as_str().length() + 1, e.path.as_str().length())));
+        }
+    }
+    out.sort();
+    return out;
+}
+
+std::exit_code main() {
+    fs::path root = fs::executable_dir() / "engine_project_folder_demo";
+    project p = match (open_project(move root)) {
+        std::ok(made) => move made,
+        std::error(why) => {
+            std::eprintln(f"no project: {why}");
+            return std::exit_code::failure;
+        },
+    };
+    for (std::string& path : assets(p, "world")) { std::println(f"world {path}"); }
+    for (std::string& path : assets(p, "gmesh")) { std::println(f"mesh  {path}"); }
+
+    fs::remove_all(p.cache).expect("the cache can go");
+    std::println(f"cache there: {fs::exists(p.cache)}, content there: {fs::exists(p.content)}");
+    match (fs::read_text(p.cache / "rope.analysis")) {
+        std::ok(_) => std::println("analysed before"),
+        std::error(std::io_error::not_found) => std::println("no analysis kept: work it out again"),
+        std::error(why) => std::println(f"can't read it: {why}"),
+    }
+    fs::remove_all(p.root).expect("tidied up");
+    return std::exit_code::success;
+}
+//> world world/main.world
+//> mesh  rope.gmesh
+//> cache there: false, content there: true
+//> no analysis kept: work it out again

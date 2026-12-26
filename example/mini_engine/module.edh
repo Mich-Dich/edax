@@ -1,0 +1,49 @@
+// What the engine and its modules share: the interface of a module, what it gets, and the events of a session.
+// Reduced from Gluttony's core/src/plugin_system/i_plugin.edh.
+import std;
+
+namespace mini {
+    // The part of the engine one module fills; `none`: an extension, any number of them
+    enum target : u8 { none, weather, physics, narrator }
+
+    struct module_info {
+        std::static_str name = "";
+        mini::target target = mini::target::none;
+        i32 order = 0;                      // lower ones go first in a pass
+    }
+
+    // The session's time, a resource of its world. `delta` is 0 while the game is paused
+    @std::ecs::resource
+    struct clock {
+        f32 delta = 0.0;
+        f64 elapsed = 0.0;
+        u64 pass = 0;
+    }
+
+    // Valid during a hook only
+    view struct context {
+        mut std::ecs::world& world;
+        mut std::event::router& events;
+    }
+
+    interface module {
+        mini::module_info info();
+        void on_start(mut mini::context& ctx) mut { }
+        void on_update(mut mini::context& ctx) mut { }
+        void on_stop(mut mini::context& ctx) mut { }
+    }
+
+    struct label { std::string text = default; }
+    struct position { f32 x = 0.0; f32 height = 0.0; }
+
+    // Floats on the waves; what it is moored with holds up to `strength`
+    struct floating { f32 strength = 1.0; bool moored = true; }
+
+    @std::ecs::resource
+    struct sea { f32 waves = 0.2; }         // metres
+
+    struct torn_loose { std::string who = default; f32 waves = 0.0; }
+
+    @std::event::request
+    struct quit_requested { std::string reason = default; }
+}

@@ -1,0 +1,48 @@
+import std;
+
+namespace game {
+    private struct slot {
+        u32 generation = 0;
+        std::option<std::string> name = std::none;
+    }
+
+    struct session_id {
+        bool is_valid() { return generation != 0; }
+    }
+
+    class session_table {
+        static session_table make() { return session_table{}; }
+
+        session_id create(std::str name) mut {
+            for (usize i : 0..slots.length()) {
+                if (slots[i].name.is_none()) { return fill(i, name); }
+            }
+            slots.push(slot{});
+            return fill(slots.length() - 1, name);
+        }
+
+        void end(session_id id) mut {
+            if (!runs(id)) { return; }
+            slots[cast<usize>(id.index)].name = std::none;
+        }
+
+        std::option<std::string> name_of(session_id id) {
+            return if (runs(id)) { slots[cast<usize>(id.index)].name.clone() } else { std::none };
+        }
+
+        std::darray<slot> slots = default;
+
+        // Puts a session into slot `i` under a new generation
+        session_id fill(usize i, std::str name) mut {
+            slots[i].generation += 1;
+            slots[i].name = std::some(std::string::from(name));
+            return session_id{ .index = cast::truncate<u32>(i), .generation = slots[i].generation };
+        }
+
+        // Whether `id` is the session its slot holds now
+        bool runs(session_id id) {
+            return id.is_valid() && cast<usize>(id.index) < slots.length()
+                && slots[cast<usize>(id.index)].generation == id.generation;
+        }
+    }
+}

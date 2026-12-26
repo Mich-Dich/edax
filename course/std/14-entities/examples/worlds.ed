@@ -1,0 +1,40 @@
+// Entities, components, and queries as lambdas.
+import std;
+namespace ecs = std::ecs;
+
+struct position { f32 x = 0.0; f32 y = 0.0; }
+struct velocity { f32 x = 0.0; f32 y = 0.0; }
+struct name { std::string text = default; }
+struct anchored { }
+
+i32 main() {
+    mut ecs::world w = ecs::world::make();
+    ecs::entity tug = w.spawn(name{ .text = std::string::from("tug") }, position{}, velocity{ .x = 2.0 });
+    ecs::entity buoy = w.spawn(name{ .text = std::string::from("buoy") }, position{ .x = 5.0 });
+    ecs::entity barge = w.spawn(name{ .text = std::string::from("barge") }, position{ .y = 3.0 }, velocity{ .y = -1.0 }, anchored{});
+
+    // the parameters are the query: everything with a position and a velocity
+    w.each([](mut position& p, velocity& v) {
+        p.x += v.x * 0.5;
+        p.y += v.y * 0.5;
+    });
+    w.each([](ecs::entity e, name& n, position& p) { std::println(f"{n.text} at ({p.x:.1}, {p.y:.1})"); });
+    //> buoy at (5.0, 0.0)
+    //> tug at (1.0, 0.0)
+    //> barge at (0.0, 2.5)
+
+    mut u32 adrift = 0;
+    w.each(ecs::filter::make().without<anchored>(), [mut &adrift](velocity& v) { adrift += 1; });
+    std::println(f"{adrift} adrift, {w.count_with<position>()} with a position");
+    //> 1 adrift, 3 with a position
+
+    w.remove<anchored>(barge);
+    w.add(buoy, velocity{ .x = 0.1 });
+    if (w.find<velocity>(buoy) is std::some(v)) { std::println(f"the buoy drifts at {v.x:.1}"); }
+    //> the buoy drifts at 0.1
+    w.destroy(tug);
+    ecs::entity ferry = w.spawn(position{});
+    std::println(f"tug alive: {w.alive(tug)}, ferry alive: {w.alive(ferry)}, same handle: {tug == ferry}");
+    //> tug alive: false, ferry alive: true, same handle: false
+    return 0;
+}

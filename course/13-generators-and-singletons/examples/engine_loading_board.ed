@@ -1,0 +1,66 @@
+// What an engine says it is setting up, reduced from Gluttony's core/src/loading/report: free functions over one
+// board. Any module calls `loading::step` without being handed anything; the loading screen reads a copy.
+import std;
+
+namespace loading {
+    struct step_state {
+        std::string name = default;
+        u32 done = 0;
+        u32 total = 0;
+        bool finished = false;
+    }
+
+    struct board {
+        std::string title = default;
+        std::darray<step_state> steps = default;
+        u64 version = 0;
+    }
+
+    private singleton std::mutex<board> state = std::mutex<board>::make(board{});        // the loader's thread writes, the main thread reads
+
+    void begin(std::str title) {
+        mut std::mutex_guard<board> b = state.lock();
+        b->title = std::string::from(title);
+        b->steps.clear();
+        b->version += 1;
+    }
+
+    // The next thing being set up; the step before it is finished
+    void step(std::str name, u32 total) {
+        mut std::mutex_guard<board> b = state.lock();
+        for (mut step_state& s : b->steps) { s.finished = true; }
+        b->steps.push(step_state{ .name = std::string::from(name), .total = total });
+        b->version += 1;
+    }
+
+    void progress(u32 done) {
+        mut std::mutex_guard<board> b = state.lock();
+        usize last = b->steps.length() - 1;
+        b->steps[last].done = done;
+        b->version += 1;
+    }
+
+    // The bars of a loading screen: one line for each step
+    generator<std::string> lines() {
+        std::darray<step_state> steps = state.lock()->steps.clone();         // copied, so nothing is locked across a yield
+        for (step_state& s : steps) {
+            if (s.finished) { yield std::format(f"[x] {s.name}"); }
+            else { yield std::format(f"[ ] {s.name} {s.done}/{s.total}"); }
+        }
+    }
+}
+
+void load_world() {
+    loading::step("World", 4);
+    for (u32 region : 1..=3) { loading::progress(region); }
+}
+
+i32 main() {
+    loading::begin("Storm Keeper");
+    loading::step("Renderer", 1);
+    load_world();
+    for (std::string line : loading::lines()) { std::println(f"{line}"); }
+    return 0;
+}
+//> [x] Renderer
+//> [ ] World 3/4

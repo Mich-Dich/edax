@@ -1,0 +1,40 @@
+// A script class, attached to an entity and run by the engine's script host.
+import std;
+import engine::script::script;
+import stage;
+
+@GLT::script::behaviour
+class spinner : GLT::script::script {
+    @GLT::script::editable{ .min = 0.0, .max = 6.0, .tooltip = "Turns a second" }
+    f32 speed = 0.5;
+    @GLT::script::persist
+    f32 turned = 0.0;
+
+    void on_start(mut GLT::script::context& ctx) mut override { std::println(f"starts with speed {speed:.2}"); }
+
+    void on_update(mut GLT::script::context& ctx, f32 seconds) mut override {
+        turned += speed * seconds;
+        ctx.set_rotation(ctx.self, std::math::quat::rotation_y(std::math::deg(turned * 360.0)));
+    }
+
+    void on_stop(mut GLT::script::context& ctx) mut override { std::println(f"stops after {turned:.2} turns"); }
+}
+
+i32 main() {
+    mut stage::scene s = stage::scene::make();
+    GLT::script::register_all(mut s.scripts);               // every @behaviour class this program sees
+    for (GLT::script::field_info& f : s.scripts.find("spinner").expect("registered")->fields) {
+        std::println(f"field {f.name}: editable {f.editable}, persist {f.persist}, up to {f.max:.0}");
+    }
+
+    std::ecs::entity lamp = s.add("lamp", std::math::vec3{});
+    s.attach(lamp, "spinner");
+    s.set(lamp, "spinner", "speed", 0.25f32);
+    s.run(4, 0.5);
+    s.end();
+    return 0;
+}
+//> field speed: editable true, persist false, up to 6
+//> field turned: editable false, persist true, up to 0
+//> starts with speed 0.25
+//> stops after 0.50 turns

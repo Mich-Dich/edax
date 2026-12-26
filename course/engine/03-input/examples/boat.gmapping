@@ -1,0 +1,26 @@
+// Driving the boat: W, S, A and D push one action, each its own way
+map "Forward" {
+    key = w;
+    action = "boat/drive.gaction";
+    modifier = swizzle(order = yxz);
+}
+map "Back" {
+    key = s;
+    action = "boat/drive.gaction";
+    modifier = swizzle(order = yxz);
+    modifier = negate;
+}
+map "Right" {
+    key = d;
+    action = "boat/drive.gaction";
+}
+map "Left" {
+    key = a;
+    action = "boat/drive.gaction";
+    modifier = negate;
+}
+map "Horn" {
+    key = space;
+    action = "boat/horn.gaction";
+    trigger = pressed;
+}

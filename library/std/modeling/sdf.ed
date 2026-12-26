@@ -51,6 +51,38 @@ namespace std::modeling {
 
     private f32x8 length_of(f32x8 x, f32x8 y, f32x8 z) { return (x * x + y * y + z * z).sqrt(); }
 
+    // How far (x, y), both 0 or more, are from the oval with the radii a and b around the middle (negative inside): the
+    // place on it nearest is found by its curve's circles, three times over
+    private f32x8 oval_distance(f32x8 x, f32x8 y, f32x8 a, f32x8 b) {
+        f32x8 zero = default;
+        f32x8 one = f32x8::splat(1.0);
+        f32x8 small = f32x8::splat(1.0e-9);
+        f32x8 difference = a * a - b * b;
+        mut f32x8 tx = f32x8::splat(0.7071);
+        mut f32x8 ty = f32x8::splat(0.7071);
+        for (usize round : 0..3) {
+            f32x8 middle_x = difference * tx * tx * tx / a;
+            f32x8 middle_y = -difference * ty * ty * ty / b;
+            f32x8 qx = x - middle_x;
+            f32x8 qy = y - middle_y;
+            f32x8 rx = a * tx - middle_x;
+            f32x8 ry = b * ty - middle_y;
+            f32x8 share = ((rx * rx + ry * ry) / (qx * qx + qy * qy).max(small * small)).sqrt();
+            f32x8 nx = ((qx * share + middle_x) / a).clamp(zero, one);
+            f32x8 ny = ((qy * share + middle_y) / b).clamp(zero, one);
+            f32x8 long = (nx * nx + ny * ny).sqrt().max(small);
+            tx = nx / long;
+            ty = ny / long;
+        }
+        f32x8 dx = x - a * tx;
+        f32x8 dy = y - b * ty;
+        f32x8 u = x / a;
+        f32x8 v = y / b;
+        // outside or inside, as 1 or -1
+        f32x8 side = ((u * u + v * v - one) * f32x8::splat(1.0e9)).clamp(-one, one);
+        return (dx * dx + dy * dy).sqrt() * side;
+    }
+
     // The distance of a shape op at eight points
     private f32x8 shape_distance(std::modeling::sdf_op& op, f32x8 px, f32x8 py, f32x8 pz) {
         std::span<f32> n = op.numbers.as_span();
@@ -95,6 +127,82 @@ namespace std::modeling {
                 f32x8 ao = a.max(zero);
                 f32x8 bo = b.max(zero);
                 a.max(b).min(zero) + (ao * ao + bo * bo).sqrt() - rb
+            },
+            std::modeling::sdf_kind::cone => {
+                std::math::vec3 way = std::math::vec3::make(n[3] - n[0], n[4] - n[1], n[5] - n[2]);
+                f32 long = std::math::length(way);
+                std::math::vec3 d = if (long > 0.0) { way * (1.0 / long) } else { default };
+                f32x8 pax = px - f32x8::splat(n[0]);
+                f32x8 pay = py - f32x8::splat(n[1]);
+                f32x8 paz = pz - f32x8::splat(n[2]);
+                f32x8 along = pax * f32x8::splat(d.x) + pay * f32x8::splat(d.y) + paz * f32x8::splat(d.z);
+                f32x8 aside = std::modeling::length_of(pax - f32x8::splat(d.x) * along, pay - f32x8::splat(d.y) * along, paz - f32x8::splat(d.z) * along);
+                // the nearest ball on the way is where its side's normal comes from: further on, the more it narrows
+                f32 narrows = ((n[6] - n[7]) / long.max(1.0e-6)).clamp(-0.999, 0.999);
+                f32x8 at = (along + aside * f32x8::splat(narrows / std::math::sqrt(1.0 - narrows * narrows))).clamp(zero, f32x8::splat(long));
+                f32x8 off = along - at;
+                f32x8 share = at / f32x8::splat(long.max(1.0e-6));
+                (off * off + aside * aside).sqrt() - (f32x8::splat(n[6]) + f32x8::splat(n[7] - n[6]) * share)
+            },
+            std::modeling::sdf_kind::ellipsoid => {
+                f32x8 x = (px - f32x8::splat(n[0])) / f32x8::splat(n[3]);
+                f32x8 y = (py - f32x8::splat(n[1])) / f32x8::splat(n[4]);
+                f32x8 z = (pz - f32x8::splat(n[2])) / f32x8::splat(n[5]);
+                f32x8 inside = std::modeling::length_of(x, y, z);
+                f32x8 steep = std::modeling::length_of(x / f32x8::splat(n[3]), y / f32x8::splat(n[4]), z / f32x8::splat(n[5]));
+                // (in its middle both are 0: as deep as its smallest radius)
+                inside * (inside - f32x8::splat(1.0)) / steep.max(f32x8::splat(1.0e-6)) - (f32x8::splat(1.0e-3) - inside).max(zero) * f32x8::splat(1.0e3 * n[3].min(n[4].min(n[5])))
+            },
+            std::modeling::sdf_kind::limb => {
+                usize places = n.length() / 11;
+                mut f32x8 best = f32x8::splat(1.0e9);
+                for (usize i : 1..places) {
+                    usize a = (i - 1) * 11;
+                    usize b = i * 11;
+                    std::math::vec3 way = std::math::vec3::make(n[b] - n[a], n[b + 1] - n[a + 1], n[b + 2] - n[a + 2]);
+                    // across the piece: the plane its side and its height lie in
+                    std::math::vec3 side = std::math::vec3::make(n[a + 3] + n[b + 3], n[a + 4] + n[b + 4], n[a + 5] + n[b + 5]);
+                    std::math::vec3 tall = std::math::vec3::make(n[a + 8] + n[b + 8], n[a + 9] + n[b + 9], n[a + 10] + n[b + 10]);
+                    std::math::vec3 crossed = std::math::cross(side, tall);
+                    std::math::vec3 normal = crossed * (1.0 / std::math::length(crossed).max(1.0e-9));
+                    f32 along = std::math::dot(way, normal);
+                    f32 share = if (along.abs() > 1.0e-9) { 1.0 / along } else { 0.0 };
+                    f32x8 pax = px - f32x8::splat(n[a]);
+                    f32x8 pay = py - f32x8::splat(n[a + 1]);
+                    f32x8 paz = pz - f32x8::splat(n[a + 2]);
+                    f32x8 h = ((pax * f32x8::splat(normal.x) + pay * f32x8::splat(normal.y) + paz * f32x8::splat(normal.z)) * f32x8::splat(share)).clamp(zero, f32x8::splat(1.0));
+                    f32x8 ox = pax - f32x8::splat(way.x) * h;
+                    f32x8 oy = pay - f32x8::splat(way.y) * h;
+                    f32x8 oz = paz - f32x8::splat(way.z) * h;
+                    f32x8 wide = f32x8::splat(n[a + 6]) + f32x8::splat(n[b + 6] - n[a + 6]) * h;
+                    f32x8 high = f32x8::splat(n[a + 7]) + f32x8::splat(n[b + 7] - n[a + 7]) * h;
+                    f32x8 thin = wide.min(high);
+                    // its ends are round where the limb ends and where it bends (to close the bend's outer side); along a
+                    // straight way it is cut off at the joint, the next piece goes on there
+                    f32 straight = (std::math::dot(std::math::vec3::make(n[a + 3], n[a + 4], n[a + 5]), std::math::vec3::make(n[b + 3], n[b + 4], n[b + 5]))
+                        * std::math::dot(std::math::vec3::make(n[a + 8], n[a + 9], n[a + 10]), std::math::vec3::make(n[b + 8], n[b + 9], n[b + 10]))).abs();
+                    f32 joint = std::math::smoothstep(0.985, 0.9999, straight);
+                    f32 from_flat = if (i == 1) { 0.0 } else { joint };
+                    f32 to_flat = if (i + 1 == places) { 0.0 } else { joint };
+                    // to its side, along its height, and along the piece (only past its ends), each in shares of the size there
+                    f32x8 past = ox * f32x8::splat(normal.x) + oy * f32x8::splat(normal.y) + oz * f32x8::splat(normal.z);
+                    f32x8 across = ox * (f32x8::splat(n[a + 3]) + f32x8::splat(n[b + 3] - n[a + 3]) * h) + oy * (f32x8::splat(n[a + 4]) + f32x8::splat(n[b + 4] - n[a + 4]) * h)
+                        + oz * (f32x8::splat(n[a + 5]) + f32x8::splat(n[b + 5] - n[a + 5]) * h);
+                    f32x8 raised = ox * (f32x8::splat(n[a + 8]) + f32x8::splat(n[b + 8] - n[a + 8]) * h) + oy * (f32x8::splat(n[a + 9]) + f32x8::splat(n[b + 9] - n[a + 9]) * h)
+                        + oz * (f32x8::splat(n[a + 10]) + f32x8::splat(n[b + 10] - n[a + 10]) * h);
+                    // a thinner oval grown by most of its thickness: a fin's edge is round, not a knife's
+                    f32x8 grown_by = thin * f32x8::splat(0.7);
+                    f32x8 oval = std::modeling::oval_distance(across.abs(), raised.abs(), wide - grown_by, high - grown_by);
+                    f32x8 out_of_it = oval.max(zero);
+                    f32x8 beyond = (past.abs() * f32x8::splat(1.0e6)).min(f32x8::splat(1.0));
+                    f32x8 near = f32x8::splat(1.0) - beyond;
+                    f32x8 round = oval * near + (out_of_it * out_of_it + past * past).sqrt() * beyond - grown_by;
+                    f32x8 out_of_all = (oval - grown_by).max(zero);
+                    f32x8 cut = (oval - grown_by) * near + (out_of_all * out_of_all + past * past).sqrt() * beyond;
+                    f32x8 flat_share = f32x8::splat(from_flat) + f32x8::splat(to_flat - from_flat) * h;
+                    best = best.min(round + (cut - round) * flat_share);
+                }
+                best
             },
             _ => zero,
         };
@@ -146,6 +254,11 @@ namespace std::modeling {
                     y = ly * inverse;
                     z = lz * inverse;
                 },
+                std::modeling::sdf_kind::begin_mirror => {
+                    work.frames.push(std::modeling::sdf_frame{ .x = x, .y = y, .z = z, .scale = 1.0 });
+                    u32 axis = cast::truncate<u32>(op.numbers[0]);
+                    if (axis == 0) { x = x.abs(); } else if (axis == 1) { y = y.abs(); } else { z = z.abs(); }
+                },
                 std::modeling::sdf_kind::end_move => {
                     match (work.frames.pop()) {
                         std::some(f) => {
@@ -178,33 +291,68 @@ namespace std::modeling {
     // Lanes 0 to 7 counting up
     private f32x8 lane_steps() { return [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]; }
 
+    // How far the noise in `s` can move its surface
+    private f32 noise_reach(std::modeling::sdf& s) {
+        mut f32 out = 0.0;
+        for (std::modeling::sdf_op& op : s.ops) { if (op.kind == std::modeling::sdf_kind::noise) { out += op.numbers[0].abs() * 1.5; } }
+        return out;
+    }
+
     // The field at nx x ny x nz points `step` apart from `origin`, x fastest: eight samples of a row at a time, with
-    // AVX2 where the CPU has it
+    // AVX2 where the CPU has it. A block of 8 x 4 x 4 samples whose middle is far from the surface gets the distance there:
+    // only on which side it lies matters
     @std::simd::multiversion{ .levels = [std::build::cpu::x86_64, std::build::cpu::x86_64_v3] }
     private std::darray<f32> sample_grid(std::modeling::sdf& s, std::math::vec3 origin, f32 step, u32 nx, u32 ny, u32 nz) {
-        mut std::darray<f32> d = std::darray<f32>::with_capacity(cast<usize>(nx) * cast<usize>(ny) * cast<usize>(nz));
+        usize row = cast<usize>(nx);
+        usize layer = row * cast<usize>(ny);
+        mut std::darray<f32> d = default;
+        d.resize(layer * cast<usize>(nz), 1.0e9);
         mut std::modeling::sdf_work work = std::modeling::sdf_work{};
         f32x8 steps = std::modeling::lane_steps();
         f32x8 cell_size = f32x8::splat(step);
-        for (u32 k : 0..nz) {
-            f32x8 z = f32x8::splat(origin.z + cast::round<f32>(k) * step);
-            for (u32 j : 0..ny) {
-                f32x8 y = f32x8::splat(origin.y + cast::round<f32>(j) * step);
-                mut u32 i = 0;
-                while (i < nx) {
-                    f32x8 x = f32x8::splat(origin.x) + (f32x8::splat(cast::round<f32>(i)) + steps) * cell_size;
-                    f32x8 got = std::modeling::distances(s, x, y, z, mut work);
-                    for (u32 lane : 0..(nx - i).min(8)) { d.push(got[cast<usize>(lane)]); }
-                    i += 8;
+        // farther than twice the way from a block's middle to its corners (a field isn't always quite a distance)
+        f32 far = step * 10.0 + std::modeling::noise_reach(s) * 2.0;
+        u32 blocks = (nx + 7) / 8;
+        mut std::darray<f32> middle = default;
+        middle.resize(cast<usize>(blocks), 0.0);
+        mut u32 bz = 0;
+        while (bz < nz) {
+            mut u32 by = 0;
+            while (by < ny) {
+                f32x8 my = f32x8::splat(origin.y + (cast::round<f32>(by) + 1.5) * step);
+                f32x8 mz = f32x8::splat(origin.z + (cast::round<f32>(bz) + 1.5) * step);
+                mut u32 b = 0;
+                while (b < blocks) {
+                    f32x8 mx = f32x8::splat(origin.x + 3.5 * step) + (f32x8::splat(cast::round<f32>(b)) + steps) * f32x8::splat(step * 8.0);
+                    f32x8 got = std::modeling::distances(s, mx, my, mz, mut work);
+                    for (u32 lane : 0..(blocks - b).min(8)) { middle[cast<usize>(b + lane)] = got[cast<usize>(lane)]; }
+                    b += 8;
                 }
+                for (u32 k : bz..(bz + 4).min(nz)) {
+                    f32x8 z = f32x8::splat(origin.z + cast::round<f32>(k) * step);
+                    for (u32 j : by..(by + 4).min(ny)) {
+                        f32x8 y = f32x8::splat(origin.y + cast::round<f32>(j) * step);
+                        usize base = cast<usize>(k) * layer + cast<usize>(j) * row;
+                        for (u32 block : 0..blocks) {
+                            u32 i = block * 8;
+                            f32 there = middle[cast<usize>(block)];
+                            f32x8 got = if (there.abs() > far) { f32x8::splat(there) }
+                                else { std::modeling::distances(s, f32x8::splat(origin.x) + (f32x8::splat(cast::round<f32>(i)) + steps) * cell_size, y, z, mut work) };
+                            for (u32 lane : 0..(nx - i).min(8)) { d[base + cast<usize>(i + lane)] = got[cast<usize>(lane)]; }
+                        }
+                    }
+                }
+                by += 4;
             }
+            bz += 4;
         }
         return d;
     }
 
-    // The points' normals `normal` of `g` from the field's gradient (`h` either side): eight points at a time
+    // The points' normals `normal` of `g` from the field's gradient (`half` either side), eight points at a time; `settle`
+    // more than 0: each point is moved onto the surface first, at most that far
     @std::simd::multiversion{ .levels = [std::build::cpu::x86_64, std::build::cpu::x86_64_v3] }
-    private void field_normals(std::modeling::sdf& s, mut std::modeling::geometry& g, std::modeling::handle normal, f32 half) {
+    private void field_normals(std::modeling::sdf& s, mut std::modeling::geometry& g, std::modeling::handle normal, f32 half, f32 settle) {
         mut std::modeling::sdf_work work = std::modeling::sdf_work{};
         f32x8 h = f32x8::splat(half);
         u32 count = g.point_count();
@@ -223,6 +371,22 @@ namespace std::modeling {
             f32x8 gx = std::modeling::distances(s, x + h, y, z, mut work) - std::modeling::distances(s, x - h, y, z, mut work);
             f32x8 gy = std::modeling::distances(s, x, y + h, z, mut work) - std::modeling::distances(s, x, y - h, z, mut work);
             f32x8 gz = std::modeling::distances(s, x, y, z + h, mut work) - std::modeling::distances(s, x, y, z - h, mut work);
+            if (settle > 0.0) {
+                f32x8 d = std::modeling::distances(s, x, y, z, mut work);
+                for (u32 l : 0..lanes) {
+                    usize lane = cast<usize>(l);
+                    // (the gradient over 2 half: a field that isn't quite a distance is steeper or flatter than 1)
+                    std::math::vec3 slope = std::math::vec3::make(gx[lane], gy[lane], gz[lane]) * (0.5 / half);
+                    f32 steep = std::math::dot(slope, slope);
+                    if (steep < 0.1) { continue; }
+                    std::math::vec3 way = slope * (d[lane] / steep);
+                    f32 far = std::math::length(way);
+                    usize point = cast<usize>(first + l);
+                    g.positions[point] = g.positions[point] - (if (far > settle) { way * (settle / far) } else { way });
+                }
+                first += 8;
+                continue;
+            }
             for (u32 l : 0..lanes) {
                 usize at = cast<usize>(l);
                 std::math::vec3 grad = std::math::vec3::make(gx[at], gy[at], gz[at]);
@@ -251,6 +415,27 @@ namespace std::modeling {
                 std::math::vec3::make(n[3] + n[4], n[4], n[3] + n[4])),
             std::modeling::sdf_kind::cylinder => std::math::aabb<f32>::from_center_extents(std::math::vec3::make(n[0], n[1], n[2]),
                 std::math::vec3::make(n[3], n[4], n[3])),
+            std::modeling::sdf_kind::cone => {
+                std::math::vec3 a = std::math::vec3::make(n[0], n[1], n[2]);
+                std::math::vec3 b = std::math::vec3::make(n[3], n[4], n[5]);
+                std::math::vec3 ra = std::math::vec3::make(n[6], n[6], n[6]);
+                std::math::vec3 rb = std::math::vec3::make(n[7], n[7], n[7]);
+                std::math::aabb<f32>{ .min = std::math::min(a - ra, b - rb), .max = std::math::max(a + ra, b + rb) }
+            },
+            std::modeling::sdf_kind::ellipsoid => std::math::aabb<f32>::from_center_extents(std::math::vec3::make(n[0], n[1], n[2]),
+                std::math::vec3::make(n[3], n[4], n[5])),
+            std::modeling::sdf_kind::limb => {
+                mut std::math::aabb<f32> all = std::math::aabb<f32>::empty();
+                for (usize i : 0..n.length() / 11) {
+                    usize at = i * 11;
+                    f32 thin = n[at + 6].min(n[at + 7]);
+                    // the box of its oval there, and of its round end
+                    std::math::vec3 r = std::math::vec3::make((n[at + 3] * n[at + 6]).abs() + (n[at + 8] * n[at + 7]).abs(), (n[at + 4] * n[at + 6]).abs() + (n[at + 9] * n[at + 7]).abs(),
+                        (n[at + 5] * n[at + 6]).abs() + (n[at + 10] * n[at + 7]).abs());
+                    all = std::math::merge(all, std::math::aabb<f32>::from_center_extents(std::math::vec3::make(n[at], n[at + 1], n[at + 2]), std::math::max(r, std::math::vec3::make(thin, thin, thin))));
+                }
+                all
+            },
             _ => std::math::aabb<f32>::empty(),
         };
     }
@@ -288,6 +473,64 @@ namespace std::modeling {
         return std::modeling::one_op(std::modeling::sdf_kind::capsule, n.as_span());
     }
 
+    std::modeling::sdf sdf_ellipsoid(std::math::vec3 center, std::math::vec3 radii) {
+        std::array<f32, 6> n = [center.x, center.y, center.z, radii.x.max(1.0e-4), radii.y.max(1.0e-4), radii.z.max(1.0e-4)];
+        return std::modeling::one_op(std::modeling::sdf_kind::ellipsoid, n.as_span());
+    }
+
+    std::modeling::sdf sdf_cone(std::math::vec3 from, std::math::vec3 to, f32 radius, f32 radius_to) {
+        std::array<f32, 8> n = [from.x, from.y, from.z, to.x, to.y, to.z, radius.max(0.0), radius_to.max(0.0)];
+        return std::modeling::one_op(std::modeling::sdf_kind::cone, n.as_span());
+    }
+
+    std::modeling::sdf sdf_limb(std::span<std::math::vec3> points, std::span<std::math::vec3> sizes, std::math::vec3 up) {
+        // four places between two points: the curve is smooth to the eye and cheap to measure
+        usize between = 4;
+        mut std::darray<f32> n = default;
+        std::math::vec3 usual = std::math::vec3::make(0.1, 0.1, 0.0);
+        if (points.length() < 2) { return std::modeling::sdf_sphere(if (points.is_empty()) { default } else { points[0] }, if (sizes.is_empty()) { 0.1 } else { sizes[0].x }); }
+        usize last = points.length() - 1;
+        mut std::darray<(std::math::vec3, std::math::vec3)> places = default;
+        for (usize i : 0..last) {
+            for (usize step : 0..between + (if (i + 1 == last) { 1 } else { 0 })) {
+                f32 t = cast::round<f32>(step) / cast::round<f32>(between);
+                std::array<usize, 4> around = [if (i == 0) { 0 } else { i - 1 }, i, i + 1, (i + 2).min(last)];
+                // Catmull-Rom through the four around it
+                std::array<f32, 4> share = [((2.0 - t) * t - 1.0) * t * 0.5, ((3.0 * t - 5.0) * t * t + 2.0) * 0.5, ((4.0 - 3.0 * t) * t + 1.0) * t * 0.5, (t - 1.0) * t * t * 0.5];
+                mut std::math::vec3 where_ = default;
+                mut std::math::vec3 size = default;
+                for (usize k : 0..4) {
+                    where_ = where_ + points[around[k]] * share[k];
+                    size = size + (if (sizes.is_empty()) { usual } else { sizes[around[k].min(sizes.length() - 1)] }) * share[k];
+                }
+                places.push((where_, size));
+            }
+        }
+        // flat (a fin): its sizes are measured straight along `up`, however slanted it runs
+        mut bool flat = false;
+        for (usize i : 0..places.length()) { flat = flat || places[i].1.y > places[i].1.x * 2.5; }
+        std::math::vec3 raised = std::math::normalize(up);
+        mut std::math::vec3 last_side = default;
+        for (usize i : 0..places.length()) {
+            std::math::vec3 way = std::math::normalize(places[(i + 1).min(places.length() - 1)].0 - places[if (i == 0) { 0 } else { i - 1 }].0);
+            // its side: across the way and `up`; where the way goes along `up` it stays as it was before
+            mut std::math::vec3 side = std::math::cross(raised, way);
+            if (std::math::length(side) < 0.2) {
+                side = if (i > 0) { last_side - way * std::math::dot(last_side, way) }
+                    else { std::math::cross(if (way.x.abs() < 0.8) { std::math::vec3::make(1.0, 0.0, 0.0) } else { std::math::vec3::make(0.0, 0.0, 1.0) }, way) };
+            }
+            side = std::math::normalize(side);
+            if (i > 0 && std::math::dot(side, last_side) < 0.0) { side = side * -1.0; }
+            last_side = side;
+            f32 turn = places[i].1.z;
+            if (turn != 0.0) { side = side * std::math::cos(std::math::deg(turn)) + std::math::cross(way, side) * std::math::sin(std::math::deg(turn)); }
+            std::math::vec3 tall = if (flat && turn == 0.0 && std::math::dot(raised, way).abs() < 0.97) { raised } else { std::math::cross(way, side) };
+            std::array<f32, 11> one = [places[i].0.x, places[i].0.y, places[i].0.z, side.x, side.y, side.z, places[i].1.x.max(1.0e-4), places[i].1.y.max(1.0e-4), tall.x, tall.y, tall.z];
+            for (f32 value : one) { n.push(value); }
+        }
+        return std::modeling::one_op(std::modeling::sdf_kind::limb, n.as_span());
+    }
+
     std::modeling::sdf sdf_torus(std::math::vec3 center, f32 major, f32 minor) {
         std::array<f32, 5> n = [center.x, center.y, center.z, major, minor];
         return std::modeling::one_op(std::modeling::sdf_kind::torus, n.as_span());
@@ -314,6 +557,14 @@ namespace std::modeling {
             * std::math::quat::rotation_x(std::math::deg(rotate.x));
         std::array<f32, 8> n = [translate.x, translate.y, translate.z, q.x, q.y, q.z, q.w, scale.max(0.0001)];
         mut std::modeling::sdf out = std::modeling::one_op(std::modeling::sdf_kind::begin_move, n.as_span());
+        for (std::modeling::sdf_op& o : a.ops) { out.ops.push(o.clone()); }
+        out.ops.push(std::modeling::sdf_op{ .kind = std::modeling::sdf_kind::end_move });
+        return out;
+    }
+
+    std::modeling::sdf sdf_mirrored(std::modeling::sdf& a, u32 axis) {
+        std::array<f32, 1> n = [cast::round<f32>(axis.min(2))];
+        mut std::modeling::sdf out = std::modeling::one_op(std::modeling::sdf_kind::begin_mirror, n.as_span());
         for (std::modeling::sdf_op& o : a.ops) { out.ops.push(o.clone()); }
         out.ops.push(std::modeling::sdf_op{ .kind = std::modeling::sdf_kind::end_move });
         return out;
@@ -355,6 +606,10 @@ namespace std::modeling {
                     moves.push(op.numbers.clone());
                     move_depth.push(stack.length());
                 },
+                std::modeling::sdf_kind::begin_mirror => {
+                    moves.push(op.numbers.clone());
+                    move_depth.push(stack.length());
+                },
                 std::modeling::sdf_kind::end_move => {
                     std::option<std::darray<f32>> m = moves.pop();
                     move_depth.pop();
@@ -363,6 +618,14 @@ namespace std::modeling {
                             if (stack.is_empty()) { continue; }
                             std::math::aabb<f32> b = stack.pop().expect("one");
                             mut std::math::aabb<f32> out = std::math::aabb<f32>::empty();
+                            if (n.length() == 1) {
+                                // a mirror: as far to the other side as to this one
+                                u32 axis = cast::truncate<u32>(n[0]);
+                                std::math::vec3 other_min = std::math::vec3::make(if (axis == 0) { -b.max.x } else { b.min.x }, if (axis == 1) { -b.max.y } else { b.min.y }, if (axis == 2) { -b.max.z } else { b.min.z });
+                                std::math::vec3 other_max = std::math::vec3::make(if (axis == 0) { -b.min.x } else { b.max.x }, if (axis == 1) { -b.min.y } else { b.max.y }, if (axis == 2) { -b.min.z } else { b.max.z });
+                                stack.push(std::math::merge(b, std::math::aabb<f32>{ .min = other_min, .max = other_max }));
+                                continue;
+                            }
                             for (u32 c : 0..8) {
                                 std::math::vec3 corner = std::math::vec3::make(if ((c & 1) == 0) { b.min.x } else { b.max.x },
                                     if ((c & 2) == 0) { b.min.y } else { b.max.y }, if ((c & 4) == 0) { b.min.z } else { b.max.z });
@@ -543,10 +806,11 @@ namespace std::modeling {
                 }
             }
         }
-        // the points' normals: the field's gradient
+        // the points moved onto the surface, and their normals: the field's gradient
         std::array<f32, 3> up = [0.0, 1.0, 0.0];
         std::modeling::handle normal = g.add_attribute(std::modeling::owner::point, std::modeling::normal_name, 3, up.as_span());
-        std::modeling::field_normals(s, mut g, normal, step * 0.5);
+        std::modeling::field_normals(s, mut g, normal, step * 0.5, step * 0.5);
+        std::modeling::field_normals(s, mut g, normal, step * 0.5, 0.0);
         return g;
     }
 

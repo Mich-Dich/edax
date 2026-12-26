@@ -30,7 +30,7 @@ std::string before = std::replace(mut s.label, std::string::from("second"));   /
 
 Example: [`ownership_helpers.ed`](examples/ownership_helpers.ed).
 
-## 2. Arithmetic that says what happens on overflow
+## 2. Arithmetic with a named overflow
 
 Plain `+ - *` panic on overflow in every build mode (language lesson 1). When overflow is expected, the name of the operation says what happens:
 
@@ -122,6 +122,14 @@ Example: [`small_types.ed`](examples/small_types.ed).
 
 ---
 
+## In the engine
+
+The keyboard of a pass is a set of bits in [`core/src/input/runtime.edh`](https://github.com/Mich-Dich/Gluttony/blob/main/core/src/input/runtime.edh) (`frame_input`). Which keys were pressed since the last pass is one `& ~` per 64 keys instead of a loop over all of them.
+
+Example: [`engine_key_bits.ed`](examples/engine_key_bits.ed).
+
+---
+
 ## C++ → Edax at a glance
 
 | C++ | Edax |
@@ -185,7 +193,7 @@ level +10: saturated 255, wrapped 4
 4. Print `std::size_of<std::option<u32>>()` next to `std::size_of<std::option<std::nonzero<u32>>>()`.
 
 <details>
-<summary>What happens</summary>
+<summary>Answers</summary>
 
 1. `0`: the default of `u8`.
 2. `all.sort()`: `error[E4214]: 'std::darray<resource>::sort' does not compile for this instance`, with the note `operator '<' is not defined for 'resource'`. `<` comes from `<=>`.

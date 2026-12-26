@@ -1,0 +1,24 @@
+import std;
+import session;
+
+void show(game::session_table& sessions, game::session_id id) {
+    std::string name = sessions.name_of(id).value_or(std::string::from("(gone)"));
+    std::println(f"slot {id.index}, generation {id.generation}: {name}");
+}
+
+i32 main() {
+    mut game::session_table sessions = game::session_table::make();
+    game::session_id editor = sessions.create("editor");
+    game::session_id play = sessions.create("play");
+    show(sessions, play);
+    sessions.end(play);
+    game::session_id again = sessions.create("play again");
+    show(sessions, again);
+    show(sessions, play);              // the old handle: same slot, older generation
+    std::println(f"same handle: {again == play}, editor valid: {editor.is_valid()}");
+    return 0;
+}
+//> slot 1, generation 1: play
+//> slot 1, generation 2: play again
+//> slot 1, generation 1: (gone)
+//> same handle: false, editor valid: true

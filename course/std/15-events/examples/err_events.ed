@@ -1,0 +1,14 @@
+import std;
+
+struct note { u32 id = 0; }
+
+@std::event::request
+struct quit { }
+
+i32 main() {
+    mut std::event::router events = std::event::router::make();
+    events.post("text that is only borrowed".slice(0, 4));                              //~ error[E4210]
+    std::event::inbox<quit> a = events.subscribe<quit>(std::event::inbox_options{});    //~ error[E4210]
+    _ = events.claim<note>(std::event::inbox_options{});                                //~ error[E4210]
+    return 0;
+}

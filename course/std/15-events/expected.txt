@@ -1,0 +1,3 @@
+2.5 s: the ships see the lamp on
+3.5 s: the ships see the lamp off
+0 requests went nowhere, the lamp is off

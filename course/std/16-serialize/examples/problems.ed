@@ -1,0 +1,26 @@
+// Loading reads what it can and tells about the rest.
+import std;
+import std::serialize;
+import std::serialize::yaml;
+
+enum quality : u8 { low, medium, high }
+
+struct view_settings {
+    u32 width = 1280;
+    quality shadows = quality::medium;
+    bool vsync = true;
+}
+
+i32 main() {
+    mut view_settings view = default;
+    mut std::serialize::yaml file = std::serialize::yaml::load_text("view_settings:\n  width: wide\n  shadows: ultra\n  vsync: false\n");
+    file.object(mut view);
+    for (std::text::problem& p : file.problems()) { std::println(f"line {p.line}: {p.message}"); }
+    std::println(f"width {view.width}, shadows {view.shadows}, vsync {view.vsync}");
+    std::println(f"clean: {file.close().is_ok()}");
+    return 0;
+}
+//> line 2: view_settings.width: 'wide' is no u32
+//> line 3: view_settings.shadows: 'ultra' is no quality
+//> width 1280, shadows medium, vsync false
+//> clean: false

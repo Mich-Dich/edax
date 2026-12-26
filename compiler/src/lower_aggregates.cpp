@@ -487,8 +487,40 @@ private:
     }
 };
 
+// How many floating point numbers a value of `t` has.
+std::size_t count_floats(llvm::Type* t) {
+    if (t->isFloatingPointTy()) return 1;
+    std::size_t count = 0;
+    if (auto* st = llvm::dyn_cast<llvm::StructType>(t)) {
+        for (llvm::Type* element : st->elements()) count += count_floats(element);
+    } else if (auto* at = llvm::dyn_cast<llvm::ArrayType>(t)) {
+        count = std::size_t(at->getNumElements()) * count_floats(at->getElementType());
+    }
+    return count;
+}
+
+// On x86 the third and fourth floating point number of a result (a vec3's z) come back on the
+// x87 stack, and the caller takes them off it. LLVM may turn `return f(x).first` into a jump to
+// f: it asks whether the result is used, not whether all of it is, and then nobody takes them
+// off. Eight calls later the stack is full and every number that comes back on it is a NaN. So
+// such calls stay calls.
+void keep_partly_returned(llvm::Module& m) {
+    for (llvm::Function& f : m) {
+        for (llvm::BasicBlock& block : f) {
+            for (llvm::Instruction& i : block) {
+                auto* call = llvm::dyn_cast<llvm::CallInst>(&i);
+                if (!call || !call->getType()->isAggregateType() || call->isMustTailCall()) continue;
+                if (count_floats(call->getType()) > 2) call->setTailCallKind(llvm::CallInst::TCK_NoTail);
+            }
+        }
+    }
+}
+
 } // namespace
 
-void lower_large_aggregates(llvm::Module& m, std::uint64_t limit_bytes) { Lowering(m, limit_bytes).run(); }
+void lower_large_aggregates(llvm::Module& m, std::uint64_t limit_bytes) {
+    Lowering(m, limit_bytes).run();
+    keep_partly_returned(m);
+}
 
 } // namespace edax

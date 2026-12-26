@@ -1,0 +1,96 @@
+// Engine lesson 5: a plugin that keeps the boats' fuel. See README.md.
+//
+// One way to do it.
+import std;
+import engine::plugin_system::i_plugin;
+import engine::game::services;
+import engine::inspect::registry;
+import engine::world::naming;
+import stage;
+
+// On a boat: what is in its tank and how fast it burns
+@std::ecs::tracked
+@std::ecs::persist{ .name = "course.fuel_tank" }
+struct fuel_tank {
+    @std::ui::unit{ .text = "l" }
+    f32 left = 40.0;
+    @std::ui::unit{ .text = "l/s" }
+    f32 burns = 1.0;
+}
+
+// On the session's router: a tank ran dry
+struct tank_empty { std::string boat = default; }
+
+// For each session: how much its boats burnt
+@std::ecs::resource
+struct fuel_log {
+    f32 burnt = 0.0;
+    u32 empty = 0;
+}
+
+@std::plugin_export
+compile_time GLT::api::plugin_info info = GLT::api::plugin_info{
+    .name = "fuel",
+    .display_name = "Fuel",
+    .description = "Boats burn what is in their tanks",
+    .category = "game",
+    .version = std::version{ .major = 0, .minor = 1 },
+    .load_phase = GLT::api::phase::application_init,
+    .ticks = true,
+    .dependencies = [],
+};
+
+@std::plugin_entry
+class fuel_plugin : GLT::api::module {
+    static fuel_plugin make() { return fuel_plugin{}; }
+
+    void on_activate(mut GLT::api::lifecycle_context& ctx) mut override {
+        GLT::inspect::register_component<fuel_tank>(mut ctx.services.inspectors);
+    }
+
+    void on_deactivate(mut GLT::api::lifecycle_context& ctx) mut override { }
+    void on_update(mut GLT::api::update_context& ctx) mut override { }
+
+    void on_session_start(mut GLT::api::session_context& ctx) mut override {
+        ctx.world.register_component<fuel_tank>();
+        ctx.world.set_resource(fuel_log{});
+    }
+
+    void on_session_update(mut GLT::api::session_context& ctx) mut override {
+        if (!ctx.running) { return; }
+        f32 seconds = ctx.delta_time;
+        mut std::darray<std::string> dry = default;
+        ctx.world.each([seconds, mut &dry](GLT::world::name& n, mut fuel_tank& t, mut fuel_log& log) {
+            if (t.left <= 0.0) { return; }
+            f32 used = (t.burns * seconds).min(t.left);
+            t.left -= used;
+            log.burnt += used;
+            if (t.left <= 0.0) {
+                log.empty += 1;
+                dry.push(n.text.clone());
+            }
+        });
+        for (std::string& boat : dry) { ctx.events.post(tank_empty{ .boat = boat.clone() }); }
+    }
+
+    void on_session_end(mut GLT::api::session_context& ctx) mut override {
+        fuel_log& log = ctx.world.resource<fuel_log>();
+        std::println(f"{log.burnt:.1} l burnt, {log.empty} tank(s) empty");
+    }
+}
+
+i32 main() {
+    mut stage::scene s = stage::scene::make();
+    mut GLT::game::services services = stage::make_services();
+    mut std::event::inbox<tank_empty> news = s.events.subscribe<tank_empty>(std::event::inbox_options{});
+    std::ecs::entity tug = s.add("tug", std::math::vec3{});
+    s.world.add(tug, fuel_tank{ .left = 3.0, .burns = 2.0 });
+    std::ecs::entity ferry = s.add("ferry", std::math::vec3{});
+    s.world.add(ferry, fuel_tank{ .burns = 0.5 });
+
+    mut fuel_plugin plugin = fuel_plugin::make();
+    s.run_plugin(mut plugin, mut services, 8, 0.5);
+    for (tank_empty e : news) { std::println(f"the {e.boat} ran dry"); }
+    std::println(f"the ferry has {s.world.get<fuel_tank>(ferry).left:.1} l left");
+    return 0;
+}

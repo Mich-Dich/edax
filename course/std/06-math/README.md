@@ -64,7 +64,7 @@ Example: [`rects.ed`](examples/rects.ed).
 | `color::from_oklch(c, alpha)` | `to_oklch()`, `mix(to, t)`, `lighter(amount)` |
 | | `luminance()` (WCAG 2), `contrast(other)`: 1 to 21 |
 
-### Why OKLCH for shades
+### OKLCH for shades
 
 A hover colour, a pressed colour, a disabled colour: themes derive them from one base colour. In HSL, "10 % lighter" looks very different for yellow and for blue, because HSL's lightness isn't how eyes see brightness. **OKLCH** (`l` lightness, `c` chroma, `h` hue in degrees) is built so that equal steps of `l` look equal. So the recipe is:
 
@@ -97,6 +97,14 @@ Example: [`colors.ed`](examples/colors.ed).
 Animating with `smoothstep(0.0, 1.0, t)` as the blend factor of a `lerp` is the quickest way to make movement look less mechanical.
 
 Example: [`easing.ed`](examples/easing.ed).
+
+---
+
+## In the engine
+
+The engine's wind, [`core/src/wind/wind.ed`](https://github.com/Mich-Dich/Gluttony/blob/main/core/src/wind/wind.ed), is weaker near the ground and stronger above by a logarithmic profile, computed in `f64` and handed out in `f32`. The same function answers scripts, sails and shaders.
+
+Example: [`engine_wind_profile.ed`](examples/engine_wind_profile.ed).
 
 ---
 
@@ -163,7 +171,7 @@ highlight at 262.7
 4. Lay out 0 buttons.
 
 <details>
-<summary>What happens</summary>
+<summary>Answers</summary>
 
 1. None: the right edge belongs to the area to the right of it, which here is the gap.
 2. A light tint of the same hue (`.min(1.0)` keeps it in range), not grey or a different colour.

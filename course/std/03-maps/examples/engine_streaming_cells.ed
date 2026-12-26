@@ -1,0 +1,58 @@
+// Which squares of a large world to load around the camera, by a key of one's own: what a streaming world (Gluttony's
+// plugin/world) works out whenever the camera has moved.
+import std;
+
+@std::derive::hashable
+@std::derive::ordered
+struct cell {
+    i32 x = 0;
+    i32 z = 0;
+    bool operator==(cell& other) = default;
+}
+
+enum residency : u8 { loading, resident }
+
+cell cell_at(f64 x, f64 z, f64 size) {
+    return cell{ .x = cast::truncate<i32>((x / size).floor()), .z = cast::truncate<i32>((z / size).floor()) };
+}
+
+class streaming {
+    std::hash_map<cell, residency> cells = default;
+
+    // Asks for the cells within `reach` of `centre` and drops the others; what changed, in order
+    (std::darray<cell>, std::darray<cell>) move_to(cell centre, i32 reach) mut {
+        mut std::tree_map<cell, bool> wanted = default;
+        for (i32 x : centre.x - reach..=centre.x + reach) {
+            for (i32 z : centre.z - reach..=centre.z + reach) { wanted.insert(cell{ .x = x, .z = z }, true); }
+        }
+        mut std::darray<cell> gone = default;
+        for (std::map_entry<cell, residency> e : cells.entries()) {
+            if (!wanted.contains(e.key)) { gone.push(e.key); }
+        }
+        gone.sort();
+        for (cell c : gone) { cells.remove(c); }
+        mut std::darray<cell> added = default;
+        for (std::map_entry<cell, bool> e : wanted.entries()) {
+            if (!cells.contains(e.key)) { added.push(e.key); }
+        }
+        for (cell c : added) { cells.insert(c, residency::loading); }
+        return (move added, move gone);
+    }
+}
+
+i32 main() {
+    mut streaming world = streaming{};
+    (std::darray<cell> first, std::darray<cell> nothing) = world.move_to(cell_at(10.0, 10.0, 256.0), 1);
+    std::println(f"at the start: {first.length()} cells to load, {nothing.length()} to drop");
+    if (world.cells.get_mut(cell{}) is std::some(state)) { state = residency::resident; }
+
+    (std::darray<cell> added, std::darray<cell> gone) = world.move_to(cell_at(300.0, -5.0, 256.0), 1);
+    std::print(f"one step on: load");
+    for (cell c : added) { std::print(f" ({c.x}, {c.z})"); }
+    std::println(f"; drop {gone.length()}");
+    std::println(f"{world.cells.length()} cells, the first one is {world.cells[cell{}]}");
+    return 0;
+}
+//> at the start: 9 cells to load, 0 to drop
+//> one step on: load (0, -2) (1, -2) (2, -2) (2, -1) (2, 0); drop 5
+//> 9 cells, the first one is resident

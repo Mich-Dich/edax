@@ -29,6 +29,8 @@ namespace std::ui::files {
         std::ui::vec2                               dropped_at = default;
         bool                                        taken = false;          // a field took `dropped`
         std::string                                 search = default;
+        std::string                                 opens = default;        // extensions the tool opens itself ("png jpg"): a field holding one has an icon for it
+        std::string                                 open_request = default; // the file asked for with it (without the part it names); the tool opens it and clears it
         // the folder's files by the extensions they were asked for (a hash), kept until forget()
         std::hash_map<u64, std::darray<std::string>> listed = default;
         // what files hold, by path, where a field may name a part of a file (the clips of an animation file, the pages of an

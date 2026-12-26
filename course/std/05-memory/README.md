@@ -106,6 +106,14 @@ Examples: [`arena.ed`](examples/arena.ed), [`err_arena.ed`](examples/err_arena.e
 
 ---
 
+## In the engine
+
+A plugin's objects run the plugin's code, also after it was deactivated: a background build may still use its mesh processor. So each of them holds a `std::shared_ptr` of [`core/src/util/plugin_use.edh`](https://github.com/Mich-Dich/Gluttony/blob/main/core/src/util/plugin_use.edh), and the library is unloaded when the last one is gone.
+
+Example: [`engine_plugin_use.ed`](examples/engine_plugin_use.ed).
+
+---
+
 ## C++ → Edax at a glance
 
 | C++ | Edax |
@@ -162,7 +170,7 @@ Walk `names` by index. On a match: `if (entries[i].lock() is std::some(alive)) {
 4. Write `std::shared_ptr<texture> t = textures.get("x"); t->size = 1;`.
 
 <details>
-<summary>What happens</summary>
+<summary>Answers</summary>
 
 1. Only at the very end: the cache owns every texture, so "freed rock" no longer appears after the sprite is removed, and the last `get("rock")` is a hit. A cache of `shared_ptr`s is a memory leak with extra steps.
 2. `error[E5022]`: `seen` borrows `frame` until the end of the function. Resetting must wait until the scratch data is gone, which is what `main` does.

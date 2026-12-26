@@ -73,6 +73,14 @@ Example: [`algorithms.ed`](examples/algorithms.ed).
 
 ---
 
+## In the engine
+
+What floats asks the sea for its height at every sensor, in every physics step ([`plugin/water/src/buoyancy.edh`](https://github.com/Mich-Dich/Gluttony/blob/main/plugin/water/src/buoyancy.edh)). The sensors are independent, so chunks of them can go to different threads, and `reduce_chunks` adds the lift up to the same bits on every machine.
+
+Example: [`engine_wave_heights.ed`](examples/engine_wave_heights.ed).
+
+---
+
 ## C++ → Edax at a glance
 
 | C++ | Edax |
@@ -132,7 +140,7 @@ A `reduce_chunks` sum, divided by the count; `pool.for_chunks(values.as_mut_span
 4. Replace `reduce_chunks` for the sum with a `for_chunks` that adds into a `std::atomic<u32>` of the values times 100. What do you lose?
 
 <details>
-<summary>What happens</summary>
+<summary>Answers</summary>
 
 1. A hang: the parsers wait for more lines forever, and the joins never return.
 2. The order differs between runs: two parsers race to send. Everything after the sort is deterministic again.

@@ -1,0 +1,44 @@
+import std;
+
+@std::optimize{ .level = std::build::optimization::speed };
+
+
+
+// A result of which only a part is used: on x86 a vec3's z comes back on the x87 stack, and a call turned into a jump
+// (`return point(x).height`) left it there; eight calls later every z was a NaN
+
+struct wave_point {
+    f64                         height = 0.0;
+    std::math::vec3             normal = default;
+}
+
+
+@std::inline_never
+wave_point point(f64 x) { return wave_point{ .height = x * 2.0, .normal = std::math::vec3::make(cast::round<f32>(x), 1.0, 0.5) }; }
+
+
+@std::inline_never
+f64 height(f64 x) { return point(x).height; }
+
+
+@std::inline_never
+f32 first_of(std::math::vec3 v) { return (turned(v)).x; }
+
+
+@std::inline_never
+std::math::vec3 turned(std::math::vec3 v) { return std::math::vec3::make(v.z, v.x, v.y); }
+
+
+i32 main() {
+
+    mut f64 sum = 0.0;
+    mut f32 sides = 0.0;
+    for (i32 i : 0..20) {
+        sum += height(cast::round<f64>(i));
+        sides += first_of(std::math::vec3::make(1.0, 2.0, 3.0));
+    }
+    std::math::vec3 after = turned(std::math::vec3::make(1.0, 2.0, 3.0));
+    wave_point whole = point(4.0);
+    std::println(f"{sum} {sides} {after} {whole.height} {whole.normal}");
+    return 0;
+}

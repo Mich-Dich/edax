@@ -1,0 +1,47 @@
+// Parsing a project.edp without copying a byte of it: the `key = value` lines (and comments) of a Gluttony
+// project.
+import std;
+
+view struct entry {
+    std::str key;
+    std::str value;
+}
+
+std::str without_comment(std::str line) {
+    return match (line.find("#")) {
+        std::some(at) => line.slice(0, at).trim(),
+        std::none => line.trim(),
+    };
+}
+
+std::darray<entry> entries_of(std::str text) {
+    mut std::darray<entry> out = default;
+    for (std::str line : text.split('\n')) {
+        std::str clean = without_comment(line);
+        usize equals = match (clean.find("=")) {
+            std::some(at) => at,
+            std::none => { continue; },
+        };
+        out.push(entry{ .key = clean.slice(0, equals).trim(), .value = clean.slice(equals + 1, clean.length()).trim() });
+    }
+    return out;
+}
+
+i32 main() {
+    std::string file = std::string::from("name = Storm Keeper\nplugins = forward_plus, world, physics   # one per target\n\nworld = world/main.world\n");
+    std::darray<entry> project = entries_of(file.as_str());
+    mut std::tree_map<std::str, std::str> by_key = default;
+    for (entry& e : project) { by_key.insert(e.key, e.value); }
+
+    std::println(f"{by_key.get("name").value_or("(no name)")} starts in {by_key["world"]}");
+    mut std::hash_map<std::str, u32> loads = default;
+    for (std::str plugin : by_key["plugins"].split(',')) { loads.get_or_insert(plugin.trim(), 0) += 1; }
+    std::println(f"{loads.length()} plugins, editor named: {loads.contains("editor")}");
+    for (entry& e : project) { std::println(f"{e.key:>8} | {e.value}"); }
+    return 0;
+}
+//> Storm Keeper starts in world/main.world
+//> 3 plugins, editor named: false
+//>     name | Storm Keeper
+//>  plugins | forward_plus, world, physics
+//>    world | world/main.world

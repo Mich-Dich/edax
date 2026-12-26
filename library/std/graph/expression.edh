@@ -11,8 +11,9 @@
 //
 // Numbers are f64; a vector and a number combine part by part (the number goes to every part); comparisons, && and ||
 // give 1 or 0 (0 is false, anything else true); + joins texts (numbers in them written out). Functions: abs, floor,
-// ceil, round, sqrt, sin, cos, tan (degrees), min, max, clamp, lerp, pow, if, length, x, y, z, w, and on vectors dot,
-// cross, normalize, distance, rotate_y (a vector turned degrees around y).
+// ceil, round, sqrt, sin, cos, tan (degrees), min, max, clamp, lerp, smoothstep (from, to, value: 0 before from, 1 after
+// to, a soft way between), pow, if, length, x, y, z, w, and on vectors dot, cross, normalize, distance, rotate_y (a vector
+// turned degrees around y) and noise (of a vector of 3: -1 to 1, changing softly from place to place).
 //
 // A list is written [1, 2, 3] and a map {"oak": 2, "pine": 1.5}; `list[i]` reads item i (from 0), `map[key]` the value
 // of a key. count(c) is how many it holds, sum(list) its numbers added, contains(c, v) whether a list holds v or a map

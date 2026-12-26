@@ -1,0 +1,9 @@
+2 script classes
+   1 s  flash
+   1 s  the buoy is at 3.0
+   2 s  flash
+   2 s  the buoy is at 2.0
+   3 s  the buoy is at 1.0
+   6 s  flash
+   7 s  flash
+the lamp goes out

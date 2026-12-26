@@ -1,6 +1,6 @@
 # The standard library, for C++ developers
 
-The second track of the course. The [language course](../README.md) teaches Edax itself; this one teaches the standard library you build programs with: containers and text in depth, memory, math, time, files, logging, crash handling, reflection, and concurrency beyond the basics. It assumes the language course's lessons 1–10 (lessons 11 and 12 help for a few details).
+The second track of the course. The [language course](../README.md) teaches Edax itself; this one teaches the standard library you build programs with: containers and text in depth, memory, math, time, files, logging, crash handling, reflection, and concurrency beyond the basics. It assumes the language course's lessons 1–10 (lessons 11 to 13 help for a few details).
 
 Each lesson works like the language lessons: a `README.md` that explains by contrast with the C++ standard library, `examples/` with complete programs, an exercise with an exact expected output, hints that open one at a time, and "Try this afterwards" experiments with folded answers.
 
@@ -23,10 +23,13 @@ python3 course/check.py --status --track std
 | s6 | [Vectors, rectangles and colours](06-math/README.md): `std::math`, half-open rects, OKLCH, contrast, easing | a toolbar layout |
 | s7 | [Time](07-time/README.md): durations, `instant` vs `wall_time`, civil time, zones, testable time | a rate limiter and time stamps |
 | s8 | [Files and the environment](08-files/README.md): `std::file`, `io_error`, paths, the relative-path warning, `std::env` | a settings file |
-| s9 | [Logging](09-logging/README.md): sessions, sinks, patterns, compile-time levels, `validate`/`assert`, status lines | the logging of an asset importer |
+| s9 | [Logging](09-logging/README.md): sessions, sinks, patterns, compile-time levels, `validate`/`ensure`, status lines | the logging of an asset importer |
 | s10 | [Panics and crash handling](10-crashes/README.md): panic messages, the panic hook, chaining with `std::log`, debuggers, thread names | a crash reporter |
 | s11 | [Reflection and annotations](11-meta/README.md): `std::meta`, `for compile_time`, enum names, writing annotations | a generic settings serializer |
 | s12 | [Synchronization in depth](12-sync/README.md): atomics and orders, mutexes, `rw_mutex`, conditions, `cache_aligned` | a job board for worker threads |
 | s13 | [Channels, pools, parallel algorithms](13-parallel/README.md): the channel API, pipelines, `thread_pool`, `std::parallel` | a measurement pipeline |
+| s14 | [Entity worlds](14-entities/README.md): `std::ecs`, queries as lambdas, resources, systems, commands, change detection, hierarchies | a harbour in a storm |
+| s15 | [Events and state machines](15-events/README.md): `std::event::bus` and `router`, requests, `std::fsm` | a lighthouse that reacts |
+| s16 | [Serializers](16-serialize/README.md): `std::serialize`, YAML and binary, problems, older files | a boat's file |
 
-Lessons s1–s4 build on each other; after them, take the rest in any order (s12 before s13). The reference is [`docs/design/stdlib/`](../../docs/design/stdlib/README.md).
+Lessons s1–s4 build on each other; after them, take the rest in any order (s12 before s13). Lessons s14 to s16 are what a game is made of, and the [engine track](../engine/README.md) builds on them. The reference is [`docs/design/stdlib/`](../../docs/design/stdlib/README.md).

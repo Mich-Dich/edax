@@ -1,0 +1,72 @@
+// Engine lesson 1: a buoy and a lighthouse. See README.md.
+//
+// One way to do it.
+import std;
+import engine::script::script;
+import stage;
+
+// Bobs on the water: `height` metres up and down around where it was put, one wave every `period` seconds
+@GLT::script::behaviour
+class buoy : GLT::script::script {
+    @GLT::script::editable{ .min = 0.0, .max = 5.0, .tooltip = "How far it goes up and down (m)" }
+    f32 height = 0.5;
+    @GLT::script::editable{ .min = 0.5, .max = 30.0, .tooltip = "Seconds from wave to wave" }
+    f32 period = 4.0;
+    @GLT::script::persist
+    f32 rest = 0.0;                     // the height it was put at
+
+    void on_start(mut GLT::script::context& ctx) mut override {
+        if (!ctx.reloaded) { rest = ctx.position(ctx.self).y; }
+    }
+
+    void on_update(mut GLT::script::context& ctx, f32 seconds) mut override {
+        f32 turn = cast::round<f32>(ctx.elapsed) / period;
+        mut std::math::vec3 at = ctx.position(ctx.self);
+        at.y = rest + height * (turn * std::math::tau).sin();
+        ctx.set_position(ctx.self, at);
+    }
+}
+
+// Flashes `flashes` times, a second apart, then sleeps for `dark` seconds
+@GLT::script::behaviour
+class lighthouse : GLT::script::script {
+    @GLT::script::editable{ .min = 1.0, .max = 9.0 }
+    u32 flashes = 2;
+    @GLT::script::editable{ .min = 1.0, .max = 60.0 }
+    f32 dark = 3.0;
+    u32 done = 0;
+
+    void on_update(mut GLT::script::context& ctx, f32 seconds) mut override {
+        if (done == flashes) {
+            done = 0;
+            ctx.sleep_for(dark);
+            return;
+        }
+        done += 1;
+        std::println(f"{ctx.elapsed:>4.0} s  flash");
+    }
+
+    void on_stop(mut GLT::script::context& ctx) mut override { std::println("the lamp goes out"); }
+}
+
+i32 main() {
+    mut stage::scene s = stage::scene::make();
+    GLT::script::register_all(mut s.scripts);
+    std::println(f"{s.scripts.classes().length()} script classes");
+
+    std::ecs::entity marker = s.add("marker", std::math::vec3{ .x = 10.0, .y = 2.0 });
+    std::ecs::entity tower = s.add("tower", std::math::vec3{ .y = 30.0 });
+    if (s.scripts.find("buoy").is_some()) {
+        s.attach(marker, "buoy");
+        s.set(marker, "buoy", "height", 1.0f32);
+    }
+    if (s.scripts.find("lighthouse").is_some()) { s.attach(tower, "lighthouse"); }
+
+    for (u32 second : 1..=3) {
+        s.run(1, 1.0);
+        std::println(f"{s.elapsed:>4.0} s  the buoy is at {s.place_of(marker).y:.1}");
+    }
+    s.run(7, 1.0);
+    s.end();
+    return 0;
+}

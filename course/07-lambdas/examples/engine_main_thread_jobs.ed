@@ -1,0 +1,53 @@
+// Work that other parts of an engine leave for a later moment of the pass, and dropping what an unloaded plugin
+// registered: `run_main_thread_jobs` and `forget_code(owns)` in Gluttony's core, reduced.
+import std;
+
+struct job {
+    std::string plugin = default;
+    std::function<void()> work;
+}
+
+class job_list {
+    std::darray<job> jobs = default;
+
+    void add(std::str plugin, std::function<void()> work) mut {
+        jobs.push(job{ .plugin = std::string::from(plugin), .work = move work });
+    }
+
+    // Runs everything added so far; how many
+    usize run() mut {
+        std::darray<job> now = std::take(mut jobs);
+        for (job& j : now) {
+            std::print(f"[{j.plugin}] ");
+            j.work();
+        }
+        return now.length();
+    }
+
+    // Drops the jobs `owns` answers for; how many
+    template<type F>
+    usize forget(F owns) mut {
+        usize before = jobs.length();
+        jobs.retain([&owns](job& j) { return !owns(j.plugin.as_str()); });
+        return before - jobs.length();
+    }
+}
+
+i32 main() {
+    mut job_list later = job_list{};
+    u32 texture = 7;
+    std::string file = std::string::from("harbour.world");
+    later.add("forward_plus", [texture]() { std::println(f"upload texture {texture}"); });
+    later.add("world", [move file]() { std::println(f"open {file}"); });
+    later.add("weather", []() { std::println("this never runs"); });
+
+    std::string unloaded = std::string::from("weather");
+    usize gone = later.forget([&unloaded](std::str plugin) { return plugin == unloaded.as_str(); });
+    std::println(f"{gone} job forgotten");
+    std::println(f"{later.run()} jobs run, {later.jobs.length()} left");
+    return 0;
+}
+//> 1 job forgotten
+//> [forward_plus] upload texture 7
+//> [world] open harbour.world
+//> 2 jobs run, 0 left

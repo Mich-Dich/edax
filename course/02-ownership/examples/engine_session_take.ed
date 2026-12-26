@@ -1,0 +1,60 @@
+// Taking an object out of its owner while other code runs with both, as Gluttony's session manager does
+// (core/src/game/session_manager: `take` and `put_back`).
+import std;
+
+struct session {
+    u32 id = 0;
+    std::string name = default;
+    u32 entities = 0;
+}
+
+class session_manager {
+    std::darray<std::option<session>> sessions = default;
+
+    void add(session s) mut { sessions.push(std::some(move s)); }
+
+    // The session leaves its slot; `none` stays behind until put_back
+    std::option<session> take(u32 id) mut {
+        for (mut std::option<session>& slot : sessions) {
+            if (slot is std::some(s) && s.id == id) { return std::take(mut slot); }
+        }
+        return std::none;
+    }
+
+    void put_back(session s) mut {
+        for (mut std::option<session>& slot : sessions) {
+            if (slot.is_none()) {
+                slot = std::some(move s);
+                return;
+            }
+        }
+    }
+
+    usize present() {
+        mut usize n = 0;
+        for (std::option<session>& slot : sessions) { if (slot.is_some()) { n += 1; } }
+        return n;
+    }
+}
+
+// A plugin's hook: it gets one session and the manager with all the others
+void on_session_start(mut session& started, session_manager& others) {
+    started.entities = 12;
+    std::println(f"starting {started.name}, {others.present()} other session(s) in the manager");
+}
+
+i32 main() {
+    mut session_manager sessions = session_manager{};
+    sessions.add(session{ .id = 1, .name = std::string::from("editor") });
+    sessions.add(session{ .id = 2, .name = std::string::from("play") });
+
+    mut session play = sessions.take(2).expect("session 2");
+    on_session_start(mut play, sessions);          // two values now: no borrow of `sessions` in `play`
+    sessions.put_back(move play);
+
+    session again = sessions.take(2).expect("session 2");
+    std::println(f"{again.name} has {again.entities} entities");
+    return 0;
+}
+//> starting play, 1 other session(s) in the manager
+//> play has 12 entities

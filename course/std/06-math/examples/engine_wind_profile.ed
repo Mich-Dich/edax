@@ -1,0 +1,45 @@
+// The wind over the ground: weaker near it, stronger above, by the logarithmic profile Gluttony uses
+// (core/src/wind/wind: `height_share`), and the push of it on a sail.
+import std;
+namespace m = std::math;
+
+compile_time f64 reference_height = 10.0;       // where weather stations measure
+compile_time f64 lowest_height = 0.5;
+
+struct wind {
+    m::vec2 direction = m::vec2{ .x = 1.0 };
+    f32 speed = 0.0;                            // m/s at reference_height
+    f64 roughness = 0.03;                       // m: 0.0002 open sea, 0.03 grass, 1 a town
+
+    // The share of its speed it has at `height`
+    f32 share(f64 height) {
+        f64 over = height.max(lowest_height).max(roughness * 2.0);
+        return cast::round<f32>((m::log(over / roughness) / m::log(reference_height / roughness)).clamp(0.0, 2.0));
+    }
+
+    m::vec2 at(f64 height) { return m::normalize_or_zero(direction) * (speed * share(height)); }
+}
+
+// The push on `area` square metres that face along `normal` (N): air's density, the square of the speed
+m::vec2 push(m::vec2 air, m::vec2 normal, f32 area) {
+    f32 against = m::dot(air, normal);
+    return normal * (0.5 * 1.225 * against * against.abs() * area);
+}
+
+i32 main() {
+    wind breeze = wind{ .direction = m::vec2{ .x = 3.0, .y = 4.0 }, .speed = 8.0 };
+    for (f64 height : std::darray<f64>::from([0.5, 2.0, 10.0, 60.0])) {
+        std::println(f"{height:>5.1} m: {m::length(breeze.at(height)):.2} m/s");
+    }
+    wind over_sea = wind{ .speed = 8.0, .roughness = 0.0002 };
+    std::println(f"at 2 m: {breeze.share(2.0):.2} of it over grass, {over_sea.share(2.0):.2} over the sea");
+    m::vec2 sail = push(breeze.at(6.0), m::vec2{ .y = 1.0 }, 20.0);
+    std::println(f"the sail is pushed with {sail.y:.0} N");
+    return 0;
+}
+//>   0.5 m: 3.87 m/s
+//>   2.0 m: 5.78 m/s
+//>  10.0 m: 8.00 m/s
+//>  60.0 m: 10.47 m/s
+//> at 2 m: 0.72 of it over grass, 0.85 over the sea
+//> the sail is pushed with 417 N

@@ -123,6 +123,14 @@ Example: [`threads_misc.ed`](examples/threads_misc.ed).
 
 ---
 
+## In the engine
+
+The game loop reads its settings in every pass, and they change perhaps once an hour. [`plugin/game_loop/src/plugin.ed`](https://github.com/Mich-Dich/Gluttony/blob/main/plugin/game_loop/src/plugin.ed) compares a version and reads the values only when it grew.
+
+Example: [`engine_settings_version.ed`](examples/engine_settings_version.ed).
+
+---
+
 ## C++ → Edax at a glance
 
 | C++ | Edax |
@@ -156,7 +164,7 @@ In `work`, `while (true)` with a block expression: lock the board, `s.changed.wa
 <details>
 <summary>Hint 2: doing the job</summary>
 
-`u32 price = *s.price_per_unit.read();`, `s.receipts.lock()->push(units * price);`, `_ = s.done.fetch_wrapping_add(1, std::memory_order::relaxed);`.
+`u32 price = *s.price_per_unit.read();`, `s.receipts.lock()->push(units * price);`, `s.done.fetch_wrapping_add(1, std::memory_order::relaxed);`.
 </details>
 
 <details>
@@ -175,7 +183,7 @@ Change the board through a `mut std::mutex_guard<board>` in a block of its own, 
 4. Print `std::size_of<std::cache_aligned<u8>>()`.
 
 <details>
-<summary>What happens</summary>
+<summary>Answers</summary>
 
 1. It usually still finishes, which is what makes this bug dangerous: the workers are rarely *both* waiting at the moment the board closes. When they are, only one wakes up and leaves, and the other waits forever. Closing concerns every waiter.
 2. The output is the same, but the workers no longer work in parallel: each job is done while the other worker is locked out. Lock for the shortest time that keeps the data consistent.

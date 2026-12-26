@@ -369,11 +369,15 @@ namespace std::graph {
 
     // The functions on whole vectors (dot, cross, normalize, distance, rotate_y); none when `name` isn't one
     private std::option<std::result<std::graph::value, std::string>> vector_call(std::str name, std::span<std::graph::value> args) {
-        bool known = name == "dot" || name == "cross" || name == "normalize" || name == "distance" || name == "rotate_y";
+        bool known = name == "dot" || name == "cross" || name == "normalize" || name == "distance" || name == "rotate_y" || name == "noise";
         if (!known) { return std::none; }
-        usize wanted = if (name == "normalize") { 1 } else { 2 };
+        usize wanted = if (name == "normalize" || name == "noise") { 1 } else { 2 };
         if (args.length() != wanted) { return std::some(std::error(std::format(f"{name}() takes {wanted} values"))); }
         std::graph::value& a = args[0];
+        if (name == "noise") {
+            if (a.width != 3) { return std::some(std::error(std::string::from("noise(vector of 3)"))); }
+            return std::some(std::ok(std::graph::value::number(std::math::noise::perlin(std::math::vec3<f64>::make(a.numbers[0], a.numbers[1], a.numbers[2])))));
+        }
         if (name == "normalize") {
             mut f64 sum = 0.0;
             for (u32 i : 0..a.width) { sum += a.numbers[cast<usize>(i)] * a.numbers[cast<usize>(i)]; }
@@ -486,7 +490,7 @@ namespace std::graph {
             return std::ok(std::graph::value::number(args[0].numbers[part]));
         }
         // part by part
-        u32 wanted = if (name == "min" || name == "max" || name == "pow") { 2 } else if (name == "clamp" || name == "lerp") { 3 } else { 1 };
+        u32 wanted = if (name == "min" || name == "max" || name == "pow") { 2 } else if (name == "clamp" || name == "lerp" || name == "smoothstep") { 3 } else { 1 };
         if (args.length() != cast<usize>(wanted)) { return std::error(std::format(f"{name}() takes {wanted} values")); }
         mut u32 width = 1;
         for (std::graph::value& a : args) {
@@ -503,6 +507,7 @@ namespace std::graph {
                 else if (name == "cos") { std::math::cos(std::math::deg_f64(x[0])) } else if (name == "tan") { std::math::tan(std::math::deg_f64(x[0])) }
                 else if (name == "min") { x[0].min(x[1]) } else if (name == "max") { x[0].max(x[1]) } else if (name == "pow") { std::math::pow(x[0], x[1]) }
                 else if (name == "clamp") { x[0].max(x[1]).min(x[2]) } else if (name == "lerp") { x[0] + (x[1] - x[0]) * x[2] }
+                else if (name == "smoothstep") { std::math::smoothstep(x[0], x[1], x[2]) }
                 else { return std::error(std::format(f"there is no function {name}()")); };
             out.numbers[cast<usize>(i)] = r;
         }

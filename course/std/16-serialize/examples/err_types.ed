@@ -1,0 +1,14 @@
+// A raw pointer has no text of its own. The message names the field.
+//! build error: E4210
+import std;
+import std::serialize;
+import std::serialize::yaml;
+
+struct cursor { std::raw_ptr<u8> at = default; }
+
+i32 main() {
+    mut cursor c = default;
+    mut std::serialize::yaml out = std::serialize::yaml::save_text();
+    out.object(mut c);
+    return 0;
+}

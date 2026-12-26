@@ -1,0 +1,53 @@
+// Keys turned into what a player does: an action with a value, a context that maps keys to it, a context above it.
+import std;
+import engine::input::definition;
+import engine::input::runtime;
+import engine::game::session_manager;
+import engine::game::session;
+
+GLT::input::frame_input keys_down(std::span<std::windowing::key> keys) {
+    mut GLT::input::frame_input out = default;
+    for (std::windowing::key k : keys) {
+        usize word = cast<usize>(cast<u8>(k) / 64);
+        u64 mask = bit<u64>(cast<u32>(cast<u8>(k) % 64));
+        out.down[word] |= mask;
+        out.pressed[word] |= mask;
+    }
+    return out;
+}
+
+void pass(mut std::ecs::world& world, mut GLT::input::input_library& input, std::span<std::windowing::key> keys) {
+    world.resource_mut<GLT::input::players>().clear_input();
+    world.resource_mut<GLT::input::players>().feed(0, keys_down(keys));
+    input.evaluate(mut world, 0.02);
+    GLT::input::players& players = world.resource<GLT::input::players>();
+    std::math::vec3 drive = players.value(0, "boat/drive.gaction");
+    std::println(f"drive ({drive.x:.0}, {drive.y:.0}), horn {players.triggered(0, "boat/horn.gaction")}, confirm {players.triggered(0, "menu/confirm.gaction")}");
+}
+
+i32 main() {
+    mut GLT::input::input_library input = GLT::input::input_library::make();
+    input.add_action("boat/drive.gaction", GLT::input::input_action{ .value = GLT::input::value_type::axis2, .accumulate = GLT::input::accumulation::add });
+    input.add_action("boat/horn.gaction", GLT::input::input_action{});
+    input.add_action("menu/confirm.gaction", GLT::input::input_action{});
+    match (GLT::input::parse_mapping(std::embed_text("boat.gmapping"))) {
+        std::ok(c) => input.add_context("boat.gmapping", move c),
+        std::error(p) => std::println(f"line {p.line}: {p.message}"),
+    }
+    input.add_context("menu.gmapping", GLT::input::parse_mapping("map { key = space; action = \"menu/confirm.gaction\"; trigger = pressed; }").expect("reads"));
+
+    mut std::ecs::world world = std::ecs::world::make();
+    GLT::game::prepare_world(mut world, GLT::game::session_role::standalone);
+    world.resource_mut<GLT::input::players>().add_context(0, "boat.gmapping", 0);
+    std::darray<std::windowing::key> ahead = std::darray<std::windowing::key>::from([std::windowing::key::w, std::windowing::key::d, std::windowing::key::space]);
+    pass(mut world, mut input, ahead.as_span());
+    std::darray<std::windowing::key> none = default;
+    pass(mut world, mut input, none.as_span());
+
+    world.resource_mut<GLT::input::players>().add_context(0, "menu.gmapping", 10);      // above the boat: it takes Space
+    pass(mut world, mut input, ahead.as_span());
+    return 0;
+}
+//> drive (1, 1), horn true, confirm false
+//> drive (0, 0), horn false, confirm false
+//> drive (1, 1), horn false, confirm true

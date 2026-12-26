@@ -16,7 +16,6 @@ Examples are in [`examples/`](examples); `python3 course/check.py 3 --examples` 
 |---|---|---|
 | Meant for | plain data: what the header shows is public | an object that guards its own state |
 | Access | no labels: the header's members are public, the ones only the `.ed` adds are private | the same rule, plus a `protected:` section for derived classes |
-| Inheritance | never: a struct can't be derived from | `open class` may be derived from (lesson 5) |
 | Inheritance | none (it may implement interfaces, lesson 5) | single inheritance, `virtual` (lesson 5) |
 | Destructor | none | `~name()` |
 | Copy type (lesson 2) | if all its fields are | if all its fields are **and** it has no destructor |
@@ -201,6 +200,14 @@ Examples: [`module/`](examples/module), [`err_module/`](examples/err_module), [`
 
 ---
 
+## In the engine
+
+Every engine module is an `.edh`/`.ed` pair like the one above, and handles such as `session_id` in [`core/src/game/session.edh`](https://github.com/Mich-Dich/Gluttony/blob/main/core/src/game/session.edh) are small structs with a generation: an old handle to a slot that was used again is recognized instead of reaching the wrong session. The table's slots are a private struct that only the `.ed` knows.
+
+Example: [`engine_session_id/`](examples/engine_session_id).
+
+---
+
 ## C++ → Edax at a glance
 
 | C++ | Edax |
@@ -284,7 +291,7 @@ Both walk every corner `i` together with the next one, and the next one after th
 5. Write a second module `shapes.edh` that also declares a `geo::polygon` (in its own `namespace geo` block), and import both into `main.ed`. Where is the error reported?
 
 <details>
-<summary>What happens</summary>
+<summary>Answers</summary>
 
 1. `error[E4071]: 'polygon::label' is private to module 'geometry'`, and `error[E3024]: 'geo::next' is private to its module`.
 2. Every `geo::vec2{ ... }` literal that leaves out `.y` now fails with `error[E3035]: missing field 'y' in 'geo::vec2{...}'`: four of them, two on line 7 and the first two `triangle.add` lines. The literals that give `.y` still compile.

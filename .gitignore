@@ -10,6 +10,10 @@ compile_commands.json
 *.swp
 .DS_Store
 example/build/
+example/harbour/build/
+example/harbour/code/build/
+example/harbour/cache/
+example/harbour/log/
 packages/*/build/
 
 */exercise.ed

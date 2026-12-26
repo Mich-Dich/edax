@@ -1,0 +1,65 @@
+// Std lesson 15: a lighthouse that reacts. See README.md.
+//
+// It builds as it is, and nobody turns the lamp on. Fill in the TODOs from top to bottom.
+import std;
+
+struct fog_reported { u32 metres = 0; }         // how far one can see
+
+@std::event::request
+struct lamp_requested { bool on = false; }
+
+struct lamp_changed { bool on = false; }
+
+enum lamp : u8 { off, warming, on }
+
+// Turns reports into requests: below 1000 m the lamp is wanted, from 2000 m on it isn't
+class watch {
+    std::event::inbox<fog_reported> reports;
+    std::event::poster out;
+    bool wanted = false;
+
+    static watch make(mut std::event::router& events) {
+        return watch{ .reports = events.subscribe<fog_reported>(std::event::inbox_options{}), .out = events.poster() };
+    }
+
+    void update() mut {
+        // TODO: drain `reports`. When what is wanted changes, remember it and post one lamp_requested
+    }
+}
+
+// Runs the lamp: a request warms it up for a second, then it is on
+class lighthouse {
+    std::event::inbox<lamp_requested> requests;
+    std::event::poster out;
+    std::fsm::tracker<lamp> state = std::fsm::tracker<lamp>::make(lamp::off);
+
+    static lighthouse make(mut std::event::router& events) {
+        return lighthouse{
+            .requests = events.claim<lamp_requested>(std::event::inbox_options{}).expect("one lighthouse"),
+            .out = events.poster(),
+        };
+    }
+
+    void update(f32 seconds) mut {
+        // TODO: move the tracker on, then drain `requests` (on: from off to warming; off: to off), then go from
+        // warming to on after a second, and post a lamp_changed when the lamp has just entered on or off
+    }
+}
+
+i32 main() {
+    mut std::event::router events = std::event::router::make();
+    mut watch lookout = watch::make(mut events);
+    mut lighthouse tower = lighthouse::make(mut events);
+    mut std::event::inbox<lamp_changed> ships = events.subscribe<lamp_changed>(std::event::inbox_options{});
+
+    std::array<u32, 10> sight = [5000, 900, 1500, 800, 1200, 2500, 2500, 2500, 2500, 2500];
+    for (usize i : 0..10) {
+        events.post(fog_reported{ .metres = sight[i] });
+        events.deliver();
+        lookout.update();
+        tower.update(0.5);
+        for (lamp_changed c : ships) { std::println(f"{cast::round<f32>(i) * 0.5:.1} s: the ships see the lamp {if (c.on) { "on" } else { "off" }}"); }
+    }
+    std::println(f"{events.unclaimed()} requests went nowhere, the lamp is {tower.state.current}");
+    return 0;
+}

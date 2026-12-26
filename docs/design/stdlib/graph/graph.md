@@ -50,6 +50,7 @@ comments:
 ### Settings and expressions: `std::graph::value`, `evaluate`
 - A setting's text is a plain value (`1.5`, `(0, 1, 0)`, `"oak"`, `true`) or an expression: `$speed * 2`, `min($a, 3)`, `@detail`.
 - **`evaluate(text, lookup)`** works it out; `lookup(name, detail)` gives the value of `$name` or `@name`. **`read_expression`** and **`evaluate_read`** read once and run often.
+- Functions besides the usual ones: `smoothstep(a, b, x)` and `noise(p)` (-1 to 1, smooth, for a vector).
 - A `value` is a number, a vector of numbers, a text, a list, a map or a handle.
 
 ### The nodes of a kind of graph: `std::graph::library`
@@ -62,6 +63,10 @@ comments:
 - **By the step line** (`std::graph::flow`): `flow_state::start(doc, set)`, then the host runs nodes one at a time; `run_flow_node` runs the flow nodes (`add_flow_nodes`: the categories Flow, Values and Variables), the host its own through a `node_call` (inputs, outputs, settings).
 - **A whole graph at once** (`std::graph::runtime`): `waves(count, edges)` gives the order as waves of independent nodes (or the node on a cycle), `mix` and `key_of_text` make the keys a `result_cache` knows results by, `budget` counts node runs against a limit, so a loop that never ends stops.
 
+### Order: `std::graph::tidy`
+- **`tidy(doc, lib, look)`** (`std/graph/layout`) puts a graph with steps in order: a line for each thing it makes, its steps from left to right, values under the step that uses them, a frame around each comment's nodes. What the graph does stays the same: getters and inputs that many use are copied to where they are used, long links go over reroute points.
+- Doing it twice changes nothing more. `node_size(doc, lib, id)` is the size it reckons with.
+
 ### The editor: `std::graph::editor`
 ```edax
 std::graph::editor::look look = settings.get<std::graph::editor::look>();
@@ -72,6 +77,7 @@ changed = std::graph::editor::members_panel(mut side, mut doc, lib, mut canvas, 
 - The library decides everything the editor offers: the add menu, the colours of pins, which links fit, the control of each setting.
 - `canvas` keeps the view, the selection, the undo steps (`remember`, `undo`) and the requests of the tool's keys (`copy_request`, `paste_request`, `undo_request`, ...).
 - `look` is one settings page ("Graphs") for every graph editor of a tool: link shapes, grid, snapping, theme.
+- *Tidy up* in the graph's bar calls `tidy` (graphs with steps).
 - A kind's editor adds notes, icons and menu entries per node through the canvas (`title_notes`, `body_notes`, `icons`, `menu_extras`).
 
 ## Rationale

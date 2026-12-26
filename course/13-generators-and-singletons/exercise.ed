@@ -1,0 +1,69 @@
+// Lesson 13: a storm, told by functions that wait. See README.md.
+//
+// It builds as it is and prints only the last line. Fill in the TODOs from top to bottom.
+import std;
+
+// The time of the game and what happened in it. One of each in the program, used by name
+struct game_state {
+    f64 seconds = 0.0;
+    std::darray<std::string> journal = default;
+}
+
+private singleton game_state game;
+
+void say(std::str text) { game.journal.push(std::format(f"{game.seconds:>4.1} s  {text}")); }
+
+// Ready once the game's clock reached `until`
+struct alarm {
+    f64 until = 0.0;
+
+    std::option<f64> poll(mut std::waker& w) mut {
+        // TODO: some(the clock) when it is time; otherwise wake the waker and return none
+        return std::none;
+    }
+}
+
+// Set for `seconds` from now
+alarm after(f64 seconds) { return alarm{ .until = game.seconds + seconds }; }
+
+struct gust {
+    u32 strength = 0;
+    f64 pause = 0.0;            // seconds until it comes
+}
+
+// The gusts of a storm: `count` of them, each 10 stronger than the last and coming half a second sooner,
+// starting with 30 after 2.0 seconds. A gust above 50 is followed at once (pause 0.0) by an echo of half its strength
+generator<gust> gusts(u32 count) {
+    // TODO
+    return;
+}
+
+// Tells every gust when it comes; the strongest one
+resumable<u32> storm(u32 count) {
+    // TODO: for every gust: await its pause, then say "gust 30"
+    return 0;
+}
+
+// Lights the lamp at once, then turns it `turns` times, once a second; how often it turned
+resumable<u32> lighthouse(u32 turns) {
+    // TODO: say "the lamp is lit", then "the lamp turns"
+    return 0;
+}
+
+i32 main() {
+    std::print("gusts:");
+    for (gust g : gusts(4)) { std::print(f" {g.strength}"); }
+    std::println("");
+
+    // the game loop: every task is asked once a pass until it is done
+    mut std::darray<std::boxed_awaitable<u32>> tasks = default;
+    tasks.push(std::boxed_awaitable<u32>::make(storm(4)));
+    tasks.push(std::boxed_awaitable<u32>::make(lighthouse(3)));
+    mut std::waker waker = default;
+    mut u32 results = 0;
+    // TODO: while there are tasks: poll each one, add its result and remove it when it is done, then move
+    // game.seconds on by 0.5
+    for (std::string& line : game.journal) { std::println(f"{line}"); }
+    std::println(f"done at {game.seconds:.1} s, results {results}");
+    return 0;
+}

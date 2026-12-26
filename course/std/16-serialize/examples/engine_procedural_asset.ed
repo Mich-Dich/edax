@@ -1,0 +1,62 @@
+// A small asset file an editor writes and people edit: a generator's name, its seed and its parameters, after
+// Gluttony's .gpmesh recipes (core/src/procmesh/recipe).
+import std;
+import std::serialize;
+import std::serialize::yaml;
+
+struct parameter { std::string name = default; f32 value = 0.0; }
+
+struct recipe {
+    std::string generator = default;
+    u64 seed = 1;
+    std::darray<parameter> parameters = default;
+}
+
+void recipe_file(mut std::serialize::yaml& file, mut recipe& r) {
+    file.entry("generator", mut r.generator);
+    file.entry_unless("seed", mut r.seed, 1);
+    file.section("parameters", [mut &r](mut std::serialize::yaml& inside) {
+        if (inside.saving()) {
+            for (mut parameter& p : r.parameters) { inside.entry(p.name.as_str(), mut p.value); }
+            return;
+        }
+        for (std::string& key : inside.keys()) {                    // names only the generator knows
+            mut parameter p = parameter{ .name = key.clone() };
+            inside.entry(key.as_str(), mut p.value);
+            r.parameters.push(move p);
+        }
+    });
+    if (!file.saving() && r.generator.is_empty()) { file.problem("generator", "a recipe names its generator"); }
+}
+
+std::result<recipe, std::string> parse_recipe(std::str text) {
+    mut recipe r = default;
+    mut std::serialize::yaml file = std::serialize::yaml::load_text(text);
+    recipe_file(mut file, mut r);
+    if (file.problems().length() > 0) { return std::error(std::format(f"line {file.problems()[0].line}: {file.problems()[0].message}")); }
+    return std::ok(move r);
+}
+
+i32 main() {
+    mut recipe crate = recipe{ .generator = std::string::from("crate"), .seed = 7 };
+    crate.parameters.push(parameter{ .name = std::string::from("size"), .value = 1.5 });
+    crate.parameters.push(parameter{ .name = std::string::from("planks"), .value = 6.0 });
+    mut std::serialize::yaml out = std::serialize::yaml::save_text();
+    recipe_file(mut out, mut crate);
+    std::print(f"{out.text()}");
+
+    recipe back = parse_recipe(out.text().as_str()).expect("what was just written");
+    std::println(f"{back.generator}, seed {back.seed}, {back.parameters.length()} parameters");
+    match (parse_recipe("seed: 3\n")) {
+        std::ok(_) => std::println("read"),
+        std::error(why) => std::println(f"refused: {why}"),
+    }
+    return 0;
+}
+//> generator: crate
+//> seed: 7
+//> parameters:
+//>   size: 1.5
+//>   planks: 6.0
+//> crate, seed 7, 2 parameters
+//> refused: line 1: a recipe names its generator

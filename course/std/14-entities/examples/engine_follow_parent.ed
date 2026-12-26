@@ -1,0 +1,57 @@
+// Children that follow their parent, and only the ones that need it: what Gluttony's hierarchy pass
+// (core/src/render/follow) does with its transforms every pass.
+import std;
+namespace ecs = std::ecs;
+namespace m = std::math;
+
+@ecs::tracked                                   // the world notes when it changed
+@ecs::persist{ .name = "demo.transform" }
+struct transform {
+    m::vec3 local = default;                    // on its parent
+    m::vec3 world = default;                    // worked out
+}
+
+struct label { std::string text = default; }
+
+// Places `root` and everything under it; how many
+u32 place(mut ecs::world& w, ecs::entity root) {
+    mut std::darray<ecs::entity> todo = default;
+    w.each_descendant(root, [mut &todo](ecs::entity e) { todo.push(e); });       // `root` first, parents before their children
+    for (ecs::entity e : todo) {
+        m::vec3 base = match (w.parent_of(e)) {
+            std::some(p) => w.get<transform>(p).world,
+            std::none => m::vec3{},
+        };
+        mut transform& t = w.get_mut_unmarked<transform>(e);                     // our own write is no change to react to
+        t.world = base + t.local;
+    }
+    return cast::truncate<u32>(todo.length());
+}
+
+// The roots whose own transform changed since the last frame
+std::darray<ecs::entity> moved_roots(mut ecs::world& w) {
+    mut std::darray<ecs::entity> out = default;
+    w.each(ecs::filter::make().changed<transform>().without<ecs::parent>(), [mut &out](ecs::entity e, transform& t) { out.push(e); });
+    return out;
+}
+
+i32 main() {
+    mut ecs::world w = ecs::world::make();
+    ecs::entity ship = w.spawn(transform{ .local = m::vec3{ .x = 100.0 } }, label{ .text = std::string::from("ship") });
+    ecs::entity mast = w.spawn(transform{ .local = m::vec3{ .y = 8.0 } }, label{ .text = std::string::from("mast") });
+    ecs::entity lamp = w.spawn(transform{ .local = m::vec3{ .y = 2.0, .z = 0.5 } }, label{ .text = std::string::from("lamp") });
+    w.set_parent(mast, ship);
+    w.set_parent(lamp, mast);
+
+    for (u32 frame : 0..3) {
+        if (frame == 2) { w.get_mut<transform>(ship).local.x += 5.0; }
+        mut u32 placed = 0;
+        for (ecs::entity root : moved_roots(mut w)) { placed += place(mut w, root); }
+        std::println(f"frame {frame}: {placed} placed, the lamp is at {w.get<transform>(lamp).world}");
+        w.update();
+    }
+    return 0;
+}
+//> frame 0: 3 placed, the lamp is at (100.0, 10.0, 0.5)
+//> frame 1: 0 placed, the lamp is at (100.0, 10.0, 0.5)
+//> frame 2: 3 placed, the lamp is at (105.0, 10.0, 0.5)

@@ -262,6 +262,37 @@ namespace std::modeling {
         return g;
     }
 
+    std::modeling::geometry cone(f32 radius, f32 top, f32 height, u32 segments, u32 rows, bool cap) {
+        if (top > 0.0) { return std::modeling::tube(radius, top, height, segments, rows, cap); }
+        mut std::modeling::geometry g = std::modeling::geometry{};
+        u32 around = segments.max(3);
+        u32 along = rows.max(1);
+        for (u32 j : 0..along) {
+            f32 t = cast::round<f32>(j) / cast::round<f32>(along);
+            for (u32 i : 0..around) {
+                std::math::radians a = std::math::rad(std::math::tau * cast::round<f32>(i) / cast::round<f32>(around));
+                g.add_point(std::math::vec3::make(std::math::cos(a) * radius * (1.0 - t), (t - 0.5) * height, std::math::sin(a) * radius * (1.0 - t)));
+            }
+        }
+        u32 tip = g.add_point(std::math::vec3::make(0.0, height * 0.5, 0.0));
+        for (u32 j : 0..along) {
+            for (u32 i : 0..around) {
+                u32 a = j * around + i;
+                u32 b = j * around + (i + 1) % around;
+                std::math::vec3 out = g.positions[cast<usize>(a)] + g.positions[cast<usize>(b)];
+                std::math::vec3 facing = std::math::vec3::make(out.x, 0.0, out.z);
+                if (j + 1 < along) { std::modeling::face(mut g, [a, b, b + around, a + around], facing); }
+                else { std::modeling::face(mut g, [a, b, tip], facing); }
+            }
+        }
+        if (cap) {
+            mut std::darray<u32> ring = default;
+            for (u32 i : 0..around) { ring.push(i); }
+            std::modeling::face(mut g, ring.as_span(), std::math::vec3::make(0.0, -1.0, 0.0));
+        }
+        return g;
+    }
+
     std::modeling::geometry circle(f32 radius, u32 segments) {
         mut std::modeling::geometry g = std::modeling::geometry{};
         u32 around = segments.max(3);

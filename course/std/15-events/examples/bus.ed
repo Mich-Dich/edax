@@ -1,0 +1,38 @@
+// Handlers in one program: priorities, stopping an event, follow-ups.
+import std;
+
+struct boat { u32 hull = 100; u32 armor = 30; }
+struct hit { u32 damage = 0; }
+struct sinking { }
+
+i32 main() {
+    mut std::event::bus<boat> events = std::event::bus<boat>::make(std::event::bus_options{});
+    std::event::subscription armor = events.subscribe<hit>(std::event::subscribe_options{ .priority = 100 },
+        [](mut hit& e, mut std::event::dispatch<boat>& d) -> std::event::flow {
+            e.damage = std::saturating_sub(e.damage, d.context().armor);
+            return if (e.damage == 0) { std::event::flow::stop } else { std::event::flow::pass };
+        });
+    std::event::subscription hull = events.subscribe<hit>([](mut hit& e, mut std::event::dispatch<boat>& d) -> std::event::flow {
+        d.context().hull = std::saturating_sub(d.context().hull, e.damage);
+        if (d.context().hull == 0) { d.post(sinking{}); }               // after every handler of this hit
+        return std::event::flow::pass;
+    });
+    std::event::subscription tell = events.subscribe<sinking>([](mut sinking& e, mut std::event::dispatch<boat>& d) -> std::event::flow {
+        std::println("she goes down");
+        return std::event::flow::pass;
+    });
+
+    mut boat b = default;
+    for (u32 damage : std::darray<u32>::from([20, 80, 200])) {
+        std::event::flow end = events.send(mut b, hit{ .damage = damage });
+        std::println(f"hit for {damage}: {end}, hull {b.hull}");
+    }
+    armor.cancel();
+    std::println(f"{events.subscriber_count<hit>()} handler left");
+    return 0;
+}
+//> hit for 20: stop, hull 100
+//> hit for 80: pass, hull 50
+//> she goes down
+//> hit for 200: pass, hull 0
+//> 1 handler left

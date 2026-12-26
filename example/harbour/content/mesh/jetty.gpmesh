@@ -1,0 +1,8 @@
+# The harbour's jetty: game::jetty in code/src/jetty.ed makes it
+generator: jetty
+seed: 7
+parameters:
+  length: 12.0
+  width: 2.5
+  depth: 4.0
+  railing: true

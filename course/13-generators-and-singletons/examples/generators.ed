@@ -1,0 +1,50 @@
+// Functions that hand out one value at a time.
+import std;
+
+struct part {
+    std::string name = default;
+    std::darray<part> children = default;
+}
+
+generator<u32> evens(u32 limit) {
+    for (u32 i : 0..limit) {
+        if (i % 2 == 0) { yield i; }
+    }
+}
+
+// A part and everything under it. It calls itself, so the inner walk goes into a box
+generator<(std::str, u32)> walk(part& p, u32 depth) {
+    yield (p.name.as_str(), depth);
+    for (part& child : p.children) {
+        for ((std::str name, u32 d) : std::boxed_generator<(std::str, u32)>::make(walk(child, depth + 1))) { yield (name, d); }
+    }
+}
+
+// Any source of numbers will do: std::sequence<T> is the interface of generators
+u32 sum(mut std::sequence<u32>& numbers) {
+    mut u32 total = 0;
+    while (numbers.next() is std::some(n)) { total += n; }
+    return total;
+}
+
+i32 main() {
+    std::print("evens:");
+    for (u32 n : evens(7)) { std::print(f" {n}"); }
+    std::println("");
+    //> evens: 0 2 4 6
+
+    mut auto numbers = evens(100);          // nothing has run yet
+    std::println(f"first {numbers.next().value_or(99)}, second {numbers.next().value_or(99)}, the rest {sum(mut numbers)}");
+    //> first 0, second 2, the rest 2448
+
+    part boat = part{ .name = std::string::from("boat"), .children = std::darray<part>::from([
+        part{ .name = std::string::from("hull"), .children = std::darray<part>::from([part{ .name = std::string::from("keel") }]) },
+        part{ .name = std::string::from("mast") },
+    ]) };
+    for ((std::str name, u32 depth) : walk(boat, 0)) { std::println(f"{depth} {name}"); }
+    //> 0 boat
+    //> 1 hull
+    //> 2 keel
+    //> 1 mast
+    return 0;
+}

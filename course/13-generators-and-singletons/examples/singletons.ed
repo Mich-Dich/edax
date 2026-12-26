@@ -1,0 +1,37 @@
+// The one registry of a program, used by name from free functions.
+import std;
+
+struct material_table {
+    std::darray<std::string> names = default;
+    std::darray<std::string> problems = default;
+    u32 limit = 8;
+}
+
+private singleton material_table materials = material_table{ .limit = 2 };
+
+bool add_material(std::str name) {
+    if (materials.names.length() >= cast<usize>(materials.limit)) {
+        materials.problems.push(std::format(f"no room for {name}"));
+        return false;
+    }
+    materials.names.push(std::string::from(name));
+    return true;
+}
+
+void note(std::str problem) { materials.problems.push(std::string::from(problem)); }
+
+// A view into the singleton: whoever holds it borrows materials.names
+std::str first_material() { return materials.names[0].as_str(); }
+
+i32 main() {
+    add_material("rope");
+    add_material("worn_paint");
+    add_material("glass");
+    std::str first = first_material();
+    note("rope has no normals");                        // fine while `first` lives: another field
+    std::println(f"{first}, {materials.names.length()} materials, {materials.problems.length()} problems");
+    //> rope, 2 materials, 2 problems
+    std::println(f"{materials.problems[0]}");
+    //> no room for glass
+    return 0;
+}

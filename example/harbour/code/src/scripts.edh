@@ -1,0 +1,6 @@
+import std;
+import buoy;
+import lighthouse;
+import jetty;
+
+// Every module of src/, so that plugin.ed sees their classes. The editor writes this file before each build

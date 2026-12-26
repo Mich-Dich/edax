@@ -1,0 +1,50 @@
+// Settings that one thread changes and many read: a version tells a reader cheaply whether to read again. Gluttony's
+// game loop follows its pass limit this way (plugin/game_loop, `settings.version`).
+import std;
+
+struct loop_settings {
+    f32 pass_limit = 60.0;
+    bool show_stats = false;
+}
+
+struct shared_settings {
+    std::rw_mutex<loop_settings> values = std::rw_mutex<loop_settings>::make(loop_settings{});
+    std::atomic<u64> version = default;
+
+    u64 seen() { return version.load(std::memory_order::acquire); }
+
+    template<type F>
+    void change(F edit) {
+        {
+            mut std::write_guard<loop_settings> v = values.write();
+            edit(mut *v);
+        }
+        version.fetch_wrapping_add(1, std::memory_order::release);
+    }
+}
+
+i32 main() {
+    shared_settings settings = shared_settings{};
+    std::atomic<u32> reads = default;
+    mut u64 known = settings.seen();
+    mut f32 limit = settings.values.read()->pass_limit;
+
+    for (u32 pass : 0..100) {
+        if (pass == 40) {
+            std::thread::scoped_handle<void> window = std::thread::spawn([&settings]() {
+                settings.change([](mut loop_settings& s) { s.pass_limit = 144.0; });
+            });
+        }                                                       // joined: the change is there for pass 40
+        u64 now = settings.seen();
+        if (now != known) {
+            known = now;
+            limit = settings.values.read()->pass_limit;
+            reads.fetch_wrapping_add(1, std::memory_order::relaxed);
+            std::println(f"pass {pass}: the limit is {limit:.0} now");
+        }
+    }
+    std::println(f"100 passes, the settings read again {reads.load(std::memory_order::relaxed)} time(s)");
+    return 0;
+}
+//> pass 40: the limit is 144 now
+//> 100 passes, the settings read again 1 time(s)

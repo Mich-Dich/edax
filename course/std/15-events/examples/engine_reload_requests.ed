@@ -1,0 +1,53 @@
+// How a plugin asks the engine for something: Gluttony's `plugin_reload_requested` and `quit_requested`
+// (core/src/plugin_system/i_plugin.edh), claimed by the engine and answered between two passes.
+import std;
+
+@std::event::request
+struct plugin_reload_requested { std::string name = default; }
+
+@std::event::request
+struct quit_requested { std::string reason = default; }
+
+struct plugin_reloaded {                        // told to everyone who wants to know
+    std::string name = default;
+    u32 build = 0;
+}
+
+struct engine {
+    std::event::router events = std::event::router::make();
+    std::hash_map<std::string, u32> builds = default;
+    bool running = true;
+}
+
+void handle_requests(mut engine& e, mut std::event::inbox<plugin_reload_requested>& reloads, mut std::event::inbox<quit_requested>& quits) {
+    for (plugin_reload_requested r : reloads) {
+        mut u32& build = e.builds.get_or_insert(r.name.clone(), 0);
+        build += 1;
+        e.events.post(plugin_reloaded{ .name = r.name.clone(), .build = build });        // delivered with the next pass
+    }
+    for (quit_requested q : quits) {
+        std::println(f"closing: {q.reason}");
+        e.running = false;
+    }
+}
+
+i32 main() {
+    mut engine e = engine{};
+    mut std::event::inbox<plugin_reload_requested> reloads = e.events.claim<plugin_reload_requested>(std::event::inbox_options{}).expect("the engine's");
+    mut std::event::inbox<quit_requested> quits = e.events.claim<quit_requested>(std::event::inbox_options{}).expect("the engine's");
+    mut std::event::inbox<plugin_reloaded> editor = e.events.subscribe<plugin_reloaded>(std::event::inbox_options{});
+
+    mut u32 pass = 0;
+    while (e.running) {
+        e.events.deliver();
+        handle_requests(mut e, mut reloads, mut quits);
+        for (plugin_reloaded r : editor) { std::println(f"pass {pass}: the editor shows {r.name}, build {r.build}"); }
+        if (pass < 2) { e.events.post(plugin_reload_requested{ .name = std::string::from("game") }); }
+        if (pass == 4) { e.events.post(quit_requested{ .reason = std::string::from("the window was closed") }); }
+        pass += 1;
+    }
+    return 0;
+}
+//> pass 2: the editor shows game, build 1
+//> pass 3: the editor shows game, build 2
+//> closing: the window was closed

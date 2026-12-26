@@ -1,0 +1,3 @@
+name = Harbour
+version = 0.1
+plugins = forward_plus, world, physics, editor

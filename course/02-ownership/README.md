@@ -134,6 +134,7 @@ A **view type** holds references inside, so it follows the same rules as a refer
 - `std::str` (like `std::string_view`) and `std::span<T>`;
 - `std::option<T&>` ("maybe a reference", the safe nullable pointer);
 - a lambda that captures by reference (lesson 7);
+- `std::any_ref` and `std::any_mut` (a reference to a value of any type, asked for with `get<T>()`);
 - containers of views, such as `std::darray<std::str>`;
 - your own `view struct` / `view class` (lesson 9).
 
@@ -193,6 +194,14 @@ The second line works because of a **two-phase rule**: an argument passed *by va
 Examples: [`err_aliasing.ed`](examples/err_aliasing.ed), [`places.ed`](examples/places.ed).
 
 **Why it's worth it:** these rules are also what makes Edax fast. Because a `mut T&` is known to be the only way to its object, the compiler tells LLVM that it doesn't alias anything, like `restrict` on every parameter (lesson 12). And in lesson 10, the same rules prevent data races between threads.
+
+---
+
+## In the engine
+
+The session manager, [`core/src/game/session_manager.edh`](https://github.com/Mich-Dich/Gluttony/blob/main/core/src/game/session_manager.edh), has `take(id)` and `put_back(session)`. While a plugin's hook runs, it gets one session mutably *and* the others to look at. Both would come from the same container, which the borrow rules refuse. So the session leaves its slot for the call and returns afterwards: `std::take` as a design, not as a trick.
+
+Example: [`engine_session_take.ed`](examples/engine_session_take.ed).
 
 ---
 
@@ -271,7 +280,7 @@ Locals are destroyed in reverse order of declaration: `yours` was declared after
 4. Declare `taken` as `mut` and write `for (item& it : taken) { taken.push(it.clone()); }`. Which C++ bug is this?
 
 <details>
-<summary>What happens</summary>
+<summary>Answers</summary>
 
 1. With one view parameter, the compiler knows the result borrows from it (from the span's strings), so returning a `std::str` is fine.
 2. `error[E3032]: only local variables and by-value parameters can be moved`. With `std::take(mut taken[0].name)` (and `taken` declared `mut`) it works, and the item's name is empty afterwards.

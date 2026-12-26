@@ -1,0 +1,57 @@
+import std;
+import engine::script::script;
+import engine::game::services;
+import engine::plugin_system::i_plugin;
+import engine::input::runtime;
+import engine::procmesh::recipe;
+
+// A stage for the course's programs: a session's world, its events and its scripts, driven pass by pass as the engine
+// drives a session, without a window, a renderer or the plugins.
+
+namespace stage {
+    class scene {
+        // An empty world with the engine's components and resources
+        static scene make();
+
+        // An entity called `name` at `at`
+        std::ecs::entity add(std::str name, std::math::vec3 at) mut;
+
+        // Attaches the script `name` to `e` with the class's own values, as the Inspector's "Add script" does
+        void attach(std::ecs::entity e, std::str name) mut;
+
+        // Sets the editable field `field` of the script `name` on `e`, as a row of the Inspector does
+        template<type V>
+        void set(std::ecs::entity e, std::str name, std::str field, V value) mut;
+
+        // Says that `a` and `b` touched, as the physics does. The scripts hear of it in the next pass
+        void touch(std::ecs::entity a, std::ecs::entity b) mut;
+
+        // Runs `passes` passes of `seconds` each
+        void run(u32 passes, f32 seconds) mut;
+
+        // The same with player 0 holding `keys` all the time, pressed in the first pass
+        void play(mut GLT::input::input_library& input, std::span<std::windowing::key> keys, u32 passes, f32 seconds) mut;
+
+        // Where `e` is in the world
+        std::math::vec3 place_of(std::ecs::entity e) mut;
+
+        // Ends the session: every script stops
+        void end() mut;
+
+        // Runs the session hooks of a plugin's entry class: the start, `passes` passes of `seconds`, the end
+        void run_plugin(mut GLT::api::module& plugin, mut GLT::game::services& services, u32 passes, f32 seconds) mut;
+
+        std::ecs::world world;
+        std::event::router events;
+        // The script classes of the program: `GLT::script::register_all(mut s.scripts);` in main finds them
+        GLT::script::registry scripts;
+        f64 elapsed = 0.0;
+    }
+
+    // The engine's services for a project whose content folder is an empty one next to the program
+    GLT::game::services make_services();
+
+    // What the generator `name` makes with `values` (the others keep their defaults) and `seed`, or why it can't
+    std::result<std::modeling::geometry, std::string> build_mesh(GLT::procmesh::generator_registry& generators, std::str name,
+        std::span<GLT::script::field_value> values, u64 seed);
+}

@@ -1,0 +1,15 @@
+import std;
+
+struct material_table { std::darray<std::string> names = default; }
+private singleton material_table materials;
+
+std::str first_material() { return materials.names[0].as_str(); }
+void reload() { materials.names.clear(); }
+void reload_everything() { reload(); }
+
+i32 main() {
+    std::str first = first_material();
+    reload_everything();                                //~ error[E5022]
+    std::println(first);
+    return 0;
+}

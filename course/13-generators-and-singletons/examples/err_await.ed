@@ -1,0 +1,10 @@
+import std;
+
+resumable<u32> load() { return 5; }
+
+u32 now() {
+    mut auto l = load();
+    return await l;                         //~ error[E4262]
+}
+
+i32 main() { return 0; }

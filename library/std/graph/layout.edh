@@ -1,0 +1,39 @@
+// The Edax standard library: module std::graph::layout (graph.md).
+//
+// Puts a graph's nodes in order, the way a person who keeps his graphs readable does:
+//
+//   - The step line starts at the left. Where the graph does several things one after the other, a sequence node sends a
+//     line of its own to each, below each other; a thing that is made from the others stands to their right.
+//   - What a comment holds is one such thing: a box of its own. Inside it the step line runs from left to right on top
+//     and the nodes that only work out a value hang below the step that uses them (many of them in columns that lead to it); a piece that starts anew gets the
+//     next row, and the node that joins two rows stands right of both.
+//   - The boxes are fitted around their nodes and none lies on another.
+//
+// For that it puts in sequence nodes, a merge where several pieces of one thing go into a merge elsewhere, and reroute dots
+// on long links; a variable read by several nodes stands beside each of them. The graph makes the same as before, in the
+// same order.
+//
+// Loaded when a program names `std::graph::`.
+import std;
+
+namespace std::graph {
+    // How far things stand from each other (canvas units, whole cells of the editor's grid)
+    struct tidy_look {
+        f32                                         grid = 20.0;
+        f32                                         between_steps = 60.0;       // from a node's right to the next one's left
+        f32                                         between_rows = 60.0;
+        f32                                         between_boxes = 100.0;
+        f32                                         margin = 40.0;              // a comment's edge from its nodes
+        f32                                         heading = 80.0;             // its top from them: its title goes there
+        // nodes that only feed the next step stay on its row up to so many in it (then they start a new one)
+        u32                                         row_length = 7;
+        // sequence nodes are put in where a line does several things (off: only the places change)
+        bool                                        sequences = true;
+    }
+
+    // How big node `id` is as the graph editor draws it (a kind `lib` hasn't got: as a small one)
+    std::math::vec2 node_size(std::graph::document& doc, std::graph::library& lib, u64 id);
+
+    // Puts the nodes of `doc` in order. `lib` says how big they are and which takes the step line
+    void tidy(mut std::graph::document& doc, std::graph::library& lib, std::graph::tidy_look look);
+}

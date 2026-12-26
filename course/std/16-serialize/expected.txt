@@ -1,0 +1,13 @@
+boat:
+  name: Ada
+  hull: deep
+  length: 11.5
+sails:
+  - name: main
+    area: 32.0
+    reefed: true
+  - name: jib
+    area: 14.5
+from bytes: Ada, 11.5 m, 2 sails, speed 0
+from the old file: Old Tom, round, 7.5 m, 0 sails
+  line 2: boat.hull: 'square' is no hull_shape

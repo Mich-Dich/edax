@@ -1,0 +1,28 @@
+// A state machine in code: the program decides with a match, the tracker keeps the time and the changes.
+import std;
+
+enum winch : u8 { idle, hauling, jammed }
+
+i32 main() {
+    mut std::fsm::tracker<winch> w = std::fsm::tracker<winch>::make(winch::idle);
+    std::array<f32, 6> loads = [0.0, 40.0, 60.0, 130.0, 20.0, 0.0];
+    for (f32 load : loads) {
+        w.update(0.5);
+        match (w.current) {
+            winch::idle => { if (load > 0.0) { w.go(winch::hauling); } },
+            winch::hauling => {
+                if (load > 100.0) { w.go(winch::jammed); }
+                if (load == 0.0) { w.go(winch::idle); }
+            },
+            winch::jammed => { if (load < 50.0) { w.go(winch::hauling); } },
+        }
+        if (w.changed) { std::println(f"load {load:.0}: {w.previous.value_or(w.current)} -> {w.current}"); }
+        if (w.entered(winch::jammed)) { std::println("the brake squeals"); }
+    }
+    return 0;
+}
+//> load 40: idle -> hauling
+//> load 130: hauling -> jammed
+//> the brake squeals
+//> load 20: jammed -> hauling
+//> load 0: hauling -> idle

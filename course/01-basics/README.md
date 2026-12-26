@@ -37,7 +37,7 @@ There is exactly one way to declare a variable: `[mut] type name = value;`. Ever
 Good to know:
 - `mut` belongs to the *variable*. A `mut` struct variable has every field mutable; fields have no `mut` of their own, and there is nothing like C++'s `mutable`.
 - `default` gives `0`, `0.0`, `false`, an empty container, `std::none`, or a struct whose fields all take their declared defaults. Types without a sensible default (a file, a `unique_ptr`) refuse it.
-- Globals say what kind of storage they are: `compile_time u32 limit = 100;` is a constant (C++ `constexpr`), `static` is program-lifetime storage, and `static mut` needs `unsafe` at every access. A plain `u32 x = 5;` at file scope is an error.
+- Globals say what kind of storage they are: `compile_time u32 limit = 100;` is a constant (C++ `constexpr`), `static` is program-lifetime storage, and `static mut` needs `unsafe` at every access. State the whole program shares is a `singleton` ([lesson 13](../13-generators-and-singletons/README.md)). A plain `u32 x = 5;` at file scope is an error.
 - **Tuples** can be unpacked into new variables, `(i16 lo, i16 hi) = min_max(...);`, or assigned to existing ones: `(lo, hi) = (hi, lo);` is a swap.
 - `view` and `check` are keywords only in front of `struct`/`class` and after `compile_time`/`run_time`, so a variable may be called `view` or `check`.
 
@@ -57,7 +57,7 @@ Example: [`variables.ed`](examples/variables.ed). The errors: [`err_immutable.ed
 
 There is no `int`, `long` or `double`: every type says its size.
 
-### A literal takes its type from where it is used
+### Literals take their type from their use
 
 `5` has no type of its own. It becomes a `u32` in `u32 x = 5;`, a `u8` when passed to a `u8` parameter, and an `i64` in `sum + 5` when `sum` is an `i64`. When nothing says which type, it's an error rather than a guess:
 
@@ -74,7 +74,7 @@ Read the first line carefully, because it is the one that surprises C++ programm
 
 **Mixing types in one operation is always an error**: different widths, signed with unsigned, integer with float. That removes the whole family of C++ bugs where `-1 < 0u` is false.
 
-### Casts say what they may lose
+### Casts name their possible loss
 
 | C++ | Edax | Meaning |
 |---|---|---|
@@ -187,9 +187,17 @@ Examples: [`functions.ed`](examples/functions.ed), [`err_functions.ed`](examples
   };
   ```
 
-- `std::println(f"...")` formats with f-strings. The holes are checked at compile time against the values' types: `{x}`, `{x:.2}` (2 decimals), `{x:+}` (always a sign), `{x:>5}` (right-aligned in 5 columns), `{x:x}` (hex). A literal inside a hole has no context, so it needs a suffix: `{3.14159f64:.2}`.
+- `std::println(f"...")` formats with f-strings. The holes are checked at compile time against the values' types: `{x}`, `{x:.2}` (2 decimals), `{x:+}` (always a sign), `{x:>5}` (right-aligned in 5 columns), `{x:03}` (zeros in front), `{x:x}` (hex). A literal inside a hole has no context, so it needs a suffix: `{3.14159f64:.2}`.
 
 Example: [`control_flow.ed`](examples/control_flow.ed).
+
+---
+
+## In the engine
+
+The clock of a play session, [`core/src/game/clock.edh`](https://github.com/Mich-Dich/Gluttony/blob/main/core/src/game/clock.edh), is this lesson in one struct: `f32` for one pass, `f64` for the time since the start (an `f32` runs out of precision after a few hours), a `u64` that counts passes. The game loop adds to it 60 times a second, so a silent conversion there would be a slow, invisible drift.
+
+Example: [`engine_session_clock.ed`](examples/engine_session_clock.ed).
 
 ---
 
@@ -234,7 +242,7 @@ python3 course/check.py 1 --show   # also print everything your program prints
 The exercise starts with **one compile error on purpose** (`describe`). Fix that first; after that it builds and prints wrong numbers until you fill in the TODOs.
 
 <details>
-<summary>Hint 1: <code>min_max</code> starts from which values?</summary>
+<summary>Hint 1: the starting values of <code>min_max</code></summary>
 
 To find the smallest value, start from the *largest* possible one, so that any reading is smaller: `mut i16 low = i16::max;`, and the other way round for `high`. Then `low = low.min(v);` for every value.
 </details>
@@ -271,7 +279,7 @@ Add each line to `main` of your finished exercise, one at a time, and read what 
 6. `u32 n = readings.size();`
 
 <details>
-<summary>What happens</summary>
+<summary>Answers</summary>
 
 1. `error[E4002]: 300 does not fit in 'u8'`, with a note that `u8` holds 0 to 255.
 2. `error[E4011]: operands have different types: 'usize' and 'u32'`. Two different types in one `+` is always an error, whatever the result type.

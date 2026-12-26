@@ -1,0 +1,54 @@
+
+import std;
+import engine::procmesh::recipe;
+
+
+
+namespace game {
+
+    // INTERNAL FUNCTION IMPLEMENTATION ================================================================================
+
+    // A box of `size` with its middle at `at`
+    private std::modeling::geometry block(std::math::vec3 size, std::math::vec3 at) {
+
+        mut std::modeling::geometry g = std::modeling::box(size);
+        std::modeling::transform(mut g, std::math::mat4x3::translation(at), "");
+        return g;
+    }
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    struct jetty {
+
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx) {
+
+            if (length < 1.0) {
+                ctx.fail(std::format(f"a jetty of {length:.1} m is no jetty"));
+                return std::modeling::geometry{};
+            }
+            mut std::modeling::geometry g = default;
+            mut std::math::random wear = ctx.random("planks");
+            mut f32 x = 0.25;
+            while (x < length) {
+                if (!ctx.check(1)) { return g; }
+                f32 across = width + wear.range(-0.1, 0.1);             // no two planks were cut alike
+                g.append(game::block(std::math::vec3{ .x = 0.45, .y = 0.1, .z = across }, std::math::vec3{ .x = x, .y = -0.05 }));
+                x += 0.5;
+            }
+            ctx.mark("planks");
+            mut f32 post = 0.5;
+            while (post < length) {
+                if (!ctx.check(1)) { return g; }
+                for (f32 side : std::darray<f32>::from([-1.0, 1.0])) {
+                    f32 top = if (railing) { 1.0 } else { 0.0 };
+                    f32 tall = depth + top;
+                    g.append(game::block(std::math::vec3{ .x = 0.2, .y = tall, .z = 0.2 }, std::math::vec3{ .x = post, .y = top - tall * 0.5, .z = side * width * 0.5 }));
+                }
+                post += 2.0;
+            }
+            ctx.mark("posts");
+            return g;
+        }
+    }
+
+}

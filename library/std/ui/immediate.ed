@@ -831,6 +831,10 @@ namespace std::ui::immediate {
             }
         }
 
+        void icon_in_next_combo(std::ui::icon mark) mut { if (this.visible) { this.ctx.next_combo_icon = std::some(mark); } }
+
+        bool combo_icon_clicked() { return this.visible && this.ctx.combo_icon; }
+
         void edit_next_field() mut {
             if (this.visible) {
                 this.ctx.edit_next = true;
@@ -1521,14 +1525,25 @@ namespace std::ui::immediate {
             u64 wid = this.make_id(label, where);
             ui::theme t = this.ctx.look;
             (ui::rect area, f32 height) = labelled_row(mut this, label);
-            response resp = this.interact(wid, area);
+            mut response resp = this.interact(wid, area);
             ui::text_style style = t.style(ui::text_role::body, t.colors.text);
+            std::option<std::ui::icon> own = std::replace(mut this.ctx.next_combo_icon, std::none);
+            f32 arrow = (area.height * 0.5).round();
+            ui::rect icon_box = ui::rect{ .x = area.right() - arrow * 2.0 - 14.0, .y = area.y, .width = arrow + 6.0, .height = area.height };
+            bool on_icon = own.is_some() && icon_box.contains(this.ctx.in.cursor);
+            this.ctx.combo_icon = resp.clicked && on_icon;
+            if (this.ctx.combo_icon) { resp.clicked = false; }
             {
                 mut ui::painter p = ui::painter{ .list = this.ctx.layers[this.layer_index].list, .faces = this.ctx.faces, .tokens = this.ctx.look };
                 this.ctx.painters.field(mut p, ui::field_part{ .bounds = area, .editing = false, .state = resp.state });
                 f32 line = p.faces.line_height(style);
-                f32 mark = (area.height * 0.5).round();
-                p.list.push_clip(ui::rect{ .x = area.x, .y = area.y, .width = (area.width - mark - 10.0).max(0.0), .height = area.height }.shrunk(1.0));
+                f32 mark = arrow;
+                f32 marks = if (own.is_some()) { mark * 2.0 + 14.0 } else { mark + 10.0 };
+                if (own is std::some(drawn)) {
+                    p.list.draw_icon(drawn, ui::rect{ .x = icon_box.x + 3.0, .y = (area.y + (area.height - mark) * 0.5).round(), .width = mark, .height = mark },
+                        if (on_icon && resp.state.hovered) { t.colors.primary } else { t.colors.text_muted });
+                }
+                p.list.push_clip(ui::rect{ .x = area.x, .y = area.y, .width = (area.width - marks).max(0.0), .height = area.height }.shrunk(1.0));
                 bool shown = selected < items.length();
                 p.text(ui::vec2{ .x = area.x + t.space.s, .y = area.y + ((area.height - line) * 0.5).round() },
                     if (shown) { items[selected] } else { empty }, if (shown) { style } else { t.style(ui::text_role::body, t.colors.text_muted) });

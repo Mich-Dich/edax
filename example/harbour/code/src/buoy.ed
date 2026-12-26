@@ -1,0 +1,28 @@
+
+import std;
+import engine::script::script;
+
+
+
+namespace game {
+
+    // CLASS IMPLEMENTATION ============================================================================================
+
+    class buoy {
+
+        void on_start(mut GLT::script::context& ctx) mut override {
+
+            if (!ctx.reloaded) { rest = ctx.position(ctx.self).y; }
+        }
+
+
+        void on_update(mut GLT::script::context& ctx, f32 seconds) mut override {
+
+            f32 turn = cast::round<f32>(ctx.elapsed) / period;
+            mut std::math::vec3 at = ctx.position(ctx.self);
+            at.y = rest + height * (turn * std::math::tau).sin();
+            ctx.set_position(ctx.self, at);
+        }
+    }
+
+}

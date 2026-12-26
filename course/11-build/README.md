@@ -23,7 +23,7 @@ namespace build {
 
 That's the whole build of a program. The function is called `build::build`, it is `compile_time`, and it receives the graph to fill in. The root file is the program's `main` file; the modules it imports are found by their paths, from the project folder.
 
-### Where imports start: module roots
+### Module roots: the start of an import path
 
 With all code in `src/`, writing `import src::util::log;` everywhere is noise. A target says where its module names start, and can give other folders a name of their own:
 
@@ -57,6 +57,7 @@ edaxc test                  # build and run the test targets
 | `g.add_library(edax_target{...})` | an Edax library, compiled into the programs that link it |
 | `g.add_shared_library(edax_target{...})` | `lib<name>.so`, loaded at startup |
 | `g.add_plugin(edax_target{...})` | a plugin, loaded at run time (lesson 12) |
+| `g.add_plugin_host(edax_target{...})` | a program whose plugins link it: they call its functions and share its state, with no shared library in between |
 | `g.hot_reload(t)` | the program is built as a reloadable image plus a small runner: rebuilding it while it runs swaps the code in (debug and development builds) |
 | `g.add_c_library(c_target{ .name })` | C/C++ code, with `g.add_sources(t, "...")`, `g.add_include_dir`, `g.define(t, "NAME", "value")` |
 | `g.add_test(edax_target{...})` | run by `edaxc test`: its `main`, or each of its `@std::test` functions |
@@ -116,6 +117,14 @@ g.add_mode(fast);
 
 - `g.add_step(...)` runs a tool (a shader compiler, a code generator) with **declared** inputs and outputs. The build checks afterwards that the step wrote nothing else, so incremental builds stay correct.
 - Packages are pinned in `build.lock`. See `docs/design/build/packages.md` and the `edaxc package` commands.
+
+---
+
+## In the engine
+
+Gluttony's engine is one such host. [`core/build.ed`](https://github.com/Mich-Dich/Gluttony/blob/main/core/build.ed) walks the `plugin/` folder with `std::filesystem::walk`, takes each subfolder that has a `build.ed` as a dependency, and builds its plugin next to the engine, so a new plugin needs no line in the engine's build. A game is a project of its own that depends on the engine: `g.import_modules(game, engine, "engine")` gives it the engine's headers, and `g.link(game, g.target_of(engine, "engine"))` its code and state in the program that loads the plugin. The path to the engine is an option, so the same project builds on every machine.
+
+Example: [`example/harbour/code/build.ed`](../../example/harbour/code/build.ed), a small game for the engine.
 
 ---
 
@@ -181,7 +190,7 @@ g.define(scale, "FACTOR", "3");
 </details>
 
 <details>
-<summary>Why <code>--mode=fast</code> prints no "verbose: on"</summary>
+<summary>The missing "verbose: on" with <code>--mode=fast</code></summary>
 
 The option's default is `mode_is(debug)`, and `fast` derives from `release`. Without `-Dverbose=true`, `verbose` is false in `fast`, so the `if compile_time` branch isn't even compiled.
 </details>
@@ -196,7 +205,7 @@ The option's default is `mode_is(debug)`, and `fast` derives from `release`. Wit
 4. Add a test target `tests/stats_test.ed` with a `@std::test` function, link `stats` to it, and run `edaxc test`.
 
 <details>
-<summary>What happens</summary>
+<summary>Answers</summary>
 
 1. `error[E3020]: cannot find 'verbos' in this scope` with `note: did you mean 'verbose'?` in `build.ed`; `cannot find 'verbos' in namespace 'build'` in `main.ed`.
 2. `error[E4201]: build.ed does not set 'build::greeting' for this target`, at the `value()` in `main.ed`.

@@ -49,6 +49,10 @@ namespace std::modeling {
     // at the top; `caps` closes its ends with a polygon each
     std::modeling::geometry tube(f32 bottom, f32 top, f32 height, u32 segments, u32 rows, bool caps);
 
+    // A cone along y from -height/2 to height/2, `radius` at its base. `top` 0: it ends in one point (the last one), else it
+    // is cut off there with that radius. `segments` around, `rows` of faces along; `cap` closes the base (and the cut)
+    std::modeling::geometry cone(f32 radius, f32 top, f32 height, u32 segments, u32 rows, bool cap);
+
     // A circle in the x-z plane of `radius` and `segments` points: one polygon facing up
     std::modeling::geometry circle(f32 radius, u32 segments);
 

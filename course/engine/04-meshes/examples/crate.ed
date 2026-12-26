@@ -1,0 +1,63 @@
+// A procedural mesh generator: a struct whose fields are the parameters an asset, the Inspector or the game sets.
+import std;
+import engine::procmesh::recipe;
+import engine::script::script;
+import stage;
+
+@GLT::procmesh::generator{ .name = "crate", .description = "A wooden crate" }
+struct crate {
+    @GLT::procmesh::parameter{ .min = 0.2, .max = 3.0, .tooltip = "Its edge (m)" }
+    f32 size = 1.0;
+    bool lid = true;
+
+    std::modeling::geometry build(mut GLT::procmesh::context& ctx) {
+        if (size <= 0.0) {
+            ctx.fail("a crate needs a size");
+            return std::modeling::geometry{};
+        }
+        mut std::modeling::geometry g = std::modeling::box(std::math::vec3::splat(size));
+        if (!lid) {
+            std::modeling::group_by_normal(mut g, "top", std::math::vec3::unit_y(), 10.0);
+            std::modeling::delete_primitives(mut g, "top");
+        }
+        f32 turn = ctx.random("turn").range(0.0, 360.0);        // a stream of its own: the seed decides
+        std::modeling::transform(mut g, std::math::mat4x3::trs(std::math::vec3{ .y = size * 0.5 },
+            std::math::quat::rotation_y(std::math::deg(turn)), std::math::vec3::one()), "");
+        return g;
+    }
+}
+
+void show(std::str label, std::result<std::modeling::geometry, std::string> made) {
+    match (move made) {
+        std::ok(g) => std::println(f"{label}: {g.point_count()} points, {g.primitive_count()} faces, {g.bounds().max.y:.1} m high"),
+        std::error(why) => std::println(f"{label}: {why}"),
+    }
+}
+
+i32 main() {
+    mut GLT::procmesh::generator_registry generators = GLT::procmesh::generator_registry::make();
+    GLT::procmesh::register_all(mut generators);
+    mut std::darray<GLT::script::field_value> values = default;
+    show("as it is", stage::build_mesh(generators, "crate", values.as_span(), 1));
+
+    f32 two = 2.0;
+    bool open = false;
+    values.push(GLT::script::encode<f32>("size", two));             // what the Inspector keeps for a changed field
+    values.push(GLT::script::encode<bool>("lid", open));
+    show("open, 2 m", stage::build_mesh(generators, "crate", values.as_span(), 1));
+
+    f32 nothing = 0.0;
+    values[0] = GLT::script::encode<f32>("size", nothing);
+    show("no size", stage::build_mesh(generators, "crate", values.as_span(), 1));
+
+    values.clear();
+    std::math::vec3 a = stage::build_mesh(generators, "crate", values.as_span(), 5).expect("made").bounds().max;
+    std::math::vec3 b = stage::build_mesh(generators, "crate", values.as_span(), 5).expect("made").bounds().max;
+    std::math::vec3 c = stage::build_mesh(generators, "crate", values.as_span(), 6).expect("made").bounds().max;
+    std::println(f"seed 5 twice the same: {a == b}, seed 6 too: {a == c}");
+    return 0;
+}
+//> as it is: 8 points, 6 faces, 1.0 m high
+//> open, 2 m: 8 points, 5 faces, 2.0 m high
+//> no size: crate: a crate needs a size
+//> seed 5 twice the same: true, seed 6 too: false

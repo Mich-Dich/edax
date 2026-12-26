@@ -65,7 +65,7 @@ f32 area(shape s) {
 
 A guarded arm doesn't count toward exhaustiveness, because the compiler can't know when the guard is false. A `match` with guards still needs a plain arm for what's left.
 
-### What the bindings are: borrowed or owned
+### Borrowed and owned bindings
 
 - `match (v)` on a **variable**: the bindings **borrow** from `v` (lesson 2), so nothing is copied or moved.
 - `match (mut v)`: the bindings are mutable references, and you can change the payload in place.
@@ -115,7 +115,7 @@ std::result<u32, parse_error> parse_word(std::str word, usize at) {
 }
 ```
 
-### `?`: pass the error up
+### Passing an error up
 
 `expr?` unwraps an `ok` (or a `some`) and gives its value. If it's an `error`, the current function **returns that error** right there. It's the early-return you would write by hand after every call, in one character:
 
@@ -184,6 +184,14 @@ Example: [`panic.ed`](examples/panic.ed).
 
 ---
 
+## In the engine
+
+Before the engine loads a plugin, [`core/src/plugin_system/catalog.edh`](https://github.com/Mich-Dich/Gluttony/blob/main/core/src/plugin_system/catalog.edh) works out which ones a project runs: at most one per *target* (renderer, world, physics, ...) and any number of extensions. A payload enum says that in the type, and each way it can go wrong is an alternative that a tool can show.
+
+Example: [`engine_project_file.ed`](examples/engine_project_file.ed).
+
+---
+
 ## C++ → Edax at a glance
 
 | C++ | Edax |
@@ -247,7 +255,7 @@ One `match (o)` with four arms, each giving a result. The `div` arm's value is a
 4. Evaluate `"9223372036854775807 1 +"`. What happens? What would make it a `calc_error` instead (`std::checked_add`)?
 
 <details>
-<summary>What happens</summary>
+<summary>Answers</summary>
 
 1. `error[E4060]: match on 'op' does not cover op::div`.
 2. `error[E4150]: the 'std::result<token, calc_error>' returned here is ignored`. `_ = read_token("7", 0);` compiles.

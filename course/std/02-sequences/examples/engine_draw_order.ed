@@ -1,0 +1,43 @@
+// The order a frame's objects are drawn in, as Gluttony's forward_plus keeps its `draws`: solid surfaces first, then the
+// see-through ones, the farthest first. Here the surfaces are also grouped by material.
+import std;
+
+struct draw_item {
+    u32 entity = 0;
+    u32 material = 0;
+    f32 distance = 0.0;
+    bool blended = false;
+}
+
+void print_items(std::str label, std::span<draw_item> items) {
+    std::print(f"{label:<10}");
+    for (draw_item& d : items) { std::print(f" {d.entity}(m{d.material} {d.distance:.0}m)"); }
+    std::println("");
+}
+
+i32 main() {
+    mut std::darray<draw_item> draws = std::darray<draw_item>::with_capacity(8);
+    draws.push(draw_item{ .entity = 1, .material = 7, .distance = 12.0 });
+    draws.push(draw_item{ .entity = 2, .material = 3, .distance = 4.0, .blended = true });
+    draws.push(draw_item{ .entity = 3, .material = 2, .distance = 90.0 });
+    draws.push(draw_item{ .entity = 4, .material = 7, .distance = 3.0 });
+    draws.push(draw_item{ .entity = 5, .material = 3, .distance = 30.0, .blended = true });
+    draws.push(draw_item{ .entity = 6, .material = 2, .distance = 400.0 });
+
+    draws.retain([](draw_item& d) { return d.distance < 300.0; });                                 // too far: not drawn
+    draws.sort_by_key(std::sort_order::ascending, [](draw_item& d) { return if (d.blended) { 1u32 } else { 0u32 }; });
+    usize solid = {
+        mut usize n = 0;
+        for (draw_item& d : draws) { if (!d.blended) { n += 1; } }
+        n
+    };
+    (std::span<mut draw_item> surfaces, std::span<mut draw_item> blended) = draws.as_mut_span().split_at(solid);
+    surfaces.sort_by_key(std::sort_order::ascending, [](draw_item& d) { return d.material; });      // stable: fewer changes of material
+    blended.sort_by_key(std::sort_order::descending, [](draw_item& d) { return d.distance; });
+
+    print_items("surfaces", draws.as_span().slice(0, solid));
+    print_items("blended", draws.as_span().slice(solid, draws.length()));
+    return 0;
+}
+//> surfaces   3(m2 90m) 1(m7 12m) 4(m7 3m)
+//> blended    5(m3 30m) 2(m3 4m)

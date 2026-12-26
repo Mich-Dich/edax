@@ -1,0 +1,120 @@
+import std;
+import engine::script::script;
+import engine::render::scene;
+import engine::render::follow;
+import engine::world::naming;
+import engine::game::session;
+import engine::game::session_manager;
+import engine::game::services;
+import engine::physics::body;
+import engine::plugin_system::i_plugin;
+import engine::input::runtime;
+import engine::procmesh::recipe;
+
+namespace stage {
+    class scene {
+        static scene make() {
+            mut scene s = scene{ .world = std::ecs::world::make(), .events = std::event::router::make(), .scripts = GLT::script::registry::make() };
+            GLT::game::prepare_world(mut s.world, GLT::game::session_role::standalone);
+            s.world.register_component<GLT::script::scripts>();
+            return s;
+        }
+
+        std::ecs::entity add(std::str name, std::math::vec3 at) mut {
+            std::ecs::entity e = world.spawn(GLT::world::name{ .text = std::string::from(name) }, GLT::render::transform{});
+            GLT::render::set_world_place(mut world, e, std::math::mat4x3::translation(at));
+            return e;
+        }
+
+        void attach(std::ecs::entity e, std::str name) mut {
+            std::shared_ptr<GLT::script::class_table> table = scripts.find(name).expect(f"no script '{name}': is it registered?");
+            mut GLT::script::attached one = GLT::script::attached{ .name = std::string::from(name), .values = GLT::script::defaults_of(*table) };
+            if (!world.has<GLT::script::scripts>(e)) { world.add(e, GLT::script::scripts{}); }
+            world.get_mut<GLT::script::scripts>(e).list.push(move one);
+        }
+
+        template<type V>
+        void set(std::ecs::entity e, std::str name, std::str field, V value) mut {
+            for (mut GLT::script::attached& one : world.get_mut<GLT::script::scripts>(e).list) {
+                if (one.name.as_str() != name) { continue; }
+                for (mut GLT::script::field_value& v : one.values) {
+                    if (v.name.as_str() == field) {
+                        v = GLT::script::encode<V>(field, value);
+                        return;
+                    }
+                }
+            }
+            std::panic(f"'{name}' has no editable field '{field}' here");
+        }
+
+        void touch(std::ecs::entity a, std::ecs::entity b) mut {
+            events.post(GLT::physics::contact_began{ .a = a, .b = b });
+        }
+
+        void run(u32 passes, f32 seconds) mut {
+            for (u32 pass : 0..passes) {
+                world.update();
+                events.deliver();
+                elapsed += cast<f64>(seconds);
+                GLT::script::run(mut world, mut events, mut scripts, seconds, elapsed, true);
+            }
+        }
+
+        void play(mut GLT::input::input_library& input, std::span<std::windowing::key> keys, u32 passes, f32 seconds) mut {
+            for (u32 pass : 0..passes) {
+                mut GLT::input::frame_input now = default;
+                for (std::windowing::key k : keys) {
+                    usize word = cast<usize>(cast<u8>(k) / 64);
+                    u64 mask = bit<u64>(cast<u32>(cast<u8>(k) % 64));
+                    now.down[word] |= mask;
+                    if (pass == 0) { now.pressed[word] |= mask; }
+                }
+                world.resource_mut<GLT::input::players>().clear_input();
+                world.resource_mut<GLT::input::players>().feed(0, now);
+                input.evaluate(mut world, seconds);
+                run(1, seconds);
+            }
+        }
+
+        std::math::vec3 place_of(std::ecs::entity e) mut { return GLT::render::world_place(mut world, e).c3; }
+
+        void end() mut { GLT::script::end(mut world); }
+
+        void run_plugin(mut GLT::api::module& plugin, mut GLT::game::services& services, u32 passes, f32 seconds) mut {
+            mut std::event::router engine_events = std::event::router::make();
+            GLT::api::project_info project = GLT::api::project_info{ .name = std::string::from("course") };
+            {
+                mut GLT::api::session_context ctx = GLT::api::session_context{ .world = world, .events = events,
+                    .engine_events = engine_events, .services = services, .project = project };
+                plugin.on_session_start(mut ctx);
+            }
+            for (u32 pass : 0..passes) {
+                world.update();
+                events.deliver();
+                mut GLT::api::session_context ctx = GLT::api::session_context{ .running = true, .delta_time = seconds,
+                    .pass_time = seconds, .frame = cast<u64>(pass), .world = world, .events = events,
+                    .engine_events = engine_events, .services = services, .project = project };
+                plugin.on_session_update(mut ctx);
+            }
+            mut GLT::api::session_context ctx = GLT::api::session_context{ .world = world, .events = events,
+                .engine_events = engine_events, .services = services, .project = project };
+            plugin.on_session_end(mut ctx);
+        }
+    }
+
+    std::result<std::modeling::geometry, std::string> build_mesh(GLT::procmesh::generator_registry& generators, std::str name,
+        std::span<GLT::script::field_value> values, u64 seed) {
+
+        mut GLT::procmesh::context ctx = GLT::procmesh::context::make(seed);
+        return match (generators.find(name)) {
+            std::some(table) => GLT::procmesh::run(table, values, mut ctx),
+            std::none => std::error(std::format(f"no generator '{name}': is it registered?")),
+        };
+    }
+
+    GLT::game::services make_services() {
+        std::filesystem::path content = std::filesystem::executable_dir() / "course_content";
+        std::filesystem::create_directories(content).expect("a folder next to the program");
+        return GLT::game::services::make(move content);
+    }
+}

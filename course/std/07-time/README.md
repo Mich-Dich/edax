@@ -92,6 +92,14 @@ The real program passes `t::instant::now()`. The exercise is built this way.
 
 ---
 
+## In the engine
+
+[`plugin/game_loop/src/plugin.ed`](https://github.com/Mich-Dich/Gluttony/blob/main/plugin/game_loop/src/plugin.ed) uses `loop_repeat_limiter` for its pass limit. A physics needs the opposite: steps that are always equally long, however long a pass took, and never more of them than a pass can carry.
+
+Example: [`engine_fixed_steps.ed`](examples/engine_fixed_steps.ed).
+
+---
+
 ## C++ → Edax at a glance
 
 | C++ | Edax |
@@ -152,7 +160,7 @@ Start from `t::duration{}` (zero) and add; `total / cast<u64>(frames.length())` 
 4. Measure how long `frame_stats` takes with `t::instant::now()` and `elapsed()`, and print it. Why should that line not be in `expected.txt`?
 
 <details>
-<summary>What happens</summary>
+<summary>Answers</summary>
 
 1. `panic in rate_limiter::allow: instant::since: 'earlier' is later`. `now` (the start) is before the remembered 12 s instant, which would be a negative duration. Instants from a real clock never go backwards, so this only happens with made-up ones.
 2. `panic in main: a duration can't be negative`.

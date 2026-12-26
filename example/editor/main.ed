@@ -127,6 +127,15 @@ struct editor_state {
     std::string filter = default;
 }
 
+// The workspace of the last run, when `file` holds one.
+std::option<dock::workspace> saved_workspace(std::str file) {
+    std::string text = match (std::filesystem::read_text(std::filesystem::path::from(file))) {
+        std::ok(t) => move t,
+        std::error(_) => { return std::none; },
+    };
+    return dock::workspace::from_text(text.as_str());
+}
+
 // The editor's first layout: the hierarchy above the fleet on the left, the inspector on the
 // right, the scene and the graph in the middle above the console.
 dock::layout default_layout() {
@@ -196,7 +205,7 @@ void row_text(mut im::scope& row, std::str content, ui::color tint) {
     };
     ui::rect r = row.allocate(ui::vec2{ .x = width.round(), .y = height });
     mut ui::painter p = row.painter();
-    _ = p.text(ui::vec2{ .x = r.x, .y = (r.y + (height - p.faces.line_height(style)) * 0.5).round() }, content, style);
+    p.text(ui::vec2{ .x = r.x, .y = (r.y + (height - p.faces.line_height(style)) * 0.5).round() }, content, style);
 }
 
 // One row of the hierarchy (an own widget, §11): folding chevron, icon, name, and the visibility
@@ -239,7 +248,7 @@ bool outliner_row(mut im::scope& w, usize index, mut scene_object& o, bool has_c
     p.list.draw_icon(o.kind, symbol, tint);
     ui::text_style style = t.style(ui::text_role::body, if (o.shown) { t.colors.text } else { t.colors.text_faint });
     p.list.push_clip(ui::rect{ .x = r.x, .y = r.y, .width = (eye.x - r.x - 4.0).max(0.0), .height = height });
-    _ = p.text(ui::vec2{ .x = symbol.right() + 6.0, .y = (r.y + (height - p.faces.line_height(style)) * 0.5).round() }, o.name.as_str(), style);
+    p.text(ui::vec2{ .x = symbol.right() + 6.0, .y = (r.y + (height - p.faces.line_height(style)) * 0.5).round() }, o.name.as_str(), style);
     p.list.pop_clip();
     if (hovered || !o.shown) {
         ui::color c = if (o.shown) { t.colors.text_faint.mix(t.colors.text, seen.state.hover) } else { t.colors.text_muted };
@@ -263,7 +272,7 @@ void axis_row(mut im::scope& w, std::str label, mut std::array<f32, 3>& v, f64 s
         ui::rect r = row.allocate(ui::vec2{ .x = label_width - t.space.s, .y = height });
         ui::text_style style = t.style(ui::text_role::body, t.colors.text);
         mut ui::painter p = row.painter();
-        _ = p.text(ui::vec2{ .x = r.x, .y = (r.y + (height - p.faces.line_height(style)) * 0.5).round() }, label, style);
+        p.text(ui::vec2{ .x = r.x, .y = (r.y + (height - p.faces.line_height(style)) * 0.5).round() }, label, style);
     }
     std::array<std::str, 3> names = ["X", "Y", "Z"];
     std::array<u32, 3> colors = [0xe5484d, 0x46a758, 0x3e8ef7];
@@ -276,7 +285,7 @@ void axis_row(mut im::scope& w, std::str label, mut std::array<f32, 3>& v, f64 s
             p.centered_text(tag, names[k], style);
         }
         mut im::scope field = cell.width(ui::fill(1.0));
-        _ = field.drag("", mut v[k], speed);
+        field.drag("", mut v[k], speed);
     }
 }
 
@@ -290,8 +299,8 @@ void key_value(mut im::scope& w, std::str key, std::str value) {
     ui::text_style v = t.style(ui::text_role::body, t.colors.text);
     mut ui::painter p = w.painter();
     f32 y = (r.y + (height - p.faces.line_height(k)) * 0.5).round();
-    _ = p.text(ui::vec2{ .x = r.x, .y = y }, key, k);
-    _ = p.text(ui::vec2{ .x = (r.x + r.width * 0.45).round(), .y = y }, value, v);
+    p.text(ui::vec2{ .x = r.x, .y = y }, key, k);
+    p.text(ui::vec2{ .x = (r.x + r.width * 0.45).round(), .y = y }, value, v);
 }
 
 // A rounded square with an icon in it: object headers and logos.
@@ -343,11 +352,11 @@ ui::rect scene_document(mut im::scope& d, std::span<scene::face> model, mut edit
     {
         mut im::scope over = d.region(std::hash("view chips"), ui::rect{ .x = r.x + 10.0, .y = r.y + 10.0, .width = 420.0, .height = 30.0 }, 0.0);
         mut im::scope bar = over.row();
-        _ = bar.chip("Grid", mut state.view.grid);
-        _ = bar.chip("Shadow", mut state.view.shadow);
-        _ = bar.chip("Bounds", mut state.view.bounds);
-        _ = bar.chip("Gizmo", mut state.view.gizmo);
-        _ = bar.chip("Wireframe", mut state.view.wireframe);
+        bar.chip("Grid", mut state.view.grid);
+        bar.chip("Shadow", mut state.view.shadow);
+        bar.chip("Bounds", mut state.view.bounds);
+        bar.chip("Gizmo", mut state.view.gizmo);
+        bar.chip("Wireframe", mut state.view.wireframe);
     }
     // The camera's views, bottom right.
     {
@@ -374,8 +383,8 @@ ui::rect scene_document(mut im::scope& d, std::span<scene::face> model, mut edit
         ui::text_style caption = t.style(ui::text_role::caption, t.colors.text_muted);
         ui::text_style faint = t.style(ui::text_role::caption, t.colors.text_faint);
         std::string facts = std::format(f"Perspective  ·  {triangles} triangles drawn  ·  {ui::plot::format_number(cast<f64>(state.camera.distance), 1)} m away");
-        _ = p.text(ui::vec2{ .x = r.x + 12.0, .y = r.bottom() - 40.0 }, facts.as_str(), caption);
-        _ = p.text(ui::vec2{ .x = r.x + 12.0, .y = r.bottom() - 23.0 }, "Drag to orbit  ·  Wheel to zoom  ·  Fit to frame the selection", faint);
+        p.text(ui::vec2{ .x = r.x + 12.0, .y = r.bottom() - 40.0 }, facts.as_str(), caption);
+        p.text(ui::vec2{ .x = r.x + 12.0, .y = r.bottom() - 23.0 }, "Drag to orbit  ·  Wheel to zoom  ·  Fit to frame the selection", faint);
         if (state.playing) {
             p.list.stroke(r, t.colors.primary, t.radius.medium, 2.0);
         }
@@ -416,10 +425,10 @@ void shader_panel(mut im::scope& w, graph::material& m) {
         std::str text = source.slice(start, end);
         std::string label = std::format(f"{n}");
         f32 w_num = p.measure(label.as_str(), number).x;
-        _ = p.text(ui::vec2{ .x = r.x + 30.0 - w_num, .y = y }, label.as_str(), number);
+        p.text(ui::vec2{ .x = r.x + 30.0 - w_num, .y = y }, label.as_str(), number);
         bool is_comment = text.length() >= 2 && text.byte(0) == 47 && text.byte(1) == 47;
         bool is_declaration = text.starts_with("uniform") || text.starts_with("in ") || text.starts_with("out ") || text.starts_with("#version") || text.starts_with("float hash") || text.starts_with("void main");
-        _ = p.text(ui::vec2{ .x = r.x + 42.0, .y = y }, text, if (is_comment) { note } else if (is_declaration) { keyword } else { code });
+        p.text(ui::vec2{ .x = r.x + 42.0, .y = y }, text, if (is_comment) { note } else if (is_declaration) { keyword } else { code });
         y += line;
         n += 1;
         start = end + 1;
@@ -499,7 +508,7 @@ std::exit_code main(std::span<std::str> args) {
     // The layout of the last run, or the default one (screenshots always start from the default).
     std::str layout_file = "editor.layout";
     mut dock::workspace ws = if (scripted) { dock::workspace::make(default_layout()) } else {
-        dock::workspace::load(layout_file).value_or(dock::workspace::make(default_layout()))
+        saved_workspace(layout_file).value_or(dock::workspace::make(default_layout()))
     };
     dock::layout start_layout = default_layout();
     set_icons(mut ws);
@@ -515,7 +524,7 @@ std::exit_code main(std::span<std::str> args) {
     mut std::log::session session = std::log::start(std::log::options{});
     (std::unique_ptr<dbg::log_sink> sink, dbg::log_feed log_feed) = dbg::log_sink::create(500);
     mut dbg::log_feed feed = log_feed.clone();
-    _ = session.add(move sink, std::log::sink_options{ .pattern = std::log::pattern::from("{time}.{millis} {level:<5} {message}") });
+    session.add(move sink, std::log::sink_options{ .pattern = std::log::pattern::from("{time}.{millis} {level:<5} {message}") });
     std::log::info(f"editor started with {ws.current().windows().length()} windows");
     mut dbg::frame_stats stats = default;
     mut garage::vehicle car = garage::vehicle{ .name = std::string::from("Ka") };
@@ -618,7 +627,7 @@ std::exit_code main(std::span<std::str> args) {
                     mut ui::painter p = bar.painter();
                     icon_tile(mut p, logo, ui::icon::bolt, t.colors.primary, true);
                 }
-                _ = bar.allocate(ui::vec2{ .x = 2.0, .y = 1.0 });
+                bar.allocate(ui::vec2{ .x = 2.0, .y = 1.0 });
                 {
                     mut im::scope file = bar.menu("File");
                     _ = file.menu_item(ui::icon::file, "New scene", "Ctrl+N");
@@ -647,11 +656,11 @@ std::exit_code main(std::span<std::str> args) {
                     // Where the View menu's button is (the scripted --menu screenshot clicks it).
                     view_menu_at = ui::vec2{ .x = size.x - 8.0 - bar.available_width() + 16.0, .y = 20.0 };
                     mut im::scope view = bar.menu("View");
-                    _ = view.menu_check("Floor grid", mut state.view.grid);
-                    _ = view.menu_check("Shadow", mut state.view.shadow);
-                    _ = view.menu_check("Bounds", mut state.view.bounds);
-                    _ = view.menu_check("Gizmo", mut state.view.gizmo);
-                    _ = view.menu_check("Wireframe", mut state.view.wireframe);
+                    view.menu_check("Floor grid", mut state.view.grid);
+                    view.menu_check("Shadow", mut state.view.shadow);
+                    view.menu_check("Bounds", mut state.view.bounds);
+                    view.menu_check("Gizmo", mut state.view.gizmo);
+                    view.menu_check("Wireframe", mut state.view.wireframe);
                     view.separator();
                     if (view.menu_item(ui::icon::layout, "Reset layout", "")) {
                         ws.reset(start_layout.clone());
@@ -687,7 +696,7 @@ std::exit_code main(std::span<std::str> args) {
                     }
                 }
                 bar.bar_separator();
-                _ = bar.icon_toggle(ui::icon::grid, mut state.snap, "Snap to the grid");
+                bar.icon_toggle(ui::icon::grid, mut state.snap, "Snap to the grid");
                 bar.bar_separator();
                 {
                     mut bool on = state.playing;
@@ -695,14 +704,14 @@ std::exit_code main(std::span<std::str> args) {
                         state.playing = on;
                         state.paused = false;
                     }
-                    _ = bar.icon_toggle(ui::icon::pause, mut state.paused, "Pause");
+                    bar.icon_toggle(ui::icon::pause, mut state.paused, "Pause");
                     if (bar.icon_button(ui::icon::step, "Next frame")) {
                         std::log::debug(f"stepped one frame");
                     }
                 }
                 bar.spacer();
                 bar.placeholder("Search or run a command…   Ctrl+K");
-                _ = bar.width(ui::px(250.0)).input_text("", mut state.command);
+                bar.width(ui::px(250.0)).input_text("", mut state.command);
                 bar.bar_separator();
                 if (bar.icon_button(ui::icon::undo, "Undo (Ctrl+Z)") && undo.undo(mut car)) {
                     history.push(std::string::from("undo"));
@@ -733,7 +742,7 @@ std::exit_code main(std::span<std::str> args) {
                     p.list.fill(ui::rect{ .y = size.y - status_height, .width = size.x, .height = 1.0 }, t.colors.border, 0.0);
                 }
                 mut im::scope bar = bottom.row();
-                _ = bar.allocate(ui::vec2{ .x = 4.0, .y = 1.0 });
+                bar.allocate(ui::vec2{ .x = 4.0, .y = 1.0 });
                 bar.icon(ui::icon::checkmark, t.colors.success);
                 row_text(mut bar, "Ready", t.colors.text_muted);
                 bar.bar_separator();
@@ -745,7 +754,7 @@ std::exit_code main(std::span<std::str> args) {
                 bar.bar_separator();
                 f64 fps = if (stats.fps.is_empty()) { 0.0 } else { stats.fps.mean() };
                 row_text(mut bar, std::format(f"{ui::plot::format_number(fps, 0)} fps").as_str(), t.colors.text_faint);
-                _ = bar.allocate(ui::vec2{ .x = 4.0, .y = 1.0 });
+                bar.allocate(ui::vec2{ .x = 4.0, .y = 1.0 });
             }
 
             {
@@ -776,7 +785,7 @@ std::exit_code main(std::span<std::str> args) {
                             mut im::scope bar = w.row();
                             _ = bar.icon_button(ui::icon::plus, "Add an object");
                             bar.placeholder("Search objects…");
-                            _ = bar.width(ui::fill(1.0)).input_text("", mut state.filter);
+                            bar.width(ui::fill(1.0)).input_text("", mut state.filter);
                             _ = bar.icon_button(ui::icon::filter, "Filter by kind");
                         }
                         // Children of a folded object are skipped.
@@ -808,11 +817,11 @@ std::exit_code main(std::span<std::str> args) {
                                 p.list.fill_gradient(card, t.colors.surface_raised, t.colors.surface_raised.lighter(-0.02), t.radius.medium);
                                 p.list.stroke(card, t.colors.border, t.radius.medium, 1.0);
                                 icon_tile(mut p, ui::rect{ .x = card.x + 10.0, .y = card.y + 11.0, .width = 36.0, .height = 36.0 }, objects[state.selected].kind, kind_color(t, objects[state.selected].kind), false);
-                                _ = p.text(ui::vec2{ .x = card.x + 56.0, .y = card.y + 11.0 }, objects[state.selected].name.as_str(), t.style(ui::text_role::title, t.colors.text));
-                                _ = p.text(ui::vec2{ .x = card.x + 56.0, .y = card.y + 30.0 }, "Vehicle  ·  prefab ka.vehicle", t.style(ui::text_role::caption, t.colors.text_muted));
+                                p.text(ui::vec2{ .x = card.x + 56.0, .y = card.y + 11.0 }, objects[state.selected].name.as_str(), t.style(ui::text_role::title, t.colors.text));
+                                p.text(ui::vec2{ .x = card.x + 56.0, .y = card.y + 30.0 }, "Vehicle  ·  prefab ka.vehicle", t.style(ui::text_role::caption, t.colors.text_muted));
                             }
                             mut im::scope over = w.region(std::hash("inspector head"), ui::rect{ .x = card.right() - 84.0, .y = card.y + 15.0, .width = 80.0, .height = 28.0 }, 0.0);
-                            _ = over.chip("Active", mut state.active);
+                            over.chip("Active", mut state.active);
                         }
                         {
                             mut im::scope summary = w.section("Summary", true);
@@ -860,7 +869,7 @@ std::exit_code main(std::span<std::str> args) {
                         }
                         undo.record(e, car);
                         touch.separator();
-                        _ = touch.slider("Garage level allows", mut garage_max_ratio, 3.0, 6.0);
+                        touch.slider("Garage level allows", mut garage_max_ratio, 3.0, 6.0);
                     }
                 }
                 {
@@ -874,7 +883,7 @@ std::exit_code main(std::span<std::str> args) {
                             _ = bar.icon_button(ui::icon::filter, "Filter the fleet");
                             _ = bar.icon_button(ui::icon::plus, "Add a car");
                         }
-                        _ = w.table("fleet", fleet.as_span(), 0.0);
+                        w.table("fleet", fleet.as_span(), 0.0);
                     }
                 }
                 {
@@ -942,7 +951,9 @@ std::exit_code main(std::span<std::str> args) {
         }
         if (!scripted) {
             stats.record(ctx);
-            _ = ws.save_if_changed(layout_file);
+            if (ws.changed() && std::filesystem::write_text(std::filesystem::path::from(layout_file), ws.to_text().as_str()).is_ok()) {
+                ws.mark_saved();
+            }
         }
         {
             mut wnd::opengl::frame frame = win.begin_frame();

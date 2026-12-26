@@ -1,0 +1,24 @@
+import std;
+
+// Handles to sessions, reduced from Gluttony's core/src/game/session.edh and session_manager.edh.
+
+namespace game {
+    // A session's handle. A stale one (its session ended, the slot was used again) is told apart by the generation
+    struct session_id {
+        u32 index = 0;
+        u32 generation = 0;         // 0: no session
+
+        bool is_valid();
+        bool operator==(session_id& other) = default;
+    }
+
+    // The sessions by handle: an ended session's slot is used again with the next generation
+    class session_table {
+        static session_table make();
+        session_id create(std::str name) mut;
+        void end(session_id id) mut;
+
+        // Its name while it runs, none for a stale handle
+        std::option<std::string> name_of(session_id id);
+    }
+}

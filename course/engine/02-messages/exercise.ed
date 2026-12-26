@@ -1,0 +1,97 @@
+// Engine lesson 2: a harbour whose scripts talk. See README.md.
+//
+// It builds as it is, and nobody hears anybody. Fill in the TODOs; the messages and `main` are complete.
+import std;
+import engine::script::script;
+import stage;
+
+// Sent by a boat to the pier it touches
+@GLT::script::message_type{ .name = "docked" }
+struct docked { u32 crates = 0; }
+
+// What the harbour's "pay" is asked and answers
+@GLT::script::message_type{ .name = "bill" }
+struct bill { u32 crates = 0; }
+
+@GLT::script::message_type{ .name = "receipt" }
+struct receipt { u32 coins = 0; }
+
+// Sent to every script when the harbour is full
+@GLT::script::message_type{ .name = "harbour_full" }
+struct harbour_full { u32 crates = 0; }
+
+@GLT::script::behaviour
+class boat : GLT::script::script {
+    @GLT::script::editable
+    u32 crates = 1;
+    bool turned_away = false;
+
+    void on_contact(mut GLT::script::context& ctx, GLT::script::contact& c) mut override {
+        // TODO: when the contact began, tell the other entity `docked` with the crates
+    }
+
+    void on_message(mut GLT::script::context& ctx, GLT::script::message& m) mut override {
+        // TODO: remember a "harbour_full"
+    }
+}
+
+// Passes its boats' crates on to the harbour's office
+@GLT::script::behaviour
+class pier : GLT::script::script {
+    @GLT::script::editable
+    GLT::script::ref<office> harbour = default;
+
+    void on_message(mut GLT::script::context& ctx, GLT::script::message& m) mut override {
+        // TODO: for a `docked`: call "pay" of the script "office" on the harbour with a bill, and print
+        //     4 crates landed for 12 coins
+    }
+}
+
+@GLT::script::behaviour
+class office : GLT::script::script {
+    @GLT::script::editable
+    u32 room = 10;
+    @GLT::script::persist
+    u32 stored = 0;
+
+    // Pays 3 coins for each crate there is room for; says to everyone when the harbour is full
+    // TODO: other scripts can't call this yet
+    void pay(mut GLT::script::context& ctx, mut GLT::script::call& c) mut {
+        // TODO: take what there is room for, write `stored` on the board, tell everyone when the harbour is full, and
+        // answer with a receipt
+    }
+}
+
+i32 main() {
+    mut stage::scene s = stage::scene::make();
+    GLT::script::register_all(mut s.scripts);
+    std::ecs::entity house = s.add("office", std::math::vec3{});
+    s.attach(house, "office");
+    std::ecs::entity jetty = s.add("pier", std::math::vec3{});
+    s.attach(jetty, "pier");
+    s.set(jetty, "pier", "harbour", GLT::script::ref<office>{ .entity = house });
+    std::darray<u32> loads = std::darray<u32>::from([4, 5, 6]);
+    mut std::darray<std::ecs::entity> fleet = default;
+    for (u32 crates : loads) {
+        std::ecs::entity b = s.add("boat", std::math::vec3{});
+        s.attach(b, "boat");
+        s.set(b, "boat", "crates", crates);
+        fleet.push(b);
+    }
+
+    s.run(1, 0.1);
+    for (std::ecs::entity b : fleet) {
+        s.touch(b, jetty);
+        s.run(2, 0.1);              // the contact is heard, then the message arrives
+    }
+    s.run(1, 0.1);
+    mut u32 away = 0;
+    for (std::ecs::entity b : fleet) {
+        for (GLT::script::live& l : s.world.resource<GLT::script::host>().instances) {
+            if (l.entity == b && unsafe { *cast::reinterpret<std::raw_ptr<boat>>(l.object) }.turned_away) { away += 1; }
+        }
+    }
+    std::println(f"{away} boats know the harbour is full");
+    s.end();
+    return 0;
+}

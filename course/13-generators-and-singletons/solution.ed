@@ -1,0 +1,95 @@
+// Lesson 13: a storm, told by functions that wait. See README.md.
+//
+// One way to do it.
+import std;
+
+// The time of the game and what happened in it. One of each in the program, used by name
+struct game_state {
+    f64 seconds = 0.0;
+    std::darray<std::string> journal = default;
+}
+
+private singleton game_state game;
+
+void say(std::str text) { game.journal.push(std::format(f"{game.seconds:>4.1} s  {text}")); }
+
+// Ready once the game's clock reached `until`
+struct alarm {
+    f64 until = 0.0;
+
+    std::option<f64> poll(mut std::waker& w) mut {
+        if (game.seconds >= until) { return std::some(game.seconds); }
+        w.wake();
+        return std::none;
+    }
+}
+
+// Set for `seconds` from now
+alarm after(f64 seconds) { return alarm{ .until = game.seconds + seconds }; }
+
+struct gust {
+    u32 strength = 0;
+    f64 pause = 0.0;            // seconds until it comes
+}
+
+// The gusts of a storm: `count` of them, each 10 stronger than the last and coming half a second sooner,
+// starting with 30 after 2.0 seconds. A gust above 50 is followed at once (pause 0.0) by an echo of half its strength
+generator<gust> gusts(u32 count) {
+    mut f64 pause = 2.0;
+    for (u32 i : 0..count) {
+        u32 strength = 30 + i * 10;
+        yield gust{ .strength = strength, .pause = pause };
+        if (strength > 50) { yield gust{ .strength = strength / 2 }; }
+        pause = (pause - 0.5).max(0.5);
+    }
+}
+
+// Tells every gust when it comes; the strongest one
+resumable<u32> storm(u32 count) {
+    mut u32 strongest = 0;
+    for (gust g : gusts(count)) {
+        _ = await after(g.pause);
+        say(std::format(f"gust {g.strength}"));
+        strongest = strongest.max(g.strength);
+    }
+    return strongest;
+}
+
+// Lights the lamp at once, then turns it `turns` times, once a second; how often it turned
+resumable<u32> lighthouse(u32 turns) {
+    say("the lamp is lit");
+    for (u32 turn : 0..turns) {
+        _ = await after(1.0);
+        say("the lamp turns");
+    }
+    return turns;
+}
+
+i32 main() {
+    std::print("gusts:");
+    for (gust g : gusts(4)) { std::print(f" {g.strength}"); }
+    std::println("");
+
+    // the game loop: every task is asked once a pass until it is done
+    mut std::darray<std::boxed_awaitable<u32>> tasks = default;
+    tasks.push(std::boxed_awaitable<u32>::make(storm(4)));
+    tasks.push(std::boxed_awaitable<u32>::make(lighthouse(3)));
+    mut std::waker waker = default;
+    mut u32 results = 0;
+    while (!tasks.is_empty()) {
+        mut usize i = 0;
+        while (i < tasks.length()) {
+            match (tasks[i].poll(mut waker)) {
+                std::some(r) => {
+                    results += r;
+                    tasks.remove(i);
+                },
+                std::none => { i += 1; },
+            }
+        }
+        game.seconds += 0.5;
+    }
+    for (std::string& line : game.journal) { std::println(f"{line}"); }
+    std::println(f"done at {game.seconds:.1} s, results {results}");
+    return 0;
+}

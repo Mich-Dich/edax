@@ -29,6 +29,7 @@ namespace build {
 
         // One program per example file.
         g.add_executable(std::build::edax_target{ .name = "hello", .root = "hello.ed" });
+        g.add_executable(std::build::edax_target{ .name = "mini_engine", .root = "mini_engine/main.ed" });
         g.add_executable(std::build::edax_target{ .name = "numbers", .root = "numbers.ed" });
         g.add_executable(std::build::edax_target{ .name = "geometry", .root = "geometry.ed" });
         g.add_executable(std::build::edax_target{ .name = "zoo", .root = "zoo.ed" });

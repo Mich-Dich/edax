@@ -1,0 +1,53 @@
+// A loading screen's data, reduced from Gluttony's core/src/loading/report: a worker says what it sets up, the main
+// thread reads a copy whenever it draws.
+import std;
+
+struct report {
+    std::string step = default;
+    u32 done = 0;
+    u32 total = 0;
+    u64 version = 0;            // grows with every change: nothing to redraw while it stays
+}
+
+struct texture {
+    u32 id = 0;
+    u32 bytes = 0;
+}
+
+void say(std::mutex<report>& board, std::str step, u32 done, u32 total) {
+    mut std::mutex_guard<report> r = board.lock();
+    r->step = std::string::from(step);
+    r->done = done;
+    r->total = total;
+    r->version += 1;
+}
+
+i32 main() {
+    std::mutex<report> board = std::mutex<report>::make(report{});
+    std::channel<texture> finished = std::channel<texture>::bounded(4);
+    std::channel_sender<texture> out = finished.sender();
+
+    std::thread::scoped_handle<u32> loader = std::thread::spawn(std::thread::options{ .name = "loader" }, [&board, move out]() {
+        mut u32 bytes = 0;
+        for (u32 id : 0..5) {
+            say(board, "textures", id + 1, 5);
+            u32 size = (id + 1) * 1024;
+            bytes += size;
+            _ = out.send(texture{ .id = id, .bytes = size });
+        }
+        say(board, "ready", 5, 5);
+        out.close();
+        return bytes;
+    });
+
+    mut u32 uploaded = 0;
+    for (texture t : finished.receiver()) { uploaded += t.bytes; }        // the main thread owns the GPU: it uploads
+    u32 loaded = loader.join();
+
+    std::mutex_guard<report> last = board.lock();
+    std::println(f"{last->step}: {last->done} of {last->total}, {last->version} changes");
+    std::println(f"{uploaded} bytes uploaded, all of the {loaded} loaded: {uploaded == loaded}");
+    return 0;
+}
+//> ready: 5 of 5, 6 changes
+//> 15360 bytes uploaded, all of the 15360 loaded: true

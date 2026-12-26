@@ -37,7 +37,7 @@ if (stock.get_mut("tea") is std::some(n)) { n += 10; }
 
 Examples: [`map_basics.ed`](examples/map_basics.ed), [`err_keys.ed`](examples/err_keys.ed).
 
-## 2. Which map?
+## 2. Choosing a map
 
 | | `std::hash_map<K, V>` | `std::tree_map<K, V>` |
 |---|---|---|
@@ -114,6 +114,14 @@ Example: [`values_owning.ed`](examples/values_owning.ed).
 
 ---
 
+## In the engine
+
+A streaming world keeps what is loaded in a `hash_map` by region. Whenever the camera moved far enough, the wanted set and the loaded set are compared. A `tree_map` holds the wanted cells, so the same move always loads in the same order.
+
+Example: [`engine_streaming_cells.ed`](examples/engine_streaming_cells.ed).
+
+---
+
 ## C++ → Edax at a glance
 
 | C++ | Edax |
@@ -177,7 +185,7 @@ In a block: a `mut std::darray<std::map_entry<std::str, u32>>`, filled from `tot
 4. Remove `bool operator==` from `location`.
 
 <details>
-<summary>What happens</summary>
+<summary>Answers</summary>
 
 1. Alphabetical: `bolt glue nut paint tape`. A `tree_map` orders by key, not by value; sorting by count still needs the copy.
 2. A panic, `key not found`: `[]` doesn't insert.

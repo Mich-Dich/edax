@@ -1,0 +1,676 @@
+// The Edax standard library: module std::graph::layout (see layout.edh).
+import std;
+
+namespace std::graph {
+    // A box on the canvas: its corners
+    private struct tidy_box {
+        std::math::vec2                             min = default;
+        std::math::vec2                             max = default;
+    }
+
+    // What tidy keeps while it works
+    private struct tidy_work {
+        std::graph::tidy_look                       look = default;
+        std::darray<u64>                            order = default;        // the step nodes as they run
+        std::hash_map<u64, u32>                     turn = default;         // where each is in it
+        std::hash_map<u64, u32>                     topic = default;        // the comment that holds a node, from 1 (none: not there)
+        std::hash_map<u64, std::darray<u64>>        needs = default;        // the step nodes a step node takes something from
+        std::hash_map<u64, std::darray<u64>>        hangs = default;        // the value nodes under a step node
+        std::hash_map<u64, std::math::vec2>         far = default;          // where a placed step node ends, with what hangs under it
+        std::darray<std::graph::tidy_box>           boxes = default;        // the things placed, with room around them
+        std::hash_map<u64, usize>                   box_of = default;
+        std::darray<u64>                            added = default;
+    }
+
+    private f32 on_grid(f32 v, f32 grid) { return std::math::ceil(v / grid - 0.001) * grid; }
+
+    private bool is_step_node(std::graph::library& lib, std::graph::document& doc, u64 id) {
+        return match (lib.kind_of(doc, id)) {
+            std::some(k) => k.step_in || !k.step_outs.is_empty(),
+            std::none => doc.steps.any([id](std::graph::step& s) { return s.from == id || s.to == id; }),
+        };
+    }
+
+    // Where the step outputs of `id` go, in their order
+    private std::darray<std::graph::step> ways_on(std::graph::document& doc, u64 id) {
+        mut std::darray<std::graph::step> out = default;
+        for (std::graph::step& s : doc.steps) { if (s.from == id) { out.push(s); } }
+        out.sort_by([](std::graph::step& a, std::graph::step& b) { return a.out < b.out; });
+        return out;
+    }
+
+    // Takes the reroute dots out: what came into one comes from where it came from
+    private void without_dots(mut std::graph::document& doc, std::graph::library& lib) {
+        mut std::darray<u64> dots = default;
+        for (std::graph::node& n : doc.nodes) { if (lib.find(n.kind.as_str()) is std::some(k)) { if (k.dot) { dots.push(n.id); } } }
+        for (u64 dot : dots) {
+            mut std::option<std::graph::link> source = std::none;
+            for (std::graph::link& l : doc.links) { if (l.to == dot) { source = std::some(l.clone()); } }
+            mut std::option<std::graph::step> before = std::none;
+            for (std::graph::step& s : doc.steps) { if (s.to == dot) { before = std::some(s); } }
+            if (source is std::some(real)) {
+                for (mut std::graph::link& l : doc.links.as_mut_span()) {
+                    if (l.from != dot) { continue; }
+                    l.from = real.from;
+                    l.output = real.output;
+                    if (l.part.is_empty()) { l.part = real.part.clone(); }
+                }
+            }
+            if (before is std::some(came)) {
+                for (mut std::graph::step& s : doc.steps.as_mut_span()) {
+                    if (s.from != dot) { continue; }
+                    s.from = came.from;
+                    s.out = came.out;
+                }
+                doc.steps.retain([dot](std::graph::step& s) { return s.to != dot; });
+            }
+            doc.remove_node(dot);
+        }
+    }
+
+    // Takes the sequence nodes out whose lines run straight to their ends: one line after the other does the same (they are
+    // put in anew where the graph does several things)
+    private void without_sequences(mut std::graph::document& doc) {
+        mut bool changed = true;
+        while (changed) {
+            changed = false;
+            for (u64 made : std::graph::entries_of(doc, "sequence")) {
+                std::darray<std::graph::step> lines = std::graph::ways_on(doc, made);
+                mut std::option<std::graph::step> before = std::none;
+                for (std::graph::step& s : doc.steps) { if (s.to == made) { before = std::some(s); } }
+                if (lines.is_empty() || before.is_none()) { continue; }
+                mut std::darray<u64> ends = default;
+                for (std::graph::step& line : lines) {
+                    mut u64 at = line.to;
+                    mut bool straight = true;
+                    while (true) {
+                        std::darray<std::graph::step> on = std::graph::ways_on(doc, at);
+                        if (on.is_empty()) { break; }
+                        if (on.length() > 1 || on[0].out > 0) {
+                            straight = false;
+                            break;
+                        }
+                        at = on[0].to;
+                    }
+                    if (straight) { ends.push(at); }
+                }
+                // (the last line may part: nothing comes after it)
+                if (ends.length() + 1 < lines.length() || (ends.length() + 1 == lines.length() && !std::graph::parts_last(doc, lines))) { continue; }
+                std::graph::step came = before.value_or(default);
+                doc.remove_node(made);
+                doc.steps.push(std::graph::step{ .from = came.from, .out = came.out, .to = lines[0].to });
+                for (usize i : 1..lines.length()) { doc.steps.push(std::graph::step{ .from = ends[i - 1], .out = 0, .to = lines[i].to }); }
+                changed = true;
+            }
+        }
+    }
+
+    // Whether of `lines` only the last one parts on its way
+    private bool parts_last(std::graph::document& doc, std::darray<std::graph::step>& lines) {
+        for (usize i : 0..lines.length()) {
+            mut u64 at = lines[i].to;
+            while (true) {
+                std::darray<std::graph::step> on = std::graph::ways_on(doc, at);
+                if (on.is_empty()) { break; }
+                if (on.length() > 1 || on[0].out > 0) { return i + 1 == lines.length(); }
+                at = on[0].to;
+            }
+        }
+        return true;
+    }
+
+    // The step nodes from `id` on, as they run
+    private void run_order(std::graph::document& doc, u64 id, mut std::graph::tidy_work& work) {
+        mut u64 at = id;
+        while (true) {
+            if (work.turn.contains(at)) { return; }
+            work.turn.insert(at, cast::saturate<u32>(work.order.length()));
+            work.order.push(at);
+            std::darray<std::graph::step> on = std::graph::ways_on(doc, at);
+            if (on.is_empty()) { return; }
+            for (usize i : 0..on.length() - 1) { std::graph::run_order(doc, on[i].to, mut work); }
+            at = on[on.length() - 1].to;
+        }
+    }
+
+    // Whether `text` reads $name
+    private bool reads(std::str text, std::str name) {
+        std::string wanted = std::format(f"${name}");
+        mut std::str rest = text;
+        while (rest.find(wanted.as_str()) is std::some(found)) {
+            usize end = found + wanted.length();
+            if (end >= rest.length() || std::graph::name_end(rest, end) == end) { return true; }
+            rest = rest.slice(end, rest.length());
+        }
+        return false;
+    }
+
+    // What step node `step` needs, found through node `id` (itself, then the value nodes it pulls); the value nodes nobody
+    // has yet hang under it
+    private void pull(std::graph::document& doc, std::graph::library& lib, std::hash_map<std::string, std::darray<u64>>& setters, u64 step, u64 id,
+        mut std::darray<u64> seen, mut std::darray<u64>& needs, mut std::darray<u64>& hung, mut std::hash_map<u64, bool>& taken) {
+        if (seen.contains(id)) { return; }
+        seen.push(id);
+        std::graph::node n = match (doc.find(id)) { std::some(found) => found.clone(), std::none => return, };
+        if (n.kind.as_str() == "get_variable") {
+            if (doc.setting(id, "variable") is std::some(name)) {
+                if (setters.get(name.as_str().replace("\"", "")) is std::some(from)) { for (u64 s : from) { if (!needs.contains(s)) { needs.push(s); } } }
+            }
+        }
+        for (std::graph::setting& written : n.settings) {
+            if (!written.text.as_str().contains("$")) { continue; }
+            for (std::map_entry<std::string, std::darray<u64>> one : setters.entries()) {
+                if (std::graph::reads(written.text.as_str(), one.key.as_str())) { for (u64 s : one.value) { if (!needs.contains(s)) { needs.push(s); } } }
+            }
+        }
+        for (std::graph::link& l : doc.links) {
+            if (l.to != id) { continue; }
+            if (std::graph::is_step_node(lib, doc, l.from)) {
+                if (!needs.contains(l.from) && l.from != step) { needs.push(l.from); }
+                continue;
+            }
+            if (!taken.contains(l.from)) {
+                taken.insert(l.from, true);
+                hung.push(l.from);
+            }
+            std::graph::pull(doc, lib, setters, step, l.from, seen.clone(), mut needs, mut hung, mut taken);
+        }
+    }
+
+    // A value that is only read (a variable, an input of the graph) and used by several nodes: one for each of them, so it
+    // stands beside its user
+    private void read_beside(mut std::graph::document& doc, std::graph::library& lib) {
+        mut std::darray<std::graph::node> all = doc.nodes.clone();
+        for (std::graph::node& n : all) {
+            u64 id = n.id;
+            if (n.kind.as_str() != "get_variable" && n.kind.as_str() != "input") { continue; }
+            if (doc.links.any([id](std::graph::link& l) { return l.to == id; }) || std::graph::is_step_node(lib, doc, id)) { continue; }
+            mut std::hash_map<u64, u64> own = default;
+            mut bool first = true;
+            for (usize i : 0..doc.links.length()) {
+                if (doc.links[i].from != id) { continue; }
+                u64 user = doc.links[i].to;
+                if (!own.contains(user)) {
+                    if (first) {
+                        own.insert(user, id);
+                        first = false;
+                    } else {
+                        u64 copy = doc.add_node(n.kind.as_str(), n.at);
+                        usize at = doc.nodes.length() - 1;
+                        doc.nodes[at].label = n.label.clone();
+                        doc.nodes[at].settings = n.settings.clone();
+                        doc.nodes[at].split = n.split.clone();
+                        own.insert(user, copy);
+                    }
+                }
+                doc.links[i].from = own.get(user).value_or(id);
+            }
+        }
+    }
+
+    // Pieces of one comment that go into a merge elsewhere one after the other: put together in a merge of their own at the
+    // comment's end first, so one link leaves it
+    private void gather(mut std::graph::document& doc, mut std::graph::tidy_work& work) {
+        for (u64 target : work.order.clone()) {
+            bool merges = match (doc.find(target)) { std::some(n) => n.kind.as_str() == "merge", std::none => false, };
+            if (!merges) { continue; }
+            u32 target_topic = work.topic.get(target).value_or(0);
+            mut usize i = 0;
+            while (i < doc.links.length()) {
+                if (doc.links[i].to != target || !doc.links[i].setting.is_empty()) {
+                    i += 1;
+                    continue;
+                }
+                u32 topic = work.topic.get(doc.links[i].from).value_or(0);
+                // the links of this comment's nodes that follow each other in the merge
+                mut std::darray<usize> run = default;
+                for (usize k : i..doc.links.length()) {
+                    if (doc.links[k].to != target || !doc.links[k].setting.is_empty()) { continue; }
+                    if (work.topic.get(doc.links[k].from).value_or(0) != topic || !work.turn.contains(doc.links[k].from)) { break; }
+                    run.push(k);
+                }
+                if (topic == 0 || topic == target_topic || run.length() < 2) {
+                    i += run.length().max(1);
+                    continue;
+                }
+                // the last step of the comment: the merge comes after it
+                mut u64 last = doc.links[i].from;
+                for (u64 id : work.order) { if (work.topic.get(id).value_or(0) == topic && work.turn.get(id).value_or(0) < work.turn.get(target).value_or(0)) { last = id; } }
+                std::darray<std::graph::step> on = std::graph::ways_on(doc, last);
+                if (on.length() > 1 || (on.length() == 1 && on[0].out > 0)) {
+                    i += run.length();
+                    continue;
+                }
+                u64 made = doc.add_node("merge", default);
+                for (mut std::graph::step& s : doc.steps.as_mut_span()) { if (s.from == last) { s.from = made; } }
+                doc.steps.push(std::graph::step{ .from = last, .out = 0, .to = made });
+                doc.links[run[0]].to = made;
+                std::graph::link out = std::graph::link{ .from = made, .to = target };
+                for (usize k : 1..run.length()) { doc.links[run[k]].to = made; }
+                doc.links.insert(run[0] + 1, move out);
+                work.topic.insert(made, topic);
+                doc.comments[cast<usize>(topic - 1)].holds.push(made);
+                // (its turn is right after `last`: good enough until the order is read again)
+                work.turn.insert(made, work.turn.get(last).value_or(0));
+                i = run[0] + 2;
+            }
+        }
+        work.order.clear();
+        work.turn = default;
+    }
+
+    // Puts step node `id` at (x, y) and what hangs under it below: a few values below each other, more of them in columns
+    // from left to right, each left of the one that uses it (the step then stands over the last column)
+    private void put(mut std::graph::document& doc, std::graph::library& lib, mut std::graph::tidy_work& work, u64 id, f32 x, f32 y) {
+        std::math::vec2 size = std::graph::node_size(doc, lib, id);
+        std::darray<u64> under = work.hangs.get(id).value_or(std::darray<u64>{}).clone();
+        // how many values are between each and the step
+        mut std::darray<usize> column = default;
+        for (usize i : 0..under.length()) { column.push(0); }
+        mut usize columns = 1;
+        if (under.length() > 3) {
+            for (usize round : 0..under.length()) {
+                mut bool changed = false;
+                for (std::graph::link& l : doc.links) {
+                    if (under.position([&l](u64& u) { return u == l.from; }) is std::some(from)) {
+                        if (under.position([&l](u64& u) { return u == l.to; }) is std::some(to)) {
+                            if (column[from] < column[to] + 1 && column[to] + 1 < under.length()) {
+                                column[from] = column[to] + 1;
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+                if (!changed || round > 40) { break; }
+            }
+            for (usize c : column) { columns = columns.max(c + 1); }
+        }
+        f32 wide = 260.0;
+        f32 step_x = x + wide * cast::round<f32>(columns - 1);
+        if (doc.index_of(id) is std::some(i)) { doc.nodes[i].at = std::math::vec2::make(step_x, y); }
+        mut std::math::vec2 far = std::math::vec2::make(step_x + size.x, y + size.y);
+        mut std::darray<f32> lowest = default;
+        for (usize c : 0..columns) { lowest.push(y + size.y); }
+        for (usize k : 0..under.length()) {
+            std::math::vec2 own = std::graph::node_size(doc, lib, under[k]);
+            std::math::vec2 at = std::math::vec2::make(step_x - wide * cast::round<f32>(column[k]), lowest[column[k]] + work.look.grid);
+            if (doc.index_of(under[k]) is std::some(i)) { doc.nodes[i].at = at; }
+            lowest[column[k]] = at.y + own.y;
+            far = std::math::max(far, at + own);
+        }
+        work.far.insert(id, far);
+    }
+
+    // Moves step node `id` and what hangs under it
+    private void shift(mut std::graph::document& doc, mut std::graph::tidy_work& work, u64 id, std::math::vec2 by) {
+        mut std::darray<u64> all = work.hangs.get(id).value_or(std::darray<u64>{}).clone();
+        all.push(id);
+        for (u64 one : all) { if (doc.index_of(one) is std::some(i)) { doc.nodes[i].at = doc.nodes[i].at + by; } }
+        std::math::vec2 end = work.far.get(id).value_or(default);
+        work.far.insert(id, end + by);
+    }
+
+    private bool among(std::span<u64> ids, u64 id) { return ids.any([id](u64& one) { return one == id; }); }
+
+    // Whether `id` takes something from one of `from`
+    private bool takes_from(std::graph::tidy_work& work, u64 id, std::span<u64> from) {
+        if (work.needs.get(id) is std::some(needs)) { for (u64 n : needs) { if (std::graph::among(from, n)) { return true; } } }
+        return false;
+    }
+
+    // A sequence before `first` whose lines start at `starts` (the first of them is `first`), in place of the steps that led
+    // into them; none when the library has none that long
+    private std::option<u64> fan_out(mut std::graph::document& doc, std::graph::library& lib, std::span<u64> starts) {
+        u64 made = doc.add_node("sequence", default);
+        if (lib.find("sequence") is std::some(kind)) {
+            if (kind.setting_named("steps").is_some()) { doc.set_setting(made, "steps", std::format(f"{starts.length()}").as_str()); }
+        }
+        usize outs = match (lib.kind_of(doc, made)) { std::some(k) => k.step_outs.length(), std::none => 0, };
+        if (outs < starts.length()) {
+            doc.remove_node(made);
+            return std::none;
+        }
+        for (mut std::graph::step& s : doc.steps.as_mut_span()) { if (s.to == starts[0]) { s.to = made; } }
+        for (usize i : 0..starts.length()) {
+            u64 start = starts[i];
+            if (i > 0) { doc.steps.retain([start](std::graph::step& s) { return s.to != start; }); }
+            _ = doc.connect_step(made, cast::saturate<u32>(i), start);
+        }
+        return std::some(made);
+    }
+
+    // Lays the nodes of one thing out from (0, 0) on, in rows; its box
+    private std::graph::tidy_box lay_thing(mut std::graph::document& doc, std::graph::library& lib, mut std::graph::tidy_work& work, mut std::darray<u64>& nodes) {
+        // where a row starts: at a piece that takes nothing from this thing, unless it only feeds the next step together
+        // with the one before it
+        mut std::darray<usize> starts = default;
+        mut usize row_from = 0;
+        for (usize i : 0..nodes.length()) {
+            if (i == 0) { starts.push(0); continue; }
+            if (std::graph::takes_from(work, nodes[i], nodes.as_span().slice(0, i))) { continue; }
+            bool feeds_next = i + 1 < nodes.length() && std::graph::takes_from(work, nodes[i + 1], nodes.as_span().slice(i, i + 1))
+                && std::graph::takes_from(work, nodes[i + 1], nodes.as_span().slice(i - 1, i));
+            if (feeds_next && i - row_from < cast<usize>(work.look.row_length)) { continue; }
+            starts.push(i);
+            row_from = i;
+        }
+        mut std::darray<u64> firsts = default;
+        for (usize s : starts) { firsts.push(nodes[s]); }
+        mut f32 left = 0.0;
+        mut std::option<u64> fan = std::none;
+        if (starts.length() > 1 && work.look.sequences) {
+            fan = std::graph::fan_out(mut doc, lib, firsts.as_span());
+            if (fan is std::some(made)) {
+                std::graph::put(mut doc, lib, mut work, made, 0.0, 0.0);
+                left = std::graph::node_size(doc, lib, made).x + work.look.between_steps;
+                if (work.topic.get(nodes[0]) is std::some(t)) {
+                    u32 held_by = t;
+                    work.topic.insert(made, held_by);
+                    doc.comments[cast<usize>(held_by - 1)].holds.push(made);
+                }
+            }
+        }
+        mut f32 y = 0.0;
+        mut std::graph::tidy_box all = std::graph::tidy_box{};
+        for (usize r : 0..starts.length()) {
+            usize end = if (r + 1 < starts.length()) { starts[r + 1] } else { nodes.length() };
+            mut f32 x = left;
+            mut f32 bottom = y;
+            for (usize i : starts[r]..end) {
+                u64 id = nodes[i];
+                if (work.needs.get(id) is std::some(needs)) {
+                    for (u64 n : needs) {
+                        if (std::graph::among(nodes.as_span().slice(0, i), n)) { x = x.max(work.far.get(n).value_or(default).x + work.look.between_steps); }
+                    }
+                }
+                x = std::graph::on_grid(x, work.look.grid);
+                std::graph::put(mut doc, lib, mut work, id, x, y);
+                std::math::vec2 ends = work.far.get(id).value_or(default);
+                x = ends.x + work.look.between_steps;
+                bottom = bottom.max(ends.y);
+                all.max = std::math::max(all.max, ends);
+            }
+            y = std::graph::on_grid(bottom + work.look.between_rows, work.look.grid);
+        }
+        if (fan is std::some(made)) {
+            all.max = std::math::max(all.max, work.far.get(made).value_or(default));
+            nodes.push(made);
+        }
+        return all;
+    }
+
+    // The box moved down until it lies on none of those placed
+    private f32 free_below(std::graph::tidy_work& work, std::graph::tidy_box box, f32 x, f32 y) {
+        mut f32 at = y;
+        mut bool moved = true;
+        while (moved) {
+            moved = false;
+            for (std::graph::tidy_box& other : work.boxes) {
+                if (x + box.min.x >= other.max.x || x + box.max.x <= other.min.x || at + box.min.y >= other.max.y || at + box.max.y <= other.min.y) { continue; }
+                at = std::graph::on_grid(other.max.y - box.min.y, work.look.grid);
+                moved = true;
+            }
+        }
+        return at;
+    }
+
+    // Lays the line that starts at `first` out from (x, y) on: the things it does, then where its last node parts
+    private void lay_line(mut std::graph::document& doc, std::graph::library& lib, mut std::graph::tidy_work& work, u64 first, f32 x, f32 y) {
+        mut std::darray<u64> path = default;
+        mut u64 at = first;
+        mut f32 left = x;
+        mut std::darray<std::graph::step> parts = default;
+        while (true) {
+            if (work.far.contains(at) || path.contains(at)) { break; }
+            std::darray<std::graph::step> on = std::graph::ways_on(doc, at);
+            // an entry (start, an event) stands before the line
+            bool entry = match (lib.kind_of(doc, at)) { std::some(k) => !k.step_in, std::none => false, };
+            if (entry && path.is_empty()) {
+                std::graph::put(mut doc, lib, mut work, at, left, y);
+                std::math::vec2 ends = work.far.get(at).value_or(default);
+                left = std::graph::on_grid(ends.x + work.look.between_steps, work.look.grid);
+                work.boxes.push(std::graph::tidy_box{ .min = std::math::vec2::make(x, y), .max = ends + std::math::vec2::make(work.look.between_steps * 0.5, work.look.between_steps * 0.5) });
+            } else { path.push(at); }
+            if (on.is_empty()) { break; }
+            if (on.length() > 1 || on[0].out > 0) {
+                parts = on.clone();
+                break;
+            }
+            at = on[0].to;
+        }
+        if (!path.is_empty()) {
+            // the things: what one comment holds, one after the other
+            mut std::darray<std::darray<u64>> things = default;
+            mut u32 last_topic = 0;
+            for (usize i : 0..path.length()) {
+                u32 own = work.topic.get(path[i]).value_or(0);
+                if (i == 0 || own != last_topic) { things.push(std::darray<u64>{}); }
+                last_topic = own;
+                things[things.length() - 1].push(path[i]);
+            }
+            // a thing that takes nothing from those before it gets a line of its own
+            mut std::darray<bool> anew = default;
+            mut std::darray<u64> starts = default;
+            mut std::darray<u64> before = default;
+            for (std::darray<u64>& thing : things) {
+                bool takes = thing.any([&work, &before](u64& id) { return std::graph::takes_from(work, id, before.as_span()); });
+                bool starts_anew = before.is_empty() || !takes;
+                anew.push(starts_anew);
+                if (starts_anew) { starts.push(thing[0]); }
+                for (u64 id : thing) { before.push(id); }
+            }
+            if (starts.length() > 1 && work.look.sequences) {
+                if (std::graph::fan_out(mut doc, lib, starts.as_span()) is std::some(made)) {
+                    std::graph::put(mut doc, lib, mut work, made, left, y);
+                    std::math::vec2 ends = work.far.get(made).value_or(default);
+                    work.boxes.push(std::graph::tidy_box{ .min = std::math::vec2::make(left, y), .max = ends });
+                    left = std::graph::on_grid(ends.x + work.look.between_boxes, work.look.grid);
+                }
+            }
+            std::math::vec2 room_before = std::math::vec2::make(work.look.margin, work.look.heading);
+            std::math::vec2 room_after = std::math::vec2::make(work.look.margin, work.look.margin + work.look.between_boxes * 0.5);
+            mut f32 lane = y;
+            mut std::option<usize> previous = std::none;
+            for (usize t : 0..things.length()) {
+                mut std::darray<u64> thing = things[t].clone();
+                mut std::graph::tidy_box box = std::graph::lay_thing(mut doc, lib, mut work, mut thing);
+                bool titled = work.topic.contains(thing[0]);
+                box.min = if (titled) { box.min - room_before } else { box.min };
+                box.max = box.max + room_after;
+                mut f32 to_x = left - box.min.x;
+                mut f32 to_y = lane - box.min.y;
+                if (!anew[t]) {
+                    // right of all it is made from, as high as the first of them
+                    mut f32 top = 1.0e30;
+                    mut f32 right = left;
+                    for (u64 id : thing) {
+                        if (work.needs.get(id) is std::some(needs)) {
+                            for (u64 n : needs) {
+                                if (work.box_of.get(n) is std::some(b)) {
+                                    top = top.min(work.boxes[b].min.y);
+                                    right = right.max(work.boxes[b].max.x);
+                                }
+                            }
+                        }
+                    }
+                    if (previous is std::some(b)) { right = right.max(work.boxes[b].max.x); }
+                    to_x = std::graph::on_grid(right + work.look.between_boxes * 0.5 - box.min.x, work.look.grid);
+                    to_y = (if (top > 1.0e29) { lane } else { top }) - box.min.y;
+                }
+                to_x = std::graph::on_grid(to_x, work.look.grid);
+                to_y = std::graph::free_below(work, box, to_x, std::graph::on_grid(to_y, work.look.grid));
+                std::math::vec2 by = std::math::vec2::make(to_x, to_y);
+                for (u64 id : thing) {
+                    std::graph::shift(mut doc, mut work, id, by);
+                    work.box_of.insert(id, work.boxes.length());
+                }
+                previous = std::some(work.boxes.length());
+                work.boxes.push(std::graph::tidy_box{ .min = box.min + by, .max = box.max + by });
+                if (anew[t]) { lane = lane.max(box.max.y + by.y); }
+            }
+        }
+        // where it parts: a line for each way, below each other
+        if (parts.is_empty()) { return; }
+        u64 fork = parts[0].from;
+        std::math::vec2 ends = work.far.get(fork).value_or(default);
+        f32 fork_y = match (doc.find(fork)) { std::some(n) => n.at.y, std::none => y, };
+        mut f32 way_y = fork_y;
+        for (std::graph::step& way : parts) {
+            usize placed = work.boxes.length();
+            std::graph::lay_line(mut doc, lib, mut work, way.to, std::graph::on_grid(ends.x + work.look.between_steps, work.look.grid), way_y);
+            for (usize b : placed..work.boxes.length()) { way_y = way_y.max(work.boxes[b].max.y); }
+            way_y = std::graph::on_grid(way_y, work.look.grid);
+        }
+    }
+
+    // Long links between things, led around what lies between them: straight on to the right in their own lane, a reroute dot
+    // before the thing they go to, then up or down to it
+    private void lead_around(mut std::graph::document& doc, std::graph::library& lib, mut std::graph::tidy_work& work) {
+        std::string dot = lib.rules.reroute.clone();
+        if (dot.is_empty()) { return; }
+        f32 grid = work.look.grid;
+        // the dot made for a pin on its way to a thing: "from.output>box"
+        mut std::hash_map<std::string, u64> made = default;
+        usize links = doc.links.length();
+        for (usize i : 0..links + doc.steps.length()) {
+            bool data = i < links;
+            if (!data && i - links >= doc.steps.length()) { break; }
+            u64 from = if (data) { doc.links[i].from } else { doc.steps[i - links].from };
+            u64 to = if (data) { doc.links[i].to } else { doc.steps[i - links].to };
+            u32 out = if (data) { doc.links[i].output } else { doc.steps[i - links].out };
+            if (!work.box_of.contains(from) || !work.box_of.contains(to)) { continue; }
+            usize here = work.box_of.get(from).value_or(0);
+            usize there = work.box_of.get(to).value_or(0);
+            if (here == there) { continue; }
+            std::graph::tidy_box a = work.boxes[here];
+            std::graph::tidy_box b = work.boxes[there];
+            if (b.min.x <= a.max.x) { continue; }
+            std::graph::node source = match (doc.find(from)) { std::some(n) => n.clone(), std::none => { continue; }, };
+            // its pin: the header, the step outputs, then the outputs
+            usize row = if (data) { cast<usize>(out) + (match (lib.kind_of(doc, from)) { std::some(k) => k.step_outs.length().max(1), std::none => 1, }) } else { cast<usize>(out) };
+            f32 lane = source.at.y + grid * (1.0 + cast::round<f32>(row));
+            f32 top = b.min.y.min(lane);
+            f32 bottom = b.min.y.max(lane);
+            bool blocked = work.boxes.any([&a, &b, top, bottom](std::graph::tidy_box& o) { return o.max.x > a.max.x && o.min.x < b.min.x && o.max.y > top && o.min.y < bottom; });
+            if (!blocked) { continue; }
+            std::string key = std::format(f"{if (data) { "d" } else { "s" }}{from}.{out}>{there}");
+            u64 turn = match (made.get(key)) {
+                std::some(known) => known,
+                std::none => {
+                    u64 fresh = doc.add_node(dot.as_str(), std::math::vec2::make(std::graph::on_grid(b.min.x, grid) - grid * 2.0, std::graph::on_grid(lane, grid)));
+                    made.insert(move key, fresh);
+                    if (data) { doc.links.push(std::graph::link{ .from = from, .output = out, .part = doc.links[i].part.clone(), .to = fresh }); }
+                    else { doc.steps.push(std::graph::step{ .from = from, .out = out, .to = fresh }); }
+                    fresh
+                },
+            };
+            if (data) {
+                doc.links[i].from = turn;
+                doc.links[i].output = 0;
+                doc.links[i].part.clear();
+            } else {
+                doc.steps[i - links].from = turn;
+                doc.steps[i - links].out = 0;
+            }
+        }
+    }
+
+    std::math::vec2 node_size(std::graph::document& doc, std::graph::library& lib, u64 id) {
+        f32 row = 20.0;
+        std::graph::node n = match (doc.find(id)) { std::some(found) => found.clone(), std::none => return default, };
+        std::graph::node_kind kind = match (lib.kind_of(doc, id)) { std::some(k) => k.clone(), std::none => return std::math::vec2::make(220.0, row * 3.0), };
+        if (kind.dot) { return std::math::vec2::make(row, row); }
+        mut usize rows = kind.step_outs.length();
+        if (rows == 0 && kind.step_in) { rows = 1; }
+        for (usize i : 0..kind.outputs.length()) { rows += if (n.split.contains(std::format(f"o{i}"))) { lib.parts_of(kind.outputs[i].value_type.as_str()).length().max(1) } else { 1 }; }
+        rows += kind.inputs.length();
+        for (std::graph::setting_spec& s : kind.settings) {
+            if (s.hidden) { continue; }
+            rows += if (n.split.contains(s.name)) { lib.parts_of(s.value_type.as_str()).length().max(1) } else { 1 };
+        }
+        for (std::graph::setting& written : n.settings) { if (kind.setting_named(written.name.as_str()).is_none()) { rows += 1; } }
+        f32 width = if (kind.mark != "") { 120.0 } else if (kind.compact) { 180.0 } else { 220.0 };
+        return std::math::vec2::make(width, row * cast::round<f32>(rows + 2));
+    }
+
+    void tidy(mut std::graph::document& doc, std::graph::library& lib, std::graph::tidy_look look) {
+        doc.index();
+        std::graph::without_dots(mut doc, lib);
+        if (look.sequences) { std::graph::without_sequences(mut doc); }
+        std::graph::read_beside(mut doc, lib);
+        mut std::graph::tidy_work work = std::graph::tidy_work{ .look = look };
+        for (usize c : 0..doc.comments.length()) {
+            for (u64 held : doc.comments[c].holds) { if (!work.topic.contains(held)) { work.topic.insert(held, cast::saturate<u32>(c + 1)); } }
+        }
+        // the lines and the order they run in
+        mut std::darray<u64> roots = default;
+        for (std::graph::node& n : doc.nodes) {
+            u64 id = n.id;
+            if (!std::graph::is_step_node(lib, doc, id) || doc.steps.any([id](std::graph::step& s) { return s.to == id; })) { continue; }
+            roots.push(id);
+        }
+        for (u64 root : roots) { std::graph::run_order(doc, root, mut work); }
+        std::graph::gather(mut doc, mut work);
+        for (u64 root : roots) { std::graph::run_order(doc, root, mut work); }
+        // what each step takes from others, and the value nodes only it (or it first) needs
+        mut std::hash_map<std::string, std::darray<u64>> setters = default;
+        for (u64 id : work.order) {
+            bool sets = match (doc.find(id)) { std::some(n) => n.kind.as_str() == "set_variable", std::none => false, };
+            if (!sets) { continue; }
+            if (doc.setting(id, "variable") is std::some(name)) {
+                std::string key = name.as_str().replace("\"", "");
+                mut std::darray<u64> known = setters.get(key).value_or(std::darray<u64>{}).clone();
+                known.push(id);
+                setters.insert(move key, move known);
+            }
+        }
+        mut std::hash_map<u64, bool> taken = default;
+        for (u64 id : work.order.clone()) {
+            mut std::darray<u64> needs = default;
+            mut std::darray<u64> hung = default;
+            std::graph::pull(doc, lib, setters, id, id, std::darray<u64>{}, mut needs, mut hung, mut taken);
+            u32 own = work.turn.get(id).value_or(0);
+            needs.retain([&work, own](u64& n) { return work.turn.get(n).value_or(u32::max) < own; });
+            // what hangs under a step is in its comment
+            u32 topic = work.topic.get(id).value_or(0);
+            for (u64 value : hung) {
+                if (work.topic.get(value).value_or(0) == topic) { continue; }
+                for (mut std::graph::comment& c : doc.comments.as_mut_span()) { c.holds.retain([value](u64& h) { return h != value; }); }
+                if (topic > 0) { doc.comments[cast<usize>(topic - 1)].holds.push(value); }
+            }
+            work.needs.insert(id, move needs);
+            work.hangs.insert(id, move hung);
+        }
+        mut f32 y = 0.0;
+        for (u64 root : roots) {
+            std::graph::lay_line(mut doc, lib, mut work, root, 0.0, y);
+            for (std::graph::tidy_box& b : work.boxes) { y = y.max(b.max.y + look.between_boxes); }
+            y = std::graph::on_grid(y, look.grid);
+        }
+        std::graph::lead_around(mut doc, lib, mut work);
+        // what no step uses: in a row below
+        mut f32 x = 0.0;
+        for (usize i : 0..doc.nodes.length()) {
+            u64 id = doc.nodes[i].id;
+            if (work.far.contains(id) || taken.contains(id) || doc.nodes[i].kind == lib.rules.reroute) { continue; }
+            doc.nodes[i].at = std::math::vec2::make(x, y);
+            x = std::graph::on_grid(x + std::graph::node_size(doc, lib, id).x + look.between_steps, look.grid);
+        }
+        // the comments around what they hold; one that held only dots goes
+        doc.index();
+        doc.comments.retain([](std::graph::comment& c) { return !c.holds.is_empty(); });
+        for (usize at : 0..doc.comments.length()) {
+            std::graph::comment c = doc.comments[at].clone();
+            mut std::graph::tidy_box box = std::graph::tidy_box{ .min = std::math::vec2::make(1.0e30, 1.0e30), .max = std::math::vec2::make(-1.0e30, -1.0e30) };
+            for (u64 id : c.holds) {
+                if (doc.find(id) is std::some(n)) {
+                    box.min = std::math::min(box.min, n.at);
+                    box.max = std::math::max(box.max, n.at + std::graph::node_size(doc, lib, id));
+                }
+            }
+            if (box.max.x < box.min.x) { continue; }
+            doc.comments[at].at = box.min - std::math::vec2::make(look.margin, look.heading);
+            doc.comments[at].size = box.max - box.min + std::math::vec2::make(look.margin * 2.0, look.margin + look.heading);
+        }
+    }
+}

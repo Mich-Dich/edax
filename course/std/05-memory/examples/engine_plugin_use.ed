@@ -1,0 +1,48 @@
+// Keeping a plugin's library loaded for as long as something it made is still in use: Gluttony's `plugin_use`
+// (core/src/util/plugin_use.edh).
+import std;
+
+// One activation of a plugin. While a std::shared_ptr of it lives, the library stays loaded
+struct plugin_use {
+    std::string plugin = default;
+}
+
+class mesh_processor {
+    std::shared_ptr<plugin_use> library;        // the code of this object is in there
+
+    u32 simplify(u32 triangles) { return triangles / 4; }
+}
+
+struct loaded {
+    std::string name = default;
+    std::weak_ptr<plugin_use> use;
+}
+
+void unload_unused(mut std::darray<loaded>& plugins) {
+    plugins.retain([](loaded& p) {
+        bool used = p.use.lock().is_some();
+        std::println(f"{p.name}: {if (used) { "still used, stays loaded" } else { "unloaded" }}");
+        return used;
+    });
+}
+
+i32 main() {
+    mut std::darray<loaded> plugins = default;
+    mut std::option<std::shared_ptr<mesh_processor>> service = {
+        std::shared_ptr<plugin_use> use = std::shared_ptr<plugin_use>::make(plugin_use{ .plugin = std::string::from("mesh_optimizer") });
+        plugins.push(loaded{ .name = std::string::from("mesh_optimizer"), .use = use.weak() });
+        std::some(std::shared_ptr<mesh_processor>::make(mesh_processor{ .library = move use }))
+    };
+    std::shared_ptr<mesh_processor> background_build = service.clone().expect("made");
+    service = std::none;                                    // the plugin is deactivated: its service goes
+    unload_unused(mut plugins);
+    std::println(f"the build goes on: {background_build->simplify(4000)} triangles");
+    {
+        std::shared_ptr<mesh_processor> done = move background_build;
+    }
+    unload_unused(mut plugins);
+    return 0;
+}
+//> mesh_optimizer: still used, stays loaded
+//> the build goes on: 1000 triangles
+//> mesh_optimizer: unloaded

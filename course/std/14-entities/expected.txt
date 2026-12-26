@@ -1,0 +1,4 @@
+pass 3: ferry is in the harbour
+pass 3: tug is in the harbour
+the barge lies at -5.0, 2 in the harbour, 0 under way
+1 left, barge alive: false

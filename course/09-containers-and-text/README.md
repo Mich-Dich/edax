@@ -74,6 +74,7 @@ Example: [`containers.ed`](examples/containers.ed).
 | `{x:>3}` | right-aligned in 3 | `  5` |
 | `{x:^5}` | centred in 5 | `  5  ` |
 | `{x:.2}` | 2 decimals | `5.00` (floats) |
+| `{x:03}` | zeros in front, 3 columns | `005` |
 | `{x:x}` | hexadecimal | `5` |
 | `{x:+}` | always a sign | `+5` |
 
@@ -127,6 +128,14 @@ u32 n = match (word.parse<u32>()) {
 It reads as "take the number, or skip this line", and `n` is a plain `u32` afterwards.
 
 Example: [`err_negative_is.ed`](examples/err_negative_is.ed).
+
+---
+
+## In the engine
+
+A project is described by its `project.edp`: `key = value` lines with comments. Parsed into a `view struct`, the entries point into the file's text; nothing is copied until a program decides to keep a value.
+
+Example: [`engine_project_edp.ed`](examples/engine_project_edp.ed).
 
 ---
 
@@ -199,7 +208,7 @@ A `hash_map` has no order, so walk a fixed `std::array<std::static_str, 3>` of `
 4. Move the parsing of the samples into `std::darray<sample> parse(std::str text)`, called with `log`. Then give it a second parameter, `mut u32& skipped`, to count the bad lines. What breaks, and how can the function hand back both results?
 
 <details>
-<summary>What happens</summary>
+<summary>Answers</summary>
 
 1. The systems come out in some order, and a different one on the next run: the hash is seeded per process, so code can't come to depend on the order.
 2. Remove `view`, and build the field with `std::string::from(parts[1])`: one allocation per sample (or none, for names up to 23 bytes, which fit inline).

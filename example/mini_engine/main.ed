@@ -1,0 +1,151 @@
+// A game engine in small: modules behind one interface, a session as an entity world, events between them, and a
+// project file. It is the skeleton of Gluttony (https://github.com/Mich-Dich/Gluttony), without a window.
+//
+//   edaxc run --root=example mini_engine
+import std;
+import std::serialize;
+import std::serialize::yaml;
+import mini_engine::module;
+import mini_engine::engine;
+
+struct mooring { std::string name = default; f32 strength = 1.0; }
+
+// What a project's file says
+struct project {
+    std::string name = default;
+    f32 storm = 2.0;                        // the highest waves (m)
+    f32 pass_seconds = 0.5;
+    std::darray<mooring> harbour = default;
+}
+
+compile_time std::static_str project_file = "project:\n  name: Storm in a teacup\n  storm: 2.4\n  harbour:\n    - {name: buoy, strength: 9.0}\n    - {name: dinghy, strength: 1.0}\n    - {name: ferry, strength: 2.0}\n";
+
+// The storm as a function that waits: it comes up, stays, and goes
+struct after {
+    std::shared_ptr<std::mutex<f64>> now;
+    f64 until = 0.0;
+
+    std::option<f64> poll(mut std::waker& w) mut {
+        f64 t = *now->lock();
+        if (t >= until) { return std::some(t); }
+        w.wake();
+        return std::none;
+    }
+}
+
+resumable<u32> storm(std::shared_ptr<std::mutex<f64>> now, std::shared_ptr<std::mutex<f32>> target, f32 highest) {
+    _ = await after{ .now = now.clone(), .until = 2.0 };
+    *target->lock() = highest;
+    _ = await after{ .now = now.clone(), .until = 8.0 };
+    *target->lock() = 0.2;
+    f64 end = await after{ .now = now.clone(), .until = 12.0 };
+    return cast::saturate<u32>(end);
+}
+
+class weather : mini::module {
+    std::shared_ptr<std::mutex<f64>> now;
+    std::shared_ptr<std::mutex<f32>> target;        // where the waves are heading
+    std::option<std::boxed_awaitable<u32>> story;    // none: told to its end
+    std::static_str name;
+
+    static weather make(std::static_str name, f32 highest) {
+        std::shared_ptr<std::mutex<f64>> now = std::shared_ptr<std::mutex<f64>>::make(std::mutex<f64>::make(0.0));
+        std::shared_ptr<std::mutex<f32>> target = std::shared_ptr<std::mutex<f32>>::make(std::mutex<f32>::make(0.2));
+        std::boxed_awaitable<u32> story = std::boxed_awaitable<u32>::make(storm(now.clone(), target.clone(), highest));
+        return weather{ .now = move now, .target = move target, .story = std::some(move story), .name = name };
+    }
+
+    mini::module_info info() override { return mini::module_info{ .name = name, .target = mini::target::weather, .order = 0 }; }
+
+    void on_update(mut mini::context& ctx) mut override {
+        mini::clock c = ctx.world.resource<mini::clock>();
+        *now->lock() = c.elapsed;
+        mut std::waker waker = default;
+        std::option<u32> told = match (mut story) {
+            std::some(s) => s.poll(mut waker),
+            std::none => std::none,
+        };
+        if (told is std::some(seconds)) {
+            story = std::none;                      // a finished one must not be asked again
+            ctx.events.post(mini::quit_requested{ .reason = std::format(f"the storm was over after {seconds} s") });
+        }
+        f32 goal = *target->lock();
+        mut mini::sea& sea = ctx.world.resource_mut<mini::sea>();
+        sea.waves += (goal - sea.waves) * c.delta.min(1.0);
+    }
+}
+
+class buoyancy : mini::module {
+    mini::module_info info() override { return mini::module_info{ .name = "buoyancy", .target = mini::target::physics, .order = 10 }; }
+
+    void on_start(mut mini::context& ctx) mut override {
+        ctx.world.add_system("update", "float", [](mut mini::position& p, mini::floating& f, mini::sea& s, mini::clock& c) {
+            p.height = s.waves * 0.5 * (cast::round<f32>(c.elapsed) * 1.7 + p.x).sin();
+            if (!f.moored) { p.x += s.waves * c.delta; }
+        });
+    }
+
+    void on_update(mut mini::context& ctx) mut override {
+        ctx.world.run("update");
+        mut std::darray<mini::torn_loose> loose = default;
+        ctx.world.each([mut &loose](mini::label& l, mut mini::floating& f, mini::sea& s) {
+            if (f.moored && s.waves > f.strength) {
+                f.moored = false;
+                loose.push(mini::torn_loose{ .who = l.text.clone(), .waves = s.waves });
+            }
+        });
+        for (mini::torn_loose& t : loose) { ctx.events.post(t.clone()); }        // the other modules hear it in the next pass
+    }
+}
+
+class narrator : mini::module {
+    std::option<std::event::inbox<mini::torn_loose>> news = std::none;
+
+    mini::module_info info() override { return mini::module_info{ .name = "narrator", .target = mini::target::narrator, .order = 20 }; }
+
+    void on_start(mut mini::context& ctx) mut override {
+        news = std::some(ctx.events.subscribe<mini::torn_loose>(std::event::inbox_options{}));
+    }
+
+    void on_update(mut mini::context& ctx) mut override {
+        mini::clock c = ctx.world.resource<mini::clock>();
+        match (mut news) {
+            std::some(inbox) => {
+                for (mini::torn_loose t : inbox) { std::println(f"{c.elapsed:>5.1} s  the {t.who} tears loose in waves of {t.waves:.1} m"); }
+            },
+            std::none => {},
+        }
+    }
+
+    void on_stop(mut mini::context& ctx) mut override {
+        ctx.world.each([](mini::label& l, mini::position& p, mini::floating& f) {
+            std::println(f"  {l.text:<7} {if (f.moored) { "in its place" } else { "adrift" }}, {p.x:.1} m from the quay");
+        });
+    }
+}
+
+void offer(mut mini::engine& engine, std::unique_ptr<mini::module> m) {
+    match (engine.add(move m)) {
+        std::ok(_) => {},
+        std::error(why) => std::println(f"left out: {why}"),
+    }
+}
+
+std::exit_code main() {
+    mut project p = default;
+    mut std::serialize::yaml file = std::serialize::yaml::load_text(project_file);
+    file.object(mut p);
+    for (std::text::problem& wrong : file.problems()) { std::eprintln(f"{wrong}"); }
+    std::println(f"{p.name}: {p.harbour.length()} things in the harbour");
+
+    mut mini::engine engine = mini::engine::make();
+    offer(mut engine, std::unique_ptr<narrator>::make(narrator{}));
+    offer(mut engine, std::unique_ptr<buoyancy>::make(buoyancy{}));
+    offer(mut engine, std::unique_ptr<weather>::make(weather::make("north sea", p.storm)));
+    offer(mut engine, std::unique_ptr<weather>::make(weather::make("typhoon", 9.0)));          // one too many
+    for (mooring& m : p.harbour) {
+        engine.world().spawn(mini::label{ .text = m.name.clone() }, mini::position{}, mini::floating{ .strength = m.strength });
+    }
+    std::println(f"{engine.run(p.pass_seconds, 1000)} passes");
+    return std::exit_code::success;
+}

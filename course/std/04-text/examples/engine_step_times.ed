@@ -1,0 +1,51 @@
+// The file Gluttony keeps its loading times in (core/src/loading/report: `write_times` and `read_times`): one
+// `name = seconds` a line, written and read back.
+import std;
+
+struct step_time {
+    std::string name = default;
+    f64 seconds = 0.0;
+}
+
+std::string write_times(std::span<step_time> taken) {
+    mut std::string text = default;
+    for (step_time& one : taken) { text.push_str(std::format(f"{one.name} = {one.seconds:.4}\n")); }
+    return text;
+}
+
+std::option<step_time> read_line(std::str line) {
+    usize at = line.rfind(" = ")?;                      // the last one: a step's name may have its own
+    f64 seconds = line.slice(at + 3, line.length()).trim().parse<f64>()?;
+    return std::some(step_time{ .name = std::string::from(line.slice(0, at)), .seconds = seconds });
+}
+
+std::darray<step_time> read_times(std::str text) {
+    mut std::darray<step_time> out = default;
+    for (std::str line : text.split('\n')) {
+        if (read_line(line) is std::some(one)) { out.push(move one); }
+    }
+    return out;
+}
+
+i32 main() {
+    std::darray<step_time> taken = std::darray<step_time>::from([
+        step_time{ .name = std::string::from("Renderer"), .seconds = 1.25 },
+        step_time{ .name = std::string::from("World (sea = on)"), .seconds = 0.5 },
+    ]);
+    mut std::string file = write_times(taken.as_span());
+    file.push_str("a broken line\n");
+    std::print(f"{file}");
+
+    std::darray<step_time> last = read_times(file.as_str());
+    mut f64 total = 0.0;
+    for (step_time& t : last) { total += t.seconds; }
+    std::println(f"{"step":<18}{"seconds":>8}{"share":>7}");
+    for (step_time& t : last) { std::println(f"{t.name:<18}{t.seconds:>8.2}{t.seconds / total * 100.0:>6.0}%"); }
+    return 0;
+}
+//> Renderer = 1.2500
+//> World (sea = on) = 0.5000
+//> a broken line
+//> step               seconds  share
+//> Renderer              1.25    71%
+//> World (sea = on)      0.50    29%

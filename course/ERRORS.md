@@ -24,7 +24,7 @@ The compiler reports errors in **stages**: syntax, then names, then types, then 
 A plain syntax error. Two that come from C++ habits: `!(x is ...)` (`is` can't be negated, use a `match`, [lesson 9](09-containers-and-text/README.md#4-negative-patterns)), and a keyword used as a name (`bit`, `view` before `struct`, ...).
 
 ## E2030 invalid format spec
-A spec the formatter doesn't know: a fill character (`{x:-<31}`) or a C/Python habit. The form is `[<>^][+][width][.precision][x|X|b|o]`. [Std lesson 4](std/04-text/README.md#3-format-specs)
+A spec the formatter doesn't know: a fill character (`{x:-<31}`) or a C/Python habit. The form is `[<>^][+][0][width][.precision][x|X|b|o]`. [Std lesson 4](std/04-text/README.md#3-format-specs)
 
 ---
 
@@ -83,19 +83,19 @@ Two imported modules declare the same name in the same namespace. Rename one, or
 ## Types
 
 ## E4001 literal has no type
-`auto n = 5;` or a literal in an f-string hole. Give it a suffix (`5u32`, `3.14f64`) or a typed declaration. [Lesson 1](01-basics/README.md#a-literal-takes-its-type-from-where-it-is-used)
+`auto n = 5;` or a literal in an f-string hole. Give it a suffix (`5u32`, `3.14f64`) or a typed declaration. [Lesson 1](01-basics/README.md#literals-take-their-type-from-their-use)
 
 ## E4002 does not fit
-`u8 x = 300;`. The literal is out of the type's range. [Lesson 1](01-basics/README.md#a-literal-takes-its-type-from-where-it-is-used)
+`u8 x = 300;`. The literal is out of the type's range. [Lesson 1](01-basics/README.md#literals-take-their-type-from-their-use)
 
 ## E4003 integer literal used as a float
-`f64 x = 0;`. Write `0.0`. [Lesson 1](01-basics/README.md#a-literal-takes-its-type-from-where-it-is-used)
+`f64 x = 0;`. Write `0.0`. [Lesson 1](01-basics/README.md#literals-take-their-type-from-their-use)
 
 ## E4010 expected one type, found another
-No implicit conversions. The note says which cast to use (`cast<T>` when lossless, `cast::truncate` / `saturate` / `round` / `checked` otherwise), or that a container needs `.as_span()`, or that copying a derived object into a base would slice it. [Lesson 1](01-basics/README.md#casts-say-what-they-may-lose)
+No implicit conversions. The note says which cast to use (`cast<T>` when lossless, `cast::truncate` / `saturate` / `round` / `checked` otherwise), or that a container needs `.as_span()`, or that copying a derived object into a base would slice it. [Lesson 1](01-basics/README.md#casts-name-their-possible-loss)
 
 ## E4011 operands have different types
-`a + b` with `a` a `u32` and `b` a `usize`. Convert one side. [Lesson 1](01-basics/README.md#a-literal-takes-its-type-from-where-it-is-used)
+`a + b` with `a` a `u32` and `b` a `usize`. Convert one side. [Lesson 1](01-basics/README.md#literals-take-their-type-from-their-use)
 
 ## E4013 operator does not apply / cannot iterate
 An operator the type doesn't have (`"a" + "b"`, `<` on a struct without `<=>`), or a `for` over something that isn't a container or stream (a bare list literal: give it a type first).
@@ -122,16 +122,16 @@ Often a C++ name: the note says the Edax one (`length`, `push`, `is_empty`, `get
 Reading a class's private field from another module. [Lesson 3](03-types-and-modules/README.md#privacy)
 
 ## E4073 is a function; call it
-A function name used as a value that names several functions (overloads) or a template. Wrap the one you mean in a lambda: `[](u32 v) { shout(v); }`. A name meaning one function is a value by itself. [Lesson 7](07-lambdas/README.md#a-functions-name-is-not-a-value)
+A function name used as a value that names several functions (overloads) or a template. Wrap the one you mean in a lambda: `[](u32 v) { shout(v); }`. A name meaning one function is a value by itself. [Lesson 7](07-lambdas/README.md#a-functions-name-is-a-lambda)
 
 ## E4090 cast may lose data
-`cast<f64>(some_i64)`: say how, with `cast::round`, `cast::truncate`, `cast::saturate` or `cast::checked`. [Lesson 1](01-basics/README.md#casts-say-what-they-may-lose)
+`cast<f64>(some_i64)`: say how, with `cast::round`, `cast::truncate`, `cast::saturate` or `cast::checked`. [Lesson 1](01-basics/README.md#casts-name-their-possible-loss)
 
 ## E4150 result is ignored
 A returned `std::result` must be used. `_ = f();` drops it on purpose. [Lesson 4](04-enums-and-errors/README.md#a-result-cant-be-ignored)
 
 ## E4160 cannot deduce template parameter from untyped literals
-`larger(3, 4)`. Write `larger(3u32, 4)` or `larger<u32>(3, 4)`. [Lesson 6](06-templates/README.md#a-literal-never-decides-what-t-is)
+`larger(3, 4)`. Write `larger(3u32, 4)` or `larger<u32>(3, 4)`. [Lesson 6](06-templates/README.md#literals-never-decide-t)
 
 ## E4161 does not satisfy a constraint
 The type lacks what the template's constraint needs (here, `operator<=>`). [Lesson 6](06-templates/README.md#2-constraints-are-checked-twice-at-the-right-places)
@@ -142,8 +142,8 @@ The value isn't `std::formattable`: give the type a `format` method or `@std::de
 ## E4214 does not compile for this instance
 A library method needs something your type doesn't have (`sort` needs `<`); the note names it. [Std lesson 1](std/01-core/README.md#4-ordering-and-hashing)
 
-## E4191 ? would return the wrong error type
-`?` needs identical error types. Convert with `.map_error(...)` or `.or_error(...)` first. [Lesson 4](04-enums-and-errors/README.md#-pass-the-error-up)
+## E4191 the error types don't match
+`?` needs identical error types. Convert with `.map_error(...)` or `.or_error(...)` first. [Lesson 4](04-enums-and-errors/README.md#passing-an-error-up)
 
 ## E4200 not a compile-time value
 A run-time value (such as an immutable local) where a compile-time one is needed. Make it `compile_time`. [Lesson 8](08-compile-time/README.md#1-compile-time-functions-and-values)
@@ -156,6 +156,12 @@ A `compile_time check` failed: the message is the check's own. For an entry chec
 
 ## E4215 a mode turns off checks without allowing undefined behaviour
 A build mode that weakens safety must say so with `allow_undefined_behavior()`. [Lesson 11](11-build/README.md#4-build-modes-are-classes)
+
+## E4261 a generator or resumable function calls itself
+Its state would contain itself. Put the inner one on the heap: `std::boxed_generator<T>::make(walk(child))`, or `std::boxed_awaitable<T>`. [Lesson 13](13-generators-and-singletons/README.md#1-generators)
+
+## E4262 await outside a resumable function
+`await` needs a function that returns `resumable<T>`. Anywhere else, call `poll` yourself. [Lesson 13](13-generators-and-singletons/README.md#2-resumable-functions)
 
 ## E4231 a lambda runs on several threads but can't be shared
 A `for_chunks` / `reduce_chunks` / `std::parallel` body that captures `mut &`. Results come out through the chunks or a reduction. [Std lesson 13](std/13-parallel/README.md#2-thread-pools)
@@ -192,10 +198,10 @@ Two references to one place, one of them `mut`. [Lesson 2](02-ownership/README.m
 Changing a container while looping over it (C++'s iterator invalidation). [Lesson 2](02-ownership/README.md#5-one-writer-or-many-readers)
 
 ## E5022 cannot use it while something borrows it
-A view (a span, a darray of map entries, a container in an arena) still borrows it. Put the borrower in a block of its own. [Std lesson 3](std/03-maps/README.md#4-values-that-are-containers-and-walking-a-map), [std lesson 5](std/05-memory/README.md#4-allocators-and-arenas)
+A view (a span, a darray of map entries, a container in an arena) still borrows it. Put the borrower in a block of its own. [Std lesson 3](std/03-maps/README.md#4-values-that-are-containers-and-walking-a-map), [std lesson 5](std/05-memory/README.md#4-allocators-and-arenas) With a `singleton` the message names a function: it, or something it calls, changes the field you hold a view into; the note shows the chain of calls ([lesson 13](13-generators-and-singletons/README.md#3-singletons)).
 
 ## E5023 already borrowed mutably
-A second `mut &` borrow while the first lives, typically two threads capturing the same variable. Use an `std::atomic` or `std::mutex<T>`. [Lesson 10](10-concurrency/README.md#2-why-races-dont-compile)
+A second `mut &` borrow while the first lives, typically two threads capturing the same variable. Use an `std::atomic` or `std::mutex<T>`. [Lesson 10](10-concurrency/README.md#2-races-as-compile-errors)
 
 ---
 
@@ -215,4 +221,4 @@ State what the optimizer can't see with `std::assume`. [Lesson 12](12-performanc
 `std::string s = "text";`. Write `std::string::from("text")`. [Std lesson 4](std/04-text/README.md#2-building-text)
 
 ## W4210 a library check's warning
-Warnings that library code raises from its own checks, each with an id: `std::relative_path` for a literal relative path ([std lesson 8](std/08-files/README.md#3-paths-and-where-files-are)), `std::log::trailing_newline`, `std::log::verbose_override` ([std lesson 9](std/09-logging/README.md)).
+Warnings that library code raises from its own checks, each with an id: `std::relative_path` for a literal relative path ([std lesson 8](std/08-files/README.md#3-paths-and-folders)), `std::log::trailing_newline`, `std::log::verbose_override` ([std lesson 9](std/09-logging/README.md)).

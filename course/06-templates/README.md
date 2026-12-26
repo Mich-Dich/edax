@@ -31,7 +31,7 @@ class darray { ... }
 - **Type arguments are written out** for types: `fixed_stack<u32, 4>`, never deduced from a literal (no CTAD).
 - **Function** template arguments are deduced from the call: `larger(3u32, 9)` makes `T = u32`, and the `9` then takes `u32` from `T`.
 
-### A literal never decides what `T` is
+### Literals never decide `T`
 
 ```
 error[E4160]: cannot deduce template parameter 'T' of 'larger' from untyped literals
@@ -163,6 +163,14 @@ Examples: [`aliases.ed`](examples/aliases.ed), [`err_distinct.ed`](examples/err_
 
 ---
 
+## In the engine
+
+A script's field of type `GLT::script::ref<health>`, in [`core/src/script/script.edh`](https://github.com/Mich-Dich/Gluttony/blob/main/core/src/script/script.edh), holds an entity, and the type says which script that entity must have. The Inspector offers only fitting entities, and `target.get(mut ctx)` gives a `health`, not something to cast. Messages between scripts are templates with a check: only plain data can be sent.
+
+Example: [`engine_ref.ed`](examples/engine_ref.ed).
+
+---
+
 ## C++ → Edax at a glance
 
 | C++ | Edax |
@@ -229,14 +237,14 @@ Keep `mut std::option<T&> best = std::none;` and loop with `for (T& v : values)`
 
 ## Try this afterwards
 
-1. `mut ring<std::string, 0> r = default; _ = r.push(std::string::from("x"));`
+1. `mut ring<std::string, 0> r = default; r.push(std::string::from("x"));`
 2. Call `largest` on a span of a struct of yours. Then add `std::ordering operator<=>(...)` to the struct.
 3. Remove `: std::comparable` from `largest`, and call it with the struct again. Compare the two error messages.
 4. `ring<std::unique_ptr<u32>, 2>`: does it work? (The elements are never cloned.)
 5. Add `type names = ring<std::string, 3>;` and declare `recent` with it.
 
 <details>
-<summary>What happens</summary>
+<summary>Answers</summary>
 
 1. Your message, as a compile error at the `push` call: `a ring needs room for at least one value`.
 2. `error[E4161]: '<your struct>' has no 'operator<=>'` at the call. With an `operator<=>` the struct is `std::comparable` and the call compiles.

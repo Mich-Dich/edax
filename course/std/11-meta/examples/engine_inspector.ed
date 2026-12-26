@@ -1,0 +1,60 @@
+// An inspector made from annotations: Gluttony shows a script's @editable fields and keeps its @persist fields across
+// a reload of the game code (core/src/script/script.ed reads them like this).
+import std;
+
+annotation(std::meta::target::field) struct editable {
+    f32 min = 0.0;                      // min == max: no range
+    f32 max = 0.0;
+    std::static_str tooltip = "";
+    compile_time check (annotation.min <= annotation.max) else f"@editable: min {annotation.min} is above max {annotation.max}";
+}
+annotation(std::meta::target::field) struct persist { }
+
+struct boat_engine {
+    @editable{ .min = 0.0, .max = 900.0, .tooltip = "At full throttle (kW)" }
+    f32 power = 450.0;
+    @editable
+    bool reversed = false;
+    @persist
+    f32 fuel = 100.0;
+    u32 sparks = 0;                     // neither: a reload starts it again
+}
+
+template<type T>
+void inspect(T& value) {
+    std::println(f"{std::type_name<T>()}");
+    for compile_time (std::meta::field f : std::meta::fields<T>()) {
+        if compile_time (f.has<editable>()) {
+            compile_time editable about = f.annotation<editable>().expect("asked before");
+            std::print(f"  {f.name:<9} {f.get(value)}");
+            if compile_time (about.min < about.max) { std::print(f"  [{about.min:.0} to {about.max:.0}]"); }
+            if compile_time (!about.tooltip.is_empty()) { std::print(f"  {about.tooltip}"); }
+            std::println("");
+        }
+    }
+}
+
+// The object a new build of the code starts with: its own defaults, the kept fields from before
+template<type T>
+T reloaded(T& before) {
+    mut T now = default;
+    for compile_time (std::meta::field f : std::meta::fields<T>()) {
+        if compile_time (f.has<persist>() || f.has<editable>()) { f.get(mut now) = f.get(before).clone(); }
+    }
+    return now;
+}
+
+i32 main() {
+    mut boat_engine e = default;
+    e.power = 600.0;
+    e.fuel = 42.5;
+    e.sparks = 7;
+    inspect(e);
+    boat_engine after = reloaded(e);
+    std::println(f"after a reload: power {after.power:.0}, fuel {after.fuel:.1}, sparks {after.sparks}");
+    return 0;
+}
+//> boat_engine
+//>   power     600.0  [0 to 900]  At full throttle (kW)
+//>   reversed  false
+//> after a reload: power 600, fuel 42.5, sparks 0

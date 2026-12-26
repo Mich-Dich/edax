@@ -428,7 +428,8 @@ namespace demo {
                 action::quit       => this.main_window.request_close(),
                 action::pause      => {
                     this.paused = !this.paused;
-                    std::log::info(if (this.paused) { "paused: the loop waits for events" } else { "running" });
+                    std::static_str now = if (this.paused) { "paused: the loop waits for events" } else { "running" };
+                    std::log::info(f"{now}");
                 },
                 action::fullscreen => match (this.main_window.mode()) {
                     wnd::window_mode::fullscreen(_) => this.main_window.leave_fullscreen(),

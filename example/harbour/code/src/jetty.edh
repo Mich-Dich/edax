@@ -1,0 +1,26 @@
+
+import std;
+import engine::procmesh::recipe;
+
+
+
+namespace game {
+
+    // TYPES ===========================================================================================================
+
+    // Planks along x on pairs of posts. The deck's top is at y = 0, the posts go down to the sea floor
+    @GLT::procmesh::generator{ .name = "jetty", .description = "Planks on posts" }
+    struct jetty {
+
+        @GLT::procmesh::parameter{ .min = 1.0, .max = 60.0, .step = 0.5, .tooltip = "How far it goes out (m)" }
+        f32                                         length = 6.0;
+        @GLT::procmesh::parameter{ .min = 1.0, .max = 6.0, .step = 0.1, .tooltip = "Across (m)" }
+        f32                                         width = 2.0;
+        @GLT::procmesh::parameter{ .min = 0.0, .max = 20.0, .step = 0.1, .tooltip = "How deep the water is (m)" }
+        f32                                         depth = 3.0;
+        bool                                        railing = false;
+
+        std::modeling::geometry build(mut GLT::procmesh::context& ctx);
+    }
+
+}

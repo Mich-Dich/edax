@@ -1,0 +1,52 @@
+// Std lesson 16: a boat's file. See README.md.
+//
+// It builds as it is and saves only the boat. Fill in the TODOs from top to bottom.
+import std;
+import std::serialize;
+import std::serialize::yaml;
+import std::serialize::binary;
+
+enum hull_shape : u8 { round, flat, deep }
+
+struct sail { std::string name = default; f32 area = 0.0; bool reefed = false; }
+
+struct boat {
+    std::string name = default;
+    hull_shape hull = hull_shape::round;
+    f32 length = 8.0;               // TODO: older files call it `len`
+    f32 speed = 0.0;                // TODO: the simulation's, never in a file
+}
+
+// The file of a boat and its sails, saved or loaded, as YAML or as bytes
+template<type S>
+void boat_file(mut S& file, mut boat& b, mut std::darray<sail>& sails) {
+    file.object(mut b);
+    // TODO: the list "sails": each with its name, its area, and `reefed` only when it is
+}
+
+i32 main() {
+    mut boat b = boat{ .name = std::string::from("Ada"), .hull = hull_shape::deep, .length = 11.5, .speed = 6.0 };
+    mut std::darray<sail> sails = std::darray<sail>::from([
+        sail{ .name = std::string::from("main"), .area = 32.0, .reefed = true },
+        sail{ .name = std::string::from("jib"), .area = 14.5 },
+    ]);
+    mut std::serialize::yaml text = std::serialize::yaml::save_text();
+    boat_file(mut text, mut b, mut sails);
+    std::print(f"{text.text()}");
+
+    mut std::serialize::binary bytes = std::serialize::binary::save_bytes();
+    boat_file(mut bytes, mut b, mut sails);
+    mut boat copy = default;
+    mut std::darray<sail> copied = default;
+    mut std::serialize::binary from_bytes = std::serialize::binary::load_bytes(bytes.bytes().as_span());
+    boat_file(mut from_bytes, mut copy, mut copied);
+    std::println(f"from bytes: {copy.name}, {copy.length:.1} m, {copied.length()} sails, speed {copy.speed:.0}");
+
+    mut boat old = default;
+    mut std::darray<sail> none = default;
+    mut std::serialize::yaml hand = std::serialize::yaml::load_text("boat:\n  hull: square\n  len: 7.5\n  name: Old Tom\n");
+    boat_file(mut hand, mut old, mut none);
+    std::println(f"from the old file: {old.name}, {old.hull}, {old.length:.1} m, {none.length()} sails");
+    for (std::text::problem& p : hand.problems()) { std::println(f"  line {p.line}: {p.message}"); }
+    return 0;
+}
